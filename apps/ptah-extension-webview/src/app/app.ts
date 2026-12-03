@@ -5,6 +5,7 @@ import {
   signal,
   computed,
   inject,
+  ChangeDetectionStrategy,
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { LucideAngularModule, AlertCircle } from 'lucide-angular';
@@ -13,8 +14,6 @@ import {
   AppStateManager,
   BootStatusService,
   VSCodeService,
-  WebviewNavigationService,
-  ViewType,
 } from '@ptah-extension/core';
 
 import {
@@ -24,6 +23,8 @@ import {
 } from '@ptah-extension/chat';
 import { BootProgressComponent } from '@ptah-extension/chat-ui';
 import { StreamRouter } from '@ptah-extension/chat-routing';
+
+import { injectInitialNavigation } from './initial-navigation';
 
 @Component({
   selector: 'ptah-root',
@@ -35,6 +36,7 @@ import { StreamRouter } from '@ptah-extension/chat-routing';
     LucideAngularModule,
   ],
   templateUrl: './app.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./app.css'],
 })
 export class App implements OnInit, OnDestroy {
@@ -51,7 +53,7 @@ export class App implements OnInit, OnDestroy {
    * it did before this service existed.
    */
   public readonly bootStatus = inject(BootStatusService);
-  private readonly navigationService = inject(WebviewNavigationService);
+  private readonly runInitialNavigation = injectInitialNavigation();
   private readonly _streamRouter = inject(StreamRouter);
   public readonly isElectron = signal(this.vscodeService.isElectron);
   private readonly initializationStatus = signal<
@@ -105,50 +107,11 @@ export class App implements OnInit, OnDestroy {
     this.appState.setConnected(false);
   }
 
-  public async onViewChanged(view: ViewType): Promise<void> {
-    const success = await this.navigationService.navigateToView(view);
-
-    if (!success) {
-      console.error(`Ptah App - Navigation to ${view} failed`);
-      this.appState.handleError(`Failed to navigate to ${view}`);
-    }
-  }
-
+  /**
+   * The application's ONE initial navigation: the host deep link, the saved
+   * route or `chat`, by decision D5. See `injectInitialNavigation`.
+   */
   private async handleInitialView(): Promise<void> {
-    const ptahConfig = (
-      window as unknown as { ptahConfig?: { initialView?: string } }
-    ).ptahConfig;
-    const rawInitialView = ptahConfig?.initialView;
-    const VALID_VIEWS: ViewType[] = [
-      'chat',
-      'command-builder',
-      'analytics',
-      'context-tree',
-      'settings',
-      'setup-wizard',
-      'orchestra-canvas',
-      'tribunal',
-    ];
-    const isValidView =
-      rawInitialView && VALID_VIEWS.includes(rawInitialView as ViewType);
-    const targetView: ViewType = isValidView
-      ? (rawInitialView as ViewType)
-      : 'chat';
-
-    if (rawInitialView && !isValidView) {
-      console.warn(
-        `Invalid initialView "${rawInitialView}" in ptahConfig. Valid values are: ${VALID_VIEWS.join(
-          ', ',
-        )}. Defaulting to 'chat'.`,
-      );
-    }
-
-    const success = await this.navigationService.navigateToView(targetView);
-    if (!success) {
-      console.warn(
-        `Initial navigation to ${targetView} failed, using fallback`,
-      );
-      this.appState.setCurrentView(targetView);
-    }
+    await this.runInitialNavigation();
   }
 }

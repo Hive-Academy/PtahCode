@@ -7,6 +7,18 @@
 import type { IEvent, SecretChangeEvent } from '../types/platform.types';
 
 export interface ISecretStorage {
+  storageMode?(): 'encrypted' | 'plaintext';
+
+  /** Current backend capability. An absent method means the capability is unknown. */
+  getStorageBackend?(): 'protected' | 'basic_text' | 'unavailable' | 'unknown';
+
+  /** Stored representation, independent of current backend availability. */
+  getValueProtection?(
+    key: string,
+  ): 'protected' | 'plaintext' | 'unknown' | 'missing';
+
+  /** Recheck backend protection at write time and reject without plaintext fallback. */
+  storeProtected?(key: string, value: string): Promise<void>;
   /**
    * Get a secret by key.
    * Replaces: vscode.SecretStorage.get(key)

@@ -1,0 +1,211 @@
+:host {
+  /* The clip is 16 : 9, not the 8 : 5 console clips; feeds the shared width caps. */
+  --sec-media-ratio: 16 / 9;
+  display: block;
+  overflow-x: clip;
+  overflow-y: visible;
+  color: #e9ebef;
+  background: #08090c;
+}
+
+.decision-loop-section {
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
+  overflow-y: visible;
+  padding: clamp(4.5rem, 8vw, 7.5rem) 1.5rem clamp(5rem, 9vw, 8rem);
+  background: #08090c;
+  border-top: 1px solid #262a33;
+}
+
+.loop-atmosphere {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 64% 44% at 50% 56%, rgb(245 165 36 / 9%), transparent 74%),
+    radial-gradient(ellipse 36% 32% at 78% 36%, rgb(255 187 77 / 7%), transparent 70%);
+}
+
+.loop-grain {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.14;
+  background-image: repeating-linear-gradient(0deg, transparent 0 2px, rgb(255 255 255 / 10%) 3px, transparent 4px);
+}
+
+.loop-shell {
+  width: min(100%, 68rem);
+  margin: 0 auto;
+}
+
+.loop-header {
+  width: min(100%, 54rem);
+  margin: 0 auto clamp(2.5rem, 4.5vw, 3.75rem);
+  text-align: center;
+}
+
+.loop-eyebrow {
+  margin: 0 0 clamp(0.75rem, 1.4vw, 1.15rem);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  color: #ffbb4d;
+  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-size: clamp(0.8rem, 1.05vw, 0.95rem);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.cue-line {
+  display: inline-block;
+  width: 2.25rem;
+  height: 1px;
+  background: #f5a524;
+  opacity: 0.85;
+}
+
+.loop-title {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(2rem, 3.8vw, 3.25rem);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 0.98;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+.loop-subline {
+  width: min(100%, 56ch);
+  margin: clamp(1.1rem, 2.2vw, 1.6rem) auto 0;
+  color: #e9ebef;
+  font-size: clamp(0.98rem, 1.15vw, 1.125rem);
+  line-height: 1.6;
+  text-wrap: balance;
+}
+
+/*
+ * The clip box carries the source's own 16 : 9 (1280 x 720), so the player's
+ * object-fit: cover neither crops nor letterboxes. Compact screens: full width.
+ */
+.loop-clip {
+  width: var(--loop-clip-w, 100%);
+  margin: 0 auto;
+  aspect-ratio: 16 / 9;
+}
+
+/* The six steps, in the page: the clip shows the loop but no readable text. */
+.loop-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem 1.25rem;
+  width: var(--loop-clip-w, 100%);
+  margin: clamp(1.25rem, 2.5vw, 1.75rem) auto 0;
+  padding: 0;
+  list-style: none;
+}
+
+.loop-stage {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid #262a33;
+  opacity: 0;
+  transform: translateY(0.75rem);
+  transition:
+    opacity 0.35s ease,
+    transform 0.35s ease,
+    border-color 0.35s ease;
+}
+
+.loop-stage.is-reached {
+  border-top-color: #f5a524;
+  opacity: 1;
+  transform: none;
+}
+
+.stage-number {
+  flex: none;
+  color: #ffbb4d;
+  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.stage-label {
+  color: #e9ebef;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+@media (min-width: 1024px) {
+  /*
+   * Header centred above, the clip under it at most the shell width (68rem).
+   * The clip uses the shared stacked width (section-media.css) with this
+   * section's ratio, and also leaves 4rem of the viewport for the step row,
+   * so header, clip and steps fit the pinned screen together.
+   */
+  /* The whole section is pinned: short padding, so header, clip and steps share one screen. */
+  .decision-loop-section {
+    padding-block: clamp(1.25rem, 3.5vh, 2.5rem);
+  }
+
+  .loop-header {
+    margin-bottom: clamp(1.25rem, 3vh, 2.25rem);
+  }
+
+  .loop-title {
+    font-size: clamp(1.75rem, min(3.8vw, 6vh), 3.25rem);
+  }
+
+  .loop-subline {
+    margin-top: clamp(0.75rem, 2vh, 1.4rem);
+  }
+
+  /* 24rem: the section padding, the header and the step row around the clip. */
+  .loop-shell {
+    --loop-clip-w: min(
+      100%,
+      var(--sec-media-w-stacked),
+      calc((var(--sec-fit-h) - 24rem) * var(--sec-media-ratio))
+    );
+  }
+
+  .loop-stages {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .stage-label {
+    font-size: 0.875rem;
+  }
+}
+
+/* Top-down reveal driven by the section's vertical scroll progress. */
+.rise {
+  opacity: 0;
+  transform: translateY(1.25rem);
+  transition:
+    opacity 0.45s ease,
+    transform 0.45s ease;
+}
+
+.rise.is-in {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise,
+  .loop-stage {
+    transition: none;
+  }
+}

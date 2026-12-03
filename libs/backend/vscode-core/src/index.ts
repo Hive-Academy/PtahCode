@@ -1,4 +1,8 @@
-export { TOKENS } from './di/tokens';
+export { TOKENS, LANE_SPEND_LEDGER, LANE_SPEND_READER } from './di/tokens';
+export { LaneSpendLedgerService, LANE_SPEND_STORAGE_KEY, LANE_SPEND_CORRUPT_BACKUP_KEY } from './services/lane-spend-ledger.service';
+export { SpendEventSchema, SpendLedgerSchema } from './services/lane-spend-ledger.schema';
+export type { SpendLedger, SpendEvent } from './services/lane-spend-ledger.schema';
+export { classifyLaneUsage } from './services/plan-usage/plan-usage.classifier';
 export { registerVsCodeCoreServices } from './di';
 export { registerVsCodeCorePlatformAgnostic } from './di/register-platform-agnostic';
 export type { PlatformAgnosticRegistrationOptions } from './di/register-platform-agnostic';
@@ -10,6 +14,11 @@ export type { ExtensionContextShimPaths } from './di/register-storage-shims';
 export { Logger } from './logging';
 export type { LogLevel, LogContext, LogEntry } from './logging';
 export { DegradationReporter, MAX_TRACKED_DEGRADATION_CODES } from './logging';
+export {
+  RepeatedWarningLimiter,
+  DEFAULT_REPEATED_WARNING_INTERVAL_MS,
+} from './logging';
+export type { RepeatedWarningLimiterOptions } from './logging';
 export type {
   DegradationReport,
   DegradationCount,
@@ -77,13 +86,6 @@ export type {
   IAuthSecretsService,
   AuthCredentialType,
 } from './services/auth-secrets.service';
-export { LicenseService } from './services/license.service';
-export type {
-  LicenseStatus,
-  LicenseEvents,
-  LicenseTierValue,
-} from './services/license.service';
-export { PREVIOUS_USER_CONTEXT_KEY } from './services/license/license-cache';
 export { SentryService } from './services/sentry.service';
 export type {
   SentryInitOptions,
@@ -93,14 +95,42 @@ export { SentryTracerAdapter } from './services/sentry-tracer.adapter';
 export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export { GitInfoService } from './services/git-info.service';
+export type { CommonDirRead, WorktreeListRead } from './services/git/git-probe-outcome';
+export {
+  addManagedWorktree,
+  inspectWorktreeNodeModules,
+  linkWorktreeNodeModules,
+  removeManagedWorktree,
+  unlinkWorktreeNodeModules,
+} from './utils/worktree-node-modules';
+export type { WorktreeNodeModulesState } from './utils/worktree-node-modules';
+export {
+  clearPendingWorktreeCheckout,
+  isManagedCheckoutComplete,
+  readManagedWorktrees,
+  readPendingWorktreeCheckout,
+  reconcilePendingWorktreeCheckout,
+  recordPendingWorktreeCheckout,
+  withWorktreeMutationLease,
+  worktreePathKey,
+} from './utils/worktree-mutation';
+export type { ManagedCheckout } from './utils/worktree-mutation';
 export type {
   WorktreeFileReader,
   DiffFileRequest,
+  GitCommitOptions,
 } from './services/git-info.service';
+export type { StagedPatchRead } from './services/git/git-staged-patch.reader';
+export {
+  assertSafeRef,
+  GitInvalidRefError,
+} from './services/git/git-ref-guard';
+export type { GitConflictStagesResult } from './services/git/git-operation-actions';
 export {
   execGit,
   configureGitProcessGate,
   GitOutputLimitError,
+  GitQueueDeadlineError,
   DEFAULT_GIT_TIMEOUT_MS,
   WORKTREE_GIT_TIMEOUT_MS,
   DEFAULT_GIT_MAX_OUTPUT_BYTES,
@@ -121,7 +151,11 @@ export {
 export { WorkspaceContextManager } from './services/workspace-context-manager';
 export { WorkspaceAwareStateStorage } from './services/workspace-aware-state-storage';
 export type { StateStorageFactory } from './services/workspace-aware-state-storage';
-export { bringUpSubsystems } from './services/subsystem-bringup';
+export {
+  bringUpSubsystems,
+  registerCodeExecutionMcpForSubagents,
+  startCodeExecutionMcp,
+} from './services/subsystem-bringup';
 export type { SubsystemBringUpDeps } from './services/subsystem-bringup';
 export {
   EventLoopMonitor,
@@ -149,8 +183,12 @@ export {
   MAX_BREADCRUMB_VALUE_LENGTH,
   MAX_WORKER_RESTARTS,
   WORKER_RESTART_WINDOW_MS,
+  HangBreadcrumbs,
+  hangBreadcrumbs,
+  HANG_PROFILE_ENV,
 } from './diagnostics';
 export type {
+  HangOpKind,
   BackgroundWorkAdmission,
   BackgroundWorkSignal,
   BackgroundWorkState,

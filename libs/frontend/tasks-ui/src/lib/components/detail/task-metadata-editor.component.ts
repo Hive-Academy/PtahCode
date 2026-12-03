@@ -17,6 +17,11 @@ import {
 } from '@ptah-extension/shared';
 import { TASK_ESTIMATE_LABELS, labelChipClass } from '../../task-presentation';
 import type { TaskMetadataWrite } from './task-metadata-write';
+import {
+  PtahButtonDirective,
+  PtahInputDirective,
+  PtahSelectDirective,
+} from '@ptah-extension/ui';
 
 /**
  * Metadata editor for the task detail panel: labels, estimate, parent.
@@ -62,7 +67,12 @@ import type { TaskMetadataWrite } from './task-metadata-write';
 @Component({
   selector: 'ptah-task-metadata-editor',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    PtahButtonDirective,
+    PtahInputDirective,
+    PtahSelectDirective,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex flex-col gap-3" data-testid="task-metadata-editor">
@@ -106,7 +116,9 @@ import type { TaskMetadataWrite } from './task-metadata-write';
         <div class="flex gap-1">
           <input
             type="text"
-            class="input input-xs input-bordered flex-1 min-w-0"
+            ptahInput
+            size="xs"
+            class="flex-1 min-w-0"
             list="task-label-completions"
             placeholder="Add a label"
             aria-labelledby="task-label-editor-label"
@@ -123,7 +135,8 @@ import type { TaskMetadataWrite } from './task-metadata-write';
           </datalist>
           <button
             type="button"
-            class="btn btn-xs"
+            ptahButton
+            size="xs"
             data-testid="task-editor-label-add"
             [disabled]="busy() || !canAddLabel()"
             (click)="onAddLabel()"
@@ -148,7 +161,8 @@ import type { TaskMetadataWrite } from './task-metadata-write';
              binding would be applied against an empty option list on first
              render and silently fall back to "No estimate". -->
         <select
-          class="select select-xs select-bordered"
+          ptahSelect
+          size="xs"
           data-testid="task-editor-estimate"
           [disabled]="busy()"
           (change)="onEstimate($event)"
@@ -184,7 +198,10 @@ import type { TaskMetadataWrite } from './task-metadata-write';
         <div class="flex gap-1">
           <input
             type="text"
-            class="input input-xs input-bordered flex-1 min-w-0 font-mono"
+            ptahInput
+            size="xs"
+            tone="mono"
+            class="flex-1 min-w-0"
             list="task-parent-completions"
             placeholder="Task folder name"
             aria-labelledby="task-parent-editor-label"
@@ -201,7 +218,8 @@ import type { TaskMetadataWrite } from './task-metadata-write';
           </datalist>
           <button
             type="button"
-            class="btn btn-xs"
+            ptahButton
+            size="xs"
             data-testid="task-editor-parent-set"
             [disabled]="busy() || !canSetParent()"
             (click)="onSetParent()"
@@ -211,7 +229,9 @@ import type { TaskMetadataWrite } from './task-metadata-write';
           @if (task().parent) {
             <button
               type="button"
-              class="btn btn-xs btn-ghost"
+              ptahButton
+              variant="ghost"
+              size="xs"
               data-testid="task-editor-parent-clear"
               [disabled]="busy()"
               (click)="onClearParent()"

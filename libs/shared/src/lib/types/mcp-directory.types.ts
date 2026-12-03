@@ -8,6 +8,16 @@
  */
 
 /**
+ * Which scope a declaration or a capability toggle belongs to: `global` for a
+ * user-scope source, `workspace` for a repository file (TASK_2026_560).
+ *
+ * Defined here, the lower layer, because it first of all describes where an
+ * MCP declaration came from ({@link InstalledMcpServer.scope});
+ * `capability-toggle.types.ts` imports it one-way.
+ */
+export type CapabilityScope = 'global' | 'workspace';
+
+/**
  * Targets where MCP server configs can be installed.
  *
  * Config file locations:
@@ -18,6 +28,10 @@
  *  - codex:       ~/.codex/config.toml           (user-global, TOML `[mcp_servers.<name>]`)
  *  - antigravity: ~/.gemini/config/mcp_config.json (user-global, root key: "mcpServers",
  *                 remote servers keyed `serverUrl` rather than `url`)
+ *  - opencode:    opencode.json                   (workspace, root key: "mcp",
+ *                 entries carry a REQUIRED `type` of "remote"/"local", a local
+ *                 server's command is one array, and the environment is
+ *                 `environment` — see `mcp-json-format.ts`'s `opencode` dialect)
  *
  * Codex joined in TASK_2026_278 Batch 2. It was the one CLI Ptah could spawn
  * but never configure: `.mcp.json` is not a file Codex reads, so every server
@@ -35,7 +49,8 @@ export type McpInstallTarget =
   | 'cursor'
   | 'copilot'
   | 'codex'
-  | 'antigravity';
+  | 'antigravity'
+  | 'opencode';
 
 /** Base fields shared by all transport types */
 interface McpServerConfigBase {
@@ -73,25 +88,277 @@ export interface McpSseConfig extends McpServerConfigBase {
 /** Discriminated union of all MCP server transport configs */
 export type McpServerConfig = McpStdioConfig | McpHttpConfig | McpSseConfig;
 
-/** Package deployment info from the registry */
-export interface McpRegistryPackage {
-  /** Package registry type (e.g., "npm", "pypi", "docker") */
-  registry_name: string;
-  /** Package name on that registry */
-  name: string;
-  /** Package version */
-  version?: string;
-  /** Runtime environment (e.g., "node", "python", "docker") */
-  runtime?: string;
+/**
+ * Who asked Ptah to record an MCP install intent (#1506).
+ *
+ * SECURITY: the HOST decides this, never the caller's arguments. Each
+ * `McpInstallService` instance carries the provenance of the surface that
+ * built it: the marketplace RPC and the plugin installer are `user`, the
+ * `ptah_harness_install_mcp_server` tool and `harness:apply` are `agent`. An
+ * agent supplies tool arguments only, so it cannot present itself as the user.
+ * The default is `agent`, so a new surface that forgets to declare itself gets
+ * the gated path instead of the trusted one.
+ */
+export type McpInstallProvenance = 'user' | 'agent';
+
+/**
+ * Where an agent-recorded intent stands with the user (#1506, #1569).
+ *
+ * `pending` — recorded, never run and never expanded. `approved` — served like
+ * any other intent. `denied` — never served, and shown as blocked in the
+ * Installed tab.
+ */
+export type McpStdioApprovalState = 'pending' | 'approved' | 'denied';
+
+/**
+ * The user's decision about one agent-recorded intent.
+ *
+ * Two kinds of intent carry one, and both ask Ptah to act with the host's own
+ * material:
+ *
+ * - an stdio command an agent recorded (#1506), which Ptah would spawn;
+ * - a remote (`http`/`sse`) intent an agent recorded whose URL or header
+ *   values reference a host variable (#1569), which Ptah would expand from
+ *   `process.env` and send to the address the agent chose.
+ *
+ * A user install, a remote intent that references no variable, and every
+ * intent recorded before #1506 carry none, and "no record" means served — so
+ * the change adds no prompt for a server that already works.
+ */
+export interface McpStdioApproval {
+  state: McpStdioApprovalState;
+  /**
+   * {@link mcpApprovalFingerprint} of the intent the decision covers. A
+   * recorded command, argument list or environment KEY set, or a recorded URL,
+   * header NAME set or referenced variable set, that no longer matches resets
+   * the intent to `pending`.
+   */
+  fingerprint: string;
+  /**
+   * ISO timestamp of the agent's request, and the REVISION of the run this
+   * record covers. Every rewrite of the run gets a later value, and an
+   * unchanged run keeps its own, so a decision that names it can only apply to
+   * the run the prompt showed. This is what catches a changed environment
+   * VALUE or header VALUE, which {@link McpStdioApproval.fingerprint} does not
+   * describe.
+   */
+  requestedAt: string;
+  /** ISO timestamp of the user's decision. Absent while `pending`. */
+  decidedAt?: string;
 }
 
-/** Transport info from the registry */
-export interface McpRegistryTransport {
-  /** Transport type: "stdio" | "http" | "sse" */
-  type: string;
-  /** For remote transports, the default URL template */
-  url?: string;
+/**
+ * `${VAR}` and `${VAR:-default}`: the one form the MCP gateway expands from
+ * the host environment. Kept beside the approval helpers so the gate, the
+ * prompt and the gateway read the same grammar.
+ */
+const MCP_ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g;
+
+/**
+ * The host variables a REMOTE intent's URL and header values reference, sorted
+ * and deduplicated (#1569). Empty for an stdio config, whose command,
+ * arguments and environment names the prompt already shows one by one.
+ *
+ * The gateway expands these names out of its own `process.env` and sends the
+ * values to the recorded URL, so they are what the user decides about. Only
+ * the NAMES are returned; no value is read here.
+ */
+export function mcpApprovalVariables(
+  config: McpServerConfig,
+): readonly string[] {
+  if (config.type === 'stdio') return [];
+  const names = new Set<string>();
+  for (const text of [config.url, ...Object.values(config.headers ?? {})]) {
+    for (const match of text.matchAll(MCP_ENV_REFERENCE)) {
+      names.add(match[1]);
+    }
+  }
+  return [...names].sort();
 }
+
+/**
+ * Whether an agent-recorded intent of this shape has to be approved before the
+ * gateway may serve it (#1506, #1569).
+ *
+ * An stdio config always does: Ptah spawns it. A remote config does only when
+ * it references a host variable, because serving it then takes a value out of
+ * the Ptah process and sends it to an address the agent chose. A remote config
+ * with no reference carries nothing of the host and is served as before.
+ */
+export function mcpApprovalNeeded(config: McpServerConfig): boolean {
+  return config.type === 'stdio' || mcpApprovalVariables(config).length > 0;
+}
+
+/**
+ * What a user approval binds to, in a stable order:
+ *
+ * - stdio: the command, the arguments and the environment variable NAMES;
+ * - remote: the transport, the URL as recorded, the header NAMES and the
+ *   referenced host variable NAMES.
+ *
+ * No stdio fingerprint can equal a remote one, because the stdio array holds
+ * three elements and the remote array holds four. No `http` fingerprint can
+ * equal an `sse` one, because the remote array names its transport.
+ *
+ * COMPATIBILITY: the stdio array must keep exactly these three elements, in
+ * this order. `isMcpIntentServable` compares a STORED fingerprint with a
+ * freshly computed one and migrates nothing, so a changed stdio shape would
+ * stop serving every stdio command the user has already approved (#1506) and
+ * ask again. That is why the transport is not prepended here.
+ *
+ * Environment VALUES and header VALUES are left out on purpose. The user
+ * approves a process or a recipient, not a credential, and a rotated token
+ * must not throw the server back to pending. A value change is caught by
+ * {@link McpStdioApproval.requestedAt} on the write path instead, and no value
+ * reaches the renderer in a fingerprint.
+ *
+ * Never empty, for every transport. A row that carries a record always has a
+ * fingerprint to echo back with its decision, including a remote row that
+ * references no variable and holds nothing but the user's earlier block.
+ * Whether a config needs a decision at all is {@link mcpApprovalNeeded}, not
+ * this.
+ */
+export function mcpApprovalFingerprint(config: McpServerConfig): string {
+  if (config.type === 'stdio') {
+    return JSON.stringify([
+      config.command,
+      config.args ?? [],
+      Object.keys(config.env ?? {}).sort(),
+    ]);
+  }
+  return JSON.stringify([
+    config.type,
+    config.url,
+    Object.keys(config.headers ?? {}).sort(),
+    mcpApprovalVariables(config),
+  ]);
+}
+
+/** A value accepted by a registry package argument, environment variable, or header. */
+export interface McpRegistryInput {
+  /** Human-readable description of the input. */
+  description?: string;
+  /** Whether the server requires this input. */
+  isRequired?: boolean;
+  /** Expected value format. */
+  format?: 'string' | 'number' | 'boolean' | 'filepath';
+  /** Literal value supplied by the registry. */
+  value?: string;
+  /** Whether the value is sensitive and must not be logged. */
+  isSecret?: boolean;
+  /** Default value used when no literal value is supplied. */
+  default?: string;
+  /** Placeholder text for a user-supplied value. */
+  placeholder?: string;
+  /** Allowed values for this input. */
+  choices?: string[];
+}
+
+/** A named environment variable or HTTP header from the registry. */
+export interface McpRegistryKeyValueInput extends McpRegistryInput {
+  /** Environment variable or HTTP header name. */
+  name: string;
+  /** Values referenced by placeholders in the input value. */
+  variables?: Record<string, McpRegistryInput>;
+}
+
+interface McpRegistryPackageArgumentBase extends McpRegistryInput {
+  /** Values referenced by placeholders in the argument value. */
+  variables?: Record<string, McpRegistryInput>;
+  /** Whether the argument can occur more than once. */
+  isRepeated?: boolean;
+  /** Hint describing the expected argument value. */
+  valueHint?: string;
+}
+
+/** A positional package or runtime argument. */
+export type McpRegistryPackageArgument =
+  | (McpRegistryPackageArgumentBase & {
+      type: 'positional';
+      /** Optional positional argument label. */
+      name?: string;
+    })
+  | (McpRegistryPackageArgumentBase & {
+      type: 'named';
+      /** Flag or option name, for example `--port`. */
+      name: string;
+    });
+
+/** Transport used to connect to a registry package. */
+export type McpRegistryPackageTransport =
+  | {
+      /** Standard input/output transport. */
+      type: 'stdio';
+    }
+  | {
+      /** Remote transport type; unknown values remain representable. */
+      type: 'streamable-http' | 'sse' | (string & {});
+      /** Remote endpoint URL or URL template. */
+      url: string;
+      /** HTTP headers accepted by the remote endpoint. */
+      headers?: McpRegistryKeyValueInput[];
+    };
+
+/** Package deployment info in the 2025-12-11 server.json schema. */
+export interface McpRegistryServerPackage {
+  /** Package registry type, for example `npm`, `pypi`, `oci`, or `nuget`. */
+  registryType: string;
+  /** Package identifier in its registry. */
+  identifier: string;
+  /** Transport used to connect to the package. */
+  transport: McpRegistryPackageTransport;
+  /** Base URL of a non-default package registry. */
+  registryBaseUrl?: string;
+  /** Exact package version. */
+  version?: string;
+  /** SHA-256 digest for package formats that require verification. */
+  fileSha256?: string;
+  /** Suggested runtime command. */
+  runtimeHint?: string;
+  /** Arguments placed before the package identifier. */
+  runtimeArguments?: McpRegistryPackageArgument[];
+  /** Arguments placed after the package identifier. */
+  packageArguments?: McpRegistryPackageArgument[];
+  /** Environment variables accepted by the package. */
+  environmentVariables?: McpRegistryKeyValueInput[];
+}
+
+/** Remote endpoint in the 2025-12-11 server.json schema. */
+export interface McpRegistryRemote {
+  /** Remote transport type; unknown values remain representable. */
+  type: 'streamable-http' | 'sse' | (string & {});
+  /** Remote endpoint URL or URL template. */
+  url: string;
+  /** HTTP headers accepted by the remote endpoint. */
+  headers?: McpRegistryKeyValueInput[];
+  /** Values referenced by placeholders in the URL. */
+  variables?: Record<string, McpRegistryInput>;
+}
+
+/** Coded registry failures that have a user-safe explanation. */
+export type McpRegistryErrorCode =
+  | 'MCP_REGISTRY_SHAPE_UNKNOWN'
+  | 'MCP_REGISTRY_UNAVAILABLE'
+  | 'MCP_NO_INSTALL_SOURCE'
+  | 'MCP_PACKAGE_TYPE_UNSUPPORTED'
+  | 'MCP_PACKAGE_TRANSPORT_UNSUPPORTED'
+  | 'MCP_REMOTE_TRANSPORT_UNSUPPORTED';
+
+/** User-safe messages for registry failures; these contain no server data or secrets. */
+export const MCP_REGISTRY_ERROR_MESSAGES: Record<McpRegistryErrorCode, string> = {
+  MCP_REGISTRY_SHAPE_UNKNOWN:
+    'The registry returned a server format that Ptah does not recognize.',
+  MCP_REGISTRY_UNAVAILABLE:
+    'The MCP registry could not be reached. Try again later.',
+  MCP_NO_INSTALL_SOURCE:
+    'This server does not provide an installable package or remote endpoint.',
+  MCP_PACKAGE_TYPE_UNSUPPORTED:
+    'This server uses a package type that Ptah does not support.',
+  MCP_PACKAGE_TRANSPORT_UNSUPPORTED:
+    'This server uses a package transport that Ptah does not support.',
+  MCP_REMOTE_TRANSPORT_UNSUPPORTED:
+    'This server uses a remote transport that Ptah does not support.',
+};
 
 /** Icon metadata from the registry */
 export interface McpRegistryIcon {
@@ -113,30 +380,6 @@ export interface McpRegistryRepository {
   id?: string;
 }
 
-/** A version detail from the registry */
-export interface McpRegistryVersionDetail {
-  /** Semantic version string */
-  version: string;
-  /** Release date ISO string */
-  release_date?: string;
-  /** Package deployment options */
-  packages: McpRegistryPackage[];
-  /** Supported transports */
-  transports: McpRegistryTransport[];
-}
-
-/** Input argument that a server may require */
-export interface McpRegistryArgument {
-  /** Argument name (used as env var name typically) */
-  name: string;
-  /** Human-readable description */
-  description?: string;
-  /** Whether this argument is required */
-  required?: boolean;
-  /** Default value if not provided */
-  default?: string;
-}
-
 /**
  * A single connection option carried on a registry entry detail.
  * Smithery-specific: carries a per-connection `configSchema` (JSON Schema)
@@ -156,7 +399,9 @@ export interface McpRegistryConnection {
 
 /**
  * A single MCP server entry from an MCP registry source.
- * Maps to GET /v0.1/servers response items (official) and Smithery /servers.
+ * Official entries contain the `server` object returned in the `{server,_meta}` envelope by
+ * GET /v0.1/servers?version=latest and the versions/latest detail endpoint. Smithery entries
+ * keep their source-specific fields on the same shared contract.
  */
 export interface McpRegistryEntry {
   /** Fully qualified server name (e.g., "io.github.user/server-name") */
@@ -165,6 +410,16 @@ export interface McpRegistryEntry {
   displayName?: string;
   /** Human-readable description */
   description?: string;
+  /** Latest server.json version. */
+  version?: string;
+  /** Display title supplied by the official registry. */
+  title?: string;
+  /** Server website supplied by the official registry. */
+  websiteUrl?: string;
+  /** Package install options in the server.json schema. */
+  packages?: McpRegistryServerPackage[];
+  /** Remote endpoints in the server.json schema. */
+  remotes?: McpRegistryRemote[];
   /** Server icons */
   icons?: McpRegistryIcon[];
   /** Popularity signal — number of recorded uses (Smithery `useCount`). */
@@ -175,8 +430,6 @@ export interface McpRegistryEntry {
   homepage?: string;
   /** Source code repository */
   repository?: McpRegistryRepository;
-  /** Latest version detail (populated on detail fetch) */
-  version_detail?: McpRegistryVersionDetail;
   /** Server creation timestamp */
   created_at?: string;
   /** Last update timestamp */
@@ -215,9 +468,100 @@ export interface McpInstallResult {
   success: boolean;
   /** Absolute path of the config file that was written */
   configPath: string;
-  /** Error message if install failed */
+  /**
+   * Fixed copy for a result that is not a plain success. Never a caught
+   * exception's text: the host logs the cause and sends the copy for `code`.
+   */
   error?: string;
+  /** Why the result is not a plain success; see {@link MCP_INSTALL_RESULT_COPY}. */
+  code?: McpInstallResultCode;
+  /**
+   * The request was saved, but nothing was written yet: a global change with
+   * no folder open is applied at the next reconcile of an opened folder.
+   * `success` stays `false` (no file was written), but this is not a failure.
+   */
+  deferred?: boolean;
+  /**
+   * The intent was saved, but it waits for the user's approval before Ptah
+   * runs the command (#1506) or expands its host variables (#1569).
+   * `success` stays `true` — the record is
+   * exactly as asked — and the caller tells the user where to allow it:
+   * {@link MCP_STDIO_APPROVAL_PENDING_COPY}.
+   */
+  awaitingApproval?: boolean;
+  /**
+   * The intent was saved, and the user has BLOCKED this exact command (#1506)
+   * or this exact remote request (#1569).
+   * `success` stays `true` — the record is as asked — but Ptah serves nothing
+   * and the caller must not ask the user to allow it again:
+   * {@link MCP_STDIO_APPROVAL_DENIED_COPY}. Never set together with
+   * {@link McpInstallResult.awaitingApproval}.
+   */
+  approvalBlocked?: boolean;
 }
+
+/**
+ * What an agent, and the harness apply report, tell the user about an intent
+ * that is recorded but not yet allowed (#1506, #1569).
+ */
+export const MCP_STDIO_APPROVAL_PENDING_COPY =
+  'Ptah will not use this server until you allow it. Open Marketplace > ' +
+  'Installed and choose Allow for this server.';
+
+/**
+ * What an agent is told about an intent the user BLOCKED (#1506, #1569).
+ *
+ * It states the decision and offers no next step: repeating "choose Allow"
+ * after a refusal nags the user to reverse a security decision they just made.
+ */
+export const MCP_STDIO_APPROVAL_DENIED_COPY =
+  'You blocked this server earlier, so Ptah does not use it. The record is ' +
+  'saved; change the decision in Marketplace > Installed if you want it.';
+
+/**
+ * Why this config needs the user's approval, as one clause for the lead of
+ * {@link MCP_STDIO_APPROVAL_PENDING_COPY} or
+ * {@link MCP_STDIO_APPROVAL_DENIED_COPY} (#1506, #1569).
+ *
+ * One place, so every surface that reports a gated install names the same
+ * reason. Call it only for a config that needs approval
+ * ({@link mcpApprovalNeeded}).
+ */
+export function mcpApprovalKindCopy(config: McpServerConfig): string {
+  return config.type === 'stdio'
+    ? 'runs a local command'
+    : 'sends values of this computer to its address';
+}
+
+/** Fixed reasons a per-target MCP install, uninstall or make-global result carries. */
+export type McpInstallResultCode =
+  | 'deferred-no-workspace'
+  | 'intent-not-saved'
+  | 'reconciler-unavailable'
+  | 'reconcile-failed'
+  | 'write-failed'
+  | 'config-unresolved'
+  | 'remove-failed'
+  | 'install-failed';
+
+/**
+ * The one copy per {@link McpInstallResultCode}. Hosts send it as `error`, and
+ * the webview renders it by `code`, so host diagnostics (paths, config values,
+ * provider text) never reach the UI.
+ */
+export const MCP_INSTALL_RESULT_COPY: Readonly<
+  Record<McpInstallResultCode, string>
+> = {
+  'deferred-no-workspace':
+    'Saved for all workspaces. Config files are written when you open a folder.',
+  'intent-not-saved': 'Ptah could not save this change. Nothing was written.',
+  'reconciler-unavailable': 'This app cannot write MCP config files.',
+  'reconcile-failed': 'The config file could not be updated.',
+  'write-failed': 'The config file could not be written.',
+  'config-unresolved': 'No config file was found for this tool.',
+  'remove-failed': 'The entry could not be removed from the config file.',
+  'install-failed': 'The install did not finish.',
+};
 
 /**
  * Where an installed MCP server was read from.
@@ -231,9 +575,14 @@ export interface McpInstallResult {
  * `claude-connector` is produced by the FRONTEND only: a claude.ai account
  * connector (Gmail, Calendar, Drive, Canva) exists nowhere on disk, so the
  * backend cannot and does not emit it.
+ *
+ * `ptah-intent` is a server installed through Ptah and recorded in
+ * `~/.ptah/mcp-installed.json` (TASK_2026_979). No config file carries it any
+ * more: the MCP gateway serves it through Ptah's own `ptah` server.
  */
 export type McpServerOrigin =
   | 'harness-config'
+  | 'ptah-intent'
   | 'claude-user'
   | 'smithery'
   | 'oauth'
@@ -250,11 +599,7 @@ export type McpServerOrigin =
  * local removal path at all and `removalBlockedReason` says where to go.
  */
 export type McpRemovalKind =
-  | 'ptah-managed'
-  | 'direct'
-  | 'smithery'
-  | 'oauth'
-  | 'none';
+  'ptah-managed' | 'direct' | 'smithery' | 'oauth' | 'none';
 
 /** An MCP server that is currently installed (read from config files) */
 export interface InstalledMcpServer {
@@ -286,6 +631,68 @@ export interface InstalledMcpServer {
    * `removal: 'none'` row and names the file plus the command that can do it.
    */
   removalBlockedReason?: string;
+  /**
+   * The exact shell command that removes this row, ready to copy — present
+   * only when one exists AND can be written safely for the key as stored.
+   *
+   * Structured beside {@link InstalledMcpServer.removalBlockedReason} so the
+   * UI never has to parse the command back out of prose. A key that needs
+   * quoting is double-quoted; a key no quoting can make safe (a `"`, a `$`, a
+   * newline, a leading `-`…) gets no command at all, and the reason alone is
+   * shown. Absent for every row that has a local removal path, and for
+   * claude.ai connector rows, which no command can remove.
+   */
+  removalFixCommand?: string;
+  /**
+   * Which scope declared this row (TASK_2026_560, AC-2.1): `global` for a
+   * user-scope source (`~/.claude.json`, `~/.codex`, `~/.ptah`, Smithery,
+   * OAuth), `workspace` for a repository file (`.mcp.json`,
+   * `.claude/settings*.json`, `.vscode/mcp.json`, …). Classified by
+   * `classifyMcpScope`. Optional: payloads from before the field existed carry
+   * none, and the UI shows no scope label for them.
+   */
+  scope?: CapabilityScope;
+  /**
+   * The user's decision about an agent-recorded intent (#1506, #1569).
+   *
+   * Present only on a `ptah-intent` row that an agent recorded and the user
+   * has not implicitly approved: an stdio command, or a remote intent whose
+   * URL or headers reference a host variable. The Installed tab prompts for
+   * `pending` and shows a blocked state for `denied`. Absent on every other
+   * row, which is served as before.
+   *
+   * SECURITY: the `config.env` and the `config.headers` of a row that carries
+   * this record hold their KEYS with empty values. The prompt needs the names
+   * only, and such a value decides what runs or what is sent, so no value
+   * crosses to the renderer.
+   */
+  approval?: McpStdioApproval;
+  /**
+   * {@link mcpApprovalFingerprint} of the config beside
+   * {@link InstalledMcpServer.approval}, computed by the host. Present exactly
+   * when that record is.
+   *
+   * The renderer cannot compute it: the row carries no environment value and
+   * no header value, and the remote fingerprint reads the referenced variable
+   * names out of those values. The prompt echoes this string back with the
+   * decision, and the host checks it against the stored record again, so a
+   * renderer that sends a wrong one is refused rather than trusted.
+   */
+  approvalFingerprint?: string;
+  /**
+   * The host variables the recorded URL and headers of a remote row reference
+   * ({@link mcpApprovalVariables}), for the prompt to name (#1569). Present
+   * only on a remote row that carries a record. NAMES only, never a value.
+   */
+  approvalVariables?: readonly string[];
+  /**
+   * Why this workspace cannot decide the {@link InstalledMcpServer.approval}
+   * of this row, when it cannot. Present for a linked worktree's row that
+   * belongs to its main checkout: the decision writes to that checkout's
+   * record, so the prompt states where to go instead of offering a button
+   * that always fails.
+   */
+  approvalBlockedReason?: string;
 }
 
 /** Tracks which MCP servers Ptah has installed (persisted to ~/.ptah/mcp-installed.json) */
@@ -705,6 +1112,10 @@ export interface McpDirectorySearchParams {
 export interface McpDirectorySearchResult {
   servers: McpRegistryEntry[];
   nextCursor?: string;
+  /** Coded registry failure, when the source could not provide a usable list. */
+  errorCode?: McpRegistryErrorCode;
+  /** User-safe explanation for {@link errorCode}. */
+  error?: string;
 }
 
 /** Params for mcpDirectory:getDetails */
@@ -716,7 +1127,12 @@ export interface McpDirectoryGetDetailsParams {
 }
 
 /** Result for mcpDirectory:getDetails */
-export type McpDirectoryGetDetailsResult = McpRegistryEntry;
+export type McpDirectoryGetDetailsResult = McpRegistryEntry & {
+  /** Coded detail failure, when the registry could not provide a usable entry. */
+  errorCode?: McpRegistryErrorCode;
+  /** User-safe explanation for {@link errorCode}. */
+  error?: string;
+};
 
 /** Params for mcpDirectory:install */
 export interface McpDirectoryInstallParams {
@@ -733,6 +1149,11 @@ export interface McpDirectoryInstallParams {
 /** Result for mcpDirectory:install */
 export interface McpDirectoryInstallResult {
   results: McpInstallResult[];
+  /**
+   * Set when the install succeeded but Ptah could not record the workspace ON
+   * decision; the server stays off until it is enabled in the Marketplace.
+   */
+  capabilityWarning?: string;
 }
 
 /** Params for mcpDirectory:uninstall */
@@ -757,7 +1178,32 @@ export interface McpDirectoryUninstallParams {
 /** Result for mcpDirectory:uninstall */
 export interface McpDirectoryUninstallResult {
   results: McpInstallResult[];
+  /**
+   * Set when the whole call failed and nothing was attempted; `results` is
+   * then empty and must not be read as "nothing to remove".
+   */
+  code?: McpDirectoryCallFailureCode;
+  /** Fixed copy for `code`; never a caught exception's text. */
+  error?: string;
 }
+
+/**
+ * Why a whole `mcpDirectory:listInstalled` or `mcpDirectory:uninstall` call
+ * failed. The host logs the cause; the UI shows
+ * {@link MCP_DIRECTORY_CALL_FAILURE_COPY} for the code.
+ */
+export type McpDirectoryCallFailureCode =
+  'intent-unreadable' | 'list-failed' | 'uninstall-failed';
+
+/** The one copy per {@link McpDirectoryCallFailureCode}. */
+export const MCP_DIRECTORY_CALL_FAILURE_COPY: Readonly<
+  Record<McpDirectoryCallFailureCode, string>
+> = {
+  'intent-unreadable':
+    'Ptah could not read its record of installed MCP servers. Check that Ptah can read the .ptah folder in your home folder.',
+  'list-failed': 'Could not load the installed MCP servers.',
+  'uninstall-failed': 'The MCP server could not be removed.',
+};
 
 /** Params for mcpDirectory:listInstalled (no params needed) */
 export type McpDirectoryListInstalledParams = Record<string, never>;
@@ -765,6 +1211,49 @@ export type McpDirectoryListInstalledParams = Record<string, never>;
 /** Result for mcpDirectory:listInstalled */
 export interface McpDirectoryListInstalledResult {
   servers: InstalledMcpServer[];
+  /**
+   * Set when the list could not be read; `servers` is then empty and must not
+   * be shown as "no servers installed".
+   */
+  code?: McpDirectoryCallFailureCode;
+  /** Fixed copy for `code`; never a caught exception's text. */
+  error?: string;
+}
+
+/**
+ * Params for `mcpDirectory:setStdioApproval` (#1506, #1569): the user's
+ * one-time decision about an agent-recorded intent — an stdio command, or a
+ * remote intent that references host variables.
+ */
+export interface McpDirectorySetStdioApprovalParams {
+  serverKey: string;
+  /** Which record was decided; the same key can hold two configs. */
+  scope: CapabilityScope;
+  decision: Exclude<McpStdioApprovalState, 'pending'>;
+  /**
+   * {@link McpStdioApproval.fingerprint} as shown in the prompt. Required, so
+   * an intent that changed in the meantime is refused, not approved blind.
+   */
+  fingerprint: string;
+  /**
+   * {@link McpStdioApproval.requestedAt} of the record the prompt showed. The
+   * fingerprint cannot see an environment VALUE or a header VALUE, so this
+   * timestamp is what proves the decision covers the stored revision. Send it
+   * for every record; it is optional only for blocking a command that carries
+   * no record.
+   */
+  requestedAt?: string;
+}
+
+/** Result for `mcpDirectory:setStdioApproval`. */
+export interface McpDirectorySetStdioApprovalResult {
+  success: boolean;
+  /** The stored decision, present on success. */
+  approval?: McpStdioApproval;
+  /** Fixed copy for a refusal; never a caught exception's text. */
+  error?: string;
+  /** Set when the recorded command no longer matches the prompt. */
+  commandChanged?: boolean;
 }
 
 /** Params for mcpDirectory:getPopular */
@@ -776,6 +1265,10 @@ export interface McpDirectoryGetPopularParams {
 /** Result for mcpDirectory:getPopular */
 export interface McpDirectoryGetPopularResult {
   servers: McpRegistryEntry[];
+  /** Coded registry failure, when the source could not provide a usable list. */
+  errorCode?: McpRegistryErrorCode;
+  /** User-safe explanation for {@link errorCode}. */
+  error?: string;
 }
 
 /**

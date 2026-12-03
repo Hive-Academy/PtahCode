@@ -53,16 +53,15 @@ jest.mock('@ptah-extension/agent-sdk', () => {
   return {
     ...actual,
     getAnthropicProvider: jest.fn(() => ({
-      id: 'moonshot',
-      name: 'Moonshot (Kimi)',
-      baseUrl: 'https://api.moonshot.ai/anthropic/',
+      id: 'z-ai',
+      name: 'Z.AI (GLM)',
+      baseUrl: 'https://api.z.ai/api/anthropic',
       authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
       keyPrefix: '',
       helpUrl: '',
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'kimi-k2', name: 'Kimi K2' }],
       defaultTiers: {
         sonnet: 'kimi-tier-sonnet',
         opus: 'kimi-tier-opus',
@@ -70,16 +69,14 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
 
 import { PtahCliRegistry } from './ptah-cli-registry';
 import { PtahCliSpawnOptions } from './helpers/ptah-cli-spawn-options.service';
+import { renderRoleBlock } from '../cli-agents/cli-adapters/cli-adapter.utils';
 import type { ISdkProcessSpawner } from '../spawn/sdk-process-spawner.port';
-
-const PINNED_SDK_VERSION = '0.3.150';
 
 // The probe payload (system prompts across 7 cases routinely exceed 100 KB
 // combined) is read from stdin, never argv or env — both are capped by the
@@ -244,7 +241,7 @@ function initializeRequest(stdinText: string): Record<string, unknown> {
 const BASE_CONFIG: PtahCliConfig = {
   id: 'pc-auto-compact-001',
   name: 'Auto Compact Agent',
-  providerId: 'moonshot',
+  providerId: 'z-ai',
   enabled: true,
   tierMappings: undefined,
   updatedAt: 0,
@@ -325,6 +322,8 @@ async function captureSpawnOptions(
     null as never, // compactionHookHandler
     compactionConfigProvider,
     {
+      resolveEffectiveTiers: jest.fn(specTierPreferences),
+      getCachedModelIds: jest.fn(() => null),
       getModelTiers: jest
         .fn()
         .mockReturnValue({ sonnet: null, opus: null, haiku: null }),
@@ -352,16 +351,24 @@ type CaseName =
   | 'invalid-low'
   | 'invalid-high'
   | 'style-and-window'
-  | 'role-64kib';
+  | 'capped-role';
 
-const ROLE_MARKER = 'ROLE_64KIB_PROBE_MARKER';
-const ROLE_64KIB_BODY =
-  ROLE_MARKER + 'r'.repeat(64 * 1024 - 2 * ROLE_MARKER.length) + ROLE_MARKER;
-const ROLE_64KIB: AgentRoleDefinition = {
+const ROLE_MARKER = 'CAPPED_ROLE_PROBE_MARKER';
+// Paragraphs, so the lane cap (TASK_2026_597) keeps the opening marker and
+// cuts the rest at a paragraph break.
+const CAPPED_ROLE_PARAGRAPH = 'r'.repeat(1022) + '\n\n';
+const CAPPED_ROLE_BODY =
+  ROLE_MARKER +
+  '\n\n' +
+  CAPPED_ROLE_PARAGRAPH.repeat(
+    Math.floor((64 * 1024 - 2 * ROLE_MARKER.length - 2) / 1024),
+  ) +
+  ROLE_MARKER;
+const CAPPED_ROLE: AgentRoleDefinition = {
   name: 'probe-role',
-  body: ROLE_64KIB_BODY,
+  body: CAPPED_ROLE_BODY,
   sourcePath: '/repo/.claude/agents/probe-role.md',
-  bytes: Buffer.byteLength(ROLE_64KIB_BODY, 'utf8'),
+  bytes: Buffer.byteLength(CAPPED_ROLE_BODY, 'utf8'),
 };
 
 const CASES: ReadonlyArray<{
@@ -384,8 +391,26 @@ const CASES: ReadonlyArray<{
     values: { 'compaction.threshold': 400_000 },
     outputStyleName: 'Terse',
   },
-  { name: 'role-64kib', values: {}, role: ROLE_64KIB },
+  { name: 'capped-role', values: {}, role: CAPPED_ROLE },
 ];
+
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
+}
 
 describe('ptah-cli spawn path — compaction settings on the real SDK argv', () => {
   const results = new Map<
@@ -396,11 +421,8 @@ describe('ptah-cli spawn path — compaction settings on the real SDK argv', () 
       logger: ReturnType<typeof createMockLogger>;
     }
   >();
-  let sdkVersion = '';
-
   beforeAll(async () => {
     const sdk = findPinnedSdk();
-    sdkVersion = sdk.version;
     const captured: Array<{
       name: CaseName;
       options: Options;
@@ -439,10 +461,6 @@ describe('ptah-cli spawn path — compaction settings on the real SDK argv', () 
     return settingsFromArgv(args);
   }
 
-  it('runs against the pinned SDK version', () => {
-    expect(sdkVersion).toBe(PINNED_SDK_VERSION);
-  });
-
   it('no longer sends the non-existent compactionControl option', () => {
     for (const { options } of results.values()) {
       expect('compactionControl' in options).toBe(false);
@@ -453,6 +471,8 @@ describe('ptah-cli spawn path — compaction settings on the real SDK argv', () 
     expect(argvSettings('enabled-unset')).toEqual({
       autoMemoryEnabled: false,
       autoDreamEnabled: false,
+      disableBundledSkills: true,
+      skillListingMaxDescChars: 200,
       // TASK_2026_402: the spawn path now asks the CLI to ACCEPT a turn
       // injected by a peer session instead of holding it until it expires.
       crossSessionInbound: 'accept',
@@ -463,6 +483,8 @@ describe('ptah-cli spawn path — compaction settings on the real SDK argv', () 
     expect(argvSettings('disabled')).toEqual({
       autoMemoryEnabled: false,
       autoDreamEnabled: false,
+      disableBundledSkills: true,
+      skillListingMaxDescChars: 200,
       autoCompactEnabled: false,
       crossSessionInbound: 'accept',
     });
@@ -484,6 +506,8 @@ describe('ptah-cli spawn path — compaction settings on the real SDK argv', () 
       expect(argvSettings(name)).toEqual({
         autoMemoryEnabled: false,
         autoDreamEnabled: false,
+        disableBundledSkills: true,
+        skillListingMaxDescChars: 200,
         crossSessionInbound: 'accept',
       });
       expect(results.get(name)?.logger.warn).toHaveBeenCalledWith(
@@ -497,26 +521,29 @@ describe('ptah-cli spawn path — compaction settings on the real SDK argv', () 
     expect(argvSettings('style-and-window')).toEqual({
       autoMemoryEnabled: false,
       autoDreamEnabled: false,
+      disableBundledSkills: true,
+      skillListingMaxDescChars: 200,
       outputStyle: 'Terse',
       autoCompactWindow: 400_000,
       crossSessionInbound: 'accept',
     });
   });
 
-  it('delivers a 64 KiB role over the initialize request, never argv or env', () => {
-    const entry = results.get('role-64kib');
-    if (!entry) throw new Error('no result captured for role-64kib');
+  it('delivers a 64 KiB role, capped, over the initialize request, never argv or env', () => {
+    const entry = results.get('capped-role');
+    if (!entry) throw new Error('no result captured for capped-role');
     const { probe, options } = entry;
-    if (!probe.args) throw new Error('no argv captured for role-64kib');
-    if (!probe.env) throw new Error('no env captured for role-64kib');
+    if (!probe.args) throw new Error('no argv captured for capped-role');
+    if (!probe.env) throw new Error('no env captured for capped-role');
 
     const init = initializeRequest(probe.stdinText);
     const delivered = [init['systemPrompt'], init['appendSystemPrompt']].filter(
       (value): value is string => typeof value === 'string',
     );
-    expect(delivered.some((value) => value.includes(ROLE_64KIB_BODY))).toBe(
-      true,
-    );
+    const roleBlock = renderRoleBlock(CAPPED_ROLE, 'ptah-cli');
+    expect(roleBlock.length).toBeLessThanOrEqual(10_000);
+    expect(roleBlock).toContain(ROLE_MARKER);
+    expect(delivered.some((value) => value.includes(roleBlock))).toBe(true);
 
     for (const arg of probe.args) {
       expect(arg.includes(ROLE_MARKER)).toBe(false);

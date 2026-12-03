@@ -1,154 +1,210 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
+  inject,
   input,
   output,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import {
-  Brain,
-  LucideAngularModule,
-  Pin,
-  PinOff,
-  Trash2,
-} from 'lucide-angular';
+import { LucideAngularModule, Pin, PinOff, Trash2 } from 'lucide-angular';
 
 import type { MemoryWire } from '@ptah-extension/shared';
+import {
+  PtahIconButtonDirective,
+  PtahStatePanelComponent,
+  PtahTableComponent,
+} from '@ptah-extension/ui';
+import { matchesGraphFilters } from './graph/model/matches-graph-filters';
+import { MemoryGraphStateService } from '../services/memory-graph-state.service';
+import { MemoryStateService } from '../services/memory-state.service';
 
 @Component({
   selector: 'ptah-memory-entry-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, LucideAngularModule],
+  imports: [
+    CommonModule,
+    LucideAngularModule,
+    PtahIconButtonDirective,
+    PtahStatePanelComponent,
+    PtahTableComponent,
+  ],
   template: `
-    <section aria-label="Memory entries">
+    <section
+      aria-label="Memory entries"
+      data-testid="thoth-section-memory-entries"
+    >
+      <p class="mb-2 text-xs text-base-content-muted">
+        Showing {{ visibleEntries().length }} of {{ state.total() }}
+      </p>
       @if (loading() && entries().length === 0) {
-        <div
-          class="overflow-hidden rounded-xl border border-base-300 bg-base-200/40"
-        >
-          <div class="divide-y divide-base-300/70">
-            @for (n of skeletonRows; track n) {
-              <div class="flex items-start gap-3 px-4 py-3">
-                <div class="skeleton mt-1.5 size-1.5 rounded-full"></div>
-                <div class="flex flex-1 flex-col gap-2">
-                  <div class="skeleton h-3 w-40"></div>
-                  <div class="skeleton h-3 w-full"></div>
-                </div>
-              </div>
-            }
-          </div>
-        </div>
+        <ptah-state-panel state="loading" title="Loading memories" />
       } @else if (entries().length === 0) {
-        <div class="flex flex-col items-center gap-2 px-6 py-12 text-center">
-          <lucide-angular
-            [img]="BrainIcon"
-            class="size-8 text-base-content-muted"
-            aria-hidden="true"
-          />
-          <p class="text-sm font-medium">No memories yet</p>
-          <p class="text-xs text-base-content-muted">
-            Thoth captures facts and decisions as you chat. Keep working and
-            they'll appear here.
-          </p>
-        </div>
+        <ptah-state-panel
+          state="empty"
+          title="No memories yet"
+          body="Thoth captures facts and decisions as you chat. Keep working and they will appear here."
+        />
       } @else {
-        <ul
-          class="divide-y divide-base-300/70 overflow-hidden rounded-xl border border-base-300 bg-base-200/40"
+        <ptah-table
+          label="Memory entries"
+          size="sm"
+          [columns]="columns"
+          [collapseBelow]="680"
         >
-          @for (entry of entries(); track entry.id) {
-            <li
-              data-testid="memory-entry-row"
-              class="group flex items-start gap-3 px-4 py-3 transition-colors duration-150 hover:bg-base-300/30"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span
-                    class="inline-block size-1.5 rounded-full"
-                    [class.bg-primary]="entry.tier === 'core'"
-                    [class.bg-info]="entry.tier === 'recall'"
-                    [class.bg-base-content/30]="entry.tier === 'archival'"
-                    aria-hidden="true"
-                  ></span>
-                  <span class="text-xs text-base-content-muted">
-                    {{ entry.tier }} · {{ entry.kind }} ·
-                    {{ entry.salience.toFixed(2) }}
-                  </span>
-                  @if (entry.pinned) {
-                    <span class="inline-flex items-center gap-1 text-warning">
+          <thead>
+            <tr>
+              <th scope="col">Select</th>
+              <th scope="col">Subject</th>
+              <th scope="col">Kind</th>
+              <th scope="col">Tier</th>
+              <th scope="col">Salience</th>
+              <th scope="col">Hits</th>
+              <th scope="col">Last used</th>
+              <th scope="col">Pin</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (entry of visibleEntries(); track entry.id) {
+              <tr data-testid="memory-entry-row" class="group">
+                <td>
+                  <input
+                    type="checkbox"
+                    [checked]="graph.selectedIds().includes(entry.id)"
+                    [attr.aria-label]="'Select entry ' + entry.id"
+                    (change)="onSelectionChange(entry.id, $event)"
+                  />
+                </td>
+                <td>
+                  <span class="font-medium">{{
+                    entry.subject || 'Untitled'
+                  }}</span
+                  ><span
+                    class="block max-w-xs truncate text-xs text-base-content-muted"
+                    >{{ entry.content }}</span
+                  >
+                </td>
+                <td>{{ entry.kind }}</td>
+                <td>{{ entry.tier }}</td>
+                <td>{{ entry.salience.toFixed(2) }}</td>
+                <td>{{ entry.hits }}</td>
+                <td>
+                  {{
+                    entry.lastUsedAt
+                      ? (entry.lastUsedAt | date: 'short')
+                      : 'Never'
+                  }}
+                </td>
+                <td>{{ entry.pinned ? 'Pinned' : 'Unpinned' }}</td>
+                <td>
+                  <div class="flex items-center gap-0.5">
+                    @if (entry.pinned) {
+                      <button
+                        type="button"
+                        data-testid="memory-entry-unpin"
+                        ptahIconButton
+                        class="text-base-content-muted"
+                        variant="ghost"
+                        size="xs"
+                        density="compact"
+                        [label]="'Unpin entry ' + entry.id"
+                        (click)="unpin.emit(entry.id)"
+                        [attr.aria-label]="'Unpin entry ' + entry.id"
+                      >
+                        <lucide-angular
+                          [img]="PinOffIcon"
+                          class="size-3.5"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        data-testid="memory-entry-pin"
+                        ptahIconButton
+                        class="text-base-content-muted"
+                        variant="ghost"
+                        size="xs"
+                        density="compact"
+                        [label]="'Pin entry ' + entry.id"
+                        (click)="pin.emit(entry.id)"
+                        [attr.aria-label]="'Pin entry ' + entry.id"
+                      >
+                        <lucide-angular
+                          [img]="PinIcon"
+                          class="size-3.5"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      data-testid="memory-entry-forget"
+                      ptahIconButton
+                      variant="ghost"
+                      size="xs"
+                      density="compact"
+                      tone="muted-danger"
+                      [label]="'Forget entry ' + entry.id"
+                      (click)="forget.emit(entry.id)"
+                    >
                       <lucide-angular
-                        [img]="PinIcon"
-                        class="size-3"
+                        [img]="Trash2Icon"
+                        class="size-3.5"
                         aria-hidden="true"
                       />
-                      <span class="text-xs">pinned</span>
-                    </span>
-                  }
-                </div>
-                @if (entry.subject) {
-                  <div class="mt-1 text-sm font-medium text-base-content">
-                    {{ entry.subject }}
+                    </button>
                   </div>
-                }
-                <div
-                  class="mt-0.5 line-clamp-2 text-sm text-base-content-muted"
-                >
-                  {{ entry.content }}
-                </div>
-              </div>
-              <div
-                class="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-              >
-                @if (entry.pinned) {
-                  <button
-                    type="button"
-                    data-testid="memory-entry-unpin"
-                    class="btn btn-ghost btn-xs btn-square text-base-content-muted"
-                    (click)="unpin.emit(entry.id)"
-                    [attr.aria-label]="'Unpin entry ' + entry.id"
-                  >
-                    <lucide-angular
-                      [img]="PinOffIcon"
-                      class="size-3.5"
-                      aria-hidden="true"
-                    />
-                  </button>
-                } @else {
-                  <button
-                    type="button"
-                    data-testid="memory-entry-pin"
-                    class="btn btn-ghost btn-xs btn-square text-base-content-muted"
-                    (click)="pin.emit(entry.id)"
-                    [attr.aria-label]="'Pin entry ' + entry.id"
-                  >
-                    <lucide-angular
-                      [img]="PinIcon"
-                      class="size-3.5"
-                      aria-hidden="true"
-                    />
-                  </button>
-                }
-                <button
-                  type="button"
-                  data-testid="memory-entry-forget"
-                  class="btn btn-ghost btn-xs btn-square text-base-content-muted hover:text-error"
-                  (click)="forget.emit(entry.id)"
-                  [attr.aria-label]="'Forget entry ' + entry.id"
-                >
-                  <lucide-angular
-                    [img]="Trash2Icon"
-                    class="size-3.5"
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-            </li>
-          }
-        </ul>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </ptah-table>
+      }
+      @if (state.hasMore()) {
+        @if (!graph.isDefaultFilters()) {
+          <p class="mt-2 text-xs text-base-content-muted">
+            Filters apply to the loaded entries. Load more to see all matches.
+          </p>
+        }
+        <button
+          type="button"
+          data-testid="memory-list-load-more"
+          [disabled]="state.loadingMore()"
+          (click)="state.loadMore()"
+        >
+          Load more
+        </button>
       }
     </section>
   `,
 })
 export class MemoryEntryListComponent {
+  protected onSelectionChange(id: string, event: Event): void {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    if (event.target.checked) this.graph.select(id, true);
+    else this.graph.deselect(id);
+  }
+  protected readonly graph = inject(MemoryGraphStateService);
+  protected readonly state = inject(MemoryStateService);
+  protected readonly visibleEntries = computed(() =>
+    this.entries().filter((entry) =>
+      matchesGraphFilters(entry, this.graph.filters()),
+    ),
+  );
+  protected readonly columns = [
+    { id: 'select', minWidth: 56 },
+    { id: 'subject', minWidth: 200 },
+    { id: 'kind', priority: 2 },
+    { id: 'tier', priority: 2 },
+    { id: 'salience', priority: 3 },
+    { id: 'hits', priority: 3 },
+    { id: 'last-used', priority: 4 },
+    { id: 'pin', priority: 2 },
+    { id: 'actions', minWidth: 100 },
+  ];
   public readonly entries = input.required<readonly MemoryWire[]>();
   public readonly loading = input<boolean>(false);
 
@@ -156,9 +212,7 @@ export class MemoryEntryListComponent {
   public readonly unpin = output<string>();
   public readonly forget = output<string>();
 
-  protected readonly BrainIcon = Brain;
   protected readonly PinIcon = Pin;
   protected readonly PinOffIcon = PinOff;
   protected readonly Trash2Icon = Trash2;
-  protected readonly skeletonRows = [0, 1, 2, 3] as const;
 }

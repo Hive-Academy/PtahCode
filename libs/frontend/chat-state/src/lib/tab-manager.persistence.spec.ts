@@ -21,6 +21,7 @@ import type {
   ExecutionChatMessage,
   ExecutionNode,
 } from '@ptah-extension/shared';
+import { SessionId } from '@ptah-extension/shared';
 
 const STORAGE_KEY = 'ptah.tabs';
 
@@ -102,6 +103,24 @@ describe('TabManagerService — persistence payload + write cadence', () => {
     TestBed.resetTestingModule();
   });
 
+  it('persists a workflow tag and sanitizes unknown or malformed tags on restore', () => {
+    const id = service.createTab('Workflow');
+    service.setWorkflow(id, 'harness-configure');
+    jest.advanceTimersByTime(600);
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+    expect(stored.tabs[0].workflow).toBe('harness-configure');
+
+    stored.tabs[0].workflow = { arbitrary: 'badge' };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    service.loadTabState();
+    expect(service.tabs()[0].workflow).toBeUndefined();
+
+    stored.tabs[0].workflow = 'unrecognized-kind';
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    service.loadTabState();
+    expect(service.tabs()[0].workflow).toBeUndefined();
+  });
+
   function readStored(): {
     version: number;
     activeTabId: string | null;
@@ -111,6 +130,26 @@ describe('TabManagerService — persistence payload + write cadence', () => {
     expect(raw).toBeTruthy();
     return JSON.parse(raw as string);
   }
+
+  it('sanitizes persisted provider IDs and clears them when a tab resets', () => {
+    const id = service.createTab('provider');
+    jest.advanceTimersByTime(600);
+    const stored = readStored();
+    stored.tabs[0].providerId = 'openrouter';
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    service.loadTabState();
+    expect(service.tabs()[0].providerId).toBe('openrouter');
+    service.rebindTabSession(id, SessionId.from('b5399ba8-e06d-417c-bac4-aba5add0555c'), 'Other');
+    expect(service.tabs()[0].providerId).toBeUndefined();
+    service.setSessionProvider(id, SessionId.from('b5399ba8-e06d-417c-bac4-aba5add0555c'), 'anthropic');
+    expect(service.tabs()[0].providerId).toBe('anthropic');
+    service.resetTabToFresh(id);
+    expect(service.tabs()[0].providerId).toBeUndefined();
+    stored.tabs[0].providerId = ' '.repeat(200);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    service.loadTabState();
+    expect(service.tabs()[0].providerId).toBeUndefined();
+  });
 
   it('writes no streamingState — the readers null it, so persisting it is waste', () => {
     const tabId = service.createTab('with-stream');
@@ -165,6 +204,30 @@ describe('TabManagerService — persistence payload + write cadence', () => {
     expect(messages[1].streamingState?.id).toBe('node-m2');
   });
 
+  it('persists viewMode and restores it after a reload', () => {
+    const tabId = service.createTab('compact');
+    service.setViewMode(tabId, 'compact');
+    jest.advanceTimersByTime(600);
+
+    const stored = readStored();
+    expect(stored.tabs[0].viewMode).toBe('compact');
+
+    // A mode change alone is a real change and must reach storage.
+    setItem.mockClear();
+    service.setViewMode(tabId, 'full');
+    jest.advanceTimersByTime(600);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(readStored().tabs[0].viewMode).toBe('full');
+
+    service.setViewMode(tabId, 'compact');
+    jest.advanceTimersByTime(600);
+
+    service.loadTabState();
+    const [restored] = service.tabs();
+    expect(restored.id).toBe(tabId);
+    expect(restored.viewMode).toBe('compact');
+  });
+
   it('skips the write when the persisted fields are unchanged', () => {
     const tabId = service.createTab('idle');
     jest.advanceTimersByTime(600);
@@ -215,6 +278,93 @@ describe('TabManagerService — persistence payload + write cadence', () => {
     jest.advanceTimersByTime(600);
 
     expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
+  // ==========================================================================
+  // Agent origin (TASK_2026_584): persisted, unlike attachedBinding, and
+  // validated on the way back in.
+  // ==========================================================================
+
+  describe('agentOrigin', () => {
+    const CHILD_TAB = '44444444-4444-4444-8444-444444444444';
+
+    function adoptChild(): string {
+      const parent = service.createTab('parent');
+      service.adoptAgentSessionTab(
+        {
+          tabId: CHILD_TAB,
+          sessionId: null,
+          parentTabId: parent,
+          parentSessionId: null,
+          workspaceRoot: '/ws',
+          worktreePath: '/ws/.worktrees/child',
+          branch: 'feat/child',
+          label: 'Child',
+          displayPrompt: 'Do the thing',
+          startedAt: 42,
+        },
+        'live',
+      );
+      return parent;
+    }
+
+    it('is written to storage with the tab', () => {
+      const parent = adoptChild();
+      jest.advanceTimersByTime(600);
+
+      const stored = readStored().tabs.find((t) => t['id'] === CHILD_TAB);
+      expect(stored?.['agentOrigin']).toEqual({
+        parentTabId: parent,
+        parentSessionId: null,
+        label: 'Child',
+        branch: 'feat/child',
+        worktreePath: '/ws/.worktrees/child',
+        startedAt: 42,
+      });
+    });
+
+    it('round-trips through save and restore', () => {
+      const parent = adoptChild();
+      service.flushPendingSave();
+
+      service.loadTabState();
+
+      const child = service.tabs().find((t) => t.id === CHILD_TAB);
+      expect(child?.agentOrigin?.parentTabId).toBe(parent);
+      expect(child?.agentOrigin?.worktreePath).toBe('/ws/.worktrees/child');
+      expect(child?.agentOrigin?.startedAt).toBe(42);
+    });
+
+    it('drops a malformed stored record and restores an ordinary tab', () => {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          version: 2,
+          activeTabId: null,
+          tabs: [
+            {
+              id: CHILD_TAB,
+              claudeSessionId: null,
+              name: 'x',
+              title: 'x',
+              titleOrigin: 'user',
+              order: 0,
+              status: 'loaded',
+              isDirty: false,
+              lastActivityAt: 0,
+              messages: [],
+              streamingState: null,
+              agentOrigin: { parentTabId: 7, label: 'x' },
+            },
+          ],
+        }),
+      );
+
+      service.loadTabState();
+
+      expect(service.tabs()).toHaveLength(1);
+      expect(service.tabs()[0].agentOrigin).toBeUndefined();
+    });
   });
 
   // ==========================================================================

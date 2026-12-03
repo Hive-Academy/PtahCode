@@ -23,6 +23,16 @@
  *   execGit       — `priority: 'background'` lowers the child's OS priority;
  *                   a refused `setPriority` does not fail the call
  *
+ * TASK_2026_576 additions (Component 2, cancellation and streaming):
+ *   execGit       — an abort before the call, or while queued, rejects with
+ *                   GitCancelledError without spawning and leaks no slot
+ *   execGit       — an abort mid-run kills the child like a timeout and holds
+ *                   the slot until it closes; an abort after exit is a no-op
+ *   execGit       — a timeout rejects with the typed GitTimeoutError
+ *   execGit       — `onOutput` receives a multi-byte character split across
+ *                   two chunks whole; a throwing observer does not fail the run
+ *   isIndexLockFailure — true/false table over git's C-locale stderr
+ *
  * `crossSpawn` is mocked at the module boundary so no git binary is required.
  *
  * Source-under-test:
@@ -48,13 +58,18 @@ jest.mock('which', () => ({
   default: { sync: (...args: unknown[]) => mockWhichSync(...args) },
 }));
 
-// The Windows tree kill spawns `taskkill` through `child_process.spawn`. Mocked
-// so a timeout or output-cap spec can never aim a real kill at a fake pid.
-const mockTreeKill = jest.fn((..._args: unknown[]) => new EventEmitter());
-jest.mock('child_process', () => ({
-  ...jest.requireActual('child_process'),
-  spawn: (...args: unknown[]) => mockTreeKill(...args),
-}));
+// Tree termination is shared by platform-core. Mock that public boundary so a
+// timeout or output-cap spec can never aim a real kill at a fake pid.
+const mockTreeKill = jest.fn().mockResolvedValue(undefined);
+jest.mock('@ptah-extension/platform-core', () => {
+  const actual = jest.requireActual<
+    typeof import('@ptah-extension/platform-core')
+  >('@ptah-extension/platform-core');
+  return {
+    ...actual,
+    killProcessTree: (...args: unknown[]) => mockTreeKill(...args),
+  };
+});
 
 // `os.setPriority` is mocked so background-priority specs never touch a real
 // process and can observe the call.
@@ -66,11 +81,17 @@ jest.mock('os', () => ({
 
 import * as os from 'os';
 import {
+  BACKGROUND_AGING_MS,
   configureGitProcessGate,
+  DEFAULT_GIT_QUEUE_WAIT_MS,
   execGit,
   execGitBuffer,
+  GitCancelledError,
   GitOutputLimitError,
   GitProcessGate,
+  GitQueueDeadlineError,
+  GitTimeoutError,
+  isIndexLockFailure,
   resetGitProcessGateForTests,
   resetResolvedGitBinaryForTests,
 } from './exec-git';
@@ -751,7 +772,7 @@ describe('GitProcessGate', () => {
     expect(gate.liveCount).toBe(3);
   });
 
-  it('picks the longer-waiting head when both lanes are admissible', async () => {
+  it('admits interactive work ahead of an older background waiter', async () => {
     let now = 0;
     const gate = new GitProcessGate(2, undefined, () => now);
     const holderA = await gate.acquire('/ws');
@@ -764,10 +785,51 @@ describe('GitProcessGate', () => {
 
     holderA();
     await Promise.resolve();
-    expect(order).toEqual(['bg']);
+    expect(order).toEqual(['int']);
     holderB();
     await Promise.resolve();
-    expect(order).toEqual(['bg', 'int']);
+    expect(order).toEqual(['int', 'bg']);
+  });
+
+  it('serves an aged background waiter ahead of a steady interactive stream', async () => {
+    let now = 0;
+    const gate = new GitProcessGate(2, undefined, () => now);
+    let holder = await gate.acquire('/ws');
+    await gate.acquire('/ws');
+    const order: string[] = [];
+    void gate.acquire('/ws', 'background').then(() => order.push('bg'));
+    now = 1;
+    void gate.acquire('/ws').then((release) => {
+      order.push('int-1');
+      holder = release;
+    });
+
+    // Young background head: interactive still goes first.
+    holder();
+    await Promise.resolve();
+    expect(order).toEqual(['int-1']);
+
+    // The interactive lane is refilled, but the background head is now old.
+    now = BACKGROUND_AGING_MS + 1;
+    void gate.acquire('/ws').then(() => order.push('int-2'));
+    holder();
+    await Promise.resolve();
+    expect(order).toEqual(['int-1', 'bg']);
+  });
+
+  it('removes an expired queued waiter without granting a slot', async () => {
+    let now = 0;
+    const gate = new GitProcessGate(2, undefined, () => now);
+    const first = await gate.acquire('/ws');
+    const second = await gate.acquire('/ws');
+    const expired = gate.acquire('/ws', 'interactive', { deadline: 5, subcommand: 'status' });
+    expect(gate.queuedCount).toBe(1);
+    now = 6;
+    first();
+    await expect(expired).rejects.toBeInstanceOf(GitQueueDeadlineError);
+    expect(gate.queuedCount).toBe(0);
+    expect(gate.liveCount).toBe(1);
+    second();
   });
 });
 
@@ -805,6 +867,24 @@ describe('git process supervision', () => {
 
   async function drain(): Promise<void> {
     for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+
+  /**
+   * The child was told to die. On Windows the tree kill goes FIRST: once
+   * git.exe is gone, `taskkill /T` can no longer find a hook it started.
+   * On POSIX SIGTERM goes first, so git can remove its own lock files.
+   */
+  async function expectTerminated(child: HeldChild): Promise<void> {
+    await drain();
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(mockTreeKill).toHaveBeenCalledWith(4242);
+    const treeKillAt = mockTreeKill.mock.invocationCallOrder[0];
+    const killAt = child.kill.mock.invocationCallOrder[0];
+    if (process.platform === 'win32') {
+      expect(treeKillAt).toBeLessThan(killAt);
+    } else {
+      expect(killAt).toBeLessThan(treeKillAt);
+    }
   }
 
   /**
@@ -866,17 +946,17 @@ describe('git process supervision', () => {
     process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
     resetGitProcessGateForTests();
 
-    const first = execGit(['status'], WS, { ...BG, timeoutMs: 20 });
+    const beforeSpawn = jest.fn();
+    const onSpawn = jest.fn();
+    const onClose = jest.fn();
+    const first = execGit(['status'], WS, {
+      ...BG, timeoutMs: 20, beforeSpawn, onSpawn, onClose,
+    });
     await expect(first).rejects.toThrow('git status timed out after 20ms');
-    expect(held[0].kill).toHaveBeenCalledWith('SIGTERM');
-    await drain();
-    if (process.platform === 'win32') {
-      expect(mockTreeKill).toHaveBeenCalledWith(
-        'taskkill',
-        ['/F', '/T', '/PID', '4242'],
-        expect.anything(),
-      );
-    }
+    await expectTerminated(held[0]);
+    expect(beforeSpawn).toHaveBeenCalledTimes(1);
+    expect(onSpawn).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
 
     const second = execGit(['rev-parse', 'HEAD'], WS, BG);
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -885,10 +965,81 @@ describe('git process supervision', () => {
 
     held[0].emit('close', null);
     await drain();
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(mockSpawn).toHaveBeenCalledTimes(2);
 
     held[1].emit('close', 0);
     await expect(second).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it('isolates throwing spawn and close observers and releases the Git slot', async () => {
+    process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+    resetGitProcessGateForTests();
+
+    const onSpawn = jest.fn(() => { throw new Error('spawn observer'); });
+    const onClose = jest.fn(() => { throw new Error('close observer'); });
+    const first = execGit(['status'], WS, { ...BG, onSpawn, onClose });
+    const second = execGit(['rev-parse', 'HEAD'], WS, BG);
+    await drain();
+    expect(onSpawn).toHaveBeenCalledTimes(1);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+    held[0].emit('close', 0);
+    await expect(first).resolves.toMatchObject({ exitCode: 0 });
+    await drain();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    held[1].emit('close', 0);
+    await expect(second).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it('drops a short call that outwaits the default queue deadline without spawning it', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],
+    });
+    process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+    resetGitProcessGateForTests();
+
+    // Two interactive holders fill both slots. Their own timeout (60 s) fires
+    // with the queue deadline, but a timed-out child keeps its slot until it
+    // closes, so the queued call is still waiting when its deadline passes.
+    const holders = [
+      execGit(['status'], WS, { timeoutMs: 60_000 }).catch(() => undefined),
+      execGit(['status'], WS, { timeoutMs: 60_000 }).catch(() => undefined),
+    ];
+    await drain();
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    const late = execGit(['log'], WS);
+    const lateRejected = expect(late).rejects.toBeInstanceOf(GitQueueDeadlineError);
+    await drain();
+
+    await jest.advanceTimersByTimeAsync(DEFAULT_GIT_QUEUE_WAIT_MS + 1);
+    await lateRejected;
+    for (const child of [...held]) child.emit('close', 0);
+    await Promise.all(holders);
+    await drain();
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a long call queued past the default queue deadline', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],
+    });
+    process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+    resetGitProcessGateForTests();
+
+    const holder = execGit(['fetch'], WS, { timeoutMs: 300_000 });
+    const queued = execGit(['worktree', 'add'], WS, { timeoutMs: 300_000 });
+    await drain();
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(DEFAULT_GIT_QUEUE_WAIT_MS + 1);
+    held[0].emit('close', 0);
+    await holder;
+    await drain();
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    held[1].emit('close', 0);
+    await expect(queued).resolves.toMatchObject({ exitCode: 0 });
   });
 
   it('starts the timeout clock at spawn, not while queued', async () => {
@@ -956,7 +1107,7 @@ describe('git process supervision', () => {
     expect(error).toBeInstanceOf(GitOutputLimitError);
     expect((error as GitOutputLimitError).code).toBe('GIT_OUTPUT_LIMIT');
     expect((error as GitOutputLimitError).limitBytes).toBe(10);
-    expect(held[0].kill).toHaveBeenCalledWith('SIGTERM');
+    await expectTerminated(held[0]);
 
     // The killed child keeps its slot until it exits.
     const next = execGit(['status'], WS, BG);
@@ -975,6 +1126,52 @@ describe('git process supervision', () => {
     held[0].stdout.emit('data', Buffer.from('0123456789'));
     held[0].emit('close', 0);
     await expect(call).resolves.toMatchObject({ stdout: '0123456789' });
+  });
+
+  it('keeps only the tail of each stream and ignores the cap with keepOutputTailBytes', async () => {
+    const seen: string[] = [];
+    const call = execGit(['commit', '-m', 'x'], WS, {
+      ...BG,
+      maxOutputBytes: 4,
+      keepOutputTailBytes: 4,
+      onOutput: (_stream, chunk) => seen.push(chunk),
+    });
+    await drain();
+    for (const part of ['aaaa', 'bbbb', 'cc', 'dd']) {
+      held[0].stdout.emit('data', Buffer.from(part));
+    }
+    held[0].stderr.emit('data', Buffer.from('eeee'));
+    held[0].stderr.emit('data', Buffer.from('ffff'));
+    held[0].emit('close', 1);
+
+    // Whole chunks: the last ones holding at least 4 bytes per stream.
+    await expect(call).resolves.toEqual({
+      stdout: 'ccdd',
+      stderr: 'ffff',
+      exitCode: 1,
+    });
+    // The observer still saw every byte.
+    expect(seen.join('')).toBe('aaaabbbbccddeeeeffff');
+  });
+
+  it('starts a cut tail at a UTF-8 character boundary (MIN-9)', async () => {
+    const call = execGit(['commit', '-m', 'x'], WS, {
+      ...BG,
+      keepOutputTailBytes: 4,
+    });
+    await drain();
+    // `é` is C3 A9; the cut drops the chunk holding C3.
+    held[0].stderr.emit('data', Buffer.from([0x61, 0x61, 0xc3]));
+    held[0].stderr.emit('data', Buffer.from([0xa9, 0x62, 0x63, 0x64]));
+    // Not cut: a whole multi-byte stdout is kept as is.
+    held[0].stdout.emit('data', Buffer.from('é', 'utf8'));
+    held[0].emit('close', 1);
+
+    await expect(call).resolves.toEqual({
+      stdout: 'é',
+      stderr: 'bcd',
+      exitCode: 1,
+    });
   });
 
   it('frees the slot at once when the child never started', async () => {
@@ -1018,16 +1215,7 @@ describe('git process supervision', () => {
     await drain();
     held[0].emit('error', new Error('EPIPE'));
     await expect(failed).rejects.toThrow('EPIPE');
-    await drain();
-
-    expect(held[0].kill).toHaveBeenCalledWith('SIGTERM');
-    if (process.platform === 'win32') {
-      expect(mockTreeKill).toHaveBeenCalledWith(
-        'taskkill',
-        ['/F', '/T', '/PID', '4242'],
-        expect.anything(),
-      );
-    }
+    await expectTerminated(held[0]);
 
     const next = execGit(['status'], WS, BG);
     await drain();
@@ -1170,5 +1358,376 @@ describe('git process supervision', () => {
     held[0].stdout.emit('data', Buffer.from('ok'));
     held[0].emit('close', 0);
     await expect(call).resolves.toMatchObject({ stdout: 'ok', exitCode: 0 });
+  });
+  // =========================================================================
+  // Cancellation, streaming output, typed timeout — TASK_2026_576 Component 2
+  // =========================================================================
+  describe('cancellation', () => {
+    it('rejects an already-aborted call without spawning or taking a slot', async () => {
+      process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+      resetGitProcessGateForTests();
+      const controller = new AbortController();
+      controller.abort();
+
+      const error = await execGit(['commit'], WS, {
+        ...BG,
+        signal: controller.signal,
+      }).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(GitCancelledError);
+      expect((error as GitCancelledError).code).toBe('GIT_CANCELLED');
+      expect(mockSpawn).not.toHaveBeenCalled();
+
+      // The only background slot is still free.
+      const next = execGit(['status'], WS, BG);
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+      held[0].emit('close', 0);
+      await next;
+    });
+
+    it('rejects a queued call on abort, never spawns it, and hands its later slot straight back', async () => {
+      process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+      resetGitProcessGateForTests();
+      const controller = new AbortController();
+
+      const first = execGit(['status'], WS, BG);
+      await drain();
+      const queued = execGit(['commit'], WS, {
+        ...BG,
+        signal: controller.signal,
+      });
+      const queuedRejected =
+        expect(queued).rejects.toBeInstanceOf(GitCancelledError);
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+      controller.abort();
+      await queuedRejected;
+
+      // The first call finishes; the cancelled waiter is granted and releases
+      // at once, so a third call still gets the single background slot.
+      held[0].emit('close', 0);
+      await first;
+      const third = execGit(['log'], WS, BG);
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(2);
+      expect(mockSpawn.mock.calls[1][1]).toEqual(['log']);
+      held[1].emit('close', 0);
+      await third;
+    });
+
+    it('rejects a signal already aborted when the slot wait begins and releases the slot it is later granted', async () => {
+      process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+      resetGitProcessGateForTests();
+      const controller = new AbortController();
+      // The abort lands inside `acquire`, after the entry check in
+      // `execGitBuffer`: the wait sees a signal that will never fire again.
+      const realAcquire = GitProcessGate.prototype.acquire;
+      const acquire = jest
+        .spyOn(GitProcessGate.prototype, 'acquire')
+        .mockImplementationOnce(function (this: GitProcessGate, ...args) {
+          controller.abort();
+          return realAcquire.apply(this, args);
+        });
+
+      const error = await execGit(['commit'], WS, {
+        ...BG,
+        signal: controller.signal,
+      }).catch((reason: unknown) => reason);
+      acquire.mockRestore();
+
+      expect(error).toBeInstanceOf(GitCancelledError);
+      expect(mockSpawn).not.toHaveBeenCalled();
+      // The slot granted to the cancelled call went straight back.
+      await drain();
+      const next = execGit(['status'], WS, BG);
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+      held[0].emit('close', 0);
+      await next;
+    });
+
+    it('settles with the gate rejection instead of hanging', async () => {
+      const failure = new Error('gate failed');
+      const acquire = jest
+        .spyOn(GitProcessGate.prototype, 'acquire')
+        .mockRejectedValueOnce(failure);
+      const controller = new AbortController();
+
+      const error = await execGit(['status'], WS, {
+        signal: controller.signal,
+      }).catch((reason: unknown) => reason);
+      acquire.mockRestore();
+
+      expect(error).toBe(failure);
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
+    it('kills a running child on abort and holds its slot until it closes', async () => {
+      process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+      resetGitProcessGateForTests();
+      const controller = new AbortController();
+
+      const call = execGit(['commit', '-m', 'x'], WS, {
+        ...BG,
+        signal: controller.signal,
+      });
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+      controller.abort();
+      const error = await call.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(GitCancelledError);
+      expect((error as GitCancelledError).subcommand).toBe('commit');
+      await expectTerminated(held[0]);
+
+      // The dying child still owns the only background slot.
+      const next = execGit(['status'], WS, BG);
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+      held[0].emit('close', null);
+      await drain();
+      expect(mockSpawn).toHaveBeenCalledTimes(2);
+      held[1].emit('close', 0);
+      await next;
+    });
+
+    it('still sends SIGTERM on Windows when the tree kill rejects', async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      mockTreeKill.mockRejectedValueOnce(new Error('taskkill failed'));
+      try {
+        const controller = new AbortController();
+        const call = execGit(['commit', '-m', 'x'], WS, {
+          signal: controller.signal,
+        });
+        await drain();
+
+        controller.abort();
+        await expect(call).rejects.toBeInstanceOf(GitCancelledError);
+        await drain();
+        expect(mockTreeKill).toHaveBeenCalledWith(4242);
+        expect(held[0].kill).toHaveBeenCalledWith('SIGTERM');
+        held[0].emit('close', null);
+      } finally {
+        if (platform) Object.defineProperty(process, 'platform', platform);
+      }
+    });
+
+    it('ignores an abort after the child exited', async () => {
+      const controller = new AbortController();
+      const call = execGit(['status'], WS, { signal: controller.signal });
+      await drain();
+      held[0].stdout.emit('data', Buffer.from('ok'));
+      held[0].emit('close', 0);
+      await expect(call).resolves.toMatchObject({ stdout: 'ok', exitCode: 0 });
+
+      controller.abort();
+      await drain();
+      expect(held[0].kill).not.toHaveBeenCalled();
+      expect(mockTreeKill).not.toHaveBeenCalled();
+    });
+
+    it('removes its abort listener once the call settles', async () => {
+      const controller = new AbortController();
+      const remove = jest.spyOn(controller.signal, 'removeEventListener');
+      const call = execGit(['status'], WS, { signal: controller.signal });
+      await drain();
+      held[0].emit('close', 0);
+      await call;
+
+      // One listener while queued, one while running; both removed.
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(remove.mock.calls.every(([type]) => type === 'abort')).toBe(true);
+    });
+
+    it('rejects a timeout with the typed GitTimeoutError', async () => {
+      const call = execGit(['commit'], WS, { timeoutMs: 20 });
+      const error = await call.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(GitTimeoutError);
+      expect((error as GitTimeoutError).code).toBe('GIT_TIMEOUT');
+      expect((error as GitTimeoutError).timeoutMs).toBe(20);
+      expect((error as Error).message).toBe('git commit timed out after 20ms');
+      held[0].emit('close', null);
+    });
+  });
+
+  describe('onExit', () => {
+    it('is called once when a child exits normally, before the call resolves', async () => {
+      const order: string[] = [];
+      const onExit = jest.fn(() => order.push('exit'));
+      const call = execGit(['status'], WS, { onExit }).then((result) => {
+        order.push('resolved');
+        return result;
+      });
+      await drain();
+      expect(onExit).not.toHaveBeenCalled();
+      held[0].emit('close', 0);
+      await expect(call).resolves.toMatchObject({ exitCode: 0 });
+      expect(onExit).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['exit', 'resolved']);
+    });
+
+    it('is called when a killed child finally closes, after the call rejected', async () => {
+      const onExit = jest.fn();
+      const controller = new AbortController();
+      const call = execGit(['commit', '-m', 'x'], WS, {
+        signal: controller.signal,
+        onExit,
+      });
+      await drain();
+      controller.abort();
+      await expect(call).rejects.toBeInstanceOf(GitCancelledError);
+      await expectTerminated(held[0]);
+      // Rejected at kill time; the tree has not exited yet.
+      expect(onExit).not.toHaveBeenCalled();
+
+      held[0].emit('close', null);
+      expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
+    it('is called after a timeout kill once the child closes', async () => {
+      const onExit = jest.fn();
+      const call = execGit(['commit'], WS, { timeoutMs: 20, onExit });
+      await expect(call).rejects.toBeInstanceOf(GitTimeoutError);
+      expect(onExit).not.toHaveBeenCalled();
+      held[0].emit('close', null);
+      expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires on the git process exit even while a survivor holds its pipes', async () => {
+      const onExit = jest.fn();
+      const controller = new AbortController();
+      const call = execGit(['commit', '-m', 'x'], WS, {
+        signal: controller.signal,
+        onExit,
+      });
+      await drain();
+      controller.abort();
+      await expect(call).rejects.toBeInstanceOf(GitCancelledError);
+
+      // git.exe died; an orphaned hook still holds stdout, so no `close`.
+      held[0].emit('exit', null, 'SIGTERM');
+      expect(onExit).toHaveBeenCalledTimes(1);
+      // The `close` that finally follows does not report it again.
+      held[0].emit('close', null);
+      expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not change the result when it throws', async () => {
+      const call = execGit(['status'], WS, {
+        onExit: () => {
+          throw new Error('observer broke');
+        },
+      });
+      await drain();
+      held[0].stdout.emit('data', Buffer.from('ok'));
+      held[0].emit('close', 0);
+      await expect(call).resolves.toMatchObject({ stdout: 'ok', exitCode: 0 });
+    });
+
+    it('is never called twice, nor on a spawn error without a close', async () => {
+      const onExit = jest.fn();
+      const call = execGit(['status'], WS, { onExit });
+      await drain();
+      held[0].emit('close', 0);
+      await call;
+      held[0].emit('error', new Error('late'));
+      await drain();
+      expect(onExit).toHaveBeenCalledTimes(1);
+
+      const neverStarted = jest.fn();
+      mockSpawn.mockImplementationOnce(() => makeHeldChild(null));
+      const failed = execGit(['status'], WS, { onExit: neverStarted });
+      await drain();
+      held[1].emit('error', new Error('spawn ENOENT'));
+      await expect(failed).rejects.toThrow('spawn ENOENT');
+      await drain();
+      expect(neverStarted).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('onOutput', () => {
+    it('delivers a multi-byte character split across two chunks whole', async () => {
+      const seen: Array<['stdout' | 'stderr', string]> = [];
+      const call = execGit(['commit'], WS, {
+        onOutput: (stream, chunk) => seen.push([stream, chunk]),
+      });
+      await drain();
+
+      const stdout = Buffer.from('café \u{1F600}\n', 'utf8');
+      // Split inside 'é' (bytes 3..4) and inside the 4-byte emoji.
+      held[0].stdout.emit('data', stdout.subarray(0, 4));
+      held[0].stdout.emit('data', stdout.subarray(4, 8));
+      held[0].stdout.emit('data', stdout.subarray(8));
+      const stderr = Buffer.from('hook: ✓ done\n', 'utf8');
+      held[0].stderr.emit('data', stderr.subarray(0, 7));
+      held[0].stderr.emit('data', stderr.subarray(7));
+      held[0].emit('close', 0);
+      const result = await call;
+
+      const text = (stream: 'stdout' | 'stderr'): string =>
+        seen
+          .filter(([s]) => s === stream)
+          .map(([, chunk]) => chunk)
+          .join('');
+      expect(seen.every(([, chunk]) => !chunk.includes('\uFFFD'))).toBe(true);
+      expect(seen.every(([, chunk]) => chunk.length > 0)).toBe(true);
+      expect(text('stdout')).toBe('café \u{1F600}\n');
+      expect(text('stderr')).toBe('hook: ✓ done\n');
+      // The collected result is unchanged by streaming.
+      expect(result.stdout).toBe('café \u{1F600}\n');
+      expect(result.stderr).toBe('hook: ✓ done\n');
+    });
+
+    it('does not fail the run when the observer throws', async () => {
+      const call = execGit(['commit'], WS, {
+        onOutput: () => {
+          throw new Error('observer broke');
+        },
+      });
+      await drain();
+      held[0].stdout.emit('data', Buffer.from('ok'));
+      held[0].emit('close', 0);
+      await expect(call).resolves.toMatchObject({ stdout: 'ok', exitCode: 0 });
+    });
+
+    it('stops observing once output passes the cap', async () => {
+      const seen: string[] = [];
+      const call = execGitBuffer(['show', 'HEAD:big'], WS, {
+        maxOutputBytes: 4,
+        onOutput: (_stream, chunk) => seen.push(chunk),
+      });
+      await drain();
+      held[0].stdout.emit('data', Buffer.from('abc'));
+      held[0].stdout.emit('data', Buffer.from('defg'));
+      await expect(call).rejects.toBeInstanceOf(GitOutputLimitError);
+      held[0].emit('close', null);
+      expect(seen).toEqual(['abc']);
+    });
+  });
+});
+
+describe('isIndexLockFailure', () => {
+  it.each([
+    [
+      "fatal: Unable to create '/repo/.git/index.lock': File exists.\n\nAnother git process seems to be running",
+      true,
+    ],
+    [
+      "fatal: Unable to create 'C:/work/repo/.git/worktrees/wt/index.lock': File exists.",
+      true,
+    ],
+    ["error: Unable to create '/repo/.git/index.lock': File exists.", true],
+    ["fatal: Unable to create '/repo/.git/HEAD.lock': File exists.", false],
+    [
+      "fatal: Unable to create '/repo/.git/index.lock': Permission denied",
+      false,
+    ],
+    ['fatal: not a git repository (or any of the parent directories)', false],
+    ['', false],
+  ])('%j → %s', (stderr, expected) => {
+    expect(isIndexLockFailure(stderr)).toBe(expected);
   });
 });

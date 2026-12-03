@@ -35,10 +35,12 @@ import {
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
+  BackgroundTaskStore,
   BatchedUpdateService,
   ExecutionTreeBuilderService,
   PermissionHandlerService,
   StreamingHandlerService,
+  SubagentExecutionStore,
 } from '@ptah-extension/chat-streaming';
 import {
   createEmptyStreamingState,
@@ -122,8 +124,8 @@ function compactionComplete(
 
 /**
  * Mock harness for `TabManagerService`. The router only reads `tabs()`
- * (constructor migration) and `closedTab()` (effect cleanup), so the mock
- * exposes both as signals plus a `_emitClosedTab` test helper.
+ * (constructor migration) and the synchronous close subscription, so the mock
+ * exposes both compatibility surfaces plus a `_emitClosedTab` test helper.
  */
 function makeTabManagerMock(
   initialTabs: {
@@ -137,6 +139,7 @@ function makeTabManagerMock(
       { id: string; claudeSessionId: string | null; lastActivityAt?: number }[]
     >(initialTabs);
   const closedTabSignal = signal<ClosedTabEvent | null>(null);
+  const listeners = new Set<(event: ClosedTabEvent) => void>();
   // Router reads activeTabId() as a last-resort fallback in
   // pickMostRecentlyActiveTab. Default null (no active tab) — tests opt in
   // via _setActiveTabId.
@@ -144,6 +147,10 @@ function makeTabManagerMock(
   return {
     tabs: tabsSignal.asReadonly(),
     closedTab: closedTabSignal.asReadonly(),
+    onTabClosed: (listener: (event: ClosedTabEvent) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     activeTabId: activeTabIdSignal.asReadonly(),
     _setTabs: (
       next: {
@@ -152,7 +159,10 @@ function makeTabManagerMock(
         lastActivityAt?: number;
       }[],
     ) => tabsSignal.set(next),
-    _emitClosedTab: (evt: ClosedTabEvent) => closedTabSignal.set(evt),
+    _emitClosedTab: (evt: ClosedTabEvent) => {
+      closedTabSignal.set(evt);
+      for (const listener of listeners) listener(evt);
+    },
     _setActiveTabId: (id: string | null) => activeTabIdSignal.set(id),
   };
 }
@@ -185,6 +195,7 @@ function makeBatchedUpdateMock() {
 function makeTreeBuilderMock() {
   return {
     clearForTab: jest.fn(),
+    clearForClosedTab: jest.fn(),
     clearForSession: jest.fn(),
     clearCache: jest.fn(),
   };
@@ -357,6 +368,7 @@ describe('StreamRouter (authoritative — Phase 3)', () => {
         { provide: TabManagerService, useValue: tabManager },
         { provide: StreamingHandlerService, useValue: streamingHandler },
         { provide: AgentMonitorStore, useValue: agentMonitorStore },
+        { provide: SubagentExecutionStore, useValue: { clearSession: jest.fn() } },
         { provide: BackgroundAgentStore, useValue: backgroundAgentStore },
         { provide: BatchedUpdateService, useValue: batchedUpdate },
         { provide: ExecutionTreeBuilderService, useValue: treeBuilder },
@@ -1062,6 +1074,7 @@ describe('StreamRouter (authoritative — closedTab effect)', () => {
         { provide: TabManagerService, useValue: tabManager },
         { provide: StreamingHandlerService, useValue: streamingHandler },
         { provide: AgentMonitorStore, useValue: agentMonitorStore },
+        { provide: SubagentExecutionStore, useValue: { clearSession: jest.fn() } },
         { provide: BackgroundAgentStore, useValue: backgroundAgentStore },
         { provide: BatchedUpdateService, useValue: batchedUpdate },
         { provide: ExecutionTreeBuilderService, useValue: treeBuilder },
@@ -1094,9 +1107,10 @@ describe('StreamRouter (authoritative — closedTab effect)', () => {
     expect(agentMonitorStore.forceClearSessionAgents).toHaveBeenCalledWith(
       SESSION_A,
     );
+    expect(TestBed.inject(SubagentExecutionStore).clearSession).toHaveBeenCalledWith(SESSION_A);
     expect(backgroundAgentStore.clearSession).toHaveBeenCalledWith(SESSION_A);
     expect(treeBuilder.clearForSession).toHaveBeenCalledWith(SESSION_A);
-    expect(treeBuilder.clearForTab).toHaveBeenCalledWith(
+    expect(treeBuilder.clearForClosedTab).toHaveBeenCalledWith(
       tab as unknown as string,
     );
     expect(batchedUpdate.clearPendingUpdates).toHaveBeenCalledWith(
@@ -1105,7 +1119,7 @@ describe('StreamRouter (authoritative — closedTab effect)', () => {
     expect(binding.conversationFor(tab)).toBeNull();
   });
 
-  it('forceClose event with sessionId triggers cleanupSessionDeduplication ONLY (agents survive pop-out)', () => {
+  it('forceClose releases caches when no other tab shows the session', () => {
     const router = bootRouter();
     const tab = newTabId();
     router.onTabCreated(tab, SESSION_A);
@@ -1121,11 +1135,25 @@ describe('StreamRouter (authoritative — closedTab effect)', () => {
       SESSION_A,
     );
     expect(agentMonitorStore.forceClearSessionAgents).not.toHaveBeenCalled();
-    expect(agentMonitorStore.clearSessionAgents).not.toHaveBeenCalled();
     expect(backgroundAgentStore.clearSession).not.toHaveBeenCalled();
     expect(treeBuilder.clearForSession).not.toHaveBeenCalled();
-    expect(treeBuilder.clearForTab).not.toHaveBeenCalled();
+    expect(treeBuilder.clearForClosedTab).toHaveBeenCalledWith(tab as unknown as string);
     expect(binding.conversationFor(tab)).toBeNull();
+  });
+
+  it('handles two closes emitted in the same tick exactly once each', () => {
+    const router = bootRouter();
+    const tabA = newTabId();
+    const tabB = newTabId();
+    router.onTabCreated(tabA, SESSION_A);
+    router.onTabCreated(tabB, SESSION_B);
+
+    tabManager._emitClosedTab({ tabId: tabA, sessionId: SESSION_A, kind: 'close' });
+    tabManager._emitClosedTab({ tabId: tabB, sessionId: SESSION_B, kind: 'close' });
+
+    expect(streamingHandler.cleanupSessionDeduplication).toHaveBeenCalledTimes(2);
+    expect(streamingHandler.cleanupSessionDeduplication).toHaveBeenNthCalledWith(1, SESSION_A);
+    expect(streamingHandler.cleanupSessionDeduplication).toHaveBeenNthCalledWith(2, SESSION_B);
   });
 
   it('close event with null sessionId still unbinds but does not call streaming cleanup', () => {
@@ -1144,10 +1172,60 @@ describe('StreamRouter (authoritative — closedTab effect)', () => {
     expect(agentMonitorStore.forceClearSessionAgents).not.toHaveBeenCalled();
     expect(backgroundAgentStore.clearSession).not.toHaveBeenCalled();
     expect(treeBuilder.clearForSession).not.toHaveBeenCalled();
-    expect(treeBuilder.clearForTab).toHaveBeenCalledWith(
+    expect(treeBuilder.clearForClosedTab).toHaveBeenCalledWith(
       tab as unknown as string,
     );
     expect(binding.conversationFor(tab)).toBeNull();
+  });
+
+  it('forceClose clears closed-tab caches but keeps session caches while another tab shows the session', () => {
+    const router = bootRouter();
+    const tabA = newTabId();
+    const tabB = newTabId();
+    router.onTabCreated(tabA, SESSION_A);
+    router.onTabCreated(tabB, SESSION_A);
+    tabManager._setTabs([
+      { id: tabB as unknown as string, claudeSessionId: SESSION_A },
+    ]);
+
+    tabManager._emitClosedTab({
+      tabId: tabA,
+      sessionId: SESSION_A,
+      kind: 'forceClose',
+    });
+    TestBed.tick();
+
+    expect(agentMonitorStore.forceClearSessionAgents).not.toHaveBeenCalled();
+    expect(backgroundAgentStore.clearSession).not.toHaveBeenCalled();
+    expect(treeBuilder.clearForSession).not.toHaveBeenCalled();
+    expect(treeBuilder.clearForClosedTab).toHaveBeenCalledWith(
+      tabA as unknown as string,
+    );
+    expect(batchedUpdate.clearPendingUpdates).toHaveBeenCalledWith(
+      tabA as unknown as string,
+    );
+  });
+
+  it('does not re-run the close teardown when tab state changes later', () => {
+    const router = bootRouter();
+    const tab = newTabId();
+    router.onTabCreated(tab, SESSION_A);
+
+    tabManager._emitClosedTab({
+      tabId: tab,
+      sessionId: SESSION_A,
+      kind: 'reset',
+    });
+    TestBed.tick();
+    expect(treeBuilder.clearForClosedTab).toHaveBeenCalledTimes(1);
+
+    tabManager._setTabs([
+      { id: tab as unknown as string, claudeSessionId: SESSION_A },
+    ]);
+    TestBed.tick();
+
+    expect(treeBuilder.clearForClosedTab).toHaveBeenCalledTimes(1);
+    expect(agentMonitorStore.forceClearSessionAgents).toHaveBeenCalledTimes(1);
   });
 
   it('close event keeps conversation alive when other tabs still reference it', () => {
@@ -1215,6 +1293,7 @@ describe('StreamRouter (authoritative — bootstrap migration)', () => {
         { provide: TabManagerService, useValue: tabManager },
         { provide: StreamingHandlerService, useValue: streamingHandler },
         { provide: AgentMonitorStore, useValue: agentMonitorStore },
+        { provide: SubagentExecutionStore, useValue: { clearSession: jest.fn() } },
         { provide: BackgroundAgentStore, useValue: backgroundAgentStore },
         { provide: BatchedUpdateService, useValue: batchedUpdate },
         { provide: ExecutionTreeBuilderService, useValue: treeBuilder },
@@ -1320,6 +1399,7 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
         { provide: TabManagerService, useValue: tabManager },
         { provide: StreamingHandlerService, useValue: streamingHandler },
         { provide: AgentMonitorStore, useValue: agentMonitorStore },
+        { provide: SubagentExecutionStore, useValue: { clearSession: jest.fn() } },
         { provide: BackgroundAgentStore, useValue: backgroundAgentStore },
         { provide: BatchedUpdateService, useValue: batchedUpdate },
         { provide: ExecutionTreeBuilderService, useValue: treeBuilder },
@@ -1417,6 +1497,12 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
     it('unbinds the surface and removes the conversation when no other consumer remains', () => {
       const probe = makeSurfaceProbe();
       const conv = router.onSurfaceCreated(probe.surfaceId, SESSION_A);
+      const taskStore = TestBed.inject(BackgroundTaskStore);
+      taskStore.replace({
+        id: 'snapshot-1', eventType: 'background_tasks_snapshot',
+        timestamp: 1, sessionId: SESSION_A, messageId: 'background-tasks-' + SESSION_A,
+        tasks: [{ taskId: 'bash-1', taskType: 'local_bash', description: 'Compile', status: 'running' }],
+      });
 
       router.onSurfaceClosed(probe.surfaceId);
 
@@ -1429,6 +1515,8 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
       expect(agentMonitorStore.clearSessionAgents).toHaveBeenCalledWith(
         SESSION_A,
       );
+      expect(taskStore.tasksForSession(SESSION_A)).toEqual([]);
+      expect(TestBed.inject(SubagentExecutionStore).clearSession).toHaveBeenCalledWith(SESSION_A);
       // Surface adapter unregistered too.
       expect(surfaceRegistry.getAdapter(probe.surfaceId)).toBeNull();
     });

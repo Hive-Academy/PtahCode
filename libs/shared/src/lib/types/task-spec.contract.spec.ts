@@ -35,6 +35,7 @@ import {
   renderTaskMd,
   renderTaskSpecAgentBlock,
   roundJudgeFile,
+  SUBAGENT_HANDOFF_RULE,
   type TaskSpecAgentAudience,
 } from './task-spec.contract';
 import { TASK_STATUSES } from './task-spec.types';
@@ -476,7 +477,7 @@ describe('renderTaskSpecAgentBlock', () => {
       const block = renderTaskSpecAgentBlock(audience);
       const oneLine = block.replace(/\s+/g, ' ');
       expect(oneLine).toContain(
-        `\`${BATCHES_FILE}\` holds the team-leader batch breakdown`,
+        `\`${BATCHES_FILE}\` holds the batch phase breakdown`,
       );
       expect(oneLine).toContain(
         `its former name \`${LEGACY_BATCHES_FILE}\` is still read`,
@@ -505,6 +506,25 @@ describe('renderTaskSpecAgentBlock', () => {
       expect(block).toContain(CONTEXT_FILE);
     },
   );
+
+  it.each(AUDIENCES)(
+    'carries the subagent handoff rule word for word for %s',
+    (audience) => {
+      const block = renderTaskSpecAgentBlock(audience);
+      expect(block).toContain(`- ${SUBAGENT_HANDOFF_RULE}\n`);
+      expect(block).toContain('subagent-handoff');
+      expect(block).toContain('status: consumed');
+    },
+  );
+
+  it('never tells an agent to dismiss a record whose subagent is still running', () => {
+    expect(SUBAGENT_HANDOFF_RULE).not.toMatch(/still running or finished/);
+    expect(SUBAGENT_HANDOFF_RULE).toContain(
+      '`status: dismissed` only if you will not continue it, or its subagent ' +
+        'finished normally and returned its result; if its subagent is still ' +
+        'running, leave the record pending',
+    );
+  });
 
   it.each(AUDIENCES)(
     'leaves no unresolved template slot for %s',
@@ -536,9 +556,9 @@ describe('renderTaskSpecAgentBlock', () => {
       expect(oneLine).toContain('Never rename an existing folder');
     });
 
-    it('reserves batch task states to the team-leader', () => {
+    it('reserves batch task states to the batch phase owner', () => {
       expect(oneLine).toContain(
-        `The team-leader alone sets task states in \`${BATCHES_FILE}\``,
+        `The batch phase owner sets task states in \`${BATCHES_FILE}\``,
       );
     });
   });
@@ -566,13 +586,14 @@ describe('renderTaskSpecAgentBlock', () => {
         'Never create, allocate or rename a task folder.',
       );
       expect(oneLine).toContain(
-        `task states in \`${BATCHES_FILE}\` belong to the team-leader alone`,
+        `task states in \`${BATCHES_FILE}\` belong to the batch phase owner`,
       );
     });
 
-    it('is materially smaller than the coordinator block', () => {
-      expect(block.length).toBeLessThan(
-        renderTaskSpecAgentBlock('coordinator').length * 0.6,
+    it('is materially smaller than the coordinator block, apart from the shared handoff rule', () => {
+      const own = (text: string) => text.replace(SUBAGENT_HANDOFF_RULE, '');
+      expect(own(block).length).toBeLessThan(
+        own(renderTaskSpecAgentBlock('coordinator')).length * 0.6,
       );
     });
   });

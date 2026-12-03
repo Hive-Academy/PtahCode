@@ -1,3 +1,6 @@
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import nx from '@nx/eslint-plugin';
 
 /**
@@ -24,6 +27,34 @@ export const MESSAGE_LITERAL_SELECTORS = [
     message:
       'Use MESSAGE_TYPES constants instead of string literals for event types. Import from @ptah-extension/shared.',
   },
+];
+
+/**
+ * Session code acts in the session's own folder, never the active one
+ * (PTAH-37, MP-3). With several projects open, `getWorkspaceRoot()` names
+ * whichever folder the user last focused, so a session that reads it runs its
+ * tools, transcript reads and agent spawns in another repo. Resolve the folder
+ * from the session instead (`ChatHistoryReadService.resolveSessionFolder`, or
+ * the session metadata's `workingDirectory ?? workspaceId`).
+ *
+ * The block carries an absolute `basePath` so its root-relative paths match
+ * whether ESLint loaded this config (`nx lint`) or a lib config that spreads
+ * it (ESLint 10 looks up the config next to each file). Code that creates a session rather
+ * than acting for one may disable the rule with a reason. Sites not yet moved
+ * carry `MP-3 pending (PTAH-37)`.
+ */
+const ACTIVE_ROOT_IN_SESSION_CODE = {
+  property: 'getWorkspaceRoot',
+  message:
+    "Session code must use the session's own folder, not the active root (PTAH-37). Resolve it from the session id or its metadata.",
+};
+const SESSION_CODE_FILES = [
+  'libs/backend/rpc-handlers/src/lib/chat/**/*.ts',
+  'libs/backend/rpc-handlers/src/lib/handlers/session-rpc.handlers.ts',
+  'libs/backend/rpc-handlers/src/lib/handlers/peer-session-rpc.handlers.ts',
+  'libs/backend/rpc-handlers/src/lib/handlers/agent-rpc.handlers.ts',
+  'libs/backend/agent-sdk/src/lib/helpers/session-*.ts',
+  'libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts',
 ];
 
 /**
@@ -138,41 +169,40 @@ const RECURSIVE_FS_WATCH_ALLOWED_JS = [
   'apps/ptah-electron/scripts/watch-renderer.js',
 ];
 
-/** Apps ship no RPC handler classes; see {@link APP_LOCAL_RPC_HANDLERS_PENDING_MIGRATION}. */
-const APP_RPC_HANDLER_CLASS_SELECTOR = {
+/** Apps ship no RPC handler classes. */
+export const APP_RPC_HANDLER_CLASS_SELECTOR = {
   selector: 'ClassDeclaration[id.name=/RpcHandlers$/]',
   message:
     'RPC handler classes belong in libs/backend/rpc-handlers with a RPC_HANDLER_MANIFEST entry, not in an app. Apps ship only their rpc-host-profile.ts.',
 };
-
-/**
- * RPC handler classes are library code. An app that declares one re-opens the
- * per-host duplication TASK_2026_171 removed: the class is invisible to the
- * manifest, so no other host can serve it and no capability gates it.
- *
- * The files below are the families still awaiting the P3 move into
- * `libs/backend/rpc-handlers`. Each migration deletes its entry; when the list
- * is empty the exception can go with it.
- */
-const APP_LOCAL_RPC_HANDLERS_PENDING_MIGRATION = [
-  'apps/ptah-extension-vscode/src/services/rpc/handlers/file-rpc.handlers.ts',
-];
 
 export default [
   ...nx.configs['flat/base'],
   ...nx.configs['flat/typescript'],
   ...nx.configs['flat/javascript'],
   {
+    // ESLint 10 turns these two on in its recommended set. Both flag real
+    // issues in this repo -- 105 dead stores and 54 re-throws that drop the
+    // original error -- but neither is a regression introduced by
+    // TASK_2026_498, and neither is auto-fixable: removing an assignment or
+    // attaching a `cause` changes behaviour and needs a per-site read.
+    // Demoted to 'warn' so the debt stays visible without a 159-site refactor
+    // riding inside a dependency migration, the same way `max-lines` is
+    // already carried at warn. Raise to 'error' when the follow-up clears them.
+    //
+    // The extension list is deliberately exhaustive. Scoped to just
+    // `**/*.{ts,tsx,js,jsx}` this silently missed `.cjs` and `.mjs`, which is
+    // where the first failure actually was
+    // in both application and tooling files.
+    files: ['**/*.{ts,tsx,cts,mts,js,jsx,cjs,mjs}'],
+    rules: {
+      'no-useless-assignment': 'warn',
+      'preserve-caught-error': 'warn',
+    },
+  },
+  {
     ignores: [
       '**/dist',
-      '**/.vscode-test/**',
-      // ptah-video-studio transient artifacts: Remotion bundle output, the
-      // whisper.cpp binary/model cache, and rendered mp4 output. All are
-      // generated/downloaded (gitignored) and must never be linted.
-      'apps/ptah-video-studio/build/**',
-      'apps/ptah-video-studio/.whisper/**',
-      'apps/ptah-video-studio/out/**',
-      'apps/ptah-video-studio/.remotion/**',
       // Transient developer scratch. Mutation-testing a fix means copying a
       // source file, stubbing it out, running the spec and restoring it, and
       // scratch render/bundle harnesses land beside the code they drive. Both
@@ -185,8 +215,8 @@ export default [
       // The scratch pattern is anchored to an explicit `tmp-scratch-` marker
       // rather than a bare `tmp-` prefix. `tmp-` is a plausible name for real
       // code and it already collided: it silently un-linted the tracked
-      // apps/ptah-cli/tests/e2e/_harness/tmp-home.ts, whose containment check
-      // is exactly the kind of logic that must stay under lint. Name a scratch
+      // real test harnesses, whose containment checks must stay under lint.
+      // Name a scratch
       // harness `tmp-scratch-*` and it is ignored; anything else is source.
       '**/*.bak',
       '**/tmp-scratch-*.{mjs,cjs,js,jsx,ts,tsx}',
@@ -227,9 +257,33 @@ export default [
           // hub, so it does not defeat the split either.
           checkDynamicDependenciesExceptions: [
             '@ptah-extension/tasks-ui/services',
-            '@ptah-extension/harness-builder/services',
+            // TASK_2026_ONBOARDING: the chat route's first-run guard, the flag
+            // and the tracker are eager; the onboarding pages load through
+            // `loadChildren`. The entry exports no component.
+            '@ptah-extension/onboarding/services',
+            '@ptah-extension/mcp-apps-page/focus',
             '@ptah-extension/marketplace/services',
             '@ptah-extension/marketplace/harness',
+            // Issue #1524: the chat display dock's "Open in editor" button
+            // reuses git-ui's external-editor launcher and its confirm
+            // dialog, the same mechanism the Git panel's spot editor already
+            // used. Like `marketplace/harness`, this entry exports two leaf
+            // components (a button, a confirm dialog) and their launcher
+            // service — no review shell, no spot editor, no CodeMirror — so
+            // it does not defeat the split that keeps git-ui's heavy surface
+            // out of chat-ui's initial bundle.
+            '@ptah-extension/git-ui/open-in',
+            // TasksChangedFeed (a MESSAGE_HANDLERS service) must register at app bootstrap.
+            '@ptah-extension/tasks-ui/presentation',
+            // TASK_2026_858: MachinesFeed (MESSAGE_HANDLERS) and the store the
+            // Electron shell badge reads are eager; the Machines view loads
+            // through `loadComponent`. The entry exports no component.
+            '@ptah-extension/machines-ui/services',
+            // `shared` is an eager dependency of every lib. Chat lazy-loads only
+            // the narrow `/mcp-apps-contracts` entry (89d2d6720) to keep the
+            // artifact Zod schemas out of the initial bundle; the project-
+            // granular check otherwise rejects every static `shared` import.
+            '@ptah-extension/shared',
           ],
           depConstraints: [
             {
@@ -253,47 +307,18 @@ export default [
                 'scope:shared',
                 'scope:landing',
                 'scope:web',
-                'scope:api-contracts',
               ],
             },
             // --- domain-extraction scopes (tools/migration) -------------
             // libs/web/*  (@ptah-web/*) — Angular domains carved out of the
-            // landing app. They may talk to each other and to the shared
-            // HTTP contracts, never to a server-side lib.
+            // landing app. They may talk to each other and to retained shared
+            // libraries, never to a server-side lib.
             {
               sourceTag: 'scope:web',
               onlyDependOnLibsWithTags: [
                 'scope:shared',
                 'scope:web',
-                'scope:api-contracts',
               ],
-            },
-            // The license server (its own `scope:app` tag) is being decomposed
-            // into libs/api/* by tools/migration. Until it is fully emptied it
-            // consumes both its remaining in-app code and the api domains.
-            {
-              sourceTag: 'scope:app',
-              onlyDependOnLibsWithTags: [
-                'scope:shared',
-                'scope:api',
-                'scope:api-contracts',
-              ],
-            },
-            // libs/api/* (@ptah-api/*) — NestJS domains carved out of the
-            // license server.
-            {
-              sourceTag: 'scope:api',
-              onlyDependOnLibsWithTags: [
-                'scope:shared',
-                'scope:api',
-                'scope:api-contracts',
-              ],
-            },
-            // libs/api-contracts/* (@ptah-contracts/*) — the wire contract
-            // between scope:web and scope:api. Depends on nothing but itself.
-            {
-              sourceTag: 'scope:api-contracts',
-              onlyDependOnLibsWithTags: ['scope:api-contracts'],
             },
             {
               sourceTag: 'scope:electron',
@@ -312,12 +337,23 @@ export default [
               ],
             },
             // e2e harnesses drive the runtime apps and consume shared
-            // contracts (e.g. @ptah-extension/showcase-manifest). Without
+            // contracts. Without
             // this entry, scope:e2e matches no sourceTag and any workspace
             // import trips projectWithoutTagsCannotHaveDependencies.
             {
               sourceTag: 'scope:e2e',
               onlyDependOnLibsWithTags: ['scope:shared', 'scope:e2e'],
+            },
+            // tools/* (type:tool) are workspace applications — benches,
+            // linters, migrations — that drive the product from outside, so
+            // they may depend on any lib. The reverse cannot happen: every
+            // type:tool project is projectType application, and the rule
+            // already rejects importing an application. Without this entry,
+            // type:tool matches no sourceTag and any lib import trips
+            // projectWithoutTagsCannotHaveDependencies.
+            {
+              sourceTag: 'type:tool',
+              onlyDependOnLibsWithTags: ['*'],
             },
             {
               sourceTag: 'type:application',
@@ -459,7 +495,7 @@ export default [
      * over 1000 (measured 2026-08-17, see .ptah/specs/TASK_2026_268/context.md),
      * so this MUST stay 'warn' — an 'error' here blocks every commit in the
      * workspace and gets reverted within a day. The pre-commit hook runs
-     * `nx affected --target=lint --max-warnings=-1`, which does not fail on
+     * `eslint --max-warnings=-1` on the staged files, which does not fail on
      * warnings, so the existing 137 keep committing while new growth gets a
      * visible nudge. See CLAUDE.md "Coding Standards" for the accompanying
      * facade rule and guardrails against fragment sprawl.
@@ -488,7 +524,6 @@ export default [
     ignores: [
       '**/*.spec.ts',
       '**/*.d.ts',
-      'libs/api/core/src/lib/generated-prisma-client/**',
     ],
     rules: {
       'max-lines': [
@@ -499,7 +534,6 @@ export default [
   },
   {
     files: ['apps/**/*.ts'],
-    ignores: APP_LOCAL_RPC_HANDLERS_PENDING_MIGRATION,
     rules: {
       'no-restricted-syntax': [
         'error',
@@ -507,6 +541,14 @@ export default [
         ...IN_MAIN_RECURSIVE_WATCH_SELECTORS,
         APP_RPC_HANDLER_CLASS_SELECTOR,
       ],
+    },
+  },
+  {
+    basePath: dirname(fileURLToPath(import.meta.url)),
+    files: SESSION_CODE_FILES,
+    ignores: ['**/*.spec.ts'],
+    rules: {
+      'no-restricted-properties': ['error', ACTIVE_ROOT_IN_SESSION_CODE],
     },
   },
   // Last, so they replace the `no-restricted-syntax` options the blocks above

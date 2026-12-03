@@ -7,6 +7,7 @@
  * - mcpDirectory:install - Install server to CLI/IDE targets
  * - mcpDirectory:uninstall - Remove server from targets
  * - mcpDirectory:listInstalled - List all installed MCP servers
+ * - mcpDirectory:makeGlobal - Promote a workspace install to every workspace
  * - mcpDirectory:getPopular - Get popular/trending servers (cached)
  * - mcpDirectory:smitheryAccount - Report the Smithery account + namespaces
  * - mcpDirectory:listSmitheryConnections - List connections in the namespace
@@ -18,6 +19,33 @@
  * (VS Code, Electron, CLI) consume it via `registerAllRpcHandlers()`.
  * Replaced `vscode.workspace.workspaceFolders` with `IWorkspaceProvider`
  * (PLATFORM_TOKENS.WORKSPACE_PROVIDER) for platform parity.
+ *
+ * ## Install records an explicit workspace ON (TASK_2026_560, N6)
+ *
+ * After `mcpDirectory:install` writes at least one WORKSPACE-scope target
+ * (`.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `opencode.json`), it
+ * calls `ICapabilityResolver.setExplicit(root, 'mcp', serverKey, true)`. That
+ * write is kept even when it equals the inherited value, so a server whose
+ * name is also declared in a user-scope file (Codex, Copilot, ...) is still
+ * approved for the workspace when Claude's native auto-approval is off.
+ *
+ * A GLOBAL-only install (Codex, Copilot, Antigravity targets) writes no
+ * capability entry at all: a user-scope declaration already defaults ON, and
+ * a workspace entry would pin only the active workspace while every other
+ * workspace inherits. The global layer is never written by install.
+ *
+ * A failed capability write never fails the install. The result carries a
+ * `capabilityWarning` naming the server; the resolver's own error text stays
+ * in the log.
+ *
+ * ## Install scope (TASK_2026_853, D-4)
+ *
+ * `mcpDirectory:install` records a WORKSPACE intent by default, so no other
+ * workspace's reconcile writes the server. A workspace install with no folder
+ * open, or one naming a home-folder target (Codex, Copilot, Antigravity), is
+ * refused with fixed copy before anything is recorded or written. `global` is
+ * the explicit opt-in. `mcpDirectory:makeGlobal` promotes a workspace install;
+ * home-folder targets are added only when the caller lists them.
  */
 
 import { injectable, inject } from 'tsyringe';
@@ -25,13 +53,23 @@ import type { DependencyContainer } from 'tsyringe';
 import {
   Logger,
   RpcHandler,
+  RpcUserError,
   TOKENS,
   IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  classifyMcpScope,
+  MCP_DIRECTORY_CALL_FAILURE_COPY,
+  MCP_INSTALL_RESULT_COPY,
+  MCP_REGISTRY_ERROR_MESSAGES,
+  type McpDirectoryCallFailureCode,
+} from '@ptah-extension/shared';
 import {
   HARNESS_SYNC_TOKENS,
+  McpIntentPersistError,
   type HarnessReconcilerService,
 } from '@ptah-extension/harness-sync';
 import type {
@@ -44,6 +82,7 @@ import {
   McpRegistryProvider,
   McpRegistrySourceRegistry,
   McpInstallService,
+  refreshBoundMcpGateway,
   SmitheryRegistrySource,
   SmitheryConnectionResolver,
   SmitheryKeyMissingError,
@@ -63,12 +102,16 @@ import type {
   McpDirectorySearchResult,
   McpDirectoryGetDetailsParams,
   McpDirectoryGetDetailsResult,
-  McpDirectoryInstallParams,
-  McpDirectoryInstallResult,
+  McpDirectoryScopedInstallParams,
+  McpDirectoryScopedInstallResult,
+  McpDirectoryMakeGlobalParams,
+  McpDirectoryMakeGlobalResult,
   McpDirectoryUninstallParams,
   McpDirectoryUninstallResult,
   McpDirectoryListInstalledParams,
   McpDirectoryListInstalledResult,
+  McpDirectorySetStdioApprovalParams,
+  McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
   McpDirectorySetSmitheryApiKeyParams,
@@ -108,6 +151,10 @@ import type {
   McpDirectoryGetOAuthRedirectUriParams,
   McpDirectoryGetOAuthRedirectUriResult,
   McpRegistrySourceKind,
+  McpInstallResult,
+  McpInstallTarget,
+  InstalledMcpServer,
+  ICapabilityResolver,
   RpcMethodName,
 } from '@ptah-extension/shared';
 import {
@@ -116,6 +163,16 @@ import {
   InstallSmitherySchema,
   UninstallSmitherySchema,
   UninstallMcpSchema,
+  InstallMcpSchema,
+  MakeMcpGlobalSchema,
+  SetMcpStdioApprovalSchema,
+  MCP_APPROVAL_COMMAND_CHANGED_ERROR,
+  MCP_APPROVAL_INVALID_ERROR,
+  mcpApprovalFailureCopy,
+  MCP_INSTALL_INVALID_ERROR,
+  MCP_NO_WORKSPACE_ERROR,
+  MCP_HOME_TARGET_NEEDS_GLOBAL_ERROR,
+  mcpMakeGlobalFailureCopy,
   SmitheryServerKeySchema,
   deriveSmitheryConnectionId,
   ConnectOAuthSchema,
@@ -129,6 +186,17 @@ import {
 /** How long the resolved Smithery namespace is trusted without a re-fetch. */
 const NAMESPACE_CACHE_TTL_MS = 10 * 60 * 1000;
 
+function isMcpRegistryShapeError(
+  error: unknown,
+): error is { code: 'MCP_REGISTRY_SHAPE_UNKNOWN' } {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'MCP_REGISTRY_SHAPE_UNKNOWN'
+  );
+}
+
 @injectable()
 export class McpDirectoryRpcHandlers {
   static readonly METHODS = [
@@ -137,6 +205,8 @@ export class McpDirectoryRpcHandlers {
     'mcpDirectory:install',
     'mcpDirectory:uninstall',
     'mcpDirectory:listInstalled',
+    'mcpDirectory:setStdioApproval',
+    'mcpDirectory:makeGlobal',
     'mcpDirectory:getPopular',
     'mcpDirectory:setSmitheryApiKey',
     'mcpDirectory:getSmitheryKeyStatus',
@@ -190,7 +260,7 @@ export class McpDirectoryRpcHandlers {
     @inject(PLATFORM_TOKENS.HTTP_SERVER_PROVIDER)
     private readonly httpServerProvider: IHttpServerProvider,
     @inject(PLATFORM_TOKENS.DI_CONTAINER)
-    container: DependencyContainer,
+    private readonly container: DependencyContainer,
   ) {
     this.registryProvider = new McpRegistryProvider(this.logger);
     this.sourceRegistry.register(this.registryProvider);
@@ -242,7 +312,18 @@ export class McpDirectoryRpcHandlers {
           )
         : null,
       undefined,
-      { smithery: this.smitheryManifest, oauth: this.oauthManifest },
+      {
+        smithery: this.smitheryManifest,
+        oauth: this.oauthManifest,
+        // Every install through this handler comes from the marketplace UI,
+        // which only the user can drive, so its stdio commands need no
+        // second approval (#1506).
+        provenance: 'user',
+        // Results carry fixed copy only; the raw cause lands here.
+        warn: (message, detail) => this.logger.warn(message, detail),
+        // A running session hears an install or uninstall at once.
+        onIntentsChanged: () => refreshBoundMcpGateway(container),
+      },
     );
 
     // Optional host-native redirect capture. Selection is purely DI: the VS
@@ -294,6 +375,8 @@ export class McpDirectoryRpcHandlers {
     this.registerInstall();
     this.registerUninstall();
     this.registerListInstalled();
+    this.registerSetStdioApproval();
+    this.registerMakeGlobal();
     this.registerGetPopular();
     this.registerSetSmitheryApiKey();
     this.registerGetSmitheryKeyStatus();
@@ -319,6 +402,8 @@ export class McpDirectoryRpcHandlers {
         'mcpDirectory:install',
         'mcpDirectory:uninstall',
         'mcpDirectory:listInstalled',
+        'mcpDirectory:setStdioApproval',
+        'mcpDirectory:makeGlobal',
         'mcpDirectory:getPopular',
         'mcpDirectory:setSmitheryApiKey',
         'mcpDirectory:getSmitheryKeyStatus',
@@ -374,6 +459,20 @@ export class McpDirectoryRpcHandlers {
         this.logger.error('RPC: mcpDirectory:search failed', {
           error: String(error),
         });
+        if (isMcpRegistryShapeError(error)) {
+          return {
+            servers: [],
+            errorCode: error.code,
+            error: MCP_REGISTRY_ERROR_MESSAGES[error.code],
+          };
+        }
+        if (params.source !== 'smithery') {
+          return {
+            servers: [],
+            errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+            error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+          };
+        }
         return { servers: [] };
       }
     });
@@ -409,72 +508,264 @@ export class McpDirectoryRpcHandlers {
         );
         this.logger.error('RPC: mcpDirectory:getDetails failed', {
           error: String(error),
+          errorCode: isMcpRegistryShapeError(error) ? error.code : undefined,
         });
+        if (isMcpRegistryShapeError(error)) {
+          return {
+            name: params.name,
+            errorCode: error.code,
+            error: MCP_REGISTRY_ERROR_MESSAGES[error.code],
+          };
+        }
+        if (params.source !== 'smithery') {
+          return {
+            name: params.name,
+            errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+            error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+          };
+        }
         return { name: params.name };
       }
     });
   }
 
+  /**
+   * `mcpDirectory:install`. The scope defaults to `workspace`. A workspace
+   * install with no folder open, or one that names a home-folder target, is
+   * refused with a fixed {@link RpcUserError} before anything is recorded or
+   * written; those checks sit outside the try so the per-target failure
+   * mapping below never swallows them.
+   */
   private registerInstall(): void {
     this.rpcHandler.registerMethod<
-      McpDirectoryInstallParams,
-      McpDirectoryInstallResult
+      McpDirectoryScopedInstallParams,
+      McpDirectoryScopedInstallResult
     >('mcpDirectory:install', async (params) => {
+      const parsed = InstallMcpSchema.safeParse(params);
+      if (!parsed.success) {
+        throw new RpcUserError(MCP_INSTALL_INVALID_ERROR, 'INVALID_PARAMS');
+      }
+      const input = parsed.data;
+      const workspaceRoot = this.getWorkspaceRoot();
+      if (input.scope === 'workspace') {
+        if (workspaceRoot === undefined) {
+          throw new RpcUserError(MCP_NO_WORKSPACE_ERROR, 'WORKSPACE_NOT_OPEN');
+        }
+        if (input.targets.some(isHomeTarget)) {
+          throw new RpcUserError(
+            MCP_HOME_TARGET_NEEDS_GLOBAL_ERROR,
+            'INVALID_PARAMS',
+          );
+        }
+      }
+
       try {
         this.logger.info('RPC: mcpDirectory:install', {
-          serverName: params.serverName,
-          serverKey: params.serverKey,
-          targets: params.targets,
-          configType: params.config.type,
+          serverName: input.serverName,
+          serverKey: input.serverKey,
+          targets: input.targets,
+          configType: input.config.type,
+          scope: input.scope,
         });
 
-        const workspaceRoot = this.getWorkspaceRoot();
-
         const results = await this.installService.install(
-          params.serverName,
-          params.serverKey,
-          params.config,
-          params.targets,
+          input.serverName,
+          input.serverKey,
+          input.config,
+          input.targets,
           workspaceRoot,
+          input.scope,
         );
 
         const successes = results.filter((r) => r.success);
-        const failures = results.filter((r) => !r.success);
+        const deferred = results.filter((r) => r.deferred === true);
+        const failures = results.filter(
+          (r) => !r.success && r.deferred !== true,
+        );
 
         if (successes.length > 0) {
           this.logger.info('MCP server installed', {
-            serverKey: params.serverKey,
+            serverKey: input.serverKey,
+            scope: input.scope,
             successTargets: successes.map((r) => r.target),
+          });
+        }
+
+        if (deferred.length > 0) {
+          this.logger.info('MCP server install saved, applied on next folder', {
+            serverKey: input.serverKey,
+            scope: input.scope,
+            deferredTargets: deferred.map((r) => r.target),
           });
         }
 
         if (failures.length > 0) {
           this.logger.warn('MCP server install partial failure', {
-            serverKey: params.serverKey,
+            serverKey: input.serverKey,
             failures: failures.map((r) => ({
               target: r.target,
-              error: r.error,
+              code: r.code,
             })),
           });
         }
 
-        return { results };
-      } catch (error) {
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'McpDirectoryRpcHandlers.registerInstall' },
+        const capabilityWarning = await this.recordInstalledCapability(
+          input.serverKey,
+          successes,
+          workspaceRoot,
         );
-        this.logger.error('RPC: mcpDirectory:install failed', {
-          error: String(error),
+        return capabilityWarning === undefined
+          ? { results, scope: input.scope }
+          : { results, scope: input.scope, capabilityWarning };
+      } catch (error) {
+        // degradation-audit: reported - the cause goes to Sentry and the log;
+        // the UI gets fixed copy, never the exception text (paths, config
+        // values or provider text could be in it).
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.sentryService.captureException(err, {
+          errorSource: 'McpDirectoryRpcHandlers.registerInstall',
         });
+        this.logger.error('RPC: mcpDirectory:install failed', err);
         return {
-          results: params.targets.map((target) => ({
+          results: input.targets.map((target) => ({
             target,
             success: false,
             configPath: '',
-            error: error instanceof Error ? error.message : String(error),
+            code: 'install-failed' as const,
+            error: MCP_INSTALL_RESULT_COPY['install-failed'],
           })),
+          scope: input.scope,
         };
+      }
+    });
+  }
+
+  /**
+   * `mcpDirectory:makeGlobal`: promote this workspace's install of a server to
+   * global, adding only the home-folder targets the user ticked. Every failure
+   * returns the same fixed copy; the cause stays in the log.
+   */
+  private registerMakeGlobal(): void {
+    this.rpcHandler.registerMethod<
+      McpDirectoryMakeGlobalParams,
+      McpDirectoryMakeGlobalResult
+    >('mcpDirectory:makeGlobal', async (params) => {
+      const parsed = MakeMcpGlobalSchema.safeParse(params);
+      if (!parsed.success) {
+        throw new RpcUserError(MCP_INSTALL_INVALID_ERROR, 'INVALID_PARAMS');
+      }
+      const input = parsed.data;
+      const workspaceRoot = this.getWorkspaceRoot();
+      if (workspaceRoot === undefined) {
+        throw new RpcUserError(MCP_NO_WORKSPACE_ERROR, 'WORKSPACE_NOT_OPEN');
+      }
+
+      this.logger.info('RPC: mcpDirectory:makeGlobal', {
+        serverKey: input.serverKey,
+        homeTargets: input.homeTargets,
+      });
+      try {
+        const results = await this.installService.makeGlobal(
+          input.serverKey,
+          workspaceRoot,
+          input.homeTargets,
+        );
+        const failures = results.filter((r) => !r.success);
+        if (failures.length > 0) {
+          this.logger.warn('MCP make global partial failure', {
+            serverKey: input.serverKey,
+            failures: failures.map((r) => ({
+              target: r.target,
+              code: r.code,
+            })),
+          });
+        }
+        return { success: true, results };
+      } catch (error: unknown) {
+        // degradation-audit: reported - the cause is logged (and sent to Sentry
+        // unless it is the store's expected refusal); the user gets fixed copy.
+        const err = error instanceof Error ? error : new Error(String(error));
+        if (err.name !== 'McpIntentScopeError') {
+          this.sentryService.captureException(err, {
+            errorSource: 'McpDirectoryRpcHandlers.registerMakeGlobal',
+          });
+        }
+        this.logger.error('RPC: mcpDirectory:makeGlobal failed', err);
+        return {
+          success: false,
+          results: [],
+          error: mcpMakeGlobalFailureCopy(input.serverKey),
+        };
+      }
+    });
+  }
+
+  /**
+   * `mcpDirectory:setStdioApproval` (#1506): record the user's Allow or Block
+   * for one agent-recorded stdio command.
+   *
+   * The renderer sends the fingerprint AND the `requestedAt` its prompt
+   * showed, so a run that the agent changed in between is refused instead of
+   * approved. The timestamp also catches a swapped environment value, which no
+   * fingerprint can show. A refusal carries fixed copy; the cause stays in the
+   * log.
+   */
+  private registerSetStdioApproval(): void {
+    this.rpcHandler.registerMethod<
+      McpDirectorySetStdioApprovalParams,
+      McpDirectorySetStdioApprovalResult
+    >('mcpDirectory:setStdioApproval', async (params) => {
+      const parsed = SetMcpStdioApprovalSchema.safeParse(params);
+      if (!parsed.success) {
+        throw new RpcUserError(MCP_APPROVAL_INVALID_ERROR, 'INVALID_PARAMS');
+      }
+      const input = parsed.data;
+      const workspaceRoot = this.getWorkspaceRoot();
+      if (input.scope === 'workspace' && workspaceRoot === undefined) {
+        throw new RpcUserError(MCP_NO_WORKSPACE_ERROR, 'WORKSPACE_NOT_OPEN');
+      }
+
+      this.logger.info('RPC: mcpDirectory:setStdioApproval', {
+        serverKey: input.serverKey,
+        scope: input.scope,
+        decision: input.decision,
+      });
+      try {
+        const approval = this.installService.setStdioApproval(input.serverKey, {
+          scope: input.scope === 'workspace' ? 'workspace' : 'global',
+          ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          decision: input.decision,
+          expectedFingerprint: input.fingerprint,
+          ...(input.requestedAt === undefined
+            ? {}
+            : { expectedRequestedAt: input.requestedAt }),
+        });
+        return { success: true, approval };
+      } catch (error: unknown) {
+        // degradation-audit: reported - the cause is logged (and sent to
+        // Sentry unless it is the store's expected refusal); the user gets
+        // fixed copy and the decision is NOT recorded.
+        const err = error instanceof Error ? error : new Error(String(error));
+        const scopeError =
+          err.name === 'McpIntentScopeError'
+            ? (err as { code?: string }).code
+            : undefined;
+        if (scopeError === undefined) {
+          this.sentryService.captureException(withoutStoreCause(err), {
+            errorSource: 'McpDirectoryRpcHandlers.registerSetStdioApproval',
+          });
+        }
+        this.logger.error('RPC: mcpDirectory:setStdioApproval failed', err);
+        return scopeError === 'command-changed'
+          ? {
+              success: false,
+              commandChanged: true,
+              error: MCP_APPROVAL_COMMAND_CHANGED_ERROR,
+            }
+          : {
+              success: false,
+              error: mcpApprovalFailureCopy(input.serverKey),
+            };
       }
     });
   }
@@ -489,7 +780,6 @@ export class McpDirectoryRpcHandlers {
         this.logger.info('RPC: mcpDirectory:uninstall', {
           serverKey: input.serverKey,
           targets: input.targets,
-          force: input.force,
         });
 
         const workspaceRoot = this.getWorkspaceRoot();
@@ -498,19 +788,25 @@ export class McpDirectoryRpcHandlers {
           input.serverKey,
           input.targets,
           workspaceRoot,
-          { force: input.force },
         );
 
         return { results };
       } catch (error) {
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'McpDirectoryRpcHandlers.registerUninstall' },
-        );
-        this.logger.error('RPC: mcpDirectory:uninstall failed', {
-          error: String(error),
+        // degradation-audit: reported - the cause goes to Sentry and the log;
+        // the UI gets a coded failure with fixed copy, never an empty success
+        // that reads as "nothing to remove" (an unreadable intent store
+        // throws McpIntentPersistError here).
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.sentryService.captureException(err, {
+          errorSource: 'McpDirectoryRpcHandlers.registerUninstall',
         });
-        return { results: [] };
+        this.logger.error('RPC: mcpDirectory:uninstall failed', err);
+        const code = callFailureCode(error, 'uninstall-failed');
+        return {
+          results: [],
+          code,
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY[code],
+        };
       }
     });
   }
@@ -524,19 +820,48 @@ export class McpDirectoryRpcHandlers {
         this.logger.debug('RPC: mcpDirectory:listInstalled');
 
         const workspaceRoot = this.getWorkspaceRoot();
-        const servers = await this.installService.listInstalled(workspaceRoot);
+        const rows = await this.installService.listInstalled(workspaceRoot);
 
-        return { servers };
+        return { servers: this.withInstallScope(rows, workspaceRoot) };
       } catch (error) {
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'McpDirectoryRpcHandlers.registerListInstalled' },
-        );
-        this.logger.error('RPC: mcpDirectory:listInstalled failed', {
-          error: String(error),
+        // degradation-audit: reported - the cause goes to Sentry and the log;
+        // the UI gets a coded failure with fixed copy instead of an empty
+        // list that reads as "no servers installed".
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.sentryService.captureException(err, {
+          errorSource: 'McpDirectoryRpcHandlers.registerListInstalled',
         });
-        return { servers: [] };
+        this.logger.error('RPC: mcpDirectory:listInstalled failed', err);
+        const code = callFailureCode(error, 'list-failed');
+        return {
+          servers: [],
+          code,
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY[code],
+        };
       }
+    });
+  }
+
+  /**
+   * Report the INSTALL scope on each Ptah-managed row (D-4): a row whose
+   * server this workspace recorded says `workspace` or `global` from the
+   * intent, so a global install written to a project file (`.mcp.json`) is
+   * not shown as workspace-only and Make global is offered only for a real
+   * workspace install. Every other row keeps the file-location scope
+   * `listInstalled` classified.
+   */
+  private withInstallScope(
+    rows: readonly InstalledMcpServer[],
+    workspaceRoot: string | undefined,
+  ): InstalledMcpServer[] {
+    if (workspaceRoot === undefined) return [...rows];
+    return rows.map((row) => {
+      if (!row.managedByPtah) return row;
+      const scope = this.installService.intentScopeOf(
+        row.serverKey,
+        workspaceRoot,
+      );
+      return scope === undefined ? row : { ...row, scope };
     });
   }
 
@@ -570,6 +895,20 @@ export class McpDirectoryRpcHandlers {
           'RPC: mcpDirectory:getPopular failed',
           error instanceof Error ? error : new Error(String(error)),
         );
+        if (isMcpRegistryShapeError(error)) {
+          return {
+            servers: [],
+            errorCode: error.code,
+            error: MCP_REGISTRY_ERROR_MESSAGES[error.code],
+          };
+        }
+        if (params.source !== 'smithery') {
+          return {
+            servers: [],
+            errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+            error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+          };
+        }
         return { servers: [] };
       }
     });
@@ -647,7 +986,10 @@ export class McpDirectoryRpcHandlers {
           errorSource: 'McpDirectoryRpcHandlers.registerGetSmitheryKeyStatus',
         });
         this.logger.error('RPC: mcpDirectory:getSmitheryKeyStatus failed', err);
-        return { configured: false };
+        // Not { configured: false }: that would show the key form as if no key
+        // were saved. The renderer shows an error with Retry instead. A fixed
+        // message: the transport sends .message to the renderer as is.
+        throw new Error('Could not read the Smithery API key status');
       }
     });
   }
@@ -1295,9 +1637,68 @@ export class McpDirectoryRpcHandlers {
     };
   }
 
+  /**
+   * N6: record an explicit workspace ON for a server that was just written to
+   * a workspace-scope target. See the file header for the global-scope rule.
+   *
+   * Never throws: the install already happened, so a failed write becomes a
+   * warning naming the server. The resolver is looked up at call time rather
+   * than at construction, so this handler's boot order does not matter; a
+   * container without the capability policy has no policy to record into, so
+   * there is nothing to warn about.
+   *
+   * @returns the warning to attach to the result, or `undefined`.
+   */
+  private async recordInstalledCapability(
+    serverKey: string,
+    successes: readonly McpInstallResult[],
+    workspaceRoot: string | undefined,
+  ): Promise<string | undefined> {
+    if (workspaceRoot === undefined) return undefined;
+    const wroteWorkspaceTarget = successes.some(
+      (result) =>
+        classifyMcpScope({
+          origin: 'harness-config',
+          target: result.target,
+        }) === 'workspace',
+    );
+    if (!wroteWorkspaceTarget) return undefined;
+    if (
+      !this.container.isRegistered(SDK_TOKENS.SDK_CAPABILITY_RESOLVER, true)
+    ) {
+      return undefined;
+    }
+
+    try {
+      const resolver = this.container.resolve<ICapabilityResolver>(
+        SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
+      );
+      await resolver.setExplicit(workspaceRoot, 'mcp', serverKey, true);
+      return undefined;
+    } catch (error: unknown) {
+      this.logger.warn(
+        'MCP server installed, but its workspace capability ON was not recorded',
+        {
+          serverKey,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return (
+        `"${serverKey}" was installed, but Ptah could not record it as ` +
+        'enabled for this workspace. Turn it on in the Marketplace if it ' +
+        'does not load.'
+      );
+    }
+  }
+
   private getWorkspaceRoot(): string | undefined {
     return this.workspaceProvider.getWorkspaceRoot();
   }
+}
+
+/** A target whose config file lives in the user's home folder. */
+function isHomeTarget(target: McpInstallTarget): boolean {
+  return classifyMcpScope({ origin: 'harness-config', target }) === 'global';
 }
 
 /**
@@ -1312,4 +1713,33 @@ function classifyOAuthFailure(error: Error): McpOAuthFailureReason {
     error.name === OAUTH_DISCOVERY_ERROR_NAME
     ? 'no-oauth-discovery'
     : 'other';
+}
+
+/**
+ * The coded failure for a whole listInstalled/uninstall call: an unreadable
+ * intent store gets its own copy, anything else the call's generic one.
+ */
+function callFailureCode(
+  error: unknown,
+  fallback: McpDirectoryCallFailureCode,
+): McpDirectoryCallFailureCode {
+  return error instanceof McpIntentPersistError
+    ? 'intent-unreadable'
+    : fallback;
+}
+
+/**
+ * The same failure with no `cause`, for an external error report (#1506).
+ *
+ * SECURITY: an {@link McpIntentPersistError} carries the filesystem or
+ * `JSON.parse` failure as its `cause`, and a parse failure quotes a snippet of
+ * the intent file. That snippet can hold an MCP server's environment VALUE, so
+ * Sentry gets the coded failure alone, with no path and no cause. The local log
+ * still gets the whole error, cause included.
+ */
+function withoutStoreCause(error: Error): Error {
+  if (!(error instanceof McpIntentPersistError)) return error;
+  const safe = new Error(`${error.message} (${error.code})`);
+  safe.name = error.name;
+  return safe;
 }

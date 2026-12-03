@@ -24,9 +24,9 @@
  *
  * **Every read flushes first.** `drainForSession`, `peekForSession`,
  * `countUnprocessed` and `backfillSessionId` all call {@link flush} before they
- * touch SQL, so no caller can observe a state where a row it just enqueued is
- * missing. That is what keeps the batching invisible to everything except the
- * event loop.
+ * touch SQL. A flush writes at most one bounded transaction. Rows above that
+ * cap remain pending until the next tick, so a read can return before an
+ * unusually large backlog is fully durable.
  *
  * Deleting old rows is NOT this store's job: `ObservationRetentionStore`
  * (`retention/observation-retention.store.ts`) purges processed rows and
@@ -34,10 +34,10 @@
  */
 import { inject, injectable } from 'tsyringe';
 import { blankToUndefined } from '@ptah-extension/shared';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { RepeatedWarningLimiter, TOKENS } from '@ptah-extension/vscode-core';
+import type { CuratorLogger, SqliteDbProvider } from './sqlite-reader-deps.types';
 import {
   PERSISTENCE_TOKENS,
-  SqliteConnectionService,
   type SqliteDatabase,
   type SqliteStatement,
 } from '@ptah-extension/persistence-sqlite';
@@ -124,6 +124,7 @@ const FLUSH_INTERVAL_MS = 250;
 
 /** Pending row count that forces an immediate flush rather than waiting. */
 const FLUSH_THRESHOLD = 64;
+const MAX_TRANSACTION_ROWS = 16;
 
 /**
  * Hard ceiling on the pending buffer. Only reachable when the connection is
@@ -283,6 +284,14 @@ export class ObservationQueueStore {
 
   /** Rows captured but not yet written. Drained by {@link flush}. */
   private pending: PendingObservation[] = [];
+  private retryPending = false;
+  /**
+   * A failing flush is retried every 250 ms; without a limit that is about four
+   * warnings a second for as long as persistence stays down.
+   */
+  private readonly flushWarnings = new RepeatedWarningLimiter();
+  /** Failed flush attempts since the last successful one. */
+  private failedFlushes = 0;
 
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -301,9 +310,9 @@ export class ObservationQueueStore {
   private cachedDb: SqliteDatabase | null = null;
 
   constructor(
-    @inject(TOKENS.LOGGER) private readonly logger: Logger,
+    @inject(TOKENS.LOGGER) private readonly logger: CuratorLogger,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
-    private readonly connection: SqliteConnectionService,
+    private readonly connection: SqliteDbProvider,
   ) {}
 
   /** Rows captured but not yet written. Test/diagnostic accessor. */
@@ -388,42 +397,51 @@ export class ObservationQueueStore {
     });
 
     if (this.pending.length >= FLUSH_THRESHOLD) {
-      this.flush();
+      if (!this.retryPending) this.flushBatch();
       return;
     }
     this.armFlushTimer();
   }
 
   /**
-   * Write every pending observation in ONE transaction, then publish their
-   * capture events.
+   * Write all pending rows in bounded transactions, then publish captures.
    *
    * Idempotent and safe to call at any time: with nothing pending it only
    * disarms the timer. Never throws — the capture path is a hook callback with
    * no caller able to act on a persistence failure, so a failed batch is logged
-   * and dropped exactly as a failed single insert was before.
+   * and retained for a scheduled retry.
    */
   flush(): void {
-    this.disarmFlushTimer();
-    if (this.pending.length === 0) return;
+    while (this.pending.length > 0 && this.flushBatch()) {
+      // Each transaction is capped; stop at the first failed transaction.
+    }
+  }
 
-    const batch = this.pending;
-    this.pending = [];
+  private flushBatch(): boolean {
+    this.disarmFlushTimer();
+    if (this.pending.length === 0) return true;
+
+    const batch = this.pending.splice(0, MAX_TRANSACTION_ROWS);
 
     let db: SqliteDatabase;
     try {
       db = this.connection.db;
     } catch (error: unknown) {
-      this.logger.warn(
+      // degradation-audit: reported - warnFlushFailure logs at warn, at most
+      // once a minute with a repeat count; the batch is put back in `pending`
+      // and a retry flush is scheduled.
+      this.warnFlushFailure(
         '[memory-curator] observation-queue flush skipped — persistence unavailable',
-        {
-          dropped: batch.length,
-          error: error instanceof Error ? error.message : String(error),
-        },
+        batch.length,
+        error,
       );
-      return;
+      this.pending.unshift(...batch);
+      this.retryPending = true;
+      this.scheduleRemainingFlush(250);
+      return false;
     }
 
+    const started = performance.now();
     try {
       const stmt = this.statement(db, INSERT_SQL);
       const txn = db.transaction(((..._args: unknown[]) => {
@@ -431,14 +449,58 @@ export class ObservationQueueStore {
       }) as (...args: unknown[]) => unknown);
       txn();
     } catch (error: unknown) {
-      this.logger.warn('[memory-curator] observation-queue flush failed', {
-        dropped: batch.length,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
+      // degradation-audit: reported - warnFlushFailure logs at warn, at most
+      // once a minute with a repeat count; the batch is put back in `pending`
+      // and a retry flush is scheduled.
+      this.warnFlushFailure(
+        '[memory-curator] observation-queue flush failed',
+        batch.length,
+        error,
+      );
+      this.pending.unshift(...batch);
+      this.retryPending = true;
+      this.scheduleRemainingFlush(250);
+      return false;
     }
 
+    const ms = performance.now() - started;
+    if (ms > 50) this.logger.warn(
+      '[memory-curator] slow observation-queue transaction',
+      { rows: batch.length, ms },
+    );
+
     for (const entry of batch) this.emitCapture(entry.capture);
+    if (this.failedFlushes > 0) {
+      this.logger.info('[memory-curator] observation-queue flush recovered', {
+        failedAttempts: this.failedFlushes,
+      });
+      this.failedFlushes = 0;
+    }
+    this.retryPending = false;
+    this.scheduleRemainingFlush();
+    return true;
+  }
+
+  /** Warn about a failed flush without flooding the log while retries repeat. */
+  private warnFlushFailure(message: string, retained: number, error: unknown): void {
+    this.failedFlushes += 1;
+    const suppressed = this.flushWarnings.admit(message);
+    if (suppressed === null) return;
+    this.logger.warn(message, {
+      retained,
+      failedAttempts: this.failedFlushes,
+      ...(suppressed > 0 && { suppressedSinceLastWarning: suppressed }),
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  /** Flush every bounded transaction before a synchronous read or rekey. */
+  private flushAll(): void {
+    if (this.pending.length > 0 && this.retryPending) {
+      throw new Error('Observation queue persistence failed');
+    }
+    this.flush();
+    if (this.pending.length > 0) throw new Error('Observation queue persistence failed');
   }
 
   /**
@@ -448,11 +510,23 @@ export class ObservationQueueStore {
    * connection.
    */
   dispose(): void {
+    if (this.pending.length > 0 && this.retryPending) return;
     this.flush();
+    if (this.pending.length > 0) return;
     this.disarmFlushTimer();
     this.statements.clear();
     this.cachedDb = null;
     this.captureListeners.clear();
+  }
+
+  private scheduleRemainingFlush(delayMs = 0): void {
+    if (this.pending.length === 0 || this.flushTimer !== null) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.retryPending = false;
+      this.flushBatch();
+    }, delayMs);
+    this.flushTimer.unref?.();
   }
 
   private armFlushTimer(): void {
@@ -461,7 +535,7 @@ export class ObservationQueueStore {
       // Cleared first so the flush's own `disarmFlushTimer` is a no-op rather
       // than clearing a handle that has already fired.
       this.flushTimer = null;
-      this.flush();
+      this.flushBatch();
     }, FLUSH_INTERVAL_MS);
     // Same defect class as commit 5dc525f02: a ref'd timer on a 250 ms loop
     // keeps the CLI's event loop alive after the work is done.
@@ -528,7 +602,7 @@ export class ObservationQueueStore {
     limit = 500,
     byteBudget = OBSERVATION_DRAIN_BYTE_BUDGET,
   ): readonly ObservationDraftRow[] {
-    this.flush();
+    this.flushAll();
     const clamped = Math.max(1, Math.min(2000, limit));
     const budget = Math.max(1, byteBudget);
     const stmt = this.statement(this.connection.db, DRAIN_SQL);
@@ -559,7 +633,7 @@ export class ObservationQueueStore {
     sessionId: string,
     limit = 50,
   ): readonly ObservationQueueRow[] {
-    this.flush();
+    this.flushAll();
     const clamped = Math.max(1, Math.min(500, limit));
     const rows = this.statement(this.connection.db, PEEK_SQL).all(
       sessionId,
@@ -616,7 +690,7 @@ export class ObservationQueueStore {
     const to = blankToUndefined(toId);
     if (from === undefined || to === undefined || from === to) return 0;
 
-    this.flush();
+    this.flushAll();
 
     const db = this.connection.db;
     let changes = 0;
@@ -648,7 +722,7 @@ export class ObservationQueueStore {
   }
 
   countUnprocessed(sessionId: string): number {
-    this.flush();
+    this.flushAll();
     const row = this.statement(this.connection.db, COUNT_UNPROCESSED_SQL).get(
       sessionId,
     ) as { n: number } | undefined;

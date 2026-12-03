@@ -15,6 +15,8 @@ export type {
   SqliteVecPathResolver,
 } from './lib/sqlite-connection.service';
 
+export type { SlowStatementSink } from './lib/slow-statement-timing';
+
 export type {
   VecLoadDiagnostic,
   VecLoadReason,
@@ -23,6 +25,7 @@ export type {
 export {
   resolveVecPackageName,
   resolveVecBinaryName,
+  toUnpackedAsarPath,
 } from './lib/vec-load-diagnostic';
 
 export type { IBackupService, BackupKind } from './lib/backup.service';
@@ -37,6 +40,7 @@ export {
   DB_INTEGRITY_CHECK_INTERVAL_MS,
   INTEGRITY_WORKER_BUDGET_MS,
 } from './lib/integrity/integrity-check.service';
+export { SqliteTableSizeReportService } from './lib/table-size-report.service';
 export { DbWorkerRunner } from './lib/integrity/db-worker-runner';
 export type {
   DbWorkerRun,
@@ -91,6 +95,24 @@ export type {
   SqliteReclaimStepResult,
 } from './lib/sqlite-page-reclaimer';
 
+export {
+  WalCheckpointScheduler,
+  DEFAULT_WAL_CHECKPOINT_SCHEDULER_OPTIONS,
+} from './lib/wal-checkpoint/wal-checkpoint-scheduler';
+export type {
+  WalCheckpointSchedulerOptions,
+  WalFileStat,
+} from './lib/wal-checkpoint/wal-checkpoint-scheduler';
+export type { WalAutoCheckpointOutcome } from './lib/wal-checkpoint/wal-checkpoint-state';
+export type {
+  ISqliteExclusiveAccess,
+  SqliteExclusiveAccessLease,
+} from './lib/wal-checkpoint/sqlite-exclusive-access.port';
+export type {
+  IWalCheckpointWorkerProcess,
+  IWalCheckpointWorkerProcessFactory,
+} from './lib/wal-checkpoint/wal-checkpoint-worker.port';
+
 export type { IEmbedder } from './lib/embedder/embedder.interface';
 
 export { PERSISTENCE_TOKENS } from './lib/di/tokens';
@@ -98,4 +120,42 @@ export type { PersistenceDIToken } from './lib/di/tokens';
 
 export { registerPersistenceSqliteServices } from './lib/di/register';
 
+export { SessionStoreDatabase } from './lib/session-store/session-store-database';
+export { SqliteSessionRecordRepository } from './lib/session-store/sqlite-session-record-repository';
+export { SqliteHostRunLeaseRepository } from './lib/session-store/sqlite-host-run-lease-repository';
+export {
+  SessionStatsRepository,
+  sessionUsageContributionSchema,
+  usageExecutorTypeSchema,
+  usagePhaseKindSchema,
+} from './lib/session-store/session-stats-repository';
+export { SqliteSessionUsageSink } from './lib/session-store/sqlite-session-usage-sink';
+export { SqliteUsageCursorRepository } from './lib/session-store/usage-cursor-repository';
+export type {
+  UsageSourceCursor,
+  UsageCursorRepository,
+} from './lib/session-store/usage-cursor-repository';
+export type {
+  SessionUsageContribution,
+  UsageExecutorType,
+  UsageDimensionTotal,
+  SessionStatsRow,
+  SessionUsageGroup,
+  TopUsageSession,
+  SessionModelUsageRow,
+} from './lib/session-store/session-stats-repository';
+export { FileSessionBlobStore } from './lib/session-store/file-session-blob-store';
+export {
+  resolveSessionStoreDbPath,
+  resolveSessionBlobRoot,
+} from './lib/session-store/session-store-db-path';
+export {
+  registerSessionStoreServices,
+  type RegisteredSessionStore,
+} from './lib/session-store/register-session-store';
+export { SessionStoreGate } from './lib/session-store/session-store-gate';
+
 export { resolvePtahDbPath } from './lib/db-path';
+
+export * from './lib/bots/bot-repository';
+export { SqliteBotRepository } from './lib/bots/sqlite-bot-repository';

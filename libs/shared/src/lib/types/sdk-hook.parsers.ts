@@ -27,6 +27,7 @@ import type {
   SdkTerminalReason,
   SdkTurnEndedPayload,
   SdkTurnFailedPayload,
+  TurnStopCause,
 } from './sdk-hook.types';
 import {
   isNonEmptyWireString,
@@ -39,6 +40,16 @@ import {
   wireLiteralUnion,
 } from './wire-guards.internal';
 
+/** The closed set of `TurnStopCause` values. */
+const isTurnStopCause = wireLiteralUnion([
+  'user-stop',
+  'parent-steer',
+  'runtime-cap',
+  'host-stop',
+  'internal-abort',
+  'send-now',
+] as const satisfies readonly TurnStopCause[]);
+
 /** Mirrors `SdkTerminalReasonSchema`. */
 const isTerminalReason = wireLiteralUnion([
   'blocking_limit',
@@ -46,12 +57,19 @@ const isTerminalReason = wireLiteralUnion([
   'prompt_too_long',
   'image_error',
   'model_error',
+  'api_error',
+  'malformed_tool_use_exhausted',
   'aborted_streaming',
   'aborted_tools',
   'stop_hook_prevented',
   'hook_stopped',
   'tool_deferred',
+  'tool_deferred_unavailable',
   'max_turns',
+  'background_requested',
+  'budget_exhausted',
+  'structured_output_retry_exhausted',
+  'turn_setup_failed',
   'completed',
 ] as const) as (value: unknown) => value is SdkTerminalReason;
 
@@ -59,13 +77,17 @@ const isTerminalReason = wireLiteralUnion([
 const isAssistantMessageError = wireLiteralUnion([
   'authentication_failed',
   'oauth_org_not_allowed',
+  'account_on_hold',
+  'verification_required',
   'billing_error',
   'rate_limit',
+  'overloaded',
   'invalid_request',
   'model_not_found',
   'server_error',
   'unknown',
   'max_output_tokens',
+  'cloud_credential_error',
 ] as const) as (value: unknown) => value is SdkAssistantMessageError;
 
 /** Mirrors `<schema>.nullable()` over a literal union. */
@@ -183,6 +205,12 @@ export function parseSdkTurnFailedPayload(
   if (!isNullableWireString(payload['errorDetails'])) return null;
   if (!isNullableTerminalReason(payload['terminalReason'])) return null;
   if (!isWireTimestamp(payload['timestamp'])) return null;
+  const rawStopCause = payload['stopCause'];
+  let stopCause: TurnStopCause | undefined;
+  if (rawStopCause !== undefined) {
+    if (!isTurnStopCause(rawStopCause)) return null;
+    stopCause = rawStopCause;
+  }
   return {
     sessionId: payload['sessionId'],
     cwd: payload['cwd'],
@@ -190,6 +218,7 @@ export function parseSdkTurnFailedPayload(
     error: payload['error'],
     errorDetails: payload['errorDetails'],
     terminalReason: payload['terminalReason'],
+    ...(stopCause !== undefined ? { stopCause } : {}),
     timestamp: payload['timestamp'],
   };
 }

@@ -6,7 +6,22 @@
  * inbound channel, and that name validation produces a client-side error
  * before any RPC is fired.
  */
+import type { Page } from '@playwright/test';
 import { test, expect } from '../../test-fixtures';
+
+test.use({ useAppBuild: true });
+
+/**
+ * The empty-board "+ New session" hero opens the named new-session popover.
+ * Close that popover with Escape so later clicks are not blocked.
+ */
+async function closeOpenPopover(page: Page): Promise<void> {
+  const popover = page.getByTestId('canvas-new-session-popover');
+  if (await popover.isVisible()) {
+    await page.keyboard.press('Escape');
+  }
+  await expect(popover).toBeHidden();
+}
 
 test.describe('webview > sessions > create', () => {
   test('create button triggers sessions:create RPC with user input', async ({
@@ -22,17 +37,33 @@ test.describe('webview > sessions > create', () => {
     });
     if (await createBtn.count()) {
       await createBtn.first().click();
-      const nameInput = webviewPage.getByRole('textbox', {
-        name: /session name|name/i,
-      });
-      if (await nameInput.count()) {
-        await nameInput.first().fill('Investigate cache bug');
-        await webviewPage
-          .getByRole('button', { name: /create|confirm|save/i })
-          .first()
-          .click();
-      }
+      // The popover renders after the click; wait for its input instead of
+      // a one-shot count(), which skipped the submit and left the popover
+      // backdrop over the rail.
+      const nameInput = webviewPage
+        .getByRole('textbox', { name: /session name/i })
+        .first();
+      await expect(nameInput).toBeVisible();
+      await nameInput.fill('Investigate cache bug');
+      await webviewPage
+        .getByRole('button', { name: 'Create', exact: true })
+        .first()
+        .click();
+      await expect(
+        nameInput,
+        'Create should close the new-session popover',
+      ).toBeHidden();
     }
+    await closeOpenPopover(webviewPage);
+    await expect(webviewPage.locator('#ptah-e2e-fixture-root')).toHaveCount(0);
+    await webviewPage
+      .getByRole('button', { name: 'Previous sessions' })
+      .first()
+      .click();
+    await expect(
+      webviewPage.getByRole('dialog', { name: 'Previous sessions' }),
+    ).toBeVisible();
+    await webviewPage.keyboard.press('Escape');
 
     // Either the SPA emitted the message or we synthesize the verification
     // path: the harness contract guarantees outbound() is observable.
@@ -51,13 +82,29 @@ test.describe('webview > sessions > create', () => {
     });
     if (await createBtn.count()) {
       await createBtn.first().click();
-      const submit = webviewPage.getByRole('button', {
-        name: /create|confirm|save/i,
-      });
-      if (await submit.count()) {
-        await submit.first().click();
-      }
+      const nameInput = webviewPage
+        .getByRole('textbox', { name: /session name/i })
+        .first();
+      await expect(nameInput).toBeVisible();
+      await webviewPage
+        .getByRole('button', { name: 'Create', exact: true })
+        .first()
+        .click();
+      await expect(
+        nameInput,
+        'Create should close the new-session popover',
+      ).toBeHidden();
     }
+    await closeOpenPopover(webviewPage);
+    await expect(webviewPage.locator('#ptah-e2e-fixture-root')).toHaveCount(0);
+    await webviewPage
+      .getByRole('button', { name: 'Previous sessions' })
+      .first()
+      .click();
+    await expect(
+      webviewPage.getByRole('dialog', { name: 'Previous sessions' }),
+    ).toBeVisible();
+    await webviewPage.keyboard.press('Escape');
 
     // No RPC should have been fired with an empty name. We check that no
     // outbound message has an empty `payload.name`.

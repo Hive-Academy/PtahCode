@@ -13,10 +13,16 @@
  * - git:showFile         - Show file content from HEAD revision
  * - git:diffFile         - Resolve both sides of a staged/worktree file diff
  * - git:applyHunks       - Stage/unstage/revert selected hunks of one file
- * - git:push             - Push the current branch to its upstream remote
+ * - git:push             - Push the current branch (sets upstream when missing)
+ * - git:pull             - Fast-forward the current branch from its upstream
+ * - git:fetch            - Fetch and prune remote-tracking refs
  * - git:branches         - List local/remote branches with ahead/behind counts
  * - git:checkout         - Checkout a branch (with dirty-tree guard)
  * - git:stashList        - List all stash entries
+ * - git:stashApply       - Apply one stash entry (kept)
+ * - git:stashPop         - Apply and remove one stash entry
+ * - git:stashDrop        - Remove one stash entry (destructive)
+ * - git:stashShow        - List the files one stash entry changed
  * - git:tags             - List tags sorted by creation date
  * - git:remotes          - List configured remotes
  * - git:lastCommit       - Get the last commit details for a ref
@@ -36,16 +42,21 @@ import type {
   RpcHandler,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS, type ISessionOrganizationRecorder } from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
   IFileSystemProvider,
 } from '@ptah-extension/platform-core';
+import { GitOperationOutputThrottle } from './git-operation-output.throttle';
+import { GitRootResolver, createWorktreeRootProbe } from './git-root-resolver';
 import {
   parseGitApplyHunksParams,
+  parseGitCommitParams,
   parseGitDiffFileParams,
   parseGitReviewChangesParams,
   parseGitReviewFileParams,
+  parseGitStashRefParams,
+  parseGitWorkspaceScopedParams,
 } from './git-rpc.schema';
 import type {
   GitInfoParams,
@@ -54,6 +65,7 @@ import type {
   GitReviewChangesResult,
   GitReviewFileParams,
   GitReviewFileResult,
+  GitWorktreesParams,
   GitWorktreesResult,
   GitAddWorktreeParams,
   GitAddWorktreeResult,
@@ -67,6 +79,7 @@ import type {
   GitDiscardResult,
   GitCommitParams,
   GitCommitResult,
+  GitOperationOutputPayload,
   GitShowFileParams,
   GitShowFileResult,
   GitDiffFileParams,
@@ -79,6 +92,14 @@ import type {
   DiffSideRef,
   GitPushParams,
   GitPushResult,
+  GitPullParams,
+  GitPullResult,
+  GitFetchParams,
+  GitFetchResult,
+  GitStashRefParams,
+  GitStashMutationResult,
+  GitStashShowParams,
+  GitStashShowResult,
   GitBranchesParams,
   GitBranchesResult,
   GitCheckoutParams,
@@ -115,26 +136,49 @@ export class GitRpcHandlers {
     'git:diffFile',
     'git:applyHunks',
     'git:push',
+    'git:pull',
+    'git:fetch',
     'git:branches',
     'git:checkout',
     'git:stashList',
+    'git:stashApply',
+    'git:stashPop',
+    'git:stashDrop',
+    'git:stashShow',
     'git:tags',
     'git:remotes',
     'git:lastCommit',
   ] as const satisfies readonly RpcMethodName[];
 
+  /**
+   * Every `git:*` root goes through this (TASK_2026_855 D5/D17/D18): a named
+   * root must be a registered folder or, except for worktree create/remove,
+   * a live worktree of one; it is re-validated on every call and a refused
+   * root never falls back to the active folder.
+   */
+  private readonly roots: GitRootResolver;
+
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TOKENS.RPC_HANDLER) private readonly rpcHandler: RpcHandler,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
-    private readonly workspace: IWorkspaceProvider,
+    workspace: IWorkspaceProvider,
     @inject(TOKENS.GIT_INFO_SERVICE)
     private readonly gitInfo: GitInfoService,
     @inject(TOKENS.WEBVIEW_MANAGER)
     private readonly webviewManager: WebviewManager,
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
     private readonly fileSystem: IFileSystemProvider,
-  ) {}
+    @inject(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, { isOptional: true })
+    private readonly organization?: ISessionOrganizationRecorder,
+  ) {
+    this.roots = new GitRootResolver({
+      workspace,
+      probe: createWorktreeRootProbe(gitInfo, fileSystem),
+      epoch: () => gitInfo.probeEpoch(),
+      warn: (message, context) => this.logger.warn(message, context),
+    });
+  }
 
   register(): void {
     this.registerGitInfo();
@@ -151,9 +195,13 @@ export class GitRpcHandlers {
     this.registerGitDiffFile();
     this.registerGitApplyHunks();
     this.registerGitPush();
+    this.registerGitPull();
+    this.registerGitFetch();
     this.registerGitBranches();
     this.registerGitCheckout();
     this.registerGitStashList();
+    this.registerGitStashMutations();
+    this.registerGitStashShow();
     this.registerGitTags();
     this.registerGitRemotes();
     this.registerGitLastCommit();
@@ -161,15 +209,20 @@ export class GitRpcHandlers {
 
   /**
    * git:info - Returns branch info and changed file list for the workspace
-   * folder named in `params.workspaceRoot`, falling back to the active
-   * workspace when omitted. An unregistered folder, or no workspace at all,
+   * folder (or a registered worktree of one) named in
+   * `params.workspaceRoot`, falling back to the active workspace when
+   * omitted. An unregistered folder, or no workspace at all,
    * returns a non-git default.
    */
   private registerGitInfo(): void {
     this.rpcHandler.registerMethod<GitInfoParams, GitInfoResult>(
       'git:info',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:info');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:info',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return {
             isGitRepo: false,
@@ -190,7 +243,11 @@ export class GitRpcHandlers {
     >('git:reviewChanges', async (rawParams) => {
       const params = parseGitReviewChangesParams(rawParams);
       if (!params) return this.reviewChangesFailure('Invalid review request.');
-      const root = this.resolveRoot(params.workspaceRoot, 'git:reviewChanges');
+      const root = await this.roots.resolve(
+        params.workspaceRoot,
+        'git:reviewChanges',
+        'folder-or-worktree',
+      );
       if (!root) return this.reviewChangesFailure('No workspace folder open.');
       return this.gitInfo.reviewChanges(root, params.base, params.head);
     });
@@ -209,7 +266,11 @@ export class GitRpcHandlers {
           'Invalid review file request.',
         );
         if (!params) return invalid;
-        const root = this.resolveRoot(params.workspaceRoot, 'git:reviewFile');
+        const root = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:reviewFile',
+          'folder-or-worktree',
+        );
         if (!root) return { ...invalid, error: 'No workspace folder open.' };
         return this.gitInfo.reviewFile(root, params);
       },
@@ -250,49 +311,24 @@ export class GitRpcHandlers {
   }
 
   /**
-   * Resolve the workspace folder a git operation should run in.
-   *
-   * When the caller names a folder, it must be one of the registered
-   * workspace folders — an unregistered folder resolves to undefined rather
-   * than falling back to the active folder, so a stale or malicious request
-   * can never read from (or worse, mutate) a different repository. With no
-   * folder named, the active workspace folder is used.
-   */
-  private resolveRoot(
-    requested: string | undefined,
-    method: string,
-  ): string | undefined {
-    if (requested) {
-      if (this.isRegisteredFolder(requested)) {
-        return requested;
-      }
-      this.logger.warn(
-        `[GitRpc] ${method} called with unregistered workspaceRoot`,
-        { workspaceRoot: requested } as unknown as Error,
-      );
-      return undefined;
-    }
-    return this.workspace.getWorkspaceRoot();
-  }
-
-  private isRegisteredFolder(requested: string): boolean {
-    const normalize = (p: string): string =>
-      p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    const target = normalize(requested);
-    return this.workspace
-      .getWorkspaceFolders()
-      .some((folder) => normalize(folder) === target);
-  }
-
-  /**
-   * git:worktrees - Returns all worktrees for the active workspace.
-   * If no workspace is open, returns an empty list.
+   * git:worktrees - Returns all worktrees for the workspace folder named in
+   * `params.workspaceRoot`, falling back to the active workspace. Invalid
+   * params, an unregistered folder or no workspace return an empty list.
    */
   private registerGitWorktrees(): void {
-    this.rpcHandler.registerMethod<Record<string, never>, GitWorktreesResult>(
+    this.rpcHandler.registerMethod<GitWorktreesParams, GitWorktreesResult>(
       'git:worktrees',
-      async () => {
-        const wsRoot = this.workspace.getWorkspaceRoot();
+      async (rawParams) => {
+        const params = parseGitWorkspaceScopedParams(rawParams);
+        if (!params) {
+          this.logger.warn('[GitRpc] git:worktrees called with invalid params');
+          return { worktrees: [] };
+        }
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:worktrees',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { worktrees: [] };
         }
@@ -318,7 +354,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitAddWorktreeParams, GitAddWorktreeResult>(
       'git:addWorktree',
       async (params) => {
-        const wsRoot = this.workspace.getWorkspaceRoot();
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:addWorktree',
+          'folder',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
@@ -382,7 +422,11 @@ export class GitRpcHandlers {
       GitRemoveWorktreeParams,
       GitRemoveWorktreeResult
     >('git:removeWorktree', async (params) => {
-      const wsRoot = this.workspace.getWorkspaceRoot();
+      const wsRoot = await this.roots.resolve(
+        params?.workspaceRoot,
+        'git:removeWorktree',
+        'folder',
+      );
       if (!wsRoot) {
         return { success: false, error: 'No workspace folder open' };
       }
@@ -400,7 +444,13 @@ export class GitRpcHandlers {
         wsRoot,
         params.path,
         params.force,
-      );
+      ).then((result) => {
+        if (result.success) {
+          const cleanup = this.organization?.clearRemovedWorktree?.(params.path);
+          if (cleanup && 'error' in cleanup) this.logger.warn('[GitRpc] Worktree removed but session link cleanup failed', { error: cleanup.error.message });
+        }
+        return result;
+      });
 
       if (!params.operationId) {
         return work;
@@ -459,7 +509,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitStageParams, GitStageResult>(
       'git:stage',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:stage');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:stage',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
@@ -480,7 +534,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitUnstageParams, GitUnstageResult>(
       'git:unstage',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:unstage');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:unstage',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
@@ -501,7 +559,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitDiscardParams, GitDiscardResult>(
       'git:discard',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:discard');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:discard',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
@@ -509,36 +571,106 @@ export class GitRpcHandlers {
         if (!params?.paths || params.paths.length === 0) {
           return { success: false, error: 'paths must be a non-empty array' };
         }
+        if (
+          params.worktreeOnly !== undefined &&
+          typeof params.worktreeOnly !== 'boolean'
+        ) {
+          return { success: false, error: 'worktreeOnly must be a boolean' };
+        }
+        const worktreeOnly = params.worktreeOnly === true;
 
         this.logger.warn(
           '[GitRpc] git:discard called — this is a destructive operation',
-          { paths: params.paths } as unknown as Error,
+          { paths: params.paths, worktreeOnly } as unknown as Error,
         );
 
-        return this.gitInfo.discardChanges(wsRoot, params.paths);
+        return this.gitInfo.discardChanges(wsRoot, params.paths, {
+          worktreeOnly,
+        });
       },
     );
   }
 
   /**
    * git:commit - Create a commit with the provided message.
+   *
+   * With an `operationId`, the hook output streams to the webview as
+   * throttled `git:operationOutput` pushes while the commit runs (see
+   * {@link GitOperationOutputThrottle}), the last of them sent before the
+   * result returns, and `git:cancelOperation` can stop it.
    */
   private registerGitCommit(): void {
     this.rpcHandler.registerMethod<GitCommitParams, GitCommitResult>(
       'git:commit',
-      async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:commit');
+      async (rawParams) => {
+        const params = parseGitCommitParams(rawParams);
+        if (!params) {
+          return { success: false, error: 'Invalid commit request.' };
+        }
+
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:commit',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
 
-        if (!params?.message || !params.message.trim()) {
+        if (!params.message.trim()) {
           return { success: false, error: 'Commit message cannot be empty' };
         }
 
-        return this.gitInfo.commit(wsRoot, params.message);
+        if (!params.operationId) {
+          return this.gitInfo.commit(wsRoot, params.message);
+        }
+        return this.commitWithLiveOutput(
+          wsRoot,
+          params.message,
+          params.operationId,
+        );
       },
     );
+  }
+
+  private async commitWithLiveOutput(
+    wsRoot: string,
+    message: string,
+    operationId: string,
+  ): Promise<GitCommitResult> {
+    // One error log per operation: with the webview gone every push fails.
+    let failureLogged = false;
+    const output = new GitOperationOutputThrottle(operationId, (payload) =>
+      this.broadcastOperationOutput(payload, () => {
+        if (failureLogged) return false;
+        failureLogged = true;
+        return true;
+      }),
+    );
+    try {
+      return await this.gitInfo.commit(wsRoot, message, {
+        operationId,
+        onOutput: (stream, chunk) => output.push(stream, chunk),
+      });
+    } finally {
+      await output.flush();
+    }
+  }
+
+  /** Push one output chunk; a failure is logged when `shouldLog()` says so. */
+  private broadcastOperationOutput(
+    payload: GitOperationOutputPayload,
+    shouldLog: () => boolean,
+  ): Promise<void> {
+    return this.webviewManager
+      .broadcastMessage('git:operationOutput', payload)
+      .catch((error: unknown) => {
+        if (!shouldLog()) return;
+        this.logger.error(
+          '[GitRpc] Failed to broadcast git:operationOutput',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      });
   }
 
   /**
@@ -548,7 +680,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitShowFileParams, GitShowFileResult>(
       'git:showFile',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:showFile');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:showFile',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { content: '' };
         }
@@ -590,7 +726,11 @@ export class GitRpcHandlers {
         }
 
         const originalPath = params.originalPath ?? params.path;
-        const wsRoot = this.resolveRoot(params.workspaceRoot, 'git:diffFile');
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:diffFile',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return this.diffFileFailure(
             params.path,
@@ -688,7 +828,11 @@ export class GitRpcHandlers {
           };
         }
 
-        const wsRoot = this.resolveRoot(params.workspaceRoot, 'git:applyHunks');
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:applyHunks',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return {
             success: false,
@@ -734,7 +878,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitPushParams, GitPushResult>(
       'git:push',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:push');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:push',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
@@ -748,6 +896,141 @@ export class GitRpcHandlers {
     );
   }
 
+  /** git:pull - Fast-forward the current branch (`git pull --ff-only`). */
+  private registerGitPull(): void {
+    this.rpcHandler.registerMethod<GitPullParams, GitPullResult>(
+      'git:pull',
+      async (rawParams) => {
+        const params = parseGitWorkspaceScopedParams(rawParams);
+        if (!params) return { success: false, error: 'Invalid pull request.' };
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:pull',
+          'folder-or-worktree',
+        );
+        if (!wsRoot) {
+          return { success: false, error: 'No workspace folder open' };
+        }
+        return this.gitInfo.pull(wsRoot);
+      },
+    );
+  }
+
+  /** git:fetch - Update and prune remote-tracking refs (`git fetch --prune`). */
+  private registerGitFetch(): void {
+    this.rpcHandler.registerMethod<GitFetchParams, GitFetchResult>(
+      'git:fetch',
+      async (rawParams) => {
+        const params = parseGitWorkspaceScopedParams(rawParams);
+        if (!params) return { success: false, error: 'Invalid fetch request.' };
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:fetch',
+          'folder-or-worktree',
+        );
+        if (!wsRoot) {
+          return { success: false, error: 'No workspace folder open' };
+        }
+        return this.gitInfo.fetch(wsRoot);
+      },
+    );
+  }
+
+  /**
+   * git:stashApply / git:stashPop / git:stashDrop - Mutate one stash entry.
+   *
+   * The stash list cache is invalidated by `GitInfoService` itself (every
+   * mutating git argv drops the workspace's read cache), and the working-tree
+   * change reaches the renderer through the git watcher's status push — the
+   * same refresh path `git:checkout` and `git:push` rely on.
+   */
+  private registerGitStashMutations(): void {
+    const mutations = [
+      [
+        'git:stashApply',
+        (root: string, index: number, expectedHash?: string) =>
+          expectedHash !== undefined
+            ? this.gitInfo.stashApply(root, index, expectedHash)
+            : this.gitInfo.stashApply(root, index),
+      ],
+      [
+        'git:stashPop',
+        (root: string, index: number, expectedHash?: string) =>
+          expectedHash !== undefined
+            ? this.gitInfo.stashPop(root, index, expectedHash)
+            : this.gitInfo.stashPop(root, index),
+      ],
+      [
+        'git:stashDrop',
+        (root: string, index: number, expectedHash?: string) =>
+          expectedHash !== undefined
+            ? this.gitInfo.stashDrop(root, index, expectedHash)
+            : this.gitInfo.stashDrop(root, index),
+      ],
+    ] as const;
+
+    for (const [method, run] of mutations) {
+      this.rpcHandler.registerMethod<GitStashRefParams, GitStashMutationResult>(
+        method,
+        async (rawParams) => {
+          const params = parseGitStashRefParams(rawParams);
+          if (!params) {
+            return { success: false, error: 'Invalid stash request.' };
+          }
+          const wsRoot = await this.roots.resolve(
+            params.workspaceRoot,
+            method,
+            'folder-or-worktree',
+          );
+          if (!wsRoot) {
+            return { success: false, error: 'No workspace folder open' };
+          }
+          if (method === 'git:stashDrop') {
+            this.logger.warn(
+              '[GitRpc] git:stashDrop called — this is a destructive operation',
+              { index: params.index } as unknown as Error,
+            );
+          }
+          return params.expectedHash !== undefined
+            ? run(wsRoot, params.index, params.expectedHash)
+            : run(wsRoot, params.index);
+        },
+      );
+    }
+  }
+
+  /**
+   * git:stashShow - Files changed by one stash entry. The per-file diff is
+   * read through `git:reviewChanges` (base `stash@{N}^1`, head `stash@{N}`)
+   * and `git:reviewFile`.
+   */
+  private registerGitStashShow(): void {
+    this.rpcHandler.registerMethod<GitStashShowParams, GitStashShowResult>(
+      'git:stashShow',
+      async (rawParams) => {
+        const params = parseGitStashRefParams(rawParams);
+        if (!params) {
+          return { success: false, files: [], error: 'Invalid stash request.' };
+        }
+        const wsRoot = await this.roots.resolve(
+          params.workspaceRoot,
+          'git:stashShow',
+          'folder-or-worktree',
+        );
+        if (!wsRoot) {
+          return {
+            success: false,
+            files: [],
+            error: 'No workspace folder open',
+          };
+        }
+        return params.expectedHash !== undefined
+          ? this.gitInfo.stashShow(wsRoot, params.index, params.expectedHash)
+          : this.gitInfo.stashShow(wsRoot, params.index);
+      },
+    );
+  }
+
   /**
    * git:branches - List local (and optionally remote) branches with ahead/behind counts.
    * Returns an empty result when no workspace is open (CLI adapter path).
@@ -756,7 +1039,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitBranchesParams, GitBranchesResult>(
       'git:branches',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:branches');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:branches',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           this.logger.debug(
             '[GitRpc] git:branches called with no workspace open',
@@ -770,15 +1057,20 @@ export class GitRpcHandlers {
   }
 
   /**
-   * git:checkout - Checkout a branch, optionally creating it.
-   * Returns { success: false, dirty: true } when working tree is dirty and force=false.
-   * Validates that branch param is non-empty before delegating.
+   * git:checkout - Switch branches (`git switch` semantics), optionally creating one.
+   * Returns { success: false, dirty: true, conflictingPaths } when git refuses
+   * because local changes would be overwritten. `stash` and `track` are passed
+   * through to GitInfoService. Validates that branch param is non-empty before delegating.
    */
   private registerGitCheckout(): void {
     this.rpcHandler.registerMethod<GitCheckoutParams, GitCheckoutResult>(
       'git:checkout',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:checkout');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:checkout',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { success: false, error: 'No workspace folder open' };
         }
@@ -791,6 +1083,8 @@ export class GitRpcHandlers {
           branch: params.branch,
           createNew: params.createNew,
           force: params.force,
+          stash: params.stash,
+          track: params.track,
         } as unknown as Error);
 
         return this.gitInfo.checkout(
@@ -798,6 +1092,7 @@ export class GitRpcHandlers {
           params.branch,
           params.createNew,
           params.force,
+          { stash: params.stash, track: params.track },
         );
       },
     );
@@ -810,7 +1105,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitStashListParams, GitStashListResult>(
       'git:stashList',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:stashList');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:stashList',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { count: 0, entries: [] };
         }
@@ -827,7 +1126,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitTagsParams, GitTagsResult>(
       'git:tags',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:tags');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:tags',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { tags: [] };
         }
@@ -844,7 +1147,11 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitRemotesParams, GitRemotesResult>(
       'git:remotes',
       async (params) => {
-        const wsRoot = this.resolveRoot(params?.workspaceRoot, 'git:remotes');
+        const wsRoot = await this.roots.resolve(
+          params?.workspaceRoot,
+          'git:remotes',
+          'folder-or-worktree',
+        );
         if (!wsRoot) {
           return { remotes: [] };
         }
@@ -861,9 +1168,10 @@ export class GitRpcHandlers {
     this.rpcHandler.registerMethod<GitLastCommitParams, GitLastCommitResult>(
       'git:lastCommit',
       async (params) => {
-        const wsRoot = this.resolveRoot(
+        const wsRoot = await this.roots.resolve(
           params?.workspaceRoot,
           'git:lastCommit',
+          'folder-or-worktree',
         );
         if (!wsRoot) {
           return {

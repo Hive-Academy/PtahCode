@@ -19,17 +19,22 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { MESSAGE_TYPES, lastPathSegment } from '@ptah-extension/shared';
-import type { WorkspaceChangedPayload } from '@ptah-extension/shared';
+import type {
+  SessionId,
+  WorkspaceChangedPayload,
+} from '@ptah-extension/shared';
 import { VSCodeService } from './vscode.service';
 import { AppStateManager } from './app-state.service';
 import { ClaudeRpcService } from './claude-rpc.service';
 import { WORKSPACE_COORDINATOR } from '../tokens/workspace-coordinator.token';
 import type { MessageHandler } from './message-router.types';
-
-export interface WorkspaceFolder {
-  path: string;
-  name: string;
-}
+import {
+  clampActiveWorkspaceIndex,
+  persistedActiveFolderName,
+  persistedWorkspaceFolders,
+  type PersistedWorkspaceState,
+  type WorkspaceFolder,
+} from './electron-layout-persisted-state';
 
 const LAYOUT_STATE_KEY = 'electron-layout';
 const DEFAULT_SIDEBAR_WIDTH = 220;
@@ -40,6 +45,15 @@ const MIN_EDITOR_WIDTH = 300;
 const DEFAULT_GIT_RAIL_WIDTH = 256;
 const MIN_GIT_RAIL_WIDTH = 160;
 const MAX_GIT_RAIL_WIDTH = 480;
+/**
+ * The Apps page's conversation column (left of its splitter). 360px is the
+ * approved prototype's width; 240px keeps the header and composer usable. The
+ * page lowers the max further so its surface panel keeps >= 360px.
+ */
+const DEFAULT_APPS_SPLIT_WIDTH = 360;
+const MIN_APPS_SPLIT_WIDTH = 240;
+const MAX_APPS_SPLIT_WIDTH = 1200;
+
 /** Dynamic max: capped at 50% of viewport to prevent chat panel collapse below its 400px CSS min-width */
 const MAX_EDITOR_WIDTH_RATIO = 0.5;
 
@@ -48,6 +62,8 @@ const MAX_EDITOR_WIDTH_RATIO = 0.5;
  * Prevents rapid-fire RPC when user clicks through workspaces quickly.
  */
 const SWITCH_DEBOUNCE_MS = 100;
+
+export type FolderPickerOutcome = 'added' | 'cancelled' | 'failed';
 
 @Injectable({ providedIn: 'root' })
 export class ElectronLayoutService implements MessageHandler {
@@ -59,16 +75,41 @@ export class ElectronLayoutService implements MessageHandler {
     optional: true,
   });
   private readonly _workspaceSidebarWidth = signal(DEFAULT_SIDEBAR_WIDTH);
-  private readonly _workspaceSidebarVisible = signal(true);
+  private readonly _workspaceSidebarVisible = signal(false);
   private readonly _editorPanelWidth = signal(DEFAULT_EDITOR_WIDTH);
   private readonly _editorPanelVisible = signal(false);
   private readonly _gitRailWidth = signal(DEFAULT_GIT_RAIL_WIDTH);
   private readonly _gitRailCollapsed = signal(false);
+  private readonly _appsSplitWidth = signal(DEFAULT_APPS_SPLIT_WIDTH);
   private readonly _sidebarDragging = signal(false);
   private readonly _editorDragging = signal(false);
   private readonly _workspaceFolders = signal<WorkspaceFolder[]>([]);
   private readonly _activeWorkspaceIndex = signal(0);
+  /**
+   * False in Electron until the first host sync settles (TASK_2026_721 D11):
+   * until then the folder list is the cached guess, not the host's answer,
+   * so the shell paints a loading state instead of the welcome. Always true
+   * elsewhere, so VS Code never sees the loading state.
+   */
+  private readonly _workspaceResolved = signal(!this.vscodeService.isElectron);
+  /** True from an optimistic folder selection until its backend switch settles. */
+  private readonly _workspaceSwitchPending = signal(false);
+  /**
+   * True while a backend sync runs. Kept apart from `_workspaceResolved` so an
+   * external WORKSPACE_CHANGED sync never unmounts the shell content.
+   */
+  private readonly _syncInFlight = signal(false);
+  /** Start of the initial workspace resolution, shared across loading view mounts. */
+  readonly workspaceResolveStartedAt = Date.now();
+  /** Basename of the active folder in the restored layout cache, if any. */
+  private readonly _cachedWorkspaceName = signal<string | null>(null);
   private _switchId = 0;
+  /**
+   * The id of the newest {@link syncFromBackend} run. Kept apart from
+   * `_switchId` because the cache fallback and user switches bump that one
+   * too, and neither of them is a sync that will settle resolution later.
+   */
+  private _latestSyncId = 0;
   private _switchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private _pendingOriginRef: { current: string | null } = { current: null };
   readonly workspaceSidebarWidth = this._workspaceSidebarWidth.asReadonly();
@@ -77,6 +118,9 @@ export class ElectronLayoutService implements MessageHandler {
   readonly editorPanelVisible = this._editorPanelVisible.asReadonly();
   readonly gitRailWidth = this._gitRailWidth.asReadonly();
   readonly gitRailCollapsed = this._gitRailCollapsed.asReadonly();
+  readonly appsSplitWidth = this._appsSplitWidth.asReadonly();
+  readonly appsSplitMinWidth = MIN_APPS_SPLIT_WIDTH;
+  readonly appsSplitMaxWidth = MAX_APPS_SPLIT_WIDTH;
   readonly sidebarDragging = this._sidebarDragging.asReadonly();
   readonly editorDragging = this._editorDragging.asReadonly();
   readonly workspaceFolders = this._workspaceFolders.asReadonly();
@@ -91,6 +135,31 @@ export class ElectronLayoutService implements MessageHandler {
   readonly hasWorkspaceFolders = computed(
     () => this._workspaceFolders().length > 0,
   );
+
+  /**
+   * True once the first `workspace:getInfo` sync settled, whatever its
+   * outcome. Starts true outside Electron.
+   */
+  readonly workspaceResolved = this._workspaceResolved.asReadonly();
+  readonly workspaceSwitchPending = computed(
+    () => this._workspaceSwitchPending() || this._syncInFlight(),
+  );
+
+  /**
+   * The workspace name to show while {@link workspaceResolved} is false.
+   *
+   * First the host's startup workspace root: the Electron preload reads it
+   * with a sync `get-startup-config` IPC before Angular boots, and the host
+   * restored its workspaces before it loaded this page, so it is the active
+   * folder whenever there is one. Then the active folder of the cached layout.
+   * `null` when neither names a folder.
+   */
+  readonly pendingWorkspaceName = computed<string | null>(() => {
+    const root = this.vscodeService.config().workspaceRoot;
+    const hostName = root ? lastPathSegment(root) : '';
+    return hostName || this._cachedWorkspaceName();
+  });
+
   readonly handledMessageTypes = [MESSAGE_TYPES.WORKSPACE_CHANGED];
 
   handleMessage(message: { type: string; payload?: unknown }): void {
@@ -196,6 +265,23 @@ export class ElectronLayoutService implements MessageHandler {
     this.persistLayout();
   }
 
+  /**
+   * One drag frame or key step of the Apps page splitter. Not persisted;
+   * `commitAppsSplitWidth()` persists once the gesture ends.
+   */
+  setAppsSplitWidth(width: number): void {
+    if (!Number.isFinite(width)) return;
+    this._appsSplitWidth.set(
+      Math.round(
+        Math.min(Math.max(width, MIN_APPS_SPLIT_WIDTH), MAX_APPS_SPLIT_WIDTH),
+      ),
+    );
+  }
+
+  commitAppsSplitWidth(): void {
+    this.persistLayout();
+  }
+
   toggleGitRail(): void {
     this._gitRailCollapsed.update((collapsed) => !collapsed);
     this.persistLayout();
@@ -249,23 +335,24 @@ export class ElectronLayoutService implements MessageHandler {
     this.switchWorkspace(newIndex);
   }
 
-  async addFolder(): Promise<void> {
+  async addFolder(mode?: 'open' | 'create'): Promise<FolderPickerOutcome> {
     try {
       const result = await this.rpcService.call(
         'workspace:addFolder',
-        {},
+        mode ? { mode } : {},
         {
           timeout: 300_000,
         },
       );
-      if (!result.isSuccess() || !result.data) return;
+      if (!result.isSuccess() || !result.data) return 'failed';
 
       const data = result.data;
       if (!data.path) {
         if (data.error) {
           console.error('[ElectronLayout] addFolder error:', data.error);
+          return 'failed';
         }
-        return;
+        return 'cancelled';
       }
       const existing = this._workspaceFolders();
       if (existing.some((f) => f.path === data.path)) {
@@ -273,7 +360,7 @@ export class ElectronLayoutService implements MessageHandler {
         if (existingIndex >= 0) {
           this.switchWorkspace(existingIndex);
         }
-        return;
+        return 'added';
       }
 
       this._workspaceFolders.update((folders) => [
@@ -285,8 +372,11 @@ export class ElectronLayoutService implements MessageHandler {
       ]);
       const newIndex = this._workspaceFolders().length - 1;
       this.switchWorkspace(newIndex);
+      return 'added';
     } catch (error) {
+      // degradation-audit: reported — callers receive failed and display a retryable folder error.
       console.error('[ElectronLayout] Failed to add folder:', error);
+      return 'failed';
     }
   }
 
@@ -299,6 +389,14 @@ export class ElectronLayoutService implements MessageHandler {
    * After removal, cleans up TabManagerService and git service state via the
    * WORKSPACE_COORDINATOR.
    *
+   * Removal destroys the workspace's tab state, so every remaining (idle)
+   * session of the workspace is ended too: once the backend accepted
+   * `workspace:removeFolder`, and before cleanup destroys the tabs, each of the
+   * workspace's session ids not already aborted as streaming and not open in
+   * another workspace's tabs gets a fire-and-forget `chat:abort`. Cancel or a
+   * backend rejection ends nothing extra. Switching workspaces never ends a
+   * session.
+   *
    * Handles edge case: removing the only workspace resets to "no workspace" state.
    * Returns false when index is invalid, user cancels, or backend rejects removal.
    */
@@ -307,20 +405,28 @@ export class ElectronLayoutService implements MessageHandler {
     if (index < 0 || index >= folders.length) return false;
 
     const removedFolder = folders[index];
+    let streamingSessionIds: readonly SessionId[] = [];
     if (this.coordinator) {
-      const streamingSessionIds = this.coordinator.getStreamingSessionIds(
+      streamingSessionIds = this.coordinator.getStreamingSessionIds(
         removedFolder.path,
       );
+      // A streaming session also open in a workspace that stays keeps
+      // running there; only sessions this workspace alone shows are ended, and
+      // only those are counted in (and trigger) the confirm.
+      const openElsewhere = this.sessionIdsOpenIn(
+        folders.filter((_, i) => i !== index),
+      );
+      const toAbort = streamingSessionIds.filter(
+        (sessionId) => !openElsewhere.has(sessionId),
+      );
 
-      if (streamingSessionIds.length > 0) {
+      if (toAbort.length > 0) {
         const confirmed = await this.coordinator.confirm({
           title: 'Close Workspace?',
-          message: `This workspace has ${
-            streamingSessionIds.length
-          } active streaming session${
-            streamingSessionIds.length > 1 ? 's' : ''
+          message: `This workspace has ${toAbort.length} active streaming session${
+            toAbort.length > 1 ? 's' : ''
           }. Closing it will abort ${
-            streamingSessionIds.length > 1 ? 'them' : 'it'
+            toAbort.length > 1 ? 'them' : 'it'
           }. Continue?`,
           confirmLabel: 'Close Workspace',
           cancelLabel: 'Cancel',
@@ -331,14 +437,7 @@ export class ElectronLayoutService implements MessageHandler {
           return false;
         }
         await Promise.allSettled(
-          streamingSessionIds.map((sessionId) =>
-            this.rpcService.call('chat:abort', { sessionId }).catch((error) => {
-              console.error(
-                `[ElectronLayout] Failed to abort session ${sessionId}:`,
-                error,
-              );
-            }),
-          ),
+          toAbort.map((sessionId) => this.dispatchSessionAbort(sessionId)),
         );
       }
     }
@@ -360,6 +459,14 @@ export class ElectronLayoutService implements MessageHandler {
       );
       return false;
     }
+    this.supersedeWorkspaceSwitch();
+    // Read the removed workspace's sessions now: after the backend accepted
+    // the removal and before cleanupWorkspaceState destroys its tabs.
+    this.abortIdleSessionsOfRemovedFolder(
+      removedFolder.path,
+      streamingSessionIds,
+      folders.filter((_, i) => i !== index),
+    );
     this._workspaceFolders.update((f) => f.filter((_, i) => i !== index));
 
     const newLength = this._workspaceFolders().length;
@@ -404,6 +511,7 @@ export class ElectronLayoutService implements MessageHandler {
       return;
     }
     const previousIndex = this._activeWorkspaceIndex();
+    this._workspaceSwitchPending.set(true);
     this._activeWorkspaceIndex.set(index);
     this.persistLayout();
     const folder = folders[index];
@@ -461,8 +569,22 @@ export class ElectronLayoutService implements MessageHandler {
           this._activeWorkspaceIndex.set(previousIndex);
           this.persistLayout();
         }
+      } finally {
+        if (this._switchId === currentSwitchId)
+          this._workspaceSwitchPending.set(false);
       }
     }, SWITCH_DEBOUNCE_MS);
+  }
+
+  /** Invalidate a user switch when a backend sync, restore, or removal takes over. */
+  private supersedeWorkspaceSwitch(): number {
+    if (this._switchDebounceTimer !== null) {
+      clearTimeout(this._switchDebounceTimer);
+      this._switchDebounceTimer = null;
+    }
+    this._pendingOriginRef.current = null;
+    this._workspaceSwitchPending.set(false);
+    return ++this._switchId;
   }
 
   /**
@@ -560,6 +682,83 @@ export class ElectronLayoutService implements MessageHandler {
   }
 
   /**
+   * End the sessions of a removed workspace that the streaming abort did not
+   * cover. A session also shown by a tab of a workspace that stays open is
+   * kept (`openSessionTab` de-duplicates within the active workspace only, so
+   * the same session can be open in two workspaces). Fire-and-forget: a
+   * failure is logged and never blocks the removal.
+   */
+  private abortIdleSessionsOfRemovedFolder(
+    removedPath: string,
+    alreadyAborted: readonly SessionId[],
+    remainingFolders: readonly WorkspaceFolder[],
+  ): void {
+    const coordinator = this.coordinator;
+    if (!coordinator) return;
+    try {
+      const workspaceSessionIds = coordinator.getSessionIds(removedPath);
+      if (workspaceSessionIds.length === 0) return;
+      const skip = this.sessionIdsOpenIn(remainingFolders);
+      for (const id of alreadyAborted) skip.add(id);
+      for (const sessionId of workspaceSessionIds) {
+        if (skip.has(sessionId)) continue;
+        skip.add(sessionId);
+        void this.dispatchSessionAbort(sessionId);
+      }
+    } catch (error) {
+      // Never let session ending block the local removal that follows.
+      console.error(
+        '[ElectronLayout] Failed to end sessions of removed workspace:',
+        error,
+      );
+    }
+  }
+
+  /**
+   * Session ids shown by the tabs of the given (staying) folders: the shared
+   * rule both removal abort paths use to keep a session open elsewhere.
+   * Only in-memory partitions count; a workspace never visited in this app
+   * run has none, and it cannot own a live process either (one exists only
+   * for a session sent to or resumed in this run, which requires a visit).
+   */
+  private sessionIdsOpenIn(
+    folders: readonly WorkspaceFolder[],
+  ): Set<SessionId> {
+    const ids = new Set<SessionId>();
+    if (!this.coordinator) return ids;
+    for (const folder of folders) {
+      for (const id of this.coordinator.getSessionIds(folder.path)) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Send `chat:abort` for one session. Never rejects: a failed result is
+   * logged with `console.warn`, a rejected call with `console.error`.
+   */
+  private async dispatchSessionAbort(sessionId: SessionId): Promise<void> {
+    try {
+      const result = await this.rpcService.call('chat:abort', {
+        sessionId,
+        source: 'workspace-remove',
+      });
+      if (!result.isSuccess()) {
+        console.warn(
+          `[ElectronLayout] Backend did not abort session ${sessionId}:`,
+          result,
+        );
+      }
+    } catch (error) {
+      console.error(
+        `[ElectronLayout] Failed to abort session ${sessionId}:`,
+        error,
+      );
+    }
+  }
+
+  /**
    * Clean up workspace state via the coordinator.
    */
   private cleanupWorkspaceState(workspacePath: string): void {
@@ -591,6 +790,7 @@ export class ElectronLayoutService implements MessageHandler {
       editorVisible: this._editorPanelVisible(),
       gitRailWidth: this._gitRailWidth(),
       gitRailCollapsed: this._gitRailCollapsed(),
+      appsSplitWidth: this._appsSplitWidth(),
     };
     this.vscodeService.setState(LAYOUT_STATE_KEY, state);
   }
@@ -612,6 +812,7 @@ export class ElectronLayoutService implements MessageHandler {
       editorVisible?: boolean;
       gitRailWidth?: number;
       gitRailCollapsed?: boolean;
+      appsSplitWidth?: number;
       workspaceFolders?: unknown[];
       activeWorkspaceIndex?: number;
     }>(LAYOUT_STATE_KEY);
@@ -631,6 +832,13 @@ export class ElectronLayoutService implements MessageHandler {
       if (typeof state.gitRailCollapsed === 'boolean') {
         this._gitRailCollapsed.set(state.gitRailCollapsed);
       }
+      // NaN/Infinity pass the typeof check; the setter drops them, so the
+      // default stays.
+      if (typeof state.appsSplitWidth === 'number') {
+        this.setAppsSplitWidth(state.appsSplitWidth);
+      }
+      // A non-number (or NaN/Infinity) keeps the `null` default.
+      this._cachedWorkspaceName.set(persistedActiveFolderName(state));
     }
     void this.syncFromBackend(state ?? null);
   }
@@ -644,17 +852,23 @@ export class ElectronLayoutService implements MessageHandler {
    * call sites cannot race each other: whichever bumps _switchId last
    * wins; earlier in-flight calls bail at the stale-id guard.
    *
+   * Its `finally` marks the workspace resolved on every outcome (success,
+   * failed result, throw, or a user switch that superseded it; the user's own
+   * switch drives the UI from there), unless a newer sync started, which then
+   * settles resolution itself. A cache fallback resolves only once its
+   * `workspace:switch` settled. Every RPC here is bounded by
+   * `ClaudeRpcService`'s default 30 s timeout, so resolution cannot hang.
+   *
    * @param cachedState - Persisted webview state available as a fallback
    *   when the backend has no workspaces. Pass null when there is no
    *   cached state (first launch, or handleMessage path).
    */
   private async syncFromBackend(
-    cachedState: {
-      workspaceFolders?: unknown[];
-      activeWorkspaceIndex?: number;
-    } | null,
+    cachedState: PersistedWorkspaceState | null,
   ): Promise<void> {
-    const syncId = ++this._switchId;
+    const syncId = this.supersedeWorkspaceSwitch();
+    this._latestSyncId = syncId;
+    this._syncInFlight.set(true);
 
     try {
       const result = await this.rpcService.call('workspace:getInfo', {});
@@ -701,8 +915,7 @@ export class ElectronLayoutService implements MessageHandler {
           this.persistLayout();
         } else {
           if (cachedState) {
-            this.restoreWorkspaceFoldersFromCache(cachedState);
-            this.persistLayout();
+            await this.fallBackToPersistedFolders(cachedState);
           } else {
             this._workspaceFolders.set([]);
             this._activeWorkspaceIndex.set(0);
@@ -711,8 +924,7 @@ export class ElectronLayoutService implements MessageHandler {
           }
         }
       } else if (cachedState) {
-        this.restoreWorkspaceFoldersFromCache(cachedState);
-        this.persistLayout();
+        await this.fallBackToPersistedFolders(cachedState);
       }
     } catch {
       // degradation-audit: optional-capability - a failed workspace:getInfo or
@@ -721,54 +933,58 @@ export class ElectronLayoutService implements MessageHandler {
       // host stays authoritative and the next sync or explicit switch reports
       // its own failure through the RPC result the user acted on.
       if (this._switchId !== syncId) return;
-      if (cachedState) {
-        this.restoreWorkspaceFoldersFromCache(cachedState);
-        this.persistLayout();
+      if (cachedState) await this.fallBackToPersistedFolders(cachedState);
+    } finally {
+      if (this._latestSyncId === syncId) {
+        this._workspaceResolved.set(true);
+        this._syncInFlight.set(false);
       }
     }
   }
 
-  private restoreWorkspaceFoldersFromCache(state: {
-    workspaceFolders?: unknown[];
-    activeWorkspaceIndex?: number;
-  }): void {
-    if (Array.isArray(state.workspaceFolders)) {
-      const validFolders = state.workspaceFolders.filter(
-        (f): f is WorkspaceFolder =>
-          f != null &&
-          typeof f === 'object' &&
-          typeof (f as WorkspaceFolder).path === 'string' &&
-          typeof (f as WorkspaceFolder).name === 'string',
-      );
-      this._workspaceFolders.set(validFolders);
-    }
+  /**
+   * Restore the folder rail from the persisted layout and persist it, then
+   * switch the host to the restored active folder. The rail updates
+   * synchronously; the returned promise settles with the switch and never
+   * rejects, so {@link syncFromBackend} can wait for it before it resolves.
+   */
+  private async fallBackToPersistedFolders(
+    state: PersistedWorkspaceState,
+  ): Promise<void> {
+    const folders = persistedWorkspaceFolders(state);
+    if (folders) this._workspaceFolders.set(folders);
     if (typeof state.activeWorkspaceIndex === 'number') {
-      const maxIndex = Math.max(0, this._workspaceFolders().length - 1);
       this._activeWorkspaceIndex.set(
-        Math.min(Math.max(0, state.activeWorkspaceIndex), maxIndex),
+        clampActiveWorkspaceIndex(
+          state.activeWorkspaceIndex,
+          this._workspaceFolders().length,
+        ),
       );
     }
+    this.persistLayout();
 
-    const restoredFolders = this._workspaceFolders();
     const restoredIndex = this._activeWorkspaceIndex();
-    if (restoredFolders.length > 0 && restoredFolders[restoredIndex]) {
-      const activePath = restoredFolders[restoredIndex].path;
-      const restoreSwitchId = ++this._switchId;
-
-      this.rpcService
-        .call('workspace:switch', { path: activePath })
-        .then((result) => {
-          if (this._switchId !== restoreSwitchId) return;
-          if (result.isSuccess()) {
-            this.coordinateWorkspaceSwitch(activePath, restoredIndex);
-          }
-        })
-        .catch((error) => {
-          console.error(
-            '[ElectronLayout] Fallback workspace:switch failed:',
-            error,
-          );
-        });
+    const activePath = this._workspaceFolders()[restoredIndex]?.path;
+    if (!activePath) return;
+    const restoreSwitchId = this.supersedeWorkspaceSwitch();
+    try {
+      const result = await this.rpcService.call('workspace:switch', {
+        path: activePath,
+      });
+      if (this._switchId !== restoreSwitchId) return;
+      if (result.isSuccess()) {
+        this.coordinateWorkspaceSwitch(activePath, restoredIndex);
+      } else {
+        console.error(
+          '[ElectronLayout] Fallback workspace:switch failed:',
+          result,
+        );
+      }
+    } catch (error: unknown) {
+      console.error(
+        '[ElectronLayout] Fallback workspace:switch failed:',
+        error,
+      );
     }
   }
 

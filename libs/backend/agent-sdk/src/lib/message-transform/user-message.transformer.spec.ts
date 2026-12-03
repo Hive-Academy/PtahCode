@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { UserMessageTransformer } from './user-message.transformer';
+import { attributeProviderToolResults, UserMessageTransformer } from './user-message.transformer';
 import type { TransformerState } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
 
@@ -14,8 +14,15 @@ function makeState(): jest.Mocked<TransformerState> {
     hasBackgroundTaskToolUseId: jest.fn().mockReturnValue(false),
     getBackgroundTaskInfo: jest.fn().mockReturnValue(undefined),
     getTaskParentToolUseId: jest.fn().mockReturnValue(undefined),
+    isTaskTerminalEmitted: jest.fn().mockReturnValue(false),
+    markTaskTerminalEmitted: jest.fn(),
     isTaskStartedEmitted: jest.fn().mockReturnValue(false),
+    isBackgroundAnnounced: jest.fn().mockReturnValue(false),
+    getBackgroundAnnounceOrigin: jest.fn().mockReturnValue(undefined),
     isNonAgentTask: jest.fn().mockReturnValue(false),
+    isBackgroundShellToolUse: jest.fn().mockReturnValue(false),
+    getShellTaskToolUseId: jest.fn().mockReturnValue(undefined),
+    getBackgroundTaskCommand: jest.fn().mockReturnValue(undefined),
     hasActiveSkillToolUseId: jest.fn().mockReturnValue(false),
     activeSkillToolUseIdsCount: jest.fn().mockReturnValue(0),
     snapshotActiveSkillToolUseIds: jest.fn().mockReturnValue([]),
@@ -33,7 +40,12 @@ function makeState(): jest.Mocked<TransformerState> {
     setTaskParent: jest.fn(),
     clearTaskParent: jest.fn(),
     markTaskStartedEmitted: jest.fn(),
+    markBackgroundAnnounced: jest.fn(),
+    clearBackgroundAnnounced: jest.fn(),
     markNonAgentTask: jest.fn(),
+    recordBackgroundBashCommand: jest.fn(),
+    retainBackgroundTaskCommands: jest.fn(),
+    cacheBackgroundTasksSnapshot: jest.fn(),
     addActiveSkillToolUseId: jest.fn(),
     clearActiveSkillToolUseIds: jest.fn(),
     clearStreamingState: jest.fn(),
@@ -50,6 +62,8 @@ function makeHelpers(): jest.Mocked<TransformerHelpers> {
     },
     subagentRegistry: {
       get: jest.fn().mockReturnValue(undefined),
+      hasHeldUnboundStarts: jest.fn().mockReturnValue(false),
+      bindHeldStartToToolCall: jest.fn().mockReturnValue('no-held-start'),
       markPendingBackground: jest.fn(),
       setTaskId: jest.fn(),
       pruneSession: jest.fn(),
@@ -79,6 +93,27 @@ describe('UserMessageTransformer', () => {
     transformer = new UserMessageTransformer();
     state = makeState();
     helpers = makeHelpers();
+  });
+
+  it('replaces exact stock cancellation copy on the correlated live root tool only', () => {
+    const stock = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+    const content = [
+      { type: 'tool_result', tool_use_id: 'owned', is_error: true, content: stock },
+      { type: 'tool_result', tool_use_id: 'unrelated', is_error: true, content: stock },
+      { type: 'tool_result', tool_use_id: 'owned', is_error: true, content: `Prefix: ${stock}` },
+    ];
+    const frame = { parent_tool_use_id: null, message: { content } };
+    expect(transformer.transform(frame as never, state, helpers)[0]).toMatchObject({ output: stock });
+
+    const explanation = 'The provider input channel closed. Ptah ended the affected turn for recovery.';
+    attributeProviderToolResults(frame as never, new Set(['owned']), explanation);
+    expect(transformer.transform(frame as never, state, helpers)).toEqual([
+      expect.objectContaining({ output: explanation }),
+      expect.objectContaining({ output: stock }),
+      expect.objectContaining({ output: `Prefix: ${stock}` }),
+    ]);
+    expect(content[0].content).toBe(stock);
+    expect(transformer.transform({ ...frame } as never, state, helpers)[0]).toMatchObject({ output: stock });
   });
 
   it('extracts tool_result blocks and returns them without text events', () => {
@@ -131,6 +166,31 @@ describe('UserMessageTransformer', () => {
     expect(events.some((e) => e.eventType === 'background_agent_started')).toBe(
       true,
     );
+  });
+
+  it('reads agentId from the placeholder when SubagentStart has not registered it yet', () => {
+    state.hasBackgroundTaskToolUseId.mockReturnValue(true);
+    const msg = {
+      uuid: 'u-2b',
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tool-bg-3',
+            content:
+              'Async agent launched successfully.\nagentId: a26543235eb9de974 (internal ID)\noutput_file: /tmp/y.log\n',
+            is_error: false,
+          },
+        ],
+      },
+    } as never;
+
+    const events = transformer.transform(msg, state, helpers);
+    const started = events.find(
+      (e) => e.eventType === 'background_agent_started',
+    ) as { agentId?: string; outputFilePath?: string } | undefined;
+    expect(started?.agentId).toBe('a26543235eb9de974');
+    expect(started?.outputFilePath).toBe('/tmp/y.log');
   });
 
   it('emits message_start + text_delta + message_complete for a string text message', () => {
@@ -217,5 +277,18 @@ describe('UserMessageTransformer', () => {
 
     const plain = transformer.transform(msg, state, helpers);
     expect(plain[0]).not.toHaveProperty('inboundPeer');
+  });
+
+  it('stamps ordering and client identity only on message_start', () => {
+    const msg = { uuid: 'u-order-1', message: { content: 'status please' } } as never;
+    const peer = transformer.transform(msg, state, helpers, undefined, {
+      label: 'reviewer', beforeClientMessageId: 'Q',
+    });
+    expect(peer[0]).toMatchObject({ inboundPeer: { label: 'reviewer', beforeClientMessageId: 'Q' } });
+    expect(peer[1]).not.toHaveProperty('inboundPeer');
+    const human = transformer.transform(msg, state, helpers, undefined, undefined, 'P');
+    expect(human[0]).toMatchObject({ clientMessageId: 'P' });
+    expect(human[1]).not.toHaveProperty('clientMessageId');
+    expect(transformer.transform(msg, state, helpers)[0]).not.toHaveProperty('clientMessageId');
   });
 });

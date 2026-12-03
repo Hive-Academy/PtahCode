@@ -40,12 +40,14 @@ import {
   MultiPhaseAnalysisService,
 } from '../services/wizard';
 import { AnalysisStorageService } from '../services/analysis-storage.service';
+import { AnalysisFreshnessService } from '../services/analysis-freshness.service';
+import { AnalysisClaudeMdLinker } from '../services/analysis-claude-md-linker';
 import {
   PromptDesignerAgent,
   PromptCacheService,
 } from '../services/prompt-designer';
 import { EnhancedPromptsService } from '../services/enhanced-prompts/enhanced-prompts.service';
-import { UserLayerMirrorService } from '../services/user-layer/user-layer-mirror.service';
+import { WizardAgentOriginStore } from '../services/wizard-agent-origin.store';
 
 /**
  * Register all agent-generation services in DI container
@@ -97,6 +99,16 @@ export function registerAgentGenerationServices(
   container.register(
     AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
     { useClass: AnalysisStorageService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE,
+    { useClass: AnalysisFreshnessService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    AGENT_GENERATION_TOKENS.ANALYSIS_CLAUDE_MD_LINKER,
+    { useClass: AnalysisClaudeMdLinker },
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
@@ -164,16 +176,21 @@ export function registerAgentGenerationServices(
     { useClass: EnhancedPromptsService },
     { lifecycle: Lifecycle.Singleton },
   );
-  container.registerSingleton(UserLayerMirrorService);
-  container.register(AGENT_GENERATION_TOKENS.USER_LAYER_MIRROR_SERVICE, {
-    useToken: UserLayerMirrorService,
-  });
+  // Singleton: the store serializes read-modify-write per origins file, which
+  // only holds if every caller shares one instance.
+  container.register(
+    AGENT_GENERATION_TOKENS.AGENT_ORIGIN_STORE,
+    { useClass: WizardAgentOriginStore },
+    { lifecycle: Lifecycle.Singleton },
+  );
 
   logger.info('[AgentGeneration] Agent-generation services registered', {
     services: [
       'OUTPUT_VALIDATION_SERVICE',
       'TEMPLATE_STORAGE_SERVICE',
       'ANALYSIS_STORAGE_SERVICE',
+      'ANALYSIS_FRESHNESS_SERVICE',
+      'ANALYSIS_CLAUDE_MD_LINKER',
       'AGENTIC_ANALYSIS_SERVICE',
       'MULTI_PHASE_ANALYSIS_SERVICE',
       'WIZARD_WEBVIEW_LIFECYCLE',
@@ -187,7 +204,7 @@ export function registerAgentGenerationServices(
       'PROMPT_DESIGNER_AGENT',
       'PROMPT_CACHE_SERVICE',
       'ENHANCED_PROMPTS_SERVICE',
-      'USER_LAYER_MIRROR_SERVICE',
+      'AGENT_ORIGIN_STORE',
     ],
   });
 }

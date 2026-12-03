@@ -2,20 +2,24 @@ import {
   Component,
   input,
   output,
-  signal,
-  effect,
-  untracked,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { LucideAngularModule, PlayCircle, X } from 'lucide-angular';
+import { injectWallClock } from '@ptah-extension/core';
 import type { SubagentRecord } from '@ptah-extension/shared';
 
+import { PtahButtonDirective, PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 /**
  * ResumeNotificationBannerComponent - Banner for resumable interrupted agents
  *
  * Displays each interrupted subagent individually with its own resume button.
  * Shows agent type badge, truncated agentId, time since interruption, and a
  * per-agent "Resume" action.
+ *
+ * Dismiss (X) holds no local state: it asks the parent to dismiss the listed
+ * agents, which removes them from the store (and the backend registry), so the
+ * banner hides because its input becomes empty. A component-local flag came
+ * back on every session switch, when the list was reloaded from the backend.
  *
  * Complexity Level: 1 (Simple component with signal-based state)
  * Patterns Applied:
@@ -28,9 +32,9 @@ import type { SubagentRecord } from '@ptah-extension/shared';
  */
 @Component({
   selector: 'ptah-resume-notification-banner',
-  imports: [LucideAngularModule],
+  imports: [PtahBadgeDirective, LucideAngularModule, PtahButtonDirective, PtahIconButtonDirective],
   template: `
-    @if (resumableSubagents().length > 0 && !dismissed()) {
+    @if (resumableSubagents().length > 0) {
       <div
         class="relative bg-base-300/30 rounded border border-warning/40"
         role="alert"
@@ -44,14 +48,14 @@ import type { SubagentRecord } from '@ptah-extension/shared';
             aria-hidden="true"
           />
           <span class="font-semibold text-base-content-muted">Interrupted</span>
-          <span class="badge badge-xs badge-warning font-mono px-1.5">
+          <span class="font-mono px-1.5" ptahBadge tone="warn" size="xs">
             {{ resumableSubagents().length }}
           </span>
           <span class="flex-1"></span>
           @if (resumableSubagents().length > 1) {
             <button
               type="button"
-              class="btn btn-xs btn-primary gap-0.5 px-2"
+              ptahButton variant="primary" size="xs"
               (click)="onResumeAll()"
               aria-label="Resume all interrupted agents"
             >
@@ -65,10 +69,8 @@ import type { SubagentRecord } from '@ptah-extension/shared';
           }
           <button
             type="button"
-            class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0"
+            ptahIconButton size="xs" label="Dismiss interrupted agents notification"
             (click)="onDismiss()"
-            title="Dismiss"
-            aria-label="Dismiss interrupted agents notification"
           >
             <lucide-angular [img]="XIcon" class="w-3 h-3 opacity-50" />
           </button>
@@ -80,7 +82,7 @@ import type { SubagentRecord } from '@ptah-extension/shared';
             class="flex items-center gap-1.5 px-2 py-1.5 border-t border-base-300/30 bg-base-100/20"
           >
             <span
-              class="badge badge-xs font-mono px-1.5 badge-warning badge-outline"
+              class="font-mono px-1.5" ptahBadge tone="warn" appearance="outline" size="xs"
             >
               {{ agent.agentType }}
             </span>
@@ -96,7 +98,7 @@ import type { SubagentRecord } from '@ptah-extension/shared';
             <span class="flex-1"></span>
             <button
               type="button"
-              class="btn btn-xs btn-primary gap-0.5 px-2"
+              ptahButton variant="primary" size="xs"
               (click)="onResume(agent)"
               [attr.aria-label]="
                 'Resume ' + agent.agentType + ' agent ' + agent.agentId
@@ -117,32 +119,11 @@ import type { SubagentRecord } from '@ptah-extension/shared';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ResumeNotificationBannerComponent {
+  private readonly now = injectWallClock('coarse');
   /**
    * Array of resumable subagent records from ChatStore
    */
   readonly resumableSubagents = input.required<SubagentRecord[]>();
-
-  /**
-   * Track the previous count of subagents to detect new arrivals
-   */
-  private previousCount = 0;
-
-  constructor() {
-    /**
-     * Auto-reset dismissed state when new subagents arrive.
-     * Uses effect to watch resumableSubagents input and reset dismissed state
-     * when the count increases (indicating new interrupted agents).
-     * This removes the coupling where parent must manually call resetDismissed().
-     */
-    effect(() => {
-      const subagents = this.resumableSubagents();
-      const currentCount = subagents.length;
-      if (currentCount > this.previousCount && currentCount > 0) {
-        untracked(() => this.dismissed.set(false));
-      }
-      this.previousCount = currentCount;
-    });
-  }
 
   /**
    * Emits when user clicks a specific agent's "Resume" button.
@@ -157,16 +138,16 @@ export class ResumeNotificationBannerComponent {
   readonly resumeAllRequested = output<SubagentRecord[]>();
 
   /**
+   * Emits every listed agent when the user clicks Dismiss (X).
+   * The parent handler should dismiss them for good via ChatStore.
+   */
+  readonly dismissRequested = output<SubagentRecord[]>();
+
+  /**
    * Icons
    */
   protected readonly PlayCircleIcon = PlayCircle;
   protected readonly XIcon = X;
-
-  /**
-   * Internal state for dismissing the banner
-   * Resets when resumableSubagents changes to a new non-empty array
-   */
-  readonly dismissed = signal(false);
 
   /**
    * Handle individual agent "Resume" button click
@@ -186,7 +167,7 @@ export class ResumeNotificationBannerComponent {
    * Handle dismiss button click
    */
   protected onDismiss(): void {
-    this.dismissed.set(true);
+    this.dismissRequested.emit([...this.resumableSubagents()]);
   }
 
   /**
@@ -198,8 +179,7 @@ export class ResumeNotificationBannerComponent {
       return '';
     }
 
-    const now = Date.now();
-    const elapsedMs = now - timestamp;
+    const elapsedMs = this.now() - timestamp;
 
     if (elapsedMs < 0) {
       return '';

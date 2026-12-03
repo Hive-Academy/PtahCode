@@ -1,12 +1,14 @@
 import {
-  COMPACT_TILE_HEIGHT_UNITS,
+  compactResizeBounds,
   FULL_TILE_HEIGHT_UNITS,
   logicalRows,
+  MAX_COMPACT_TILE_HEIGHT_UNITS,
+  MIN_COMPACT_TILE_HEIGHT_UNITS,
   packRows,
   projectDragIntent,
-  projectPreset,
   projectTileGeometry,
   retainTilesInLogicalRows,
+  sameViewConstraints,
   snapSpan,
   totalExtentOf,
   viewConstraintsFingerprint,
@@ -30,9 +32,11 @@ const tiles = (...rows: readonly (readonly [string, TileWidthIntent][])[]): Tile
   }))).map((tile, order) => ({ ...tile, order }));
 const rowIds = (intent: readonly TileIntent[]): readonly string[][] =>
   logicalRows(intent).map((row) => row.map((tile) => tile.tabId));
-const compactConstraint = (tabId: string): TileViewConstraints => [
-  { tabId, heightTier: 'compact' },
+const compactAt = (tabId: string, heightUnits: number): TileViewConstraints => [
+  { tabId, compact: true, heightUnits },
 ];
+const compactConstraint = (tabId: string): TileViewConstraints =>
+  compactAt(tabId, MIN_COMPACT_TILE_HEIGHT_UNITS);
 /** Projected boxes as `[tabId, x, y, w, h]` rows for exact assertions. */
 const boxes = (
   intent: readonly TileIntent[],
@@ -89,19 +93,6 @@ describe('canvas layout intent', () => {
     expect(JSON.stringify(intent)).toBe(before);
   });
 
-  it('projects every preset to exact dense width and break intent', () => {
-    const source = tiles([['A', auto()], ['B', auto()], ['C', auto()], ['D', auto()]]);
-    expect(projectPreset(source, 'even-grid', null).map((t) => [t.order, t.width, t.rowBreakBefore])).toEqual([
-      [0, auto(), false], [1, auto(), false], [2, auto(), false], [3, auto(), true],
-    ]);
-    expect(projectPreset(source, 'one-plus-two', null).map((t) => [t.tabId, t.width, t.rowBreakBefore])).toEqual([
-      ['A', span('full'), false], ['B', span('half'), true], ['C', span('half'), false], ['D', span('full'), true],
-    ]);
-    expect(projectPreset(source, 'focus-plus-stack', 'C').map((t) => [t.tabId, t.width, t.rowBreakBefore])).toEqual([
-      ['C', span('full'), false], ['A', span('half'), true], ['B', span('half'), false], ['D', span('full'), true],
-    ]);
-  });
-
   it('snaps to named spans with wider tie-breaking', () => {
     expect([4, 6, 8, 12].map(snapSpan)).toEqual(['third', 'half', 'two-thirds', 'full']);
     expect(snapSpan(5)).toBe('half');
@@ -109,30 +100,121 @@ describe('canvas layout intent', () => {
     expect(snapSpan(10)).toBe('full');
   });
 
-  it('exposes the six and two unit height tiers', () => {
+  it('exposes the full height and the compact height bounds', () => {
     expect(FULL_TILE_HEIGHT_UNITS).toBe(6);
-    expect(COMPACT_TILE_HEIGHT_UNITS).toBe(2);
+    expect(MIN_COMPACT_TILE_HEIGHT_UNITS).toBe(2);
+    // One short of full, so a compact tile never gets the full-tile floor.
+    expect(MAX_COMPACT_TILE_HEIGHT_UNITS).toBe(5);
   });
 
   it('fingerprints view constraints structurally', () => {
     const constraints: TileViewConstraints = [
-      { tabId: 'A', heightTier: 'full' },
-      { tabId: 'B', heightTier: 'compact' },
+      { tabId: 'A', compact: false, heightUnits: 6 },
+      { tabId: 'B', compact: true, heightUnits: 2 },
     ];
     const equal: TileViewConstraints = [
-      { tabId: 'A', heightTier: 'full' },
-      { tabId: 'B', heightTier: 'compact' },
+      { tabId: 'A', compact: false, heightUnits: 6 },
+      { tabId: 'B', compact: true, heightUnits: 2 },
     ];
     const different: TileViewConstraints = [
-      { tabId: 'A', heightTier: 'compact' },
-      { tabId: 'B', heightTier: 'compact' },
+      { tabId: 'A', compact: true, heightUnits: 2 },
+      { tabId: 'B', compact: true, heightUnits: 2 },
     ];
     expect(viewConstraintsFingerprint(constraints)).toBe(viewConstraintsFingerprint(equal));
     expect(viewConstraintsFingerprint(constraints)).not.toBe(viewConstraintsFingerprint(different));
   });
 
-  it('projects a compact tile to the responsive minimum width and two-unit height', () => {
-    const intent = tiles([['A', span('full')]]);
+  it('compares view constraints structurally, including height', () => {
+    expect(sameViewConstraints(compactAt('A', 3), compactAt('A', 3))).toBe(true);
+    expect(sameViewConstraints(compactAt('A', 3), compactAt('A', 4))).toBe(false);
+    expect(sameViewConstraints(compactAt('A', 3), compactAt('B', 3))).toBe(false);
+    expect(sameViewConstraints(compactAt('A', 3), [])).toBe(false);
+    expect(sameViewConstraints(
+      [{ tabId: 'A', compact: false, heightUnits: 6 }],
+      [{ tabId: 'A', compact: true, heightUnits: 6 }],
+    )).toBe(false);
+  });
+
+  it('gives compact drag bounds only to a draggable compact tile', () => {
+    expect(compactResizeBounds(true)).toEqual({ minH: 2, maxH: 5 });
+    const cleared = compactResizeBounds(false);
+    // Explicit undefined keys, so Gridstack clears stale bounds.
+    expect(cleared).toHaveProperty('minH', undefined);
+    expect(cleared).toHaveProperty('maxH', undefined);
+  });
+
+  it('changes the fingerprint when only a compact height changes', () => {
+    expect(viewConstraintsFingerprint(compactAt('B', 2))).not.toBe(
+      viewConstraintsFingerprint(compactAt('B', 3)),
+    );
+    expect(viewConstraintsFingerprint(compactAt('B', 4))).not.toBe(
+      viewConstraintsFingerprint(compactAt('B', 5)),
+    );
+  });
+
+  it('packs mixed compact heights into the skyline and fills the two-unit hole first', () => {
+    const intent = tiles([
+      ['A', auto()], ['B', auto()], ['C', span('third')],
+      ['D', span('third')], ['E', span('third')],
+    ]);
+    const constraints: TileViewConstraints = [
+      ...compactAt('A', 3),
+      ...compactAt('B', 2),
+    ];
+    const before = JSON.stringify(intent);
+    expect(boxes(intent, 3, null, constraints)).toEqual([
+      ['A', 0, 0, 4, 3], ['B', 4, 0, 4, 2], ['C', 8, 0, 4, 6],
+      ['D', 4, 2, 4, 6], ['E', 0, 3, 4, 6],
+    ]);
+    expect(extentOf(intent, 3, constraints)).toBe(9);
+    expect(JSON.stringify(intent)).toBe(before);
+  });
+
+  it.each([4, 5])(
+    'packs a compact tile at %i units and fills the hole below it',
+    (units) => {
+      const intent = tiles([
+        ['A', span('third')], ['B', span('third')], ['C', span('third')],
+        ['D', span('third')],
+      ]);
+      const constraints = compactAt('B', units);
+      expect(boxes(intent, 3, null, constraints)).toEqual([
+        ['A', 0, 0, 4, 6],
+        ['B', 4, 0, 4, units],
+        ['C', 8, 0, 4, 6],
+        ['D', 4, units, 4, 6],
+      ]);
+      expect(extentOf(intent, 3, constraints)).toBe(units + 6);
+    },
+  );
+
+  it('projects an auto three-unit compact tile at responsive minimum widths', () => {
+    const intent = tiles([['A', auto()]]);
+    const constraints = compactAt('A', 3);
+    expect(boxes(intent, 3, null, constraints)).toEqual([['A', 0, 0, 4, 3]]);
+    expect(boxes(intent, 2, null, constraints)).toEqual([['A', 0, 0, 6, 3]]);
+    expect(boxes(intent, 1, null, constraints)).toEqual([['A', 0, 0, 12, 3]]);
+    expect(boxes(intent, 3, 'A', constraints)).toEqual([['A', 0, 0, 12, 6]]);
+    expect(boxes(intent, 3)).toEqual([['A', 0, 0, 12, 6]]);
+  });
+
+  it('validates compact drag height against its units and unmoved auto width strictly', () => {
+    const intent = tiles([['A', auto()], ['B', auto()], ['C', auto()]]);
+    const constraints = compactAt('B', 4);
+    const observations = projectTileGeometry(intent, 3, null, constraints);
+    expect(observations.find((tile) => tile.tabId === 'B')?.h).toBe(4);
+    expect(projectDragIntent(intent, observations, 'A', 3, constraints)).not.toBeNull();
+    // The old fixed compact height no longer matches this tile.
+    expect(projectDragIntent(intent, observations.map((tile) =>
+      tile.tabId === 'B' ? { ...tile, h: 2 } : tile,
+    ), 'A', 3, constraints)).toBeNull();
+    expect(projectDragIntent(intent, observations.map((tile) =>
+      tile.tabId === 'B' ? { ...tile, w: 5 } : tile,
+    ), 'A', 3, constraints)).toBeNull();
+  });
+
+  it('projects an auto compact tile to the responsive minimum width and two-unit height', () => {
+    const intent = tiles([['A', auto()]]);
     const before = JSON.stringify(intent);
     expect(boxes(intent, 3, null, compactConstraint('A'))).toEqual([['A', 0, 0, 4, 2]]);
     expect(boxes(intent, 2, null, compactConstraint('A'))).toEqual([['A', 0, 0, 6, 2]]);
@@ -154,14 +236,22 @@ describe('canvas layout intent', () => {
     expect(extentOf(intent, 3, constraints)).toBe(8);
   });
 
-  it('ignores a compact tile stored span and keeps the skyline to eight units', () => {
+  it('keeps an explicit span on a compact tile at the compact height', () => {
+    const constraints = compactConstraint('A');
+    expect(boxes(tiles([['A', span('half')]]), 3, null, constraints)).toEqual([['A', 0, 0, 6, 2]]);
+    expect(boxes(tiles([['A', span('full')]]), 3, null, constraints)).toEqual([['A', 0, 0, 12, 2]]);
+    // The responsive minimum still promotes a narrow span.
+    expect(boxes(tiles([['A', span('third')]]), 2, null, constraints)).toEqual([['A', 0, 0, 6, 2]]);
+  });
+
+  it('keeps a compact tile stored span and fills under it', () => {
     const intent = tiles([
       ['A', span('half')], ['B', span('half')], ['C', span('third')],
     ]);
     const constraints = compactConstraint('B');
     expect(boxes(intent, 3, null, constraints)).toEqual([
       ['A', 0, 0, 6, 6],
-      ['B', 6, 0, 4, 2],
+      ['B', 6, 0, 6, 2],
       ['C', 6, 2, 4, 6],
     ]);
     expect(extentOf(intent, 3, constraints)).toBe(8);
@@ -175,7 +265,8 @@ describe('canvas layout intent', () => {
     ]);
     const constraints: TileViewConstraints = intent.map((tile) => ({
       tabId: tile.tabId,
-      heightTier: 'compact',
+      compact: true,
+      heightUnits: MIN_COMPACT_TILE_HEIGHT_UNITS,
     }));
     expect(boxes(intent, 3, null, constraints)).toEqual([
       ['A', 0, 0, 4, 2], ['B', 4, 0, 4, 2], ['C', 8, 0, 4, 2],

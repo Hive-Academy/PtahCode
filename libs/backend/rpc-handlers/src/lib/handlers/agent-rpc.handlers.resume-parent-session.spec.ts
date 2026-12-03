@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /**
  * AgentRpcHandlers — parent-session threading on `agent:resumeCliSession`
  * (TASK_2026_295).
@@ -32,14 +35,25 @@ jest.mock('fs/promises', () => ({
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
     SDK_PTAH_CLI_REGISTRY: Symbol.for('PtahCliRegistry'),
+    AGENT_LANE_RESUME: Symbol.for('AgentLaneResume'),
   },
-  AgentContinueError: class AgentContinueError extends Error {},
+  LaneAccountResumeError: class LaneAccountResumeError extends Error {
+    constructor(readonly code: string) {
+      super(code);
+      this.name = 'LaneAccountResumeError';
+    }
+  },
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
   SDK_TOKENS: {
     SDK_SESSION_METADATA_STORE: Symbol.for('SessionMetadataStore'),
   },
+  // The real Claude built-in catalog (TASK_2026_853) that agent:getConfig
+  // reads. Its imports are type-only, so the agent-sdk barrel stays unloaded.
+  ...jest.requireActual(
+    '../../../../agent-sdk/src/lib/helpers/claude-builtin-catalog',
+  ),
 }));
 
 jest.mock('@ptah-extension/auth-providers', () => ({
@@ -48,7 +62,11 @@ jest.mock('@ptah-extension/auth-providers', () => ({
 
 import * as fs from 'fs/promises';
 
-import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  Logger,
+  RpcHandler,
+} from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -57,36 +75,67 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import type {
   IWorkspaceProvider,
   IStateStorage,
-  IModelDiscovery,
 } from '@ptah-extension/platform-core';
+import { createMockSecretStorage } from '@ptah-extension/platform-core/testing';
+import { DecisionModelKeys } from '@ptah-extension/lane-routing';
 import type {
   CliDetectionService,
   AgentProcessManager,
   PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
-import type { CodexAuthService } from '@ptah-extension/auth-providers';
+import type { CliModelListService } from '../services/cli-model-list.service';
 import type { DependencyContainer } from 'tsyringe';
 
 import { AgentRpcHandlers } from './agent-rpc.handlers';
 
+// The real Ptah CLI resumer that the runtime registers behind AGENT_LANE_RESUME.
+// The runtime barrel is mocked above, so the class is loaded by path.
+interface PtahCliResumer {
+  resumePtahCli(params: object, workspaceRoot: string): Promise<{ agentId: string }>;
+}
+const { PtahCliLaneResumer } = jest.requireActual<{
+  PtahCliLaneResumer: new (...deps: unknown[]) => PtahCliResumer;
+}>('../../../../cli-agent-runtime/src/lib/cli-agents/messaging/lane-resumers/ptah-cli-lane-resumer');
+
+const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-policy-fixture-'));
+afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
+mkdirSync(join(TEST_ROOT, 'ws'), { recursive: true });
+mkdirSync(join(TEST_ROOT, 'b'), { recursive: true });
 const mockReaddir = fs.readdir as unknown as jest.Mock;
 const mockAccess = fs.access as unknown as jest.Mock;
 
-const WORKSPACE = 'D:/ws';
+/** The active folder. A resumed agent must never land here. */
+const WORKSPACE = `${TEST_ROOT}/ws`;
+/** The parent session's own project. */
+const PARENT_PROJECT = `${TEST_ROOT}/b`;
+const PARENT_SESSION_ID = 'chat-session-uuid';
+const PLATFORM_INFO = {
+  type: 'electron',
+  extensionPath: '/ptah-app',
+  globalStoragePath: '/ptah-storage',
+  workspaceStoragePath: '/ptah-workspace-storage',
+};
 const PTAH_CLI_ID = 'pc-agent-1';
 const CLI_SESSION_ID = 'cli-session-uuid';
 
 interface Harness {
   handlers: AgentRpcHandlers;
   rpcHandler: MockRpcHandler;
-  registry: { spawnAgent: jest.Mock; listAgents: jest.Mock };
+  registry: {
+    spawnAgent: jest.Mock;
+    listAgents: jest.Mock;
+    getMcpPort: jest.Mock;
+  };
   processManager: {
     spawnFromSdkHandle: jest.Mock;
     spawn: jest.Mock;
     reserveAgentId: jest.Mock;
+    laneToolGateFor: jest.Mock;
+    prepareSdkHandleSpawn: jest.Mock;
   };
-  metadataStore: { createChild: jest.Mock };
+  metadataStore: { createChild: jest.Mock; get: jest.Mock };
+  fileSystem: { exists: jest.Mock };
 }
 
 function makeHarness(): Harness {
@@ -99,6 +148,7 @@ function makeHarness(): Harness {
       setAgentId: jest.fn(),
     }),
     listAgents: jest.fn().mockResolvedValue([]),
+    getMcpPort: jest.fn().mockReturnValue(51820),
   };
 
   const processManager = {
@@ -107,10 +157,27 @@ function makeHarness(): Harness {
     // The resume path reserves the record's id BEFORE the handle is built, so
     // the MCP URL the resumed agent calls back on can name it (TASK_2026_402).
     reserveAgentId: jest.fn().mockReturnValue('reserved-agent-id'),
+    laneToolGateFor: jest.fn().mockReturnValue(undefined),
+    // Resume gate + blocked-model check (TASK_2026_614 E.4 / B-m2); the
+    // default lets the resume through unchanged.
+    prepareSdkHandleSpawn: jest.fn(
+      async (input: { task: string; resumeSessionId?: string }) => ({
+        task: input.task,
+        resumeSessionId: input.resumeSessionId,
+      }),
+    ),
+  };
+  const resumeService = {
+    resumeRequest: (request: Parameters<typeof processManager.spawn>[0]) => processManager.spawn(request),
+    prepareSdkResume: (request: Parameters<typeof processManager.prepareSdkHandleSpawn>[0]) => processManager.prepareSdkHandleSpawn(request),
+    // The real Ptah CLI resumer the runtime registers, over this harness's fakes.
+    resumePtahCli: (...args: Parameters<PtahCliResumer['resumePtahCli']>) =>
+      new PtahCliLaneResumer(processManager, registry, metadataStore, createMockLogger()).resumePtahCli(...args),
   };
 
   const workspace = {
     getWorkspaceRoot: jest.fn().mockReturnValue(WORKSPACE),
+    getWorkspaceFolders: jest.fn().mockReturnValue([WORKSPACE, PARENT_PROJECT]),
     // getAgentCfg falls back to the supplied default.
     getConfiguration: jest.fn((_s: string, _k: string, d: unknown) => d),
   };
@@ -124,7 +191,15 @@ function makeHarness(): Harness {
   };
 
   const cliDetection = { getAdapter: jest.fn().mockReturnValue(undefined) };
-  const metadataStore = { createChild: jest.fn().mockResolvedValue(undefined) };
+  const metadataStore = {
+    createChild: jest.fn().mockResolvedValue(undefined),
+    get: jest.fn(async (id: string) =>
+      id === PARENT_SESSION_ID
+        ? { sessionId: id, workspaceId: PARENT_PROJECT, name: 'Parent' }
+        : null,
+    ),
+  };
+  const fileSystem = { exists: jest.fn().mockResolvedValue(true) };
 
   const handlers = new AgentRpcHandlers(
     createMockLogger() as unknown as Logger,
@@ -135,16 +210,44 @@ function makeHarness(): Harness {
     metadataStore as unknown as SessionMetadataStore,
     workspace as unknown as IWorkspaceProvider,
     stateStorage as unknown as IStateStorage,
-    {} as unknown as IModelDiscovery,
-    {} as unknown as CodexAuthService,
+    {} as unknown as CliModelListService,
     {
-      isRegistered: jest.fn().mockReturnValue(false),
-      resolve: jest.fn(),
+      isRegistered: jest.fn((token: unknown) => token === Symbol.for('AgentLaneResume')),
+      resolve: jest.fn((token: unknown) => token === Symbol.for('AgentLaneResume') ? resumeService : undefined),
     } as unknown as DependencyContainer,
+    {
+      hasProviderKey: jest.fn().mockResolvedValue(false),
+    } as unknown as IAuthSecretsService,
+    fileSystem as never,
+    PLATFORM_INFO as never,
+    {
+      getStatus: () =>
+        Promise.resolve({
+          selection: { kind: 'unset' as const },
+          locality: null,
+          reportsConfidence: false,
+          state: 'unset' as const,
+          detail: null,
+        }),
+      getSelection: () => ({ kind: 'unset' as const }),
+      localityOf: () => null,
+      setSelection: () => Promise.resolve({ kind: 'unset' as const }),
+      keys: new DecisionModelKeys(
+        createMockSecretStorage(),
+        createMockLogger(),
+      ),
+    },
   );
   handlers.register();
 
-  return { handlers, rpcHandler, registry, processManager, metadataStore };
+  return {
+    handlers,
+    rpcHandler,
+    registry,
+    processManager,
+    metadataStore,
+    fileSystem,
+  };
 }
 
 type ResumeResult = { success: boolean; error?: string };
@@ -179,6 +282,17 @@ describe('AgentRpcHandlers — agent:resumeCliSession parent session', () => {
   beforeEach(() => {
     mockReaddir.mockReset();
     mockAccess.mockReset();
+  });
+
+  it('passes the configured MCP port to the resumed handle tracker', async () => {
+    const h = makeHarness();
+    const result = await resume(h, PARENT_SESSION_ID);
+
+    expect(result.success).toBe(true);
+    expect(h.processManager.spawnFromSdkHandle.mock.calls[0][1]).toMatchObject({
+      mcpPort: 51820,
+      expectsMcp: true,
+    });
   });
 
   it('threads parentSessionId into PtahCliRegistry.spawnAgent, not just the process manager', async () => {
@@ -251,7 +365,7 @@ describe('AgentRpcHandlers — agent:resumeCliSession parent session', () => {
 
     expect(h.metadataStore.createChild).toHaveBeenCalledWith(
       'resolved-cli-session',
-      WORKSPACE,
+      PARENT_PROJECT,
       'Test CLI Agent',
     );
   });
@@ -260,7 +374,7 @@ describe('AgentRpcHandlers — agent:resumeCliSession parent session', () => {
   // parentSessionId was NORMALIZED to undefined and the resume proceeded. With
   // a schema at the boundary the empty id never gets that far: it is refused,
   // and neither half spawns. The in-handler normalization
-  // (`agent-rpc.handlers.ts`, resumePtahCliSession) stays as defence in depth
+  // (`PtahCliLaneResumer.resumePtahCli`) stays as defence in depth
   // for callers that do not come through this method — `?: string` widens the
   // type without forbidding `''`.
   it('refuses an empty parentSessionId at the boundary instead of normalizing it', async () => {
@@ -282,6 +396,134 @@ describe('AgentRpcHandlers — agent:resumeCliSession parent session', () => {
     expect(
       h.registry.spawnAgent.mock.calls[0][2].parentSessionId,
     ).toBeUndefined();
+  });
+});
+
+describe("AgentRpcHandlers — agent:resumeCliSession runs in the parent session's folder (PTAH-37)", () => {
+  it('resumes a Ptah CLI agent in the parent project, not the active folder', async () => {
+    const h = makeHarness();
+
+    const result = await resume(h, PARENT_SESSION_ID);
+
+    expect(result.success).toBe(true);
+    expect(h.registry.spawnAgent.mock.calls[0][2].workingDirectory).toBe(
+      PARENT_PROJECT,
+    );
+  });
+
+  it('resumes any other CLI in the parent project too', async () => {
+    const h = makeHarness();
+
+    const result = await resumeRaw(h, {
+      cliSessionId: CLI_SESSION_ID,
+      cli: 'codex',
+      task: 'continue the work',
+      parentSessionId: PARENT_SESSION_ID,
+    });
+
+    expect(result.success).toBe(true);
+    expect(h.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ workingDirectory: PARENT_PROJECT }),
+    );
+  });
+
+  it('refuses when the parent session is unknown', async () => {
+    const h = makeHarness();
+
+    const result = await resume(h, 'unknown-parent');
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Session not found');
+    expect(h.registry.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the parent's folder is gone", async () => {
+    const h = makeHarness();
+    (h.metadataStore.get as jest.Mock).mockResolvedValue({
+      sessionId: PARENT_SESSION_ID,
+      workspaceId: join(TEST_ROOT, 'removed-parent'),
+      name: 'Parent',
+    });
+
+    const result = await resume(h, PARENT_SESSION_ID);
+
+    expect(result.success).toBe(false);
+    expect(h.registry.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the host default when there is no parent session', async () => {
+    const h = makeHarness();
+
+    await resume(h);
+
+    expect(h.registry.spawnAgent.mock.calls[0][2].workingDirectory).toBe(
+      WORKSPACE,
+    );
+  });
+});
+
+describe('AgentRpcHandlers — agent:resumeCliSession resume gate (TASK_2026_614 E.4, B-m2)', () => {
+  beforeEach(() => {
+    mockReaddir.mockReset();
+    mockAccess.mockReset();
+  });
+
+  it('runs the gate before the handle is built, with the resume id and task', async () => {
+    const h = makeHarness();
+
+    await resume(h, 'chat-session-uuid');
+
+    expect(h.processManager.prepareSdkHandleSpawn).toHaveBeenCalledWith({
+      cli: 'ptah-cli',
+      task: 'continue the work',
+      resumeSessionId: CLI_SESSION_ID,
+    });
+    expect(
+      h.processManager.prepareSdkHandleSpawn.mock.invocationCallOrder[0],
+    ).toBeLessThan(h.registry.spawnAgent.mock.invocationCallOrder[0]);
+  });
+
+  it('on a fresh decision hands the lane the handoff task with no resume id; the record keeps the caller task', async () => {
+    const h = makeHarness();
+    const resumeDecision = {
+      decision: 'fresh' as const,
+      reason: 'cache cold',
+      sessionKnown: true,
+    };
+    h.processManager.prepareSdkHandleSpawn.mockResolvedValueOnce({
+      task: 'HANDOFF BRIEF',
+      resumeDecision,
+      originalTask: 'the first task',
+    });
+
+    const result = await resume(h, 'chat-session-uuid');
+
+    expect(result.success).toBe(true);
+    expect(h.registry.spawnAgent.mock.calls[0][1]).toBe('HANDOFF BRIEF');
+    expect(
+      h.registry.spawnAgent.mock.calls[0][2].resumeSessionId,
+    ).toBeUndefined();
+    const meta = h.processManager.spawnFromSdkHandle.mock.calls[0][1];
+    expect(meta.task).toBe('continue the work');
+    expect(meta.resumeSessionId).toBeUndefined();
+    expect(meta.resumeDecision).toEqual(resumeDecision);
+    expect(meta.originalTask).toBe('the first task');
+  });
+
+  it('a refused (blocked-model) spawn builds no handle and reports the error', async () => {
+    const h = makeHarness();
+    h.processManager.prepareSdkHandleSpawn.mockRejectedValueOnce(
+      new Error('Model blocked for ptah-cli lanes'),
+    );
+
+    const result = await resume(h, 'chat-session-uuid');
+
+    expect(result).toEqual({
+      success: false,
+      error: 'Model blocked for ptah-cli lanes',
+    });
+    expect(h.registry.spawnAgent).not.toHaveBeenCalled();
+    expect(h.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
   });
 });
 
@@ -428,7 +670,7 @@ describe('AgentRpcHandlers — agent:resumeCliSession from ptah agent-cli resume
     task: 'continue the work',
   } as const;
 
-  it('resolves the default provider and reaches resumePtahCliSession', async () => {
+  it('resolves the default provider and reaches the shared Ptah CLI resumer', async () => {
     const h = makeHarness();
     h.registry.listAgents.mockResolvedValue([
       { id: PTAH_CLI_ID, name: 'GLM', enabled: true, hasApiKey: true },
@@ -437,7 +679,7 @@ describe('AgentRpcHandlers — agent:resumeCliSession from ptah agent-cli resume
     const result = await resumeRaw(h, { ...CLI_PAYLOAD });
 
     expect(result.success).toBe(true);
-    // resumePtahCliSession's two halves — this is the path the old
+    // The resumer's two halves — this is the path the old
     // `cli: 'glm'` payload could never reach, because it fell through to the
     // system-CLI branch and threw "glm CLI is not installed".
     expect(h.registry.spawnAgent).toHaveBeenCalledTimes(1);
@@ -571,9 +813,9 @@ describe('agent:resumeCliSession — no filesystem gate (TASK_2026_396)', () => 
     });
 
     expect(result.success).toBe(true);
-    expect(
-      h.registry.spawnAgent.mock.calls[0][2].resumeSessionId,
-    ).toBe(CLI_SESSION_ID);
+    expect(h.registry.spawnAgent.mock.calls[0][2].resumeSessionId).toBe(
+      CLI_SESSION_ID,
+    );
     expect(
       h.processManager.spawnFromSdkHandle.mock.calls[0][1].resumeSessionId,
     ).toBe(CLI_SESSION_ID);
@@ -631,14 +873,7 @@ describe('agent:resumeCliSession — no filesystem gate (TASK_2026_396)', () => 
   // `libs/shared/src/lib/types/agent-process.types.ts:62-69`; written here as a
   // literal (not imported) to match the surrounding file's style and avoid a
   // heavy barrel pull.
-  it.each([
-    'codex',
-    'copilot',
-    'cursor',
-    'antigravity',
-    'opencode',
-    'pi',
-  ])(
+  it.each(['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi'])(
     'passes cliSessionId through as resumeSessionId for cli %s without touching the filesystem',
     async (cli: string) => {
       const h = makeHarness();

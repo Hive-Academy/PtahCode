@@ -35,6 +35,8 @@
 
 import { Injectable, inject } from '@angular/core';
 import {
+  type CompactionMeasurement,
+  type IdleCompactionNotice,
   ExecutionNode,
   FlatStreamEventUnion,
   MessageStartEvent,
@@ -52,6 +54,7 @@ import { SessionManager } from './session-manager.service';
 import { EventDeduplicationService } from './event-deduplication.service';
 import { BatchedUpdateService } from './batched-update.service';
 import { BackgroundAgentStore } from './background-agent.store';
+import { BackgroundTaskStore } from './background-task.store';
 import { AgentMonitorStore } from './agent-monitor.store';
 
 /**
@@ -60,6 +63,8 @@ import { AgentMonitorStore } from './agent-monitor.store';
  * per call so the core itself stays free of consumer-specific dependencies.
  */
 export interface AccumulatorContext {
+  /** Keep event accumulation while suppressing tab-level agent store updates. */
+  readonly skipStoreEffects?: boolean;
   readonly sessionManager: SessionManager;
   readonly deduplication: EventDeduplicationService;
   readonly batchedUpdate: BatchedUpdateService;
@@ -129,10 +134,13 @@ export interface AccumulatorResult {
    */
   readonly compactionComplete: boolean;
   /**
-   * Pre-compaction cumulative token count, copied off the
+   * Pre-compaction context sample, copied off the
    * `compaction_complete` event when the SDK reported it. Undefined on every
    * other event type.
    */
+  readonly boundaryId?: string;
+  readonly measurement?: CompactionMeasurement;
+  readonly idleCompaction?: IdleCompactionNotice;
   readonly preTokens?: number;
   /** Post-compaction token count, copied off `compaction_complete`. */
   readonly postTokens?: number;
@@ -191,6 +199,9 @@ function isBackgroundedToolResult(output: unknown): boolean {
     try {
       text = JSON.stringify(output);
     } catch {
+      // degradation-audit: optional-capability - an unserializable payload
+      // (cyclic or BigInt) cannot be the SDK's text placeholder, so "not
+      // backgrounded" is the right answer; the result settles normally.
       return false;
     }
   }
@@ -203,6 +214,7 @@ export class StreamingAccumulatorCore {
   private readonly defaultDeduplication = inject(EventDeduplicationService);
   private readonly defaultBatchedUpdate = inject(BatchedUpdateService);
   private readonly defaultBackgroundAgentStore = inject(BackgroundAgentStore);
+  private readonly backgroundTaskStore = inject(BackgroundTaskStore);
   private readonly defaultAgentMonitorStore = inject(AgentMonitorStore);
 
   /**
@@ -443,12 +455,19 @@ export class StreamingAccumulatorCore {
         // already-registered background case (isBackgroundAgent) AND the
         // same-event placeholder marker so no ordering race can prematurely
         // terminalise a background agent.
-        if (agentMonitorStore.getSubagent(event.toolCallId)) {
+        if (
+          !ctx.skipStoreEffects &&
+          agentMonitorStore.getSubagent(event.toolCallId)
+        ) {
           const backgrounded =
             backgroundAgentStore.isBackgroundAgent(event.toolCallId) ||
             isBackgroundedToolResult(event.output);
           if (!backgrounded) {
-            agentMonitorStore.onTaskToolResult(event.toolCallId, event.isError);
+            agentMonitorStore.onTaskToolResult(
+              event.toolCallId,
+              event.isError,
+              event.timestamp,
+            );
           }
         }
 
@@ -460,6 +479,8 @@ export class StreamingAccumulatorCore {
         const existingByAgentId = deduplication.replaceAgentStartByAgentId(
           state,
           event.agentId,
+          event.toolCallId,
+          event.taskId,
           event.source,
         );
 
@@ -471,6 +492,8 @@ export class StreamingAccumulatorCore {
           event.toolCallId,
           'agent_start',
           event.source,
+          event.agentId,
+          event.taskId,
         );
 
         if (existingByToolCallId) {
@@ -491,24 +514,15 @@ export class StreamingAccumulatorCore {
           startTime: event.timestamp,
           isCollapsed: false,
         };
-        ctx.onAgentStart?.(event);
-        agentMonitorStore.onAgentStart(event);
+        if (!ctx.skipStoreEffects) {
+          ctx.onAgentStart?.(event);
+          agentMonitorStore.onAgentStart(event);
+        }
 
-        const pendingDeltas = sessionManager.registerAgent(
-          event.toolCallId,
-          preliminaryAgentNode,
-          event.sessionId,
-        );
-
-        if (pendingDeltas.length > 0) {
-          const summaryContent = pendingDeltas.join('');
-          const updatedNode: ExecutionNode = {
-            ...preliminaryAgentNode,
-            summaryContent,
-          };
+        if (!ctx.skipStoreEffects) {
           sessionManager.registerAgent(
             event.toolCallId,
-            updatedNode,
+            preliminaryAgentNode,
             event.sessionId,
           );
         }
@@ -529,6 +543,11 @@ export class StreamingAccumulatorCore {
         this.indexEventByMessage(state, event);
 
         state.currentTokenUsage = event.tokenUsage || null;
+        // A subagent's own message: its usage and activity time feed the
+        // agent monitor's per-subagent usage and cache state.
+        if (event.parentToolUseId && !ctx.skipStoreEffects) {
+          agentMonitorStore.onSubagentMessageComplete(event);
+        }
 
         ctx.onStateChanged?.(state);
         return this.mutated(event.eventType);
@@ -564,6 +583,7 @@ export class StreamingAccumulatorCore {
         deduplication.cleanupSession(event.sessionId);
 
         const fresh = createEmptyStreamingState();
+        fresh.latestTodoWrite = state.latestTodoWrite;
         ctx.onStateChanged?.(fresh);
         return {
           stateMutated: true,
@@ -571,6 +591,9 @@ export class StreamingAccumulatorCore {
           replacementState: fresh,
           compactionStart: false,
           compactionComplete: true,
+          boundaryId: event.boundaryId,
+          measurement: event.measurement,
+          idleCompaction: event.idleCompaction,
           preTokens: event.preTokens,
           postTokens: event.postTokens,
           durationMs: event.durationMs,
@@ -579,22 +602,52 @@ export class StreamingAccumulatorCore {
       }
 
       case 'background_agent_started':
-        backgroundAgentStore.onStarted(event);
+        if (!ctx.skipStoreEffects) {
+          backgroundAgentStore.onStarted(event);
+          // The only event that carries the agentId parsed from the background
+          // placeholder; the monitor's record needs it to load the transcript.
+          agentMonitorStore.onBackgroundAgentStarted(event);
+        }
         return this.mutated(event.eventType);
+      case 'background_tasks_snapshot':
+        if (!ctx.skipStoreEffects) this.backgroundTaskStore.replace(event);
+        return skip(event.eventType);
       case 'background_agent_completed':
-        backgroundAgentStore.onCompleted(event);
+        if (!ctx.skipStoreEffects) {
+          backgroundAgentStore.onCompleted(event);
+          agentMonitorStore.onBackgroundAgentCompleted(event);
+        }
         return this.mutated(event.eventType);
       case 'background_agent_stopped':
-        backgroundAgentStore.onStopped(event);
+        if (!ctx.skipStoreEffects) {
+          backgroundAgentStore.onStopped(event);
+          agentMonitorStore.onBackgroundAgentStopped(event);
+        }
         return this.mutated(event.eventType);
       case 'agent_progress':
-        agentMonitorStore.onAgentProgress(event);
+        if (!ctx.skipStoreEffects) {
+          agentMonitorStore.onAgentProgress(
+            event,
+            this.parentToolName(state, event.parentToolUseId),
+          );
+        }
         return this.mutated(event.eventType);
       case 'agent_status':
-        agentMonitorStore.onAgentStatus(event);
+        if (!ctx.skipStoreEffects) {
+          agentMonitorStore.onAgentStatus(
+            event,
+            this.parentToolName(state, event.parentToolUseId),
+          );
+        }
         return this.mutated(event.eventType);
       case 'agent_completed':
-        agentMonitorStore.onAgentCompleted(event);
+        if (!ctx.skipStoreEffects) {
+          agentMonitorStore.onAgentCompleted(
+            event,
+            this.parentToolName(state, event.parentToolUseId),
+          );
+          backgroundAgentStore.onAgentCompleted(event);
+        }
         return this.mutated(event.eventType);
 
       case 'turn_state':
@@ -862,5 +915,22 @@ export class StreamingAccumulatorCore {
       compactionComplete: false,
       eventType,
     };
+  }
+
+  /**
+   * Tool name of the `tool_start` with `toolCallId` in this stream, or
+   * undefined when that tool node is not known here. Lets the agent monitor
+   * refuse to file a background shell's completion as a subagent.
+   */
+  private parentToolName(
+    state: StreamingState,
+    toolCallId: string | undefined,
+  ): string | undefined {
+    if (!toolCallId) return undefined;
+    for (const eventId of state.toolCallMap.get(toolCallId) ?? []) {
+      const node = state.events.get(eventId);
+      if (node?.eventType === 'tool_start') return node.toolName;
+    }
+    return undefined;
   }
 }

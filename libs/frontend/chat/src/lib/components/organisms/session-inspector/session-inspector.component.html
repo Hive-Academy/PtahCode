@@ -1,0 +1,253 @@
+@if (presentation() === 'rail') {
+  <aside
+    aria-label="Session details"
+    class="flex h-full min-h-0 w-14 shrink-0 flex-col overflow-y-auto border-l border-surface-border bg-base-100"
+  >
+    <button
+      #expandButton
+      type="button"
+      data-inspector-expand
+      [attr.aria-label]="expandLabel()"
+      [title]="expandLabel()"
+      class="m-1 min-h-10 rounded-md p-1 text-xs hover:bg-base-content/5 focus-visible:outline focus-visible:outline-2"
+      (click)="expandRequested.emit(undefined)"
+    >
+      ‹
+      @if (railLimitDot(); as dot) {
+        <span
+          aria-hidden="true"
+          class="font-semibold"
+          [class.text-state-need]="dot === 'need'"
+          [class.text-state-err]="dot === 'err'"
+          >!</span
+        >
+      }
+    </button>
+    @if (sessionTitle()) { <span class="sr-only">{{ sessionTitle() }}</span> }
+    <ng-content select="[inspectorRailAgents]" />
+    @if (stats()) {
+      @for (metric of railMetrics(); track metric.id) {
+        <button
+          type="button"
+          class="m-1 flex min-h-10 flex-col items-center justify-center rounded-md p-1 text-xs tabular-nums hover:bg-base-content/5 focus-visible:outline focus-visible:outline-2"
+          [attr.aria-label]="metric.ariaLabel"
+          [title]="metric.ariaLabel"
+          [attr.data-rail-control]="metric.id"
+          (click)="expandRequested.emit(metric.target)"
+        >
+          <span class="text-[10px] text-base-content-muted">{{
+            metric.id === 'tokens' ? 'Tok' : metric.label
+          }}</span>
+          <span [class.text-base-content-muted]="metric.unavailable">{{
+            metric.value
+          }}</span>
+          @if (metric.id === 'context' && railLimitDot(); as dot) {
+            <span
+              aria-hidden="true"
+              class="font-semibold"
+              [class.text-state-need]="dot === 'need'"
+              [class.text-state-err]="dot === 'err'"
+              >!</span
+            >
+          }
+        </button>
+      }
+    } @else {
+      <ptah-skeleton class="mx-2 my-1 block" [lines]="2" size="lg" />
+    }
+    @if (railLimitDescription(); as description) {
+      <button type="button" data-rail-control="limits"
+        class="m-1 min-h-10 rounded-md text-xs text-state-need hover:bg-base-content/5 focus-visible:outline"
+        [attr.aria-label]="description" [title]="description"
+        (click)="expandRequested.emit('limits')">
+        Limits
+      </button>
+    }
+    @if (showAttention()) {
+      <button type="button" data-rail-control="attention"
+        class="m-1 min-h-10 rounded-md text-xs text-state-need hover:bg-base-content/5 focus-visible:outline"
+        [attr.aria-label]="runLabel()" [title]="runLabel()"
+        (click)="expandRequested.emit('attention')">
+        {{ model().needsYouCount }}!
+      </button>
+    }
+  </aside>
+} @else if (presentation() === 'sheet') {
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="This session"
+    class="flex h-full min-h-0 flex-col bg-base-100"
+  >
+    <ng-container [ngTemplateOutlet]="body" />
+  </div>
+} @else {
+  <aside
+    data-inspector-pane
+    aria-label="This session"
+    class="flex h-full min-h-0 flex-col bg-base-100"
+  >
+    <ng-container [ngTemplateOutlet]="body" />
+  </aside>
+}
+
+<ng-template #body>
+  @let closeLabel =
+    presentation() === 'sheet'
+      ? 'Close session details'
+      : 'Compact session details';
+  <!-- Expanded identity and session-scoped actions. -->
+  <header
+    class="flex shrink-0 items-start gap-2 border-b border-surface-border py-2 pl-3 pr-2"
+  >
+    <div class="min-w-0 flex-1 pt-1">
+      @if (sessionTitle()) {
+        <h2
+          class="line-clamp-2 text-sm font-medium [overflow-wrap:anywhere]"
+          [title]="sessionTitle()"
+        >
+          {{ sessionTitle() }}
+        </h2>
+      }
+      @let status = headerStatus();
+      @let workflowName = workflow();
+      @let branchName = branch();
+      @if (status || workflowName || branchName) {
+        <div class="mt-1 flex flex-wrap items-center gap-1">
+          @if (status) {
+            <ptah-status size="xs" [status]="status.status" [label]="status.label" [title]="status.label" />
+          }
+          @if (workflowName) {
+            <span ptahBadge size="xs" class="min-w-0" [title]="'Workflow: ' + workflowName">
+              <lucide-angular class="size-3 shrink-0" [img]="workflowIcon" aria-hidden="true" />
+              <span class="ptah-badge-text">{{ workflowName }}</span>
+            </span>
+          }
+          @if (branchName) {
+            <span ptahBadge size="xs" class="min-w-0 max-w-[9rem]" [title]="'Branch: ' + branchName">
+              <lucide-angular class="size-3 shrink-0" [img]="branchIcon" aria-hidden="true" />
+              <span class="ptah-badge-text font-mono">{{ branchName }}</span>
+            </span>
+          }
+        </div>
+      }
+    </div>
+    <div class="flex shrink-0 items-center gap-1">
+      <ptah-inspector-session-actions [tabId]="tabId()" [running]="running()" />
+      <!-- data-inspector-close = INSPECTOR_CLOSE_ATTR: the shell focuses it when the sheet opens. -->
+      <button
+        #closeButton
+        type="button"
+        data-inspector-close
+        ptahIconButton size="xs" [label]="closeLabel"
+        (click)="closeRequested.emit()"
+      >
+        <lucide-angular
+          [img]="PanelRightCloseIcon"
+          class="size-4"
+          aria-hidden="true"
+        />
+      </button>
+    </div>
+  </header>
+
+  @let m = model();
+  @let s = stats();
+  <div class="min-h-0 flex-1 overflow-y-auto">
+    @if (m.orchestrator.requests.length > 0 && !orchestratorRowShowsRequests()) {
+      <ptah-inspector-request-lines
+        class="block px-3 py-2"
+        [requests]="m.orchestrator.requests"
+        ownerName="Orchestrator"
+        [tabId]="tabId()"
+        [hasLaneSurface]="false"
+        (answerRequested)="answerFromHeader($event)"
+        (announced)="announce($event)"
+        (focusReleased)="closeButton.focus()"
+      />
+    }
+
+    <ng-content select="[inspectorSection]" />
+
+    @if (sessionModel(); as session) {
+      <div class="inspector-stats-switch">
+        @if (leavingModel(); as leaving) {
+          <ptah-inspector-session-stats
+            class="inspector-stats-leave block border-t border-surface-border"
+            aria-hidden="true"
+            inert
+            [stats]="leaving.stats"
+            [totals]="leaving.totals"
+            [cliContributions]="leaving.cliContributions"
+            [turns]="leaving.turns"
+            [agentCount]="leaving.agentCount"
+            [liveAgentCount]="leaving.liveAgentCount"
+          />
+        }
+        <ptah-inspector-session-stats
+          data-active-session-stats
+          class="block border-t border-surface-border"
+          [class.inspector-stats-enter]="statsSwitching()"
+          [stats]="session.stats"
+          [totals]="session.totals"
+          [cliContributions]="session.cliContributions"
+          [turns]="session.turns"
+          [agentCount]="session.agentCount"
+          [liveAgentCount]="session.liveAgentCount"
+        />
+      </div>
+    }
+
+    <ptah-inspector-agents-section
+      class="block border-t border-surface-border"
+      [tabId]="tabId()"
+      [sessionId]="m.sessionId"
+      [agents]="m.agents"
+      [laneRuns]="laneRuns()"
+      [projection]="inspectorAgentRows"
+      [orchestrator]="m.orchestrator"
+      [cache]="rosterStats()?.cache ?? null"
+      [contextUsed]="rosterStats()?.context?.usedTokens ?? null"
+      [compactionCount]="rosterStats()?.compactionCount ?? null"
+      [sessionTokens]="sessionTokens()"
+      [selectedAgentKey]="agentsSelection()"
+      [hasLaneSurface]="hasLaneSurface()"
+      [staggerStart]="agentsStaggerStart()"
+      (laneRequested)="laneRequested.emit($event)"
+      (agentSelected)="selectAgent($event)"
+      (answerRequested)="answerRequested.emit($event)"
+      (announced)="announce($event)"
+    />
+
+    @if (s?.limits; as limits) {
+      <ptah-inspector-limits-lanes
+        class="st-r block"
+        [style.--i]="afterAgentsIndex()"
+        [limits]="limits"
+        [sessionId]="s?.sessionId ?? null"
+      />
+    }
+
+    <ptah-inspector-task-section
+      class="st-r block"
+      [style.--i]="afterAgentsIndex() + 1"
+      [tabId]="tabId()"
+    />
+
+    <ptah-inspector-git-section
+      class="st-r block"
+      [style.--i]="afterAgentsIndex() + 2"
+      [tabId]="tabId()"
+    />
+    @if (linkedSessions().length > 0) {
+      <ptah-inspector-linked-sessions
+        class="block"
+        [entries]="linkedSessions()"
+        [currentSessionId]="m.sessionId"
+        (openSession)="openLinkedSession($event)"
+      />
+    }
+  </div>
+
+  <p role="status" aria-live="polite" class="sr-only">{{ announcement() }}</p>
+</ng-template>

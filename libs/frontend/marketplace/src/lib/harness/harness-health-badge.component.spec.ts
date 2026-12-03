@@ -19,6 +19,7 @@
  * stub returned what the test handed it.
  */
 
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   AppStateManager,
@@ -30,7 +31,10 @@ import type {
   HarnessTargetHealth,
   HarnessTargetId,
 } from '@ptah-extension/shared';
-import { summarizeHarnessHealth } from '@ptah-extension/shared';
+import {
+  HARNESS_BLOCKED_RECONCILE_STEPS,
+  summarizeHarnessHealth,
+} from '@ptah-extension/shared';
 import { HarnessHealthBadgeComponent } from './harness-health-badge.component';
 
 function ok<T>(data: T) {
@@ -69,7 +73,7 @@ function makeTarget(
     missing: [],
     foreign: [],
     writeFailed: [],
-    overwrittenLocalEdit: [],
+    keptLocalEdit: [],
     removed: [],
     durationMs: 8,
     ...over,
@@ -128,8 +132,15 @@ describe('HarnessHealthBadgeComponent', () => {
       '[data-testid="harness-health-badge"]',
     );
 
-  const testId = (id: string): HTMLElement | null =>
-    host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const testId = (id: string): HTMLElement | null => {
+    const selector = `[data-testid="${id}"]`;
+    return (
+      host.querySelector<HTMLElement>(selector) ??
+      TestBed.inject(OverlayContainer)
+        .getContainerElement()
+        .querySelector<HTMLElement>(selector)
+    );
+  };
 
   /** Mount the badge with a given report already answered by `harness:health`. */
   const render = async (health: HarnessHealth | null): Promise<void> => {
@@ -178,6 +189,30 @@ describe('HarnessHealthBadgeComponent', () => {
       expect(calls[0]?.method).toBe('harness:health');
       expect(calls[0]?.params).toEqual({});
     });
+  });
+
+  it('offers one repair dialog for blocked paths beside Reconcile now', async () => {
+    await render(
+      makeHealth({
+        targets: [
+          makeTarget('claude', {
+            found: 3,
+            missing: ['.claude/skills/orchestration'],
+            foreign: ['.claude/skills/orchestration'],
+          }),
+        ],
+      }),
+    );
+    await openPanel();
+    expect(testId('harness-reconcile')).not.toBeNull();
+    const repair = testId('harness-badge-repair');
+    expect(repair?.textContent).toContain('Move these aside');
+    expect(testId('harness-blocked-action')?.textContent).toContain(
+      HARNESS_BLOCKED_RECONCILE_STEPS['marketplace-popover'],
+    );
+    repair?.click();
+    fixture.detectChanges();
+    expect(host.querySelector('ptah-harness-repair-dialog')).not.toBeNull();
   });
 
   describe('overall state', () => {
@@ -239,6 +274,16 @@ describe('HarnessHealthBadgeComponent', () => {
 
       expect(badge()?.className).toContain('text-warning');
       expect(badge()?.className).not.toContain('text-error');
+    });
+
+    it('is amber, not red, while the capability policy is unreadable', async () => {
+      // The reconciler froze rather than failed: nothing was written or
+      // removed, so this is "paused", not a write a human must repair.
+      await render(makeHealth({ sources: 'policy-unknown' }));
+
+      expect(badge()?.className).toContain('text-warning');
+      expect(badge()?.className).not.toContain('text-error');
+      expect(badge()?.textContent).toContain('Skill and plugin sync paused');
     });
 
     it('is neutral grey when no pass has run for this workspace', async () => {
@@ -399,38 +444,39 @@ describe('HarnessHealthBadgeComponent', () => {
       expect(failures?.textContent).toContain('EBUSY');
     });
 
-    it('explains an overwritten local edit instead of just counting it', async () => {
-      // E10: the source wins, and the user needs to know where to edit instead.
+    it('explains a kept local edit instead of just counting it', async () => {
+      // D8: an edited managed copy is kept, and the user needs to know that
+      // sync leaves it alone until they choose to replace it.
       await render(
         makeHealth({
           targets: [
             makeTarget('claude', {
-              overwrittenLocalEdit: ['.claude/skills/a/SKILL.md'],
+              keptLocalEdit: ['.claude/skills/a/SKILL.md'],
             }),
           ],
         }),
       );
       await openPanel();
 
-      expect(testId('harness-target-overwritten')?.textContent).toContain(
-        'user layer',
-      );
+      const text = testId('harness-target-kept')?.textContent ?? '';
+      expect(text).toContain('kept as you left it');
+      expect(text).not.toContain('replaced from the source');
     });
 
-    it('opens diverged Skills clones from an Electron overwritten-edit button', async () => {
+    it('opens diverged Skills clones from an Electron kept-edit button', async () => {
       vscodeMock.isElectron = true;
       await render(
         makeHealth({
           targets: [
             makeTarget('claude', {
-              overwrittenLocalEdit: ['.claude/skills/a/SKILL.md'],
+              keptLocalEdit: ['.claude/skills/a/SKILL.md'],
             }),
           ],
         }),
       );
       await openPanel();
 
-      const control = testId('harness-target-overwritten');
+      const control = testId('harness-target-kept');
       expect(control?.tagName).toBe('BUTTON');
       expect(control?.getAttribute('aria-label')).toContain('Skills library');
 
@@ -439,21 +485,21 @@ describe('HarnessHealthBadgeComponent', () => {
       expect(appStateMock.openSkillsDivergedClones).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps overwritten-edit copy inert outside Electron', async () => {
+    it('keeps kept-edit copy inert outside Electron', async () => {
       await render(
         makeHealth({
           targets: [
             makeTarget('claude', {
-              overwrittenLocalEdit: ['.claude/skills/a/SKILL.md'],
+              keptLocalEdit: ['.claude/skills/a/SKILL.md'],
             }),
           ],
         }),
       );
       await openPanel();
 
-      const copy = testId('harness-target-overwritten');
+      const copy = testId('harness-target-kept');
       expect(copy?.tagName).toBe('P');
-      expect(copy?.textContent).toContain('user layer');
+      expect(copy?.textContent).toContain('kept as you left it');
       expect(appStateMock.openSkillsDivergedClones).not.toHaveBeenCalled();
     });
 
@@ -463,6 +509,15 @@ describe('HarnessHealthBadgeComponent', () => {
 
       expect(testId('harness-sources-note')?.textContent).toContain(
         'No skill sources on disk yet',
+      );
+    });
+
+    it('says skill and plugin sync is paused when the capability policy is unreadable', async () => {
+      await render(makeHealth({ sources: 'policy-unknown' }));
+      await openPanel();
+
+      expect(testId('harness-sources-note')?.textContent).toContain(
+        "sync is paused because Ptah couldn't read the capability policy",
       );
     });
 
@@ -541,7 +596,9 @@ describe('HarnessHealthBadgeComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
 
-      expect(host.textContent).toContain('another host holds the lock');
+      expect(
+        TestBed.inject(OverlayContainer).getContainerElement().textContent,
+      ).toContain('another host holds the lock');
     });
 
     it('the panel refresh asks for a fresh pass, not the cache', async () => {

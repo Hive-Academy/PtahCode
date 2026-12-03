@@ -1,8 +1,11 @@
 import { inject, injectable } from 'tsyringe';
+import { randomBytes } from 'node:crypto';
 import * as path from 'path';
 import {
   PLATFORM_TOKENS,
   FileType,
+  createEvent,
+  type IEvent,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -55,26 +58,33 @@ export interface CreateTaskInput {
   relatesTo?: readonly string[];
 }
 
+export interface CreateTaskOptions {
+  /** Caller-supplied identity. A retry with this identity joins this operation. */
+  readonly requestId: string;
+  /** Absolute wall-clock deadline for every wait before the exclusive claim. */
+  readonly preClaimDeadlineMs: number;
+  /** Absolute wall-clock deadline for the caller response, not the write. */
+  readonly responseDeadlineMs: number;
+}
+
 export type CreateTaskResult =
-  | { success: true; task: TaskSpecSummary }
+  | { success: true; task: TaskSpecSummary; requestId: string }
   | {
       success: false;
+      requestId: string;
       error: {
-        /**
-         * `ID_ALLOCATION_EXHAUSTED` (TASK_2026_179, step 13 / risk R6): every
-         * one of `MAX_CREATE_ATTEMPTS` candidate ids lost the exclusive-create
-         * race. Surfaced as a TYPED result rather than a bare throw so the
-         * caller can distinguish "someone else is creating tasks right now,
-         * retry" from a genuine write failure. Ids may be skipped by a losing
-         * attempt; that is acceptable. Silently overwriting somebody else's
-         * folder is not.
-         */
         code:
           | 'TASK_FOLDER_EXISTS'
           | 'WRITE_FAILED'
           | 'INVALID_PARAMS'
-          | 'ID_ALLOCATION_EXHAUSTED';
+          | 'ID_ALLOCATION_EXHAUSTED'
+          | 'TASK_CREATE_TIMEOUT'
+          | 'TASK_CREATE_OUTCOME_UNKNOWN';
         message: string;
+        requestId?: string;
+        phase?: string;
+        deadlineMs?: number;
+        outcome?: 'no-claim' | 'unknown';
       };
     };
 
@@ -112,6 +122,16 @@ export type AdoptFolderResult =
     };
 
 /**
+ * Payload of {@link TaskWriterService.onDidSettleWrites}: every carrier write
+ * that was in flight for `workspaceRoot` has finished, index notification
+ * included. `workspaceRoot` is normalised with `normalizeWorkspaceRoot`, the
+ * same key `TaskIndexService` uses for its change events.
+ */
+export interface TaskWritesSettledEvent {
+  workspaceRoot: string;
+}
+
+/**
  * Bound on the allocate → claim retry loop (risk R6).
  *
  * Each attempt re-scans the folders on disk, so a lost race converges: the
@@ -120,6 +140,95 @@ export type AdoptFolderResult =
  * (a network share, an aggressive FS cache) and the loop would otherwise spin.
  */
 const MAX_CREATE_ATTEMPTS = 5;
+
+const CREATE_PRE_CLAIM_BUDGET_MS = 10_000;
+const CREATE_RESPONSE_BUDGET_MS = 15_000;
+const CREATE_OPERATION_RETENTION_MS = 10 * 60_000;
+const MAX_CREATE_OPERATIONS = 128;
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+interface CreateContext extends CreateTaskOptions {
+  phase: string;
+  claimPossible: boolean;
+}
+
+interface CreateOperation {
+  readonly fingerprint: string;
+  readonly context: CreateContext;
+  readonly promise: Promise<CreateTaskResult>;
+  result?: CreateTaskResult;
+  settledAt?: number;
+}
+
+function generatedRequestId(): string {
+  return `req_${randomBytes(16).toString('hex')}`;
+}
+
+function createInputFingerprint(input: CreateTaskInput): string {
+  return JSON.stringify({
+    title: input.title,
+    type: input.type,
+    status: input.status ?? null,
+    description: input.description ?? null,
+    dependsOn: input.dependsOn ?? null,
+    executor: input.executor ?? null,
+    labels: input.labels ?? null,
+    estimate: input.estimate ?? null,
+    parent: input.parent ?? null,
+    duplicates: input.duplicates ?? null,
+    relatesTo: input.relatesTo ?? null,
+  });
+}
+
+function createTimeout(
+  context: CreateContext,
+  phase: string,
+  deadlineMs = context.preClaimDeadlineMs,
+): Error {
+  const error = new Error(
+    `Task create timed out during ${phase}; no task folder was claimed.`,
+  );
+  error.name = 'TASK_CREATE_TIMEOUT';
+  Object.assign(error, {
+    code: 'TASK_CREATE_TIMEOUT',
+    phase,
+    deadlineMs,
+    outcome: 'no-claim',
+  });
+  return error;
+}
+
+function isCreateTimeout(error: unknown): error is Error & {
+  code: 'TASK_CREATE_TIMEOUT';
+  phase: string;
+  deadlineMs: number;
+  outcome: 'no-claim';
+} {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string }).code === 'TASK_CREATE_TIMEOUT'
+  );
+}
+
+async function withinCreateDeadline<T>(
+  context: CreateContext,
+  phase: string,
+  wait: () => Promise<T>,
+): Promise<T> {
+  const remaining = context.preClaimDeadlineMs - Date.now();
+  if (remaining <= 0) throw createTimeout(context, phase);
+  const pending = wait();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(createTimeout(context, phase)), remaining);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /**
  * Multiset equality over two label arrays, ignoring order.
@@ -147,7 +256,7 @@ function isAlreadyExists(error: unknown): boolean {
 }
 
 export type UpdateStatusResult =
-  | { success: true; task: TaskSpecSummary }
+  | TaskMutationSuccess
   | {
       success: false;
       error: {
@@ -158,10 +267,7 @@ export type UpdateStatusResult =
          * status has no undo. The caller should re-read and retry.
          */
         code:
-          | 'TASK_NOT_FOUND'
-          | 'TASK_EXCLUDED'
-          | 'WRITE_FAILED'
-          | 'TASK_CONFLICT';
+          'TASK_NOT_FOUND' | 'TASK_EXCLUDED' | 'WRITE_FAILED' | 'TASK_CONFLICT';
         message: string;
       };
     };
@@ -189,7 +295,7 @@ export interface UpdateMetadataInput {
 }
 
 export type UpdateMetadataResult =
-  | { success: true; task: TaskSpecSummary }
+  | TaskMutationSuccess
   | {
       success: false;
       error: {
@@ -210,6 +316,15 @@ export type UpdateMetadataResult =
         message: string;
       };
     };
+
+interface TaskMutationSuccess {
+  success: true;
+  task: TaskSpecSummary;
+  previousStatus: TaskStatus;
+  committedStatus: TaskStatus;
+}
+
+const carrierMutations = new Map<string, Promise<void>>();
 
 /**
  * Writes `task.md` carriers (R1.4/R1.5/R4.6/R6.3).
@@ -233,6 +348,17 @@ export type UpdateMetadataResult =
  */
 @injectable()
 export class TaskWriterService {
+  /**
+   * In-flight writer calls per normalised workspace root. An entry exists only
+   * while its count is above zero, so the map never outgrows the set of roots
+   * being written right now.
+   */
+  private readonly writesInFlight = new Map<string, number>();
+  /** Settled retries are retained briefly; in-flight retries join one promise. */
+  private readonly createOperations = new Map<string, CreateOperation>();
+  private readonly _onDidSettleWrites: IEvent<TaskWritesSettledEvent>;
+  private readonly fireSettled: (e: TaskWritesSettledEvent) => void;
+
   constructor(
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
     private readonly fs: IFileSystemProvider,
@@ -242,77 +368,418 @@ export class TaskWriterService {
     private readonly indexNotifier: ITaskIndexNotifier,
     @inject(TASK_FOLDER_VISIBILITY_TOKEN)
     private readonly visibility: ITaskFolderVisibility,
-  ) {}
+  ) {
+    const [event, fire] = createEvent<TaskWritesSettledEvent>();
+    this.fireSettled = fire;
+    // Each listener is wrapped where it subscribes, so one that throws is
+    // logged and skipped: it cannot stop the listeners after it, and it cannot
+    // turn a finished write into a rejected one (the settle fires from the
+    // writer's own `finally`).
+    this._onDidSettleWrites = (listener) =>
+      event((settled) => {
+        try {
+          listener(settled);
+        } catch (error: unknown) {
+          this.logger.warn('[task-specs] write-settle listener failed', {
+            workspaceRoot: settled.workspaceRoot,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+  }
+
+  /**
+   * Fires once a root's in-flight writes (`create`, `adoptFolder`,
+   * `updateMetadata` and so `updateStatus`) have all finished, after their
+   * index notification. Fired synchronously when the count returns to zero;
+   * overlapping writes on one root produce one fire, after the last of them.
+   */
+  get onDidSettleWrites(): IEvent<TaskWritesSettledEvent> {
+    return this._onDidSettleWrites;
+  }
+
+  /** True while any writer call for `workspaceRoot` has not finished yet. */
+  hasWriteInFlight(workspaceRoot: string): boolean {
+    return this.writesInFlight.has(normalizeWorkspaceRoot(workspaceRoot));
+  }
+
+  /**
+   * Count `write` as in flight for `root` (already normalised) until it
+   * settles, success or failure. The decrement sits in `finally`, so a write
+   * or a notifier that throws can never leave the root marked busy. The
+   * result and any rejection pass through unchanged.
+   */
+  private async trackWrite<T>(
+    root: string,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    this.writesInFlight.set(root, (this.writesInFlight.get(root) ?? 0) + 1);
+    try {
+      return await write();
+    } finally {
+      const remaining = (this.writesInFlight.get(root) ?? 1) - 1;
+      if (remaining > 0) {
+        this.writesInFlight.set(root, remaining);
+      } else {
+        this.writesInFlight.delete(root);
+        this.fireSettled({ workspaceRoot: root });
+      }
+    }
+  }
 
   async create(
     workspaceRoot: string,
     input: CreateTaskInput,
+    options?: CreateTaskOptions,
   ): Promise<CreateTaskResult> {
+    const requestId = options?.requestId ?? generatedRequestId();
     if (!input.title || input.title.trim().length === 0) {
       return {
         success: false,
+        requestId,
         error: { code: 'INVALID_PARAMS', message: 'title is required.' },
       };
     }
+    if (!REQUEST_ID_PATTERN.test(requestId)) {
+      return {
+        success: false,
+        requestId,
+        error: { code: 'INVALID_PARAMS', message: 'requestId is invalid.' },
+      };
+    }
+    if (
+      options &&
+      (!Number.isFinite(options.preClaimDeadlineMs) ||
+        !Number.isFinite(options.responseDeadlineMs) ||
+        options.responseDeadlineMs <= options.preClaimDeadlineMs)
+    ) {
+      return {
+        success: false,
+        requestId,
+        error: { code: 'INVALID_PARAMS', message: 'create deadlines are invalid.' },
+      };
+    }
 
+    const now = Date.now();
+    const context: CreateContext = {
+      requestId,
+      preClaimDeadlineMs:
+        options?.preClaimDeadlineMs ?? now + CREATE_PRE_CLAIM_BUDGET_MS,
+      responseDeadlineMs:
+        options?.responseDeadlineMs ?? now + CREATE_RESPONSE_BUDGET_MS,
+      phase: 'parent',
+      claimPossible: false,
+    };
     const root = normalizeWorkspaceRoot(workspaceRoot);
+    const fingerprint = createInputFingerprint(input);
+    const key = `${root}\u0000${requestId}`;
+    this.pruneCreateOperations(now);
+
+    const existing = this.createOperations.get(key);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) {
+        return {
+          success: false,
+          requestId,
+          error: {
+            code: 'INVALID_PARAMS',
+            message: 'requestId was already used with different create input.',
+          },
+        };
+      }
+      if (existing.result?.success !== false ||
+          existing.result.error.code !== 'TASK_CREATE_TIMEOUT') {
+        return this.awaitCreateOperation(existing, context.responseDeadlineMs);
+      }
+      this.createOperations.delete(key);
+    }
+    if (this.createOperations.size >= MAX_CREATE_OPERATIONS) {
+      return {
+        success: false,
+        requestId,
+        error: {
+          code: 'WRITE_FAILED',
+          message: 'Task create request capacity reached. Retry later.',
+        },
+      };
+    }
+
+    const promise = this.trackWrite(root, () =>
+      Promise.resolve().then(() => this.runCreate(root, input, context)),
+    )
+      .then(
+        (result) => {
+          operation.result = result;
+          operation.settledAt = Date.now();
+          return result;
+        },
+        (error: unknown) => {
+          const result = this.createFailure(error, context);
+          operation.result = result;
+          operation.settledAt = Date.now();
+          return result;
+        },
+      );
+    const operation: CreateOperation = { context, fingerprint, promise };
+    this.createOperations.set(key, operation);
+    return this.awaitCreateOperation(operation, context.responseDeadlineMs);
+  }
+
+  private async runCreate(
+    root: string,
+    input: CreateTaskInput,
+    context: CreateContext,
+  ): Promise<CreateTaskResult> {
     const specsDir = path.join(root, '.ptah', 'specs');
-
     try {
-      // `createDirectoryExclusive` is NON-recursive by contract — it never
-      // creates parents — so `.ptah/specs` must exist before we can claim a
-      // leaf inside it. This recursive call is safe precisely because it is
-      // idempotent; it claims nothing.
-      await this.fs.createDirectory(specsDir);
+      await this.preClaimPhase(context, 'parent', () =>
+        this.fs.createDirectory(specsDir),
+      );
+      const visibility = this.visibility as ITaskFolderVisibility & {
+        listBeyondWorkspace(
+          workspaceRoot: string,
+          options?: {
+            requestId: string;
+            preClaimDeadlineMs: number;
+          },
+        ): Promise<readonly string[]>;
+      };
+      const beyondWorkspace = await this.preClaimPhase(
+        context,
+        'visibility',
+        () =>
+          visibility.listBeyondWorkspace(root, {
+            requestId: context.requestId,
+            preClaimDeadlineMs: context.preClaimDeadlineMs,
+          }),
+      );
+      if (Date.now() >= context.responseDeadlineMs) {
+        throw createTimeout(context, 'claim', context.responseDeadlineMs);
+      }
+      return await this.claimAndCreate(
+        root,
+        input,
+        specsDir,
+        beyondWorkspace,
+        context,
+      );
+    } catch (error: unknown) {
+      return this.createFailure(error, context);
+    }
+  }
 
-      // Allocate → CLAIM → retry (TASK_2026_179, step 13). The claim is
-      // `createDirectoryExclusive`, the port's only compare-and-swap: it either
-      // creates the folder or rejects with EEXIST, with no window in between.
-      // The old `exists()`-then-`createDirectory()` sequence was a check
-      // followed by a recursive, EEXIST-tolerant create — two operations that
-      // together could not detect a concurrent winner at all.
+  private async awaitCreateOperation(
+    operation: CreateOperation,
+    responseDeadlineMs: number,
+  ): Promise<CreateTaskResult> {
+    if (operation.result) return operation.result;
+    const { context } = operation;
+    const onTimeout = () => context.claimPossible || Date.now() < context.preClaimDeadlineMs
+      ? this.unknownCreateOutcome(context, responseDeadlineMs)
+      : this.createFailure(createTimeout(context, context.phase), context);
+    const remaining = responseDeadlineMs - Date.now();
+    if (remaining <= 0) return onTimeout();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<CreateTaskResult>((resolve) => {
+      timer = setTimeout(
+        () => resolve(onTimeout()),
+        remaining,
+      );
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([operation.promise, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private unknownCreateOutcome(
+    context: CreateContext,
+    deadlineMs: number,
+  ): CreateTaskResult {
+    return {
+      success: false,
+      requestId: context.requestId,
+      error: {
+        code: 'TASK_CREATE_OUTCOME_UNKNOWN',
+        message:
+          'The task create response deadline expired while the operation was ' +
+          'still pending. Retry with the same requestId.',
+        requestId: context.requestId,
+        phase: context.phase,
+        deadlineMs,
+        outcome: 'unknown',
+      },
+    };
+  }
+
+  private createFailure(
+    error: unknown,
+    context: CreateContext,
+  ): CreateTaskResult {
+    if (isCreateTimeout(error)) {
+      return {
+        success: false,
+        requestId: context.requestId,
+        error: {
+          code: 'TASK_CREATE_TIMEOUT',
+          message: error.message,
+          requestId: context.requestId,
+          phase: error.phase,
+          deadlineMs: error.deadlineMs,
+          outcome: 'no-claim',
+        },
+      };
+    }
+    this.logger.error(
+      '[task-specs] create failed',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return {
+      success: false,
+      requestId: context.requestId,
+      error: { code: 'WRITE_FAILED', message: 'Failed to write task.md.' },
+    };
+  }
+
+  private pruneCreateOperations(now: number): void {
+    for (const [key, operation] of this.createOperations) {
+      if (
+        operation.settledAt !== undefined &&
+        now - operation.settledAt >= CREATE_OPERATION_RETENTION_MS
+      ) {
+        this.createOperations.delete(key);
+      }
+    }
+
+  }
+
+  private async preClaimPhase<T>(
+    context: CreateContext,
+    phase: string,
+    wait: () => Promise<T>,
+  ): Promise<T> {
+    context.phase = phase;
+    return this.traceCreatePhase(
+      context,
+      phase,
+      context.preClaimDeadlineMs,
+      () => withinCreateDeadline(context, phase, wait),
+    );
+  }
+
+  private async traceCreatePhase<T>(
+    context: CreateContext,
+    phase: string,
+    deadlineMs: number,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const started = Date.now();
+    this.logCreatePhase(context, phase, 'start', started, deadlineMs);
+    try {
+      const result = await run();
+      this.logCreatePhase(context, phase, 'end', started, deadlineMs, 'ok');
+      return result;
+    } catch (error: unknown) {
+      this.logCreatePhase(
+        context,
+        phase,
+        'end',
+        started,
+        deadlineMs,
+        isCreateTimeout(error) ? 'timeout' : 'error',
+      );
+      throw error;
+    }
+  }
+
+  private logCreatePhase(
+    context: CreateContext,
+    phase: string,
+    event: 'start' | 'end',
+    started: number,
+    deadlineMs: number,
+    outcome?: 'ok' | 'timeout' | 'error',
+  ): void {
+    try {
+      const now = Date.now();
+      this.logger.info('[task-specs] task create phase', {
+        requestId: context.requestId,
+        phase,
+        event,
+        startedAt: new Date(started).toISOString(),
+        endedAt: event === 'end' ? new Date(now).toISOString() : undefined,
+        durationMs: event === 'end' ? now - started : undefined,
+        deadlineMs,
+        outcome,
+      });
+    } catch {
+      // Phase tracing is diagnostic and must not change task creation.
+    }
+  }
+
+  /** `create` past pre-claim preparation; `root` is already normalised. */
+  private async claimAndCreate(
+    root: string,
+    input: CreateTaskInput,
+    specsDir: string,
+    beyondWorkspace: readonly string[],
+    context: CreateContext,
+  ): Promise<CreateTaskResult> {
+    try {
       let claimedId: string | undefined;
       const contended: string[] = [];
-
-      // The cross-checkout half of the union, fetched ONCE per create and never
-      // per attempt (TASK_2026_403). Sibling worktrees and `origin/main` cannot
-      // change inside a five-attempt loop, and the port is allowed to spawn git,
-      // so re-fetching it would buy nothing at the price of up to five git
-      // round-trips on a user-initiated create. It never throws — an unreachable
-      // source contributes nothing — so this method adds no new catch.
-      const beyondWorkspace = await this.visibility.listBeyondWorkspace(root);
-
-      for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
-        // Re-scan the LOCAL folders every attempt. This is what makes the retry
-        // converge rather than re-propose the same losing id: the winner of the
-        // race we just lost is visible to the next allocation.
-        const id = allocateTaskId(
-          [...(await this.listFolderNames(specsDir)), ...beyondWorkspace],
-          // A FRESH suffix per attempt. Reusing one would lose the same race
-          // twice; a new draw resolves an EEXIST even when the number is
-          // unchanged, which is the stale-scan case.
-          randomIdSuffix(),
-        );
-        try {
-          await this.fs.createDirectoryExclusive(path.join(specsDir, id));
-          claimedId = id;
-          break;
-        } catch (error: unknown) {
-          if (!isAlreadyExists(error)) throw error;
-          contended.push(id);
-          this.logger.warn(
-            '[task-specs] create lost an id race, re-allocating',
-            {
-              id,
-              attempt: attempt + 1,
-            },
-          );
-        }
-      }
+      context.phase = 'claim';
+      await this.traceCreatePhase(
+        context,
+        'claim',
+        context.responseDeadlineMs,
+        async () => {
+          // The exclusive claim and re-scan loop intentionally retain their
+          // original compare-and-swap behavior. No caller deadline cancels it.
+          for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
+            const localNames = await this.preClaimPhase(
+              context,
+              'localScan',
+              () => this.listFolderNames(specsDir, context),
+            );
+            const id = allocateTaskId(
+              [...localNames, ...beyondWorkspace],
+              // A FRESH suffix per attempt. Reusing one would lose the same race
+              // twice; a new draw resolves an EEXIST even when the number is
+              // unchanged, which is the stale-scan case.
+              randomIdSuffix(),
+            );
+            try {
+              if (Date.now() >= context.preClaimDeadlineMs) {
+                throw createTimeout(context, 'claim');
+              }
+              context.phase = 'claim';
+              context.claimPossible = true;
+              await this.fs.createDirectoryExclusive(path.join(specsDir, id));
+              claimedId = id;
+              break;
+            } catch (error: unknown) {
+              if (!isAlreadyExists(error)) throw error;
+              context.claimPossible = false;
+              contended.push(id);
+              this.logger.warn(
+                '[task-specs] create lost an id race, re-allocating',
+                {
+                  id,
+                  attempt: attempt + 1,
+                },
+              );
+            }
+          }
+        },
+      );
 
       if (claimedId === undefined) {
         return {
           success: false,
+          requestId: context.requestId,
           error: {
             code: 'ID_ALLOCATION_EXHAUSTED',
             message:
@@ -325,39 +792,34 @@ export class TaskWriterService {
 
       // The folder is ours and provably brand new: an exclusive create cannot
       // succeed onto an existing path, so there is no carrier here to clobber.
-      const written = await this.writeCarrier(
-        root,
-        claimedId,
-        renderTaskMd({
-          id: claimedId,
-          title: input.title,
-          type: input.type,
-          status: input.status,
-          description: input.description,
-          dependsOn: input.dependsOn,
-          executor: input.executor,
-          // The five metadata fields ride through to the emitter. Mapping them
-          // explicitly (rather than spreading `input`) is what keeps this call
-          // honest: a field added to `CreateTaskInput` and forgotten here is
-          // silently dropped, which is exactly what happened between the schema
-          // landing and this line existing.
-          labels: input.labels,
-          estimate: input.estimate,
-          parent: input.parent,
-          duplicates: input.duplicates,
-          relatesTo: input.relatesTo,
-        }),
+      context.phase = 'carrierWrite';
+      const written = await this.traceCreatePhase(
+        context,
+        'carrierWrite',
+        context.responseDeadlineMs,
+        () =>
+          this.writeCarrier(
+            root,
+            claimedId as string,
+            renderTaskMd({
+              id: claimedId as string,
+              title: input.title,
+              type: input.type,
+              status: input.status,
+              description: input.description,
+              dependsOn: input.dependsOn,
+              executor: input.executor,
+              labels: input.labels,
+              estimate: input.estimate,
+              parent: input.parent,
+              duplicates: input.duplicates,
+              relatesTo: input.relatesTo,
+            }),
+          ),
       );
-      return written;
+      return { ...written, requestId: context.requestId };
     } catch (error: unknown) {
-      this.logger.error(
-        '[task-specs] create failed',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      return {
-        success: false,
-        error: { code: 'WRITE_FAILED', message: 'Failed to write task.md.' },
-      };
+      return this.createFailure(error, context);
     }
   }
 
@@ -394,6 +856,17 @@ export class TaskWriterService {
     }
 
     const root = normalizeWorkspaceRoot(workspaceRoot);
+    return this.trackWrite(root, () =>
+      this.adoptValidated(root, folderName, input),
+    );
+  }
+
+  /** `adoptFolder` past argument validation; `root` is already normalised. */
+  private async adoptValidated(
+    root: string,
+    folderName: string,
+    input: AdoptFolderInput,
+  ): Promise<AdoptFolderResult> {
     const folderPath = path.join(root, '.ptah', 'specs', folderName);
     const carrier = path.join(folderPath, CARRIER_FILE);
 
@@ -485,9 +958,8 @@ export class TaskWriterService {
    *
    * Now a thin delegate over {@link updateMetadata} — status is one metadata
    * field among seven and there is no reason for it to have its own conflict
-   * domain. The exported signature and the `UpdateStatusResult` union are
-   * UNCHANGED, so the RPC handler, the MCP namespace and `apps/ptah-cli` need
-   * no edit on this path.
+   * domain. The success result includes the prior and committed carrier
+   * status for callers that need to identify a transition.
    */
   async updateStatus(
     workspaceRoot: string,
@@ -633,13 +1105,16 @@ export class TaskWriterService {
       };
     }
 
-    return this.applyFrontmatterPatch(
-      normalizeWorkspaceRoot(workspaceRoot),
-      taskId,
-      patch,
-      remove,
-      opts?.deferNotify === true,
-      opts?.expectLabels,
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    return this.trackWrite(root, () =>
+      this.applyFrontmatterPatch(
+        root,
+        taskId,
+        patch,
+        remove,
+        opts?.deferNotify === true,
+        opts?.expectLabels,
+      ),
     );
   }
 
@@ -669,7 +1144,32 @@ export class TaskWriterService {
     expectLabels: readonly string[] | undefined,
   ): Promise<UpdateMetadataResult> {
     const carrier = path.join(root, '.ptah', 'specs', taskId, CARRIER_FILE);
+    // Canonicalize existing carriers so workspace aliases share the same lock.
+    // Missing or unreadable carriers still go through the normal error path.
+    const absolute = path.resolve(await this.fs.realpath(carrier).catch(() => carrier));
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    const previous = carrierMutations.get(key) ?? Promise.resolve();
+    const operation = previous.then(() =>
+      this.patchCarrier(carrier, taskId, patch, remove, expectLabels),
+    );
+    const settled = operation.then(() => undefined, () => undefined);
+    carrierMutations.set(key, settled);
+    try {
+      const result = await operation;
+      if (result.success && !deferNotify) await this.notify(root, taskId);
+      return result;
+    } finally {
+      if (carrierMutations.get(key) === settled) carrierMutations.delete(key);
+    }
+  }
 
+  private async patchCarrier(
+    carrier: string,
+    taskId: string,
+    patch: Partial<TaskFrontmatter>,
+    remove: readonly string[],
+    expectLabels: readonly string[] | undefined,
+  ): Promise<UpdateMetadataResult> {
     let raw: string;
     try {
       if (!(await this.fs.exists(carrier))) {
@@ -754,10 +1254,9 @@ export class TaskWriterService {
     // body edit, and the conflict-fatigue that costs is accepted, not a defect
     // to tune away.
     //
-    // This narrows the loss window; it does not close it. There is still a gap
-    // between this read and the write below, and no cross-process lock can shut
-    // it (an external `Edit` would not honour one). Closing it entirely needs a
-    // real CAS, which the port does not have.
+    // Host mutations of this carrier are serialized through the write.
+    // External edits can still land between this read and the write below.
+    // Closing that gap requires CAS support in the filesystem port.
     let current: string;
     try {
       current = await this.fs.readFile(carrier);
@@ -798,12 +1297,14 @@ export class TaskWriterService {
       };
     }
 
-    // File mutated first (R3.5) — now let the index reparse this folder.
-    if (!deferNotify) await this.notify(root, taskId);
-
     const reparsed = parseTaskFile(taskId, nextRaw);
     const task = reparsed.kind === 'task' ? reparsed.task : parsed.task;
-    return { success: true, task };
+    return {
+      success: true,
+      task,
+      previousStatus: parsed.task.status,
+      committedStatus: task.status,
+    };
   }
 
   private async notify(root: string, folderName: string): Promise<void> {
@@ -817,14 +1318,33 @@ export class TaskWriterService {
     }
   }
 
-  private async listFolderNames(specsDir: string): Promise<string[]> {
+  private async listFolderNames(
+    specsDir: string,
+    context?: CreateContext,
+  ): Promise<string[]> {
     try {
-      if (!(await this.fs.exists(specsDir))) return [];
-      const entries = await this.fs.readDirectory(specsDir);
+      const present = context
+        ? await withinCreateDeadline(context, 'localScan', () =>
+            this.fs.exists(specsDir),
+          )
+        : await this.fs.exists(specsDir);
+      if (!present) return [];
+      const entries = context
+        ? await withinCreateDeadline(context, 'localScan', () =>
+            this.fs.readDirectory(specsDir),
+          )
+        : await this.fs.readDirectory(specsDir);
       return entries
         .filter((e) => e.type === FileType.Directory)
         .map((e) => e.name);
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the id allocator
+      // sees no existing folders, and an id that collides fails with EEXIST
+      // and is retried with a fresh suffix.
+      if (isCreateTimeout(error)) throw error;
+      this.logger.warn('[task-specs] specs folder listing failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
       return [];
     }
   }

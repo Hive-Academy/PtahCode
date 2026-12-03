@@ -7,6 +7,7 @@ import {
 import { LucideAngularModule, MessageSquare } from 'lucide-angular';
 import type { GatewayBindingDto } from '@ptah-extension/shared';
 
+import { PtahButtonDirective } from '@ptah-extension/ui';
 /** A binding row in the hand-off picker, joined with its adapter's run state. */
 export interface HandoffBindingRow {
   readonly binding: GatewayBindingDto;
@@ -38,12 +39,13 @@ export interface HandoffRowError {
  */
 @Component({
   selector: 'ptah-handoff-binding-picker',
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, PtahButtonDirective],
   template: `
     <div
       role="listbox"
       [attr.aria-label]="heading()"
       data-testid="handoff-picker"
+      (keydown)="onKeydown($event)"
     >
       <div class="border-b border-base-300 px-2 pt-1.5 pb-2">
         <div class="text-xs font-semibold text-base-content">
@@ -72,7 +74,7 @@ export interface HandoffRowError {
           >
             <p>{{ msg }}</p>
             <button
-              class="btn btn-ghost btn-xs mt-1.5 px-2"
+              ptahButton variant="ghost" size="xs" class="mt-1.5"
               type="button"
               (click)="retry.emit()"
               data-testid="handoff-picker-retry"
@@ -125,7 +127,7 @@ export interface HandoffRowError {
                 </p>
                 <div class="mt-1.5 flex items-center gap-1">
                   <button
-                    class="btn btn-primary btn-xs gap-1"
+                    ptahButton variant="primary" size="xs"
                     type="button"
                     [disabled]="attaching()"
                     (click)="confirmPick.emit(row.binding)"
@@ -137,7 +139,7 @@ export interface HandoffRowError {
                     Continue
                   </button>
                   <button
-                    class="btn btn-ghost btn-xs"
+                    ptahButton variant="ghost" size="xs"
                     type="button"
                     [disabled]="attaching()"
                     (click)="cancelPick.emit()"
@@ -187,6 +189,30 @@ export class HandoffBindingPickerComponent {
   readonly confirmPick = output<GatewayBindingDto>();
   /** The armed confirmation was dismissed. */
   readonly cancelPick = output<void>();
+
+  /**
+   * ArrowDown/ArrowUp (wrapping), Home and End move focus over the enabled
+   * options; a handled key is prevented, so an enclosing menu ignores it.
+   */
+  onKeydown(event: KeyboardEvent): void {
+    const listbox = event.currentTarget;
+    if (!(listbox instanceof HTMLElement)) return;
+    const options = [
+      ...listbox.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)'),
+    ];
+    if (!options.length) return;
+    const current = options.findIndex((option) => option === listbox.ownerDocument.activeElement);
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown': next = current + 1; break;
+      case 'ArrowUp': next = current < 0 ? -1 : current - 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = -1; break;
+      default: return;
+    }
+    options[(next + options.length) % options.length].focus();
+    event.preventDefault();
+  }
 
   /** The attach error for a given row, if that row is the one that failed. */
   rowErrorFor(bindingId: string): string | null {

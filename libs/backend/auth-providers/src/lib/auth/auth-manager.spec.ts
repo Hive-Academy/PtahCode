@@ -13,9 +13,7 @@
  *
  * No DI container is used — each IAuthStrategy is injected as a jest.Mocked
  * stub via the constructor, matching the pattern in
- * `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle-manager.spec.ts`
- * and the typed-mock style in
- * `libs/backend/agent-sdk/src/lib/copilot-provider/copilot-auth.service.spec.ts`.
+ * `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle-manager.spec.ts`.
  *
  * Source-under-test:
  *   `libs/backend/agent-sdk/src/lib/helpers/auth-manager.ts`
@@ -24,16 +22,21 @@
 import 'reflect-metadata';
 
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
+import type {
+  AuthEnv,
+  ProviderAmbientClaudeStatus,
+} from '@ptah-extension/shared';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
+import { SdkError } from '@ptah-extension/agent-sdk';
 import { AuthManager } from './auth-manager';
 import { ActiveProviderResolver } from './active-provider-resolver';
 import type {
+  AuthOperationContext,
   IAuthStrategy,
   AuthConfigureContext,
   AuthConfigureResult,
@@ -52,14 +55,16 @@ import type { ProviderModelsService } from '../provider-models.service';
  */
 type MockScopeResolver = {
   read: jest.Mock<unknown, [string]>;
+  isStored: (key: string) => boolean;
 };
 
 function createMockScopeResolver(
   values: Record<string, unknown> = {},
 ): MockScopeResolver {
-  return {
-    read: jest.fn((key: string) => values[key]),
-  };
+  const read = jest.fn((key: string) => values[key]);
+  // A key is stored when `read` (including a later mockImplementation)
+  // returns a value for it.
+  return { read, isStored: (key: string) => read(key) !== undefined };
 }
 
 function asResolver(mock: MockScopeResolver): WorkspaceScopeResolver {
@@ -95,6 +100,10 @@ function createMockProviderModels(): jest.Mocked<
 
 interface ManagerHarness {
   manager: AuthManager;
+  /** The stored credential lookup (`authSecrets.getCredential`). */
+  getCredential: jest.Mock<Promise<string | undefined>, [string]>;
+  /** The ambient Claude CLI login read. */
+  ambientRead: jest.Mock<Promise<ProviderAmbientClaudeStatus>, []>;
   logger: MockLogger;
   scopeResolver: MockScopeResolver;
   providerModels: jest.Mocked<
@@ -111,7 +120,13 @@ interface ManagerHarness {
 }
 
 function makeManager(
-  options: { config?: Record<string, unknown> } = {},
+  options: {
+    config?: Record<string, unknown>;
+    /** The Anthropic API key in SecretStorage. */
+    storedApiKey?: string;
+    /** What the ambient Claude CLI login reader answers (default signed-out). */
+    ambientState?: 'connected' | 'signed-out';
+  } = {},
 ): ManagerHarness {
   const logger = createMockLogger();
   const scopeResolver = createMockScopeResolver(options.config);
@@ -130,6 +145,16 @@ function makeManager(
     asResolver(scopeResolver),
   );
 
+  const getCredential = jest.fn(async (type: string) =>
+    type === 'apiKey' ? options.storedApiKey : undefined,
+  );
+  const ambientRead = jest.fn(
+    async (): Promise<ProviderAmbientClaudeStatus> => ({
+      state: options.ambientState ?? 'signed-out',
+      checkedAt: '2026-10-29T00:00:00.000Z',
+    }),
+  );
+
   const manager = new AuthManager(
     asLogger(logger),
     providerModels as unknown as ProviderModelsService,
@@ -140,10 +165,14 @@ function makeManager(
     strategies.localProxy,
     strategies.cli,
     activeProviderResolver,
+    { getCredential },
+    { read: ambientRead },
   );
 
   return {
     manager,
+    getCredential,
+    ambientRead,
     logger,
     scopeResolver,
     providerModels,
@@ -194,6 +223,39 @@ describe('AuthManager', () => {
   // -------------------------------------------------------------------------
   // Strategy selection
   // -------------------------------------------------------------------------
+
+  describe('configured identity', () => {
+    it('reports the provider of the last successful configuration, and null after a failed one or a clear', async () => {
+      const { manager, strategies } = makeManager();
+      expect(manager.getConfiguredAuth()).toBeNull();
+
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+      });
+      await manager.configureAuthentication('apiKey');
+      expect(manager.getConfiguredAuth()).toEqual({
+        authMethod: 'apiKey',
+        providerId: 'anthropic',
+      });
+
+      strategies.cli.configure.mockResolvedValueOnce({
+        configured: false,
+        details: [],
+        errorMessage: 'not logged in',
+      });
+      await manager.configureAuthentication('claudeCli');
+      expect(manager.getConfiguredAuth()).toBeNull();
+
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+      });
+      await manager.configureAuthentication('apiKey');
+      manager.clearAuthentication();
+      expect(manager.getConfiguredAuth()).toBeNull();
+    });
+  });
 
   describe('strategy selection', () => {
     it("routes 'apiKey' to the api-key strategy with anthropic provider id", async () => {
@@ -381,7 +443,7 @@ describe('AuthManager', () => {
       expect(strategies.cli.configure).not.toHaveBeenCalled();
     });
 
-    it.each(['github-copilot', 'openai-codex'])(
+    it.each(['openai-codex'])(
       "routes 'thirdParty' + %s to oauth-proxy",
       async (providerId) => {
         const { manager, strategies } = makeManager({
@@ -401,7 +463,7 @@ describe('AuthManager', () => {
       },
     );
 
-    it.each(['moonshot', 'z-ai'])(
+    it.each(['z-ai', 'requesty'])(
       "routes 'thirdParty' + %s to api-key",
       async (providerId) => {
         const { manager, strategies } = makeManager({
@@ -514,18 +576,144 @@ describe('AuthManager', () => {
       expect(strategies.apiKey.configure).not.toHaveBeenCalled();
     });
 
-    it('falls back to apiKey when the raw method is unknown', async () => {
+    describe('default when no authMethod is configured', () => {
+      const configured = { configured: true, details: [] };
+
+      it('configures the connected Claude CLI login when no API key exists', async () => {
+        const { manager, strategies, ambientRead } = makeManager({
+          ambientState: 'connected',
+        });
+        strategies.cli.configure.mockResolvedValueOnce(configured);
+
+        const result = await manager.configureAuthentication();
+
+        expect(result.configured).toBe(true);
+        expect(strategies.cli.configure).toHaveBeenCalledTimes(1);
+        expect(strategies.apiKey.configure).not.toHaveBeenCalled();
+        // With no key the login is the default; it is never read.
+        expect(ambientRead).not.toHaveBeenCalled();
+        // The synchronous readers (adapter, model service) agree.
+        expect(manager.resolveActiveAuth()).toEqual({
+          authMethod: 'claudeCli',
+          providerId: 'anthropic',
+        });
+      });
+
+      it('resolveActiveAuthWithDefault applies the default without configuring', async () => {
+        const { manager, strategies, ambientRead } = makeManager({
+          ambientState: 'connected',
+        });
+
+        await expect(manager.resolveActiveAuthWithDefault()).resolves.toEqual({
+          authMethod: 'claudeCli',
+          providerId: 'anthropic',
+        });
+        expect(ambientRead).not.toHaveBeenCalled();
+        expect(strategies.cli.configure).not.toHaveBeenCalled();
+        expect(strategies.apiKey.configure).not.toHaveBeenCalled();
+      });
+
+      it('treats an unknown stored spelling like a missing one', async () => {
+        const { manager, strategies } = makeManager({
+          config: { authMethod: 'garbage' },
+          ambientState: 'connected',
+        });
+        strategies.cli.configure.mockResolvedValueOnce(configured);
+
+        await manager.configureAuthentication();
+
+        expect(strategies.cli.configure).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the API key when one is stored and the login is signed out', async () => {
+        const { manager, strategies } = makeManager({
+          storedApiKey: 'test-stored-key',
+          ambientState: 'signed-out',
+        });
+        strategies.apiKey.configure.mockResolvedValueOnce(configured);
+
+        await manager.configureAuthentication();
+
+        expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
+        expect(strategies.cli.configure).not.toHaveBeenCalled();
+        expect(manager.resolveActiveAuth().authMethod).toBe('apiKey');
+      });
+
+      it('prefers a connected login over a stored API key', async () => {
+        const { manager, strategies } = makeManager({
+          storedApiKey: 'test-stored-key',
+          ambientState: 'connected',
+        });
+        strategies.cli.configure.mockResolvedValueOnce(configured);
+
+        await manager.configureAuthentication();
+
+        expect(strategies.cli.configure).toHaveBeenCalledTimes(1);
+        expect(strategies.apiKey.configure).not.toHaveBeenCalled();
+        expect(manager.resolveActiveAuth().authMethod).toBe('claudeCli');
+      });
+
+      it('keeps the API key when ANTHROPIC_API_KEY is set and the login is signed out', async () => {
+        process.env['ANTHROPIC_API_KEY'] = 'test-env-key';
+        const { manager, strategies } = makeManager({
+          ambientState: 'signed-out',
+        });
+        strategies.apiKey.configure.mockResolvedValueOnce(configured);
+
+        await manager.configureAuthentication();
+
+        expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps an explicit apiKey with no key and a connected login', async () => {
+        const { manager, strategies, getCredential, ambientRead } = makeManager(
+          {
+            config: { authMethod: 'apiKey' },
+            ambientState: 'connected',
+          },
+        );
+        strategies.apiKey.configure.mockResolvedValueOnce({
+          configured: false,
+          details: [],
+        });
+
+        await manager.configureAuthentication();
+
+        expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
+        expect(strategies.cli.configure).not.toHaveBeenCalled();
+        expect(getCredential).not.toHaveBeenCalled();
+        expect(ambientRead).not.toHaveBeenCalled();
+        expect(manager.resolveActiveAuth().authMethod).toBe('apiKey');
+      });
+
+      it('stays on claudeCli when no key exists and the login is signed out', async () => {
+        const { manager, strategies } = makeManager({
+          ambientState: 'signed-out',
+        });
+        strategies.cli.configure.mockResolvedValueOnce({
+          configured: false,
+          details: [],
+        });
+
+        await manager.configureAuthentication();
+
+        expect(strategies.cli.configure).toHaveBeenCalledTimes(1);
+        expect(strategies.apiKey.configure).not.toHaveBeenCalled();
+      });
+    });
+
+    it('falls back to claudeCli when the raw method is unknown', async () => {
       const { manager, strategies, logger } = makeManager();
-      strategies.apiKey.configure.mockResolvedValueOnce({
+      strategies.cli.configure.mockResolvedValueOnce({
         configured: true,
         details: [],
       });
 
       await manager.configureAuthentication('totally-unknown-method');
 
-      expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
+      expect(strategies.cli.configure).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining("→ 'apiKey'"),
+        expect.stringContaining("→ 'claudeCli'"),
       );
     });
   });
@@ -755,6 +943,205 @@ describe('AuthManager', () => {
   // -------------------------------------------------------------------------
   // Result propagation and logging
   // -------------------------------------------------------------------------
+
+  describe('operation intent and keyed flights', () => {
+    const context: AuthOperationContext = {
+      providerId: 'openai-codex',
+      reason: 'provider-selection',
+      hostNativeCodex: true,
+      normalizedHome: '/home/codex-a',
+    };
+
+    it.each([
+      'startup',
+      'provider-selection',
+      'reauth',
+      'auth-file-changed',
+    ] as const)(
+      'tears down managed Claude auth and process env on native provider switch for %s',
+      async (reason) => {
+        const { manager, strategies, authEnv, providerModels } = makeManager();
+        strategies.apiKey.configure.mockResolvedValue({
+          configured: true,
+          details: [],
+        });
+        await manager.configureAuthentication('apiKey');
+        authEnv.ANTHROPIC_API_KEY = 'test-key';
+        process.env['ANTHROPIC_API_KEY'] = 'test-key';
+        providerModels.clearAllTierEnvVars.mockClear();
+        const result = await manager.configureAuthentication('thirdParty', {
+          ...context,
+          reason,
+        });
+        expect(result.configured).toBe(false);
+        expect(manager.getConfiguredAuth()).toBeNull();
+        expect(authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+        expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+        expect(providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(1);
+        expect(strategies.apiKey.teardown).toHaveBeenCalledTimes(1);
+        expect(strategies.oauthProxy.configure).not.toHaveBeenCalled();
+        await manager.configureAuthentication('apiKey');
+        expect(strategies.apiKey.teardown).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([
+      { ...context, reason: 'legacy-session-start' as const },
+      { ...context, hostNativeCodex: false },
+    ])(
+      'delegates legacy Codex intent to the existing OAuth strategy',
+      async (intent) => {
+        const { manager, strategies } = makeManager();
+        strategies.oauthProxy.configure.mockResolvedValue({
+          configured: true,
+          details: [],
+        });
+        await manager.configureAuthentication('thirdParty', intent);
+        expect(strategies.oauthProxy.configure).toHaveBeenCalledWith(
+          expect.objectContaining({
+            providerId: intent.providerId,
+            operationContext: intent,
+          }),
+        );
+      },
+    );
+
+    it.each([
+      { normalizedHome: '/home/codex-b' },
+      { reason: 'reauth' as const },
+      { hostNativeCodex: true },
+      { providerId: 'openrouter' },
+    ])(
+      'serializes incompatible flights without sharing results: %j',
+      async (change) => {
+        const { manager, strategies } = makeManager();
+        const gate = deferred<AuthConfigureResult>();
+        strategies.oauthProxy.configure
+          .mockReturnValueOnce(gate.promise)
+          .mockResolvedValue({ configured: true, details: ['second'] });
+        strategies.apiKey.configure.mockResolvedValue({ configured: true, details: ['second'] });
+        const intent = { ...context, hostNativeCodex: false };
+        const first = manager.configureAuthentication('thirdParty', intent);
+        const second = manager.configureAuthentication('thirdParty', {
+          ...intent,
+          ...change,
+        });
+        const duplicate = manager.configureAuthentication('thirdParty', {
+          ...intent,
+          ...change,
+        });
+        expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(1);
+        gate.resolve({ configured: true, details: ['first'] });
+        const results = await Promise.all([first, second, duplicate]);
+        expect(results[0]).not.toBe(results[1]);
+        expect(results[1]).toBe(results[2]);
+        expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(
+          'hostNativeCodex' in change || 'providerId' in change ? 1 : 2,
+        );
+      },
+    );
+
+    it('runs queued legacy work after a failed operation and snapshots its intent', async () => {
+      const { manager, strategies } = makeManager();
+      const gate = deferred<AuthConfigureResult>();
+      strategies.apiKey.configure.mockReturnValue(
+        gate.promise.then(() => {
+          throw new Error('failed');
+        }),
+      );
+      strategies.oauthProxy.configure.mockResolvedValue({
+        configured: true,
+        details: ['legacy'],
+      });
+      const first = manager.configureAuthentication('apiKey');
+      const failure = expect(first).rejects.toThrow('failed');
+      const intent: AuthOperationContext = {
+        ...context,
+        reason: 'legacy-session-start',
+      };
+      const second = manager.configureAuthentication('thirdParty', intent);
+      intent.providerId = 'openrouter';
+      gate.resolve({ configured: false, details: [] });
+      await failure;
+      expect((await second).details).toEqual(['legacy']);
+      expect(strategies.oauthProxy.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'openai-codex' }),
+      );
+    });
+
+    it('captures provider settings separately for overlapping context-free callers', async () => {
+      const { manager, strategies, scopeResolver } = makeManager({
+        config: { anthropicProviderId: 'openai-codex' },
+      });
+      const gate = deferred<AuthConfigureResult>();
+      strategies.oauthProxy.configure.mockReturnValueOnce(gate.promise);
+      strategies.apiKey.configure.mockResolvedValueOnce({ configured: true, details: ['openrouter'] });
+      const first = manager.configureAuthentication('thirdParty');
+      scopeResolver.read.mockImplementation((key) =>
+        key === 'anthropicProviderId' ? 'openrouter' : undefined,
+      );
+      const second = manager.configureAuthentication('thirdParty');
+      expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(1);
+      gate.resolve({ configured: true, details: ['codex'] });
+      expect((await first).details).toEqual(['codex']);
+      expect((await second).details).toEqual(['openrouter']);
+      expect(strategies.apiKey.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'openrouter' }),
+      );
+    });
+
+    it('validates context before touching the shared environment', async () => {
+      const { manager, providerModels } = makeManager();
+      await expect(
+        manager.configureAuthentication('thirdParty', {
+          ...context,
+          providerId: '',
+        }),
+      ).rejects.toThrow('Invalid auth operation context');
+      expect(providerModels.clearAllTierEnvVars).not.toHaveBeenCalled();
+    });
+
+    it('honors native intent before checking the stale non-thirdParty auth method', async () => {
+      const { manager, strategies } = makeManager();
+      expect(
+        (await manager.configureAuthentication('apiKey', context)).configured,
+      ).toBe(false);
+      expect(strategies.apiKey.configure).not.toHaveBeenCalled();
+    });
+
+    it('switches legacy proxy to native and back without stale proxy or Claude env', async () => {
+      const { manager, strategies, authEnv } = makeManager({
+        config: { anthropicProviderId: 'openai-codex' },
+      });
+      strategies.oauthProxy.configure.mockImplementation(async () => {
+        authEnv.ANTHROPIC_BASE_URL = 'http://localhost:1234';
+        process.env['ANTHROPIC_BASE_URL'] = 'http://localhost:1234';
+        return { configured: true, details: [] };
+      });
+      await manager.configureAuthentication('thirdParty');
+      await manager.configureAuthentication('thirdParty', context);
+      expect(strategies.oauthProxy.teardown).toHaveBeenCalledTimes(1);
+      expect(authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(manager.getConfiguredAuth()).toBeNull();
+      await manager.configureAuthentication('thirdParty');
+      expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(2);
+      expect(strategies.oauthProxy.teardown).toHaveBeenCalledTimes(1);
+      expect(authEnv.ANTHROPIC_BASE_URL).toBe('http://localhost:1234');
+    });
+
+    it('rejects mismatched provider intent before disturbing auth', async () => {
+      const { manager, strategies, providerModels } = makeManager();
+      await expect(
+        manager.configureAuthentication('apiKey', {
+          ...context,
+          hostNativeCodex: false,
+        }),
+      ).rejects.toBeInstanceOf(SdkError);
+      expect(strategies.apiKey.configure).not.toHaveBeenCalled();
+      expect(providerModels.clearAllTierEnvVars).not.toHaveBeenCalled();
+    });
+  });
 
   describe('result propagation', () => {
     it('returns the strategy result verbatim on success', async () => {

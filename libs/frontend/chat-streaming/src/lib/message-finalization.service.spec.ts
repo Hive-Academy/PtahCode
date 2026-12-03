@@ -26,6 +26,8 @@ import type {
   ExecutionChatMessage,
 } from '@ptah-extension/shared';
 import { MessageFinalizationService } from './message-finalization.service';
+import { QueuedPromptRecord } from './queued-prompt-record.service';
+import { insertInboundPeerMessage } from './inbound-peer-message';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { SessionManager } from './session-manager.service';
 import { ExecutionTreeBuilderService } from './execution-tree-builder.service';
@@ -41,8 +43,6 @@ function makeStreamingState(
     toolCallMap: new Map(),
     textAccumulators: new Map(),
     toolInputAccumulators: new Map(),
-    agentSummaryAccumulators: new Map(),
-    agentContentBlocksMap: new Map(),
     currentMessageId: null,
     currentTokenUsage: null,
     eventsByMessage: new Map(),
@@ -225,6 +225,24 @@ describe('MessageFinalizationService', () => {
       expect(copy.currentTokenUsage).toEqual(original.currentTokenUsage);
     });
 
+    it('retains an isolated latest TodoWrite marker after its event is evicted', () => {
+      const original = makeStreamingState({
+        latestTodoWrite: {
+          toolCallId: 'toolu_todo',
+          timestamp: 42,
+          input: { todos: ['one'] },
+        },
+      });
+
+      const copy = service.deepCopyStreamingState(original);
+
+      expect(copy.latestTodoWrite).toEqual(original.latestTodoWrite);
+      expect(copy.latestTodoWrite).not.toBe(original.latestTodoWrite);
+      expect(copy.latestTodoWrite?.input).not.toBe(
+        original.latestTodoWrite?.input,
+      );
+    });
+
     it('preserves null for absent optional fields', () => {
       const original = makeStreamingState({
         pendingStats: null,
@@ -258,6 +276,131 @@ describe('MessageFinalizationService', () => {
   });
 
   describe('finalizeCurrentMessage', () => {
+    it('marks the finalized assistant message when the turn is interrupted', () => {
+      treeBuilder.buildTree.mockReturnValue([makeNode({ id: 'root', content: 'Partial' })]);
+      tabsSignal.set([makeTab({ streamingState: makeStreamingState({ currentMessageId: 'msg-1' }) })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true, 'user-stop');
+
+      const messages = tabManager.applyFinalizedTurn.mock.calls[0][1];
+      expect(messages[0].isInterrupted).toBe(true);
+      expect(messages[0].stopCause).toBe('user-stop');
+    });
+
+    it('keeps a queued steer interruption untagged while retaining partial content', () => {
+      treeBuilder.buildTree.mockReturnValue([makeNode({ id: 'root', content: 'Partial' })]);
+      tabsSignal.set([makeTab({ streamingState: makeStreamingState({ currentMessageId: 'msg-1' }) })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true);
+
+      const message = tabManager.applyFinalizedTurn.mock.calls[0][1][0];
+      expect(message.isInterrupted).toBe(true);
+      expect(message.stopCause).toBeUndefined();
+      expect(message.streamingState).not.toBeNull();
+    });
+
+    it('inserts a placeholder before a queued follow-up when no assistant content arrived', () => {
+      const prompt = { id: 'prompt', role: 'user' } as ExecutionChatMessage;
+      const queued = { id: 'queued', role: 'user' } as ExecutionChatMessage;
+      const messages = [prompt, queued];
+      TestBed.inject(QueuedPromptRecord).add('tab-1', queued.id, messages);
+      tabsSignal.set([makeTab({ messages, streamingState: makeStreamingState() })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true, 'user-stop');
+
+      const finalized = tabManager.applyFinalizedTurn.mock.calls[0][1];
+      expect(finalized.map((message) => message.role)).toEqual(['user', 'assistant', 'user']);
+      expect(finalized[1].isInterrupted).toBe(true);
+      expect(finalized[1].streamingState).toBeNull();
+    });
+
+    it('labels the placeholder send-now when "Interrupt & send" cut a turn with no reply', () => {
+      const prompt = { id: 'prompt', role: 'user' } as ExecutionChatMessage;
+      const queued = { id: 'queued', role: 'user' } as ExecutionChatMessage;
+      const messages = [prompt, queued];
+      TestBed.inject(QueuedPromptRecord).add('tab-1', queued.id, messages);
+      tabsSignal.set([makeTab({ messages, streamingState: makeStreamingState() })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true, 'send-now');
+
+      const finalized = tabManager.applyFinalizedTurn.mock.calls[0][1];
+      expect(finalized.map((message) => message.role)).toEqual(['user', 'assistant', 'user']);
+      expect(finalized[1].isInterrupted).toBe(true);
+      expect(finalized[1].stopCause).toBe('send-now');
+    });
+
+    it.each([undefined, 'internal-abort'] as const)('does not add a synthetic row for an unlabelled abort (%s)', (stopCause) => {
+      const prompt = { id: 'prompt', role: 'user' } as ExecutionChatMessage;
+      tabsSignal.set([makeTab({ messages: [prompt], streamingState: makeStreamingState() })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true, stopCause);
+
+      expect(tabManager.applyFinalizedTurn).not.toHaveBeenCalled();
+      expect(tabManager.clearStreamingForLoaded).toHaveBeenCalledWith('tab-1');
+    });
+
+    it('keeps the interrupted turn stats when the turn built no tree', () => {
+      const prompt = { id: 'prompt', role: 'user' } as ExecutionChatMessage;
+      tabsSignal.set([makeTab({
+        messages: [prompt],
+        streamingState: makeStreamingState({
+          pendingStats: { tokens: { input: 7, output: 3 }, cost: 0.02, duration: 900 },
+        }),
+      })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true, 'user-stop');
+
+      const marker = tabManager.applyFinalizedTurn.mock.calls[0][1][1];
+      expect(marker.isInterrupted).toBe(true);
+      expect(marker.tokens).toEqual({ input: 7, output: 3 });
+      expect(marker.cost).toBe(0.02);
+      expect(marker.duration).toBe(900);
+    });
+
+    it('folds the interrupted turn stats onto the preceding assistant message', () => {
+      const prompt = { id: 'prompt', role: 'user' } as ExecutionChatMessage;
+      const reply = { id: 'reply', role: 'assistant' } as ExecutionChatMessage;
+      tabsSignal.set([makeTab({
+        messages: [prompt, reply],
+        streamingState: makeStreamingState({
+          pendingStats: { tokens: { input: 4, output: 5 }, cost: 0.01, duration: 300 },
+        }),
+      })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true, true);
+
+      const finalized = tabManager.applyFinalizedTurn.mock.calls[0][1];
+      expect(finalized).toHaveLength(2);
+      expect(finalized[1]).toMatchObject({ id: 'reply', isInterrupted: true, cost: 0.01, duration: 300 });
+    });
+
+    it('preserves an existing stop cause during a stats-only interrupted update', () => {
+      const reply = { id: 'reply', role: 'assistant', isInterrupted: true, stopCause: 'user-stop' } as ExecutionChatMessage;
+      tabsSignal.set([makeTab({
+        messages: [reply],
+        streamingState: makeStreamingState({ pendingStats: { tokens: { input: 1, output: 2 }, cost: 0.01, duration: 100 } }),
+      })]);
+      activeTabIdSignal.set('tab-1');
+      service.finalizeCurrentMessage(undefined, true, true);
+      expect(tabManager.applyFinalizedTurn.mock.calls[0][1][0].stopCause).toBe('user-stop');
+    });
+
+    it('does not add an interruption marker on normal completion', () => {
+      treeBuilder.buildTree.mockReturnValue([makeNode({ id: 'root', content: 'Done' })]);
+      tabsSignal.set([makeTab({ streamingState: makeStreamingState({ currentMessageId: 'msg-1' }) })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage();
+
+      expect(tabManager.applyFinalizedTurn.mock.calls[0][1][0].isInterrupted).toBeUndefined();
+    });
     it('is a no-op when there is no active tab', () => {
       service.finalizeCurrentMessage();
       expect(tabManager.applyFinalizedTurn).not.toHaveBeenCalled();
@@ -337,6 +480,83 @@ describe('MessageFinalizationService', () => {
       ];
       return msgs.map((m) => m.id);
     };
+
+    it('appends a normal turn even when a frozen row has a later timestamp', () => {
+      const frozen = {
+        id: 'frozen',
+        role: 'user',
+        timestamp: Date.now() + 100_000,
+      } as ExecutionChatMessage;
+      treeBuilder.buildTree.mockReturnValue([
+        makeNode({ id: 'start-owner', type: 'message' }),
+      ]);
+      tabsSignal.set([
+        makeTab({
+          messages: [frozen],
+          streamingState: makeRootsState([assistantRoot('owner')], {
+            currentMessageId: 'owner',
+          }),
+        }),
+      ]);
+      activeTabIdSignal.set('tab-1');
+      service.finalizeCurrentMessage();
+      expect(finalizedIds()).toEqual(['frozen', 'start-owner']);
+    });
+
+    it('places a resynced owner at its frozen predecessor without an anchor', () => {
+      const before = { id: 'before', role: 'user' } as ExecutionChatMessage;
+      const after = { id: 'after', role: 'user' } as ExecutionChatMessage;
+      treeBuilder.buildTree.mockReturnValue([
+        makeNode({ id: 'start-owner', type: 'message' }),
+      ]);
+      tabsSignal.set([
+        makeTab({
+          messages: [before, after],
+          streamingState: makeRootsState([assistantRoot('owner')], {
+            currentMessageId: 'owner',
+            resyncOwnerPredecessors: new Map([['start-owner', 'before']]),
+          }),
+        }),
+      ]);
+      activeTabIdSignal.set('tab-1');
+      service.finalizeCurrentMessage();
+      expect(finalizedIds()).toEqual(['before', 'start-owner', 'after']);
+    });
+
+    it('keeps a resynced owner in place when a mid-stream prompt adds an anchor', () => {
+      const before = { id: 'before', role: 'user' } as ExecutionChatMessage;
+      const after = { id: 'after', role: 'assistant' } as ExecutionChatMessage;
+      const prompt = { id: 'prompt', role: 'user' } as ExecutionChatMessage;
+      treeBuilder.buildTree.mockReturnValue([
+        makeNode({ id: 'start-owner', type: 'message' }),
+        makeNode({ id: 'start-reply', type: 'message' }),
+      ]);
+      tabsSignal.set([
+        makeTab({
+          messages: [before, after, prompt],
+          streamingState: makeRootsState(
+            [
+              assistantRoot('owner'),
+              promptBoundary('prompt'),
+              assistantRoot('reply'),
+            ],
+            {
+              currentMessageId: 'reply',
+              resyncOwnerPredecessors: new Map([['start-owner', 'before']]),
+            },
+          ),
+        }),
+      ]);
+      activeTabIdSignal.set('tab-1');
+      service.finalizeCurrentMessage();
+      expect(finalizedIds()).toEqual([
+        'before',
+        'start-owner',
+        'after',
+        'prompt',
+        'start-reply',
+      ]);
+    });
 
     it('keeps the part of a turn that ran before a mid-turn prompt above it', () => {
       const prompt = {
@@ -792,6 +1012,30 @@ describe('MessageFinalizationService', () => {
       ];
       const rootTree = msgs[0].streamingState as ExecutionNode;
       expect(rootTree.children[0].status).toBe('interrupted');
+    });
+
+    it('keeps Q pending while visually finalizing P as interrupted, then clears on confirmed teardown', () => {
+      const p = { id: 'prompt-p', role: 'user' } as ExecutionChatMessage;
+      const q = { id: 'prompt-q', role: 'user' } as ExecutionChatMessage;
+      const peer = { id: 'peer', role: 'user', inboundPeer: true } as ExecutionChatMessage;
+      const messages = [p, q];
+      const record = TestBed.inject(QueuedPromptRecord);
+      record.add('tab-1', p.id, messages);
+      record.add('tab-1', q.id, messages);
+      tabsSignal.set([makeTab({
+        id: 'tab-1', messages,
+        streamingState: makeStreamingState({ currentMessageId: 'msg-1' }),
+      })]);
+      activeTabIdSignal.set('tab-1');
+
+      service.finalizeCurrentMessage(undefined, true);
+
+      expect(record.queuedAtTail('tab-1', messages)).toEqual(new Set([p.id, q.id]));
+      service.clearPendingPrompts('tab-1');
+
+      expect(record.queuedAtTail('tab-1', messages)).toEqual(new Set());
+      expect(insertInboundPeerMessage(messages, peer, record.queuedAtTail('tab-1', messages))
+        ?.map((message) => message.id)).toEqual([p.id, q.id, peer.id]);
     });
   });
 

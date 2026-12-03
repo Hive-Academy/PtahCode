@@ -22,10 +22,15 @@
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "//": "The inputs repeat the @nx/jest targetDefaults entry in nx.json and add the rubric that generation-prompt-rules.spec.ts pins, so a rubric-only edit marks this test affected.",
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/.claude/skills/skill-creator/references/prompt-authoring-rubric.md"
+      ],
       "options": {
-        "jestConfig": "libs/backend/agent-generation/jest.config.ts"
+        "passWithNoTests": true
       }
     },
     "typecheck": {
@@ -33,9 +38,6 @@
       "options": {
         "command": "tsc --noEmit --project libs/backend/agent-generation/tsconfig.lib.json"
       }
-    },
-    "lint": {
-      "executor": "@nx/eslint:lint"
     }
   }
 }

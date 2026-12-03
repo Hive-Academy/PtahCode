@@ -5,11 +5,11 @@
  * What these lock in:
  *
  *   - Billing policy is read off the ACTIVE PROVIDER, never off the model id.
- *     `gpt-5.4` is a Codex model AND an OpenRouter one; the id alone cannot
+ *     a model may be available through multiple providers; the id alone cannot
  *     say whether the user is on a flat fee.
  *   - A subscription provider is costed at the SAME published rates as a
  *     usage-billed one. Ptah reports what the tokens are worth, the way
- *     `claude /usage` and the Codex CLI do — `subscriptionCovered` labels the
+ *     `claude /usage` does — `subscriptionCovered` labels the
  *     figure, it never changes it. A previous revision zeroed these; the
  *     regression test below is what stops that coming back.
  *   - The id handed to the pricing map is the RESOLVED provider model, not the
@@ -21,9 +21,9 @@ import 'reflect-metadata';
 import {
   ANTHROPIC_PROVIDERS,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
+  isProviderSessionProviderId,
   updatePricingMap,
   type AuthEnv,
 } from '@ptah-extension/shared';
@@ -54,10 +54,9 @@ function makeResolver(env: AuthEnv): ModelResolver {
   return new ModelResolver(makeLogger(), env);
 }
 
-/** Auth env as OAuthProxyStrategy leaves it once Codex is active. */
 function codexEnv(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
-    ANTHROPIC_BASE_URL: 'http://127.0.0.1:51001',
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:51002',
     ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
     ...overrides,
   } as AuthEnv;
@@ -69,14 +68,8 @@ describe('ModelResolver', () => {
   });
 
   describe('isSubscriptionCovered', () => {
-    it('is true for the two flat-fee proxy providers', () => {
+    it('is true for a flat-fee proxy provider', () => {
       expect(makeResolver(codexEnv()).isSubscriptionCovered()).toBe(true);
-      expect(
-        makeResolver({
-          ANTHROPIC_BASE_URL: 'http://127.0.0.1:51002',
-          ANTHROPIC_AUTH_TOKEN: COPILOT_PROXY_TOKEN_PLACEHOLDER,
-        } as AuthEnv).isSubscriptionCovered(),
-      ).toBe(true);
     });
 
     it('is false for a usage-billed proxy provider', () => {
@@ -110,11 +103,10 @@ describe('ModelResolver', () => {
   });
 
   describe('resolveForCost', () => {
-    it('prices a Codex turn at published rates, not zero', () => {
-      // The regression this exists for. Codex models are absent from the
-      // pricing map by design (seedStaticModelPricing skips subscription
-      // providers, so their $0 statics cannot pin a shared slug), and their
-      // rates come from the catalog like everyone else's.
+    it('prices a subscription turn at published rates, not zero', () => {
+      // Subscription models are absent from the pricing map by design (no
+      // strategy seeds prices from a repository model list), and their rates
+      // come from the catalog like everyone else's.
       const resolver = makeResolver(
         codexEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'gpt-5.3-codex' }),
       );
@@ -130,8 +122,7 @@ describe('ModelResolver', () => {
     });
 
     it('gives a subscription and a usage provider the same rate for one slug', () => {
-      // `gpt-5.6-sol` is sold per token on OpenRouter and covered by a ChatGPT
-      // subscription. Both report the same dollar figure; only the label moves.
+      // Both providers report the same dollar figure; only the label moves.
       const onCodex = makeResolver(
         codexEnv({ ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-5.6-sol' }),
       ).resolveForCost('opus');
@@ -205,7 +196,7 @@ describe('ModelResolver', () => {
     const PINNED_CLAUDE_ID = 'claude-haiku-4-5-20251001';
 
     /** Unique-hostname entry that DOES declare `defaultTiers`. */
-    const MAPPED_PROVIDER_ID = 'moonshot';
+    const MAPPED_PROVIDER_ID = 'z-ai';
 
     function withLogger(env: AuthEnv): {
       resolver: ModelResolver;
@@ -238,9 +229,13 @@ describe('ModelResolver', () => {
       // The "3 of 11" figure in skill-synthesis/CLAUDE.md and in
       // `resolveJudgeModel`'s docblock. Derived from the registry rather than
       // restated, so adding `defaultTiers` to one of these fails HERE and
-      // sends whoever did it to the prose.
+      // sends whoever did it to the prose. Provider-session entries
+      // (`antigravity-cli`) never reach the Claude SDK, so tier resolution
+      // does not apply to them and they are not part of the count.
       const withoutTiers = ANTHROPIC_PROVIDERS.filter(
-        (p) => !('defaultTiers' in p) || !p.defaultTiers,
+        (p) =>
+          !isProviderSessionProviderId(p.id) &&
+          (!('defaultTiers' in p) || !p.defaultTiers),
       ).map((p) => p.id);
 
       expect([...withoutTiers].sort()).toEqual([
@@ -373,12 +368,19 @@ describe('ModelResolver', () => {
         },
       ];
       const configValues = {
-        'provider.openrouter.modelCatalog': { models: CATALOG, timestamp: 1 },
+        'provider.openrouter.modelCatalog': {
+          schema: 2,
+          origin: 'live',
+          models: CATALOG,
+          timestamp: Date.now(),
+        },
       };
       const config = createMockConfigManager({ values: configValues });
       const scope = {
         read: <T>(key: string): T | undefined =>
           (configValues as Record<string, unknown>)[key] as T | undefined,
+        isStored: (key: string): boolean =>
+          (configValues as Record<string, unknown>)[key] !== undefined,
       } as unknown as WorkspaceScopeResolver;
 
       // One env object, shared — exactly as the DI container binds it.

@@ -1,44 +1,40 @@
 /**
  * TaskPromptBridgeService — consumes the AppStateManager `chatPromptRequest`
  * signal bridge: creates a tab, navigates to chat, requests canvas-tile
- * adoption in grid layout, sends the prompt, then settles `resolve` and clears
- * the request.
+ * adoption, prefills the composer, then settles `resolve` and clears the
+ * request.
  */
-import { signal, type WritableSignal } from '@angular/core';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import {
-  AppStateManager,
-  type ChatPromptRequest,
-  type LayoutMode,
-} from '@ptah-extension/core';
+import { AppStateManager, type ChatPromptRequest } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { MessageSenderService } from '../message-sender.service';
 import { TaskPromptBridgeService } from './task-prompt-bridge.service';
 
 describe('TaskPromptBridgeService', () => {
   const request = signal<ChatPromptRequest | null>(null);
-  let layoutMode: WritableSignal<LayoutMode>;
   let setCurrentView: jest.Mock;
   let clearChatPromptRequest: jest.Mock;
   let requestCanvasTab: jest.Mock;
+  let requestComposerPrefill: jest.Mock;
   let createTab: jest.Mock;
-  let send: jest.Mock;
+  let closeTab: jest.Mock;
+  let activeWorkspacePath: string | null;
 
   const flush = async (): Promise<void> => {
     TestBed.flushEffects();
-    await Promise.resolve();
-    await Promise.resolve();
+    // consume() awaits the canvas outcome (a race) and possibly closeTab.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
   };
 
   beforeEach(() => {
     request.set(null);
-    layoutMode = signal<LayoutMode>('single');
     setCurrentView = jest.fn();
     clearChatPromptRequest = jest.fn(() => request.set(null));
-    requestCanvasTab = jest.fn();
+    requestCanvasTab = jest.fn(() => Promise.resolve(true));
+    requestComposerPrefill = jest.fn();
     createTab = jest.fn(() => 'tab-1');
-    // send() now returns a structured SendOutcome; the bridge adopts it.
-    send = jest.fn().mockResolvedValue({ success: true });
+    closeTab = jest.fn(() => Promise.resolve());
+    activeWorkspacePath = null;
 
     TestBed.configureTestingModule({
       providers: [
@@ -47,20 +43,28 @@ describe('TaskPromptBridgeService', () => {
           provide: AppStateManager,
           useValue: {
             chatPromptRequest: request.asReadonly(),
-            layoutMode: layoutMode.asReadonly(),
             setCurrentView,
             clearChatPromptRequest,
             requestCanvasTab,
+            requestComposerPrefill,
           },
         },
-        { provide: TabManagerService, useValue: { createTab } },
-        { provide: MessageSenderService, useValue: { send } },
+        {
+          provide: TabManagerService,
+          useValue: {
+            createTab,
+            closeTab,
+            get activeWorkspacePath() {
+              return activeWorkspacePath;
+            },
+          },
+        },
       ],
     });
     TestBed.inject(TaskPromptBridgeService);
   });
 
-  it('creates a tab, navigates to chat, sends the prompt, resolves success and clears', async () => {
+  it('creates a tab, navigates to chat, prefills the prompt, resolves success and clears', async () => {
     const resolve = jest.fn();
     request.set({
       prompt: '/orchestrate TASK_2026_200',
@@ -72,17 +76,16 @@ describe('TaskPromptBridgeService', () => {
 
     expect(createTab).toHaveBeenCalledWith('TASK_2026_200');
     expect(setCurrentView).toHaveBeenCalledWith('chat');
-    expect(send).toHaveBeenCalledWith('/orchestrate TASK_2026_200', {
-      tabId: 'tab-1',
-    });
+    expect(requestComposerPrefill).toHaveBeenCalledWith(
+      '/orchestrate TASK_2026_200',
+      'tab-1',
+    );
     expect(resolve).toHaveBeenCalledWith({ success: true });
+    expect(closeTab).not.toHaveBeenCalled();
     expect(clearChatPromptRequest).toHaveBeenCalled();
-    // Single layout (default): no canvas mounted → no tile-adoption request.
-    expect(requestCanvasTab).not.toHaveBeenCalled();
   });
 
-  it('requests canvas tile adoption for the created tab in grid layout (F-D3)', async () => {
-    layoutMode.set('grid');
+  it('requests canvas tile adoption for the created tab (F-D3)', async () => {
     request.set({
       prompt: '/orchestrate TASK_2026_300',
       sessionName: 'TASK_2026_300',
@@ -91,16 +94,43 @@ describe('TaskPromptBridgeService', () => {
     await flush();
 
     expect(createTab).toHaveBeenCalledWith('TASK_2026_300');
-    expect(requestCanvasTab).toHaveBeenCalledWith('tab-1', 'TASK_2026_300');
+    expect(requestCanvasTab).toHaveBeenCalledWith(
+      'tab-1',
+      null,
+      'TASK_2026_300',
+      undefined,
+      { timeoutMs: 5000 },
+    );
   });
 
-  it('does NOT request canvas tile adoption in single layout', async () => {
-    layoutMode.set('single');
-    request.set({ prompt: '/orchestrate TASK_2026_301' });
+  it('carries the active workspace path on the canvas tile request (stale-drop support)', async () => {
+    activeWorkspacePath = '/ws/a';
+    request.set({
+      prompt: '/orchestrate TASK_2026_304',
+      sessionName: 'TASK_2026_304',
+    });
 
     await flush();
 
-    expect(requestCanvasTab).not.toHaveBeenCalled();
+    expect(requestCanvasTab).toHaveBeenCalledWith(
+      'tab-1',
+      '/ws/a',
+      'TASK_2026_304',
+      undefined,
+      { timeoutMs: 5000 },
+    );
+  });
+
+  it('scopes the composer prefill to the created tab', async () => {
+    createTab.mockReturnValueOnce('tab-task-target');
+    request.set({ prompt: '/orchestrate TASK_2026_302' });
+
+    await flush();
+
+    expect(requestComposerPrefill).toHaveBeenCalledWith(
+      '/orchestrate TASK_2026_302',
+      'tab-task-target',
+    );
   });
 
   it('derives a session name from the prompt when none is supplied', async () => {
@@ -111,27 +141,10 @@ describe('TaskPromptBridgeService', () => {
     expect(createTab).toHaveBeenCalledWith('do the thing');
   });
 
-  it('resolves failure on a structural chat:start failure (no phantom transition — F-D2)', async () => {
-    // A structural failure = transport OK, backend rejects (AUTH_REQUIRED,
-    // model-unavailable, license gate). send() resolves normally with
-    // { success: false } rather than throwing. The bridge must NOT default to
-    // success, otherwise TaskStartService flips the task to a phantom
-    // `in_progress` on a session that never started.
-    send.mockResolvedValueOnce({ success: false, error: 'AUTH_REQUIRED' });
-    const resolve = jest.fn();
-    request.set({ prompt: '/orchestrate TASK_2026_202', resolve });
-
-    await flush();
-
-    expect(resolve).toHaveBeenCalledWith({
-      success: false,
-      error: 'AUTH_REQUIRED',
+  it('resolves failure when tab creation throws', async () => {
+    createTab.mockImplementationOnce(() => {
+      throw new Error('tab creation failed');
     });
-    expect(clearChatPromptRequest).toHaveBeenCalled();
-  });
-
-  it('resolves failure when the send path throws (worktree left in place upstream)', async () => {
-    send.mockRejectedValueOnce(new Error('backend down'));
     const resolve = jest.fn();
     request.set({ prompt: '/orchestrate TASK_2026_201', resolve });
 
@@ -139,14 +152,137 @@ describe('TaskPromptBridgeService', () => {
 
     expect(resolve).toHaveBeenCalledWith({
       success: false,
-      error: 'backend down',
+      error: 'tab creation failed',
     });
     expect(clearChatPromptRequest).toHaveBeenCalled();
   });
 
-  it('ignores a null request (no tab, no send)', async () => {
+  it('at the tile cap: does not prefill, closes the new tab, resolves failure', async () => {
+    requestCanvasTab.mockReturnValueOnce(Promise.resolve(false));
+    createTab.mockReturnValueOnce('tab-refused');
+    const resolve = jest.fn();
+    request.set({
+      prompt: '/orchestrate TASK_2026_705',
+      taskId: 'TASK_2026_705',
+      resolve,
+    });
+
+    await flush();
+
+    expect(requestComposerPrefill).not.toHaveBeenCalled();
+    expect(closeTab).toHaveBeenCalledWith('tab-refused');
+    expect(resolve).toHaveBeenCalledWith({
+      success: false,
+      error: 
+        'The session did not open on the canvas. If the canvas is full, close a session and try again.',
+    });
+    expect(clearChatPromptRequest).toHaveBeenCalled();
+  });
+
+  it('workspace changed during the wait: keeps the tab, no prefill, resolves a workspace-changed failure', async () => {
+    activeWorkspacePath = '/ws/a';
+    requestCanvasTab.mockImplementationOnce(() => {
+      // The user switches workspace before the canvas drains the request,
+      // so the canvas drops it.
+      activeWorkspacePath = '/ws/b';
+      return Promise.resolve(false);
+    });
+    const resolve = jest.fn();
+    request.set({
+      prompt: '/orchestrate TASK_2026_707',
+      taskId: 'TASK_2026_707',
+      resolve,
+    });
+
+    await flush();
+
+    expect(requestCanvasTab).toHaveBeenCalledWith(
+      'tab-1',
+      '/ws/a',
+      '/orchestrate TASK_2026_707',
+      undefined,
+      { timeoutMs: 5000 },
+    );
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(requestComposerPrefill).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledWith({
+      success: false,
+      error:
+        'The workspace changed before the session opened. It stays in the previous workspace.',
+    });
+  });
+
+  it('when the canvas does not drain within 5 s: no prefill, closes the tab and resolves failure', async () => {
+    jest.useFakeTimers();
+    try {
+      // AppStateManager removes the undrained request at `timeoutMs` and
+      // settles false; the fake mirrors that contract.
+      requestCanvasTab.mockImplementationOnce(
+        (
+          _tabId: string,
+          _workspacePath: string | null,
+          _name?: string,
+          _focus?: boolean,
+          options?: { timeoutMs?: number },
+        ) =>
+          new Promise<boolean>((resolve) =>
+            setTimeout(() => resolve(false), options?.timeoutMs),
+          ),
+      );
+      createTab.mockReturnValueOnce('tab-undrained');
+      const resolve = jest.fn();
+      request.set({
+        prompt: '/orchestrate TASK_2026_706',
+        taskId: 'TASK_2026_706',
+        resolve,
+      });
+
+      TestBed.flushEffects();
+      await jest.advanceTimersByTimeAsync(4999);
+      expect(resolve).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(requestComposerPrefill).not.toHaveBeenCalled();
+      expect(closeTab).toHaveBeenCalledWith('tab-undrained');
+      expect(resolve).toHaveBeenCalledWith({
+        success: false,
+        error:
+          'The session did not open on the canvas. If the canvas is full, close a session and try again.',
+      });
+      expect(clearChatPromptRequest).toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('runs a launch that arrives during the canvas wait instead of clearing it unanswered', async () => {
+    let settleFirst: (tiled: boolean) => void = () => undefined;
+    requestCanvasTab.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => (settleFirst = resolve)),
+    );
+    createTab.mockReturnValueOnce('tab-1').mockReturnValueOnce('tab-2');
+    const first = jest.fn();
+    const second = jest.fn();
+    request.set({ prompt: 'first', sessionName: 'first', resolve: first });
+    await flush();
+
+    request.set({ prompt: 'second', sessionName: 'second', resolve: second });
+    await flush();
+    expect(createTab).toHaveBeenCalledTimes(1);
+
+    settleFirst(true);
+    await flush();
+
+    expect(first).toHaveBeenCalledWith({ success: true });
+    expect(second).toHaveBeenCalledWith({ success: true });
+    expect(requestComposerPrefill).toHaveBeenCalledWith('second', 'tab-2');
+    expect(request()).toBeNull();
+  });
+
+  it('ignores a null request (no tab, no prefill)', async () => {
     await flush();
     expect(createTab).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    expect(requestComposerPrefill).not.toHaveBeenCalled();
   });
 });

@@ -13,6 +13,8 @@ import {
   Injector,
   DestroyRef,
   TemplateRef,
+  NgZone,
+  untracked,
 } from '@angular/core';
 import {
   LucideAngularModule,
@@ -26,7 +28,6 @@ import {
   Send,
   CheckCircle2,
   XCircle,
-  ScrollText,
 } from 'lucide-angular';
 import {
   TypingCursorComponent,
@@ -36,22 +37,27 @@ import {
   generateAgentColorOklch,
   formatOklch,
   isThemeFallbackColor,
+  agentRunDurationMs,
+  formatAgentDuration,
 } from '@ptah-extension/chat-ui';
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
+  SubagentExecutionStore,
+  SessionManager,
 } from '@ptah-extension/chat-streaming';
+import { isNativeCodexAgent, NATIVE_CODEX_CONTROL_REASON } from '../native-codex-control-reason';
 import type {
   ExecutionNode,
   PermissionRequest,
   PermissionResponse,
 } from '@ptah-extension/shared';
 import { NgClass, NgTemplateOutlet } from '@angular/common';
-import { resolveModelDisplayName } from '@ptah-extension/shared';
-import { ModelStateService } from '@ptah-extension/core';
-import { AutoAnimateDirective } from '../../../directives/auto-animate.directive';
-import { SubagentTranscriptViewerService } from '../../../services/subagent-transcript-viewer.service';
+import { ScrollDirtyService } from '../../../services/scroll-dirty.service';
+import { injectWallClock } from '@ptah-extension/core';
+import { subagentToolCount } from '../../../utils/subagent-tool-count';
 
+import { PtahButtonDirective, PtahIconButtonDirective, PtahBadgeDirective, PtahTextareaDirective } from '@ptah-extension/ui';
 /**
  * InlineAgentBubbleComponent - Unified agent rendering for both streaming and replay
  *
@@ -69,7 +75,12 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
  */
 @Component({
   selector: 'ptah-inline-agent-bubble',
+  host: {
+    '[class.fill-height]': 'fillHeight()',
+    '[class.fill-height-expanded]': 'fillHeight() && !isCollapsed()',
+  },
   imports: [
+    PtahBadgeDirective,
     LucideAngularModule,
     TypingCursorComponent,
     CostBadgeComponent,
@@ -77,16 +88,19 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
     DurationBadgeComponent,
     NgClass,
     NgTemplateOutlet,
-    AutoAnimateDirective,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahTextareaDirective,
   ],
   template: `
     <!-- Enhanced styling for interrupted agents -->
     <!-- Interrupted agents get warning border + tinted background to stand out -->
     <!-- Background agents get dashed border + info tint -->
     <div
-      class="my-3 border-l-2 rounded-lg overflow-hidden transition-colors"
+      class="surface-1 my-3 border-l-2 rounded-lg overflow-hidden transition-colors"
+      [class.flex]="fillHeight()" [class.flex-col]="fillHeight()"
+      [class.flex-1]="fillHeight() && !isCollapsed()" [class.min-h-0]="fillHeight() && !isCollapsed()"
       [ngClass]="{
-        'bg-base-200/50': !isInterrupted() && !isResumed() && !isBackground(),
         'bg-warning/10': isInterrupted(),
         'border-warning': isInterrupted(),
         'ring-1': isInterrupted() || isResumed() || isBackground(),
@@ -143,7 +157,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
 
         <!-- Streaming/Interrupted/Background badge or stats -->
         @if (isBackground() && isStreaming()) {
-          <span class="badge badge-xs badge-info gap-1 flex-shrink-0">
+          <span class="gap-1 flex-shrink-0" ptahBadge tone="info" size="xs">
             <lucide-angular
               [img]="LoaderIcon"
               class="w-2.5 h-2.5 animate-spin"
@@ -152,12 +166,12 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
           </span>
         } @else if (isBackground() && !isInterrupted() && !isStreaming()) {
           <span
-            class="badge badge-xs badge-outline badge-info gap-1 flex-shrink-0"
+            class="gap-1 flex-shrink-0" ptahBadge tone="info" appearance="outline" size="xs"
           >
             <span class="text-[9px]">Background</span>
           </span>
         } @else if (isStreaming()) {
-          <span class="badge badge-xs badge-info gap-1 flex-shrink-0">
+          <span class="gap-1 flex-shrink-0" ptahBadge tone="info" size="xs">
             <lucide-angular
               [img]="LoaderIcon"
               class="w-2.5 h-2.5 animate-spin"
@@ -167,7 +181,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
         } @else if (isResumed()) {
           <!-- Resumed indicator — agent was interrupted then continued -->
           <span
-            class="badge badge-sm badge-success gap-1 flex-shrink-0"
+            class="gap-1 flex-shrink-0" ptahBadge tone="ok"
             title="This agent was resumed in a new session."
           >
             <span class="text-[10px] font-medium">Resumed</span>
@@ -175,14 +189,17 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
         } @else if (isInterrupted()) {
           <!-- Enhanced interrupted indicator with auto-resume hint -->
           <span
-            class="badge badge-sm badge-warning gap-1 flex-shrink-0"
+            class="gap-1 flex-shrink-0" ptahBadge tone="warn"
             title="This agent was interrupted. It will auto-resume when you send a message."
           >
             <lucide-angular [img]="StopCircleIcon" class="w-3 h-3" />
             <span class="text-[10px] font-medium">Interrupted</span>
           </span>
         } @else if (hasChildren()) {
-          <span class="badge badge-xs badge-ghost text-[9px] flex-shrink-0">
+          <span
+            class="text-[9px] flex-shrink-0" ptahBadge size="xs"
+            title="Current known count"
+          >
             {{ childStats() }}
           </span>
         }
@@ -201,7 +218,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
           @switch (rec.status) {
             @case ('running') {
               <span
-                class="badge badge-xs badge-info gap-1 flex-shrink-0"
+                class="gap-1 flex-shrink-0" ptahBadge tone="info" size="xs"
                 data-testid="subagent-status-badge"
                 data-status="running"
               >
@@ -213,7 +230,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
             }
             @case ('completed') {
               <span
-                class="badge badge-xs badge-success gap-1 flex-shrink-0"
+                class="gap-1 flex-shrink-0" ptahBadge tone="ok" size="xs"
                 data-testid="subagent-status-badge"
                 data-status="completed"
               >
@@ -223,7 +240,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
             }
             @case ('failed') {
               <span
-                class="badge badge-xs badge-error gap-1 flex-shrink-0"
+                class="gap-1 flex-shrink-0" ptahBadge tone="err" size="xs"
                 data-testid="subagent-status-badge"
                 data-status="failed"
               >
@@ -233,7 +250,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
             }
             @case ('killed') {
               <span
-                class="badge badge-xs badge-error gap-1 flex-shrink-0"
+                class="gap-1 flex-shrink-0" ptahBadge tone="err" size="xs"
                 data-testid="subagent-status-badge"
                 data-status="killed"
               >
@@ -243,7 +260,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
             }
             @case ('stopped') {
               <span
-                class="badge badge-xs badge-warning gap-1 flex-shrink-0"
+                class="gap-1 flex-shrink-0" ptahBadge tone="warn" size="xs"
                 data-testid="subagent-status-badge"
                 data-status="stopped"
               >
@@ -251,9 +268,12 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
                 <span class="text-[9px]">stopped</span>
               </span>
             }
+            @case ('paused') {
+              <span ptahBadge tone="warn" size="xs" data-testid="subagent-status-badge" data-status="paused">paused</span>
+            }
             @case ('pending') {
               <span
-                class="badge badge-xs badge-ghost gap-1 flex-shrink-0"
+                class="gap-1 flex-shrink-0" ptahBadge size="xs"
                 data-testid="subagent-status-badge"
                 data-status="pending"
               >
@@ -267,6 +287,9 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
           }
 
           <!-- Progress sub-line: italic, muted, ellipsis-truncated single line -->
+          @if (rec.status === 'failed' && rec.errorMessage) {
+            <span class="text-error text-[9px] truncate" [title]="rec.errorMessage" data-testid="native-agent-error">{{ rec.errorMessage }}</span>
+          }
           @if (progressLine(); as line) {
             <span
               class="flex-1 min-w-0 italic text-[9px] text-base-content-muted truncate"
@@ -284,12 +307,10 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
           @if (canBackground()) {
             <button
               type="button"
-              class="btn btn-ghost btn-xs px-1 min-h-0 h-5 text-base-content-muted hover:text-info"
+              ptahIconButton size="xs" label="Send subagent to background"
               (click)="onBackgroundClick($event)"
               [disabled]="backgroundPending()"
               data-testid="subagent-background-button"
-              title="Send this subagent to the background"
-              aria-label="Send subagent to background"
             >
               <lucide-angular
                 [img]="backgroundPending() ? LoaderIcon : MoonIcon"
@@ -300,15 +321,15 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
           }
 
           <!-- Stop button: only when running and we have a taskId to stop. -->
-          @if (canStop()) {
+          @if (canStop() || isNativeCodex()) {
             <button
               type="button"
               class="btn btn-ghost btn-xs px-1 min-h-0 h-5 text-base-content-muted hover:text-error"
               (click)="onStopClick($event)"
-              [disabled]="stopPending()"
+              [disabled]="stopPending() || isNativeCodex()"
               data-testid="subagent-stop-button"
-              title="Stop this subagent"
-              aria-label="Stop subagent"
+              [title]="isNativeCodex() ? nativeControlReason : 'Stop this subagent'"
+              [attr.aria-label]="isNativeCodex() ? nativeControlReason : 'Stop subagent'"
             >
               <lucide-angular
                 [img]="stopPending() ? LoaderIcon : SquareIcon"
@@ -318,21 +339,8 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
             </button>
           }
 
-          <!-- View full transcript: on-demand read of the agent's complete
-               saved conversation (distinct from the live inline tree). Shows
-               whenever the SDK agentId + owning session are known — including
-               after the agent has finished (historical backfill). -->
-          @if (canViewTranscript()) {
-            <button
-              type="button"
-              class="btn btn-ghost btn-xs px-1 min-h-0 h-5 text-base-content-muted hover:text-primary"
-              (click)="onViewTranscript($event)"
-              data-testid="subagent-transcript-button"
-              title="View full transcript"
-              aria-label="View agent transcript"
-            >
-              <lucide-angular [img]="ScrollTextIcon" class="w-3 h-3" />
-            </button>
+          @if (isNativeCodex()) {
+            <span class="text-[9px] text-base-content-muted" data-testid="native-codex-control-reason">{{ nativeControlReason }}</span>
           }
 
           <!-- Message-agent toggle (collapsed by default).
@@ -342,13 +350,15 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
                So we surface it honestly as a "message this agent" affordance. -->
           <button
             type="button"
-            class="btn btn-ghost btn-xs px-1 min-h-0 h-5 text-base-content-muted"
-            (click)="toggleSendInput($event)"
-            data-testid="subagent-send-toggle"
-            [attr.aria-expanded]="sendInputExpanded()"
-            [title]="
+            ptahIconButton size="xs"
+            [label]="
               sendInputExpanded() ? 'Hide message input' : 'Message this agent'
             "
+            (click)="toggleSendInput($event)"
+            [disabled]="isNativeCodex()"
+            [title]="isNativeCodex() ? nativeControlReason : ''"
+            data-testid="subagent-send-toggle"
+            [attr.aria-expanded]="sendInputExpanded()"
           >
             <lucide-angular
               [img]="sendInputExpanded() ? ChevronUpIcon : ChevronDownIcon"
@@ -382,8 +392,10 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
           >
             <textarea
               #sendTextarea
-              class="textarea textarea-bordered textarea-xs flex-1 text-[11px] resize-none leading-snug min-h-0"
-              [class.textarea-disabled]="!canSendMessage()"
+              ptahTextarea
+              size="xs"
+              class="flex-1 text-[11px] resize-none leading-snug min-h-[calc(1lh+0.5rem)] max-h-[72px] overflow-y-auto"
+              style="field-sizing: content"
               [disabled]="!canSendMessage()"
               [title]="canSendMessage() ? '' : 'Agent is no longer running'"
               [attr.aria-label]="'Send message to this agent'"
@@ -396,12 +408,10 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
             ></textarea>
             <button
               type="button"
-              class="btn btn-primary btn-xs px-2 min-h-0 h-7 flex-shrink-0"
+              ptahIconButton variant="primary" size="xs" label="Send message to this agent" class="flex-shrink-0"
               [disabled]="!canSubmitSend()"
               (click)="onSendSubmit()"
               data-testid="subagent-send-submit"
-              title="Send message (Cmd/Ctrl+Enter)"
-              aria-label="Send message to this agent"
             >
               <lucide-angular [img]="SendIcon" class="w-3 h-3" />
             </button>
@@ -436,23 +446,64 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
 
       <!-- Collapsible Content: INTERLEAVED TIMELINE (text + tools in order).
            Uses CSS grid 0fr/1fr rows transition for smooth height collapse
-           without measuring in JS. Inner container handles the actual scroll
-           and child animations via auto-animate. -->
+           without measuring in JS. Inner container handles the actual scroll;
+           each child execution node carries its own exec-fade-in enter. -->
       <div
         class="agent-collapse-wrapper"
         [class.agent-collapsed]="isCollapsed()"
+        [class.fill-height]="fillHeight()"
       >
-        <div class="agent-collapse-inner">
+        <div class="agent-collapse-inner" [class.flex]="fillHeight()" [class.flex-col]="fillHeight()">
           <div
             #contentContainer
-            class="px-3 pb-2 max-h-80 overflow-y-auto border-t border-base-300/30"
-            [auto-animate]
-            (scroll)="onAgentScroll()"
+            class="px-3 pb-2 overflow-y-auto border-t border-base-300/30"
+            [class.max-h-80]="!fillHeight()"
+            [class.flex-1]="fillHeight()" [class.min-h-0]="fillHeight()"
           >
-            <!-- summaryContent is rendered as a text child node instead of a
-             separate block. This ensures agent text is properly interleaved
-             with tool calls in chronological order. -->
-            @if (hasChildren()) {
+            <!-- Agent text arrives as text child nodes, so it stays
+             interleaved with tool calls in chronological order. -->
+            @if (canLoadHistory()) {
+              <button
+                type="button"
+                ptahButton variant="ghost" size="xs"
+                (click)="loadHistory()"
+                data-testid="load-agent-output"
+              >
+                Load agent output
+              </button>
+            }
+            @if (historyEntry()?.history === 'loading') {
+              <p class="text-xs text-base-content-muted">
+                Loading saved output
+              </p>
+            } @else if (historyEntry()?.history === 'error') {
+              <p class="text-xs text-error">
+                Could not load saved output: {{ historyEntry()?.historyError }}
+                <button
+                  type="button"
+                  ptahButton variant="link" size="xs"
+                  (click)="loadHistory()"
+                >
+                  Retry
+                </button>
+              </p>
+            } @else if (historyEntry()?.history === 'unresolved') {
+              <p class="text-xs text-base-content-muted">
+                Saved output for this agent could not be linked.
+                <button
+                  type="button"
+                  ptahButton variant="link" size="xs"
+                  (click)="loadHistory()"
+                >
+                  Retry
+                </button>
+              </p>
+            } @else if (historyEntry()?.history === 'not-found') {
+              <p class="text-xs text-base-content-muted">
+                No saved output for this agent
+              </p>
+            }
+            @if (displayChildren().length > 0) {
               <!--
               Recursive child rendering is delegated to a parent-supplied
               TemplateRef to break the file-import cycle between this component
@@ -460,7 +511,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
               itself) provides the template via the nodeTemplate input; we just
               stamp it once per child.
             -->
-              @for (child of node().children; track child.id) {
+              @for (child of displayChildren(); track child.id) {
                 <ng-container
                   [ngTemplateOutlet]="nodeTemplate() ?? null"
                   [ngTemplateOutletContext]="{ $implicit: child }"
@@ -469,6 +520,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
               @if (isStreaming()) {
                 <div
                   class="flex items-center gap-1 text-[10px] text-base-content-muted mt-2"
+                  animate.enter="agent-fade-in"
                 >
                   <lucide-angular
                     [img]="LoaderIcon"
@@ -483,6 +535,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
               @if (isStreaming()) {
                 <div
                   class="flex items-center gap-2 text-[10px] text-base-content-muted py-2"
+                  animate.enter="agent-fade-in"
                 >
                   <lucide-angular
                     [img]="LoaderIcon"
@@ -491,7 +544,11 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
                   <span>Starting agent execution</span>
                   <ptah-typing-cursor colorClass="text-base-content-muted" />
                 </div>
-              } @else {
+              } @else if (
+                !historyEntry() ||
+                historyEntry()?.history === 'idle' ||
+                historyEntry()?.history === 'loaded'
+              ) {
                 <div class="text-[10px] text-base-content-muted py-2">
                   No execution data
                 </div>
@@ -503,29 +560,15 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
 
       <!-- Agent Stats Footer (shown when stats available and not streaming) -->
       @if (hasStats() && !isStreaming()) {
-        <!-- animate.enter/leave gated by !isFinalizing() — applied as a
-             conditional class so the cross-fade doesn't run during the
-             finalize burst (which already includes a layout settle).
-             animate.enter is a static directive, so we ALSO keep the directive
-             but add a class-based suppression via prefers-reduced-motion-style
-             override below: when [data-finalizing] is set on the host, the
-             keyframes are no-ops. -->
+        <!-- The bound enter/leave values are empty during finalization, so
+             Angular never schedules the footer cross-fade for that burst. -->
         <div
           class="flex items-center gap-1.5 px-3 py-1.5 border-t border-white/5 text-base-content-muted rounded-b-lg"
           [style.background-color]="footerBgColor()"
           [attr.data-finalizing]="isFinalizing() ? '' : null"
-          animate.enter="agent-fade-in"
-          animate.leave="agent-fade-out"
+          [animate.enter]="isFinalizing() ? '' : 'agent-fade-in'"
+          [animate.leave]="isFinalizing() ? '' : 'agent-fade-out'"
         >
-          @if (modelDisplayName()) {
-            <span
-              class="badge badge-xs text-[9px] font-medium flex-shrink-0 border-white/20 text-white/80"
-              [style.background-color]="agentColor()"
-              [title]="rawModelId() || ''"
-            >
-              {{ modelDisplayName() }}
-            </span>
-          }
           @if (agentTokenUsage()) {
             <ptah-token-badge [tokens]="agentTokenUsage()!" />
           }
@@ -541,19 +584,12 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
   `,
   styles: [
     `
+      /* Static on purpose: an infinite box-shadow animation cannot run on the
+         compositor, so it repaints and re-layerizes the whole document every
+         frame for as long as any agent streams. */
       :host ::ng-deep .streaming-border-glow {
-        animation: agent-border-glow 2s ease-in-out infinite;
-      }
-      @keyframes agent-border-glow {
-        0%,
-        100% {
-          box-shadow: 0 0 6px 1px oklch(var(--in) / 0.2);
-          border-color: oklch(var(--in) / 0.4);
-        }
-        50% {
-          box-shadow: 0 0 2px 0 oklch(var(--in) / 0.05);
-          border-color: oklch(var(--in) / 0.15);
-        }
+        box-shadow: 0 0 6px 1px oklch(var(--in) / 0.2);
+        border-color: oklch(var(--in) / 0.4);
       }
 
       /* Grid-rows collapse pattern: animate height without measuring in JS.
@@ -567,6 +603,9 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
       .agent-collapse-wrapper.agent-collapsed {
         grid-template-rows: 0fr;
       }
+      :host(.fill-height) { display: flex; flex-direction: column; min-height: 0; }
+      :host(.fill-height-expanded) { flex: 1; }
+      .agent-collapse-wrapper.fill-height:not(.agent-collapsed) { flex: 1; min-height: 0; }
       .agent-collapse-inner {
         min-height: 0;
         overflow: hidden;
@@ -593,7 +632,7 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
         }
       }
       :host ::ng-deep .agent-fade-in {
-        animation: agentFadeIn 260ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+        animation: agentFadeIn 260ms cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
       }
       :host ::ng-deep .agent-fade-out {
         animation: agentFadeOut 180ms cubic-bezier(0.4, 0, 0.2, 1) both;
@@ -610,11 +649,6 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
       }
 
       @media (prefers-reduced-motion: reduce) {
-        :host ::ng-deep .streaming-border-glow {
-          animation: none;
-          box-shadow: 0 0 4px 1px oklch(var(--in) / 0.15);
-          border-color: oklch(var(--in) / 0.3);
-        }
         .agent-collapse-wrapper {
           transition: none !important;
         }
@@ -630,18 +664,18 @@ import { SubagentTranscriptViewerService } from '../../../services/subagent-tran
 export class InlineAgentBubbleComponent {
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly ngZone = inject(NgZone);
   private readonly agentMonitorStore = inject(AgentMonitorStore);
   private readonly backgroundAgentStore = inject(BackgroundAgentStore);
-  private readonly modelState = inject(ModelStateService);
-  private readonly transcriptViewer = inject(SubagentTranscriptViewerService);
+  private readonly executionStore = inject(SubagentExecutionStore);
+  private readonly sessionManager = inject(SessionManager);
+  private readonly scrollDirty = inject(ScrollDirtyService);
 
   /**
    * MutationObserver for auto-scroll behavior.
    * Watches DOM mutations to trigger scroll after recursive ExecutionNode tree completes.
    */
   private observer: MutationObserver | null = null;
-  private scrollTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  private readonly SCROLL_DEBOUNCE_MS = 50;
 
   /**
    * Whether the inner content container is pinned to its bottom. Set false
@@ -653,6 +687,8 @@ export class InlineAgentBubbleComponent {
   /** Suppresses onAgentScroll bookkeeping during our own programmatic scroll. */
   private isAdjusting = false;
   private readonly NEAR_BOTTOM_PX = 60;
+  private scrollElement: HTMLElement | null = null;
+  private readonly scrollHandler = (): void => this.onAgentScroll();
 
   /**
    * Flag to prevent multiple afterNextRender callbacks from being queued
@@ -661,6 +697,7 @@ export class InlineAgentBubbleComponent {
   private observerSetupPending = false;
 
   readonly node = input.required<ExecutionNode>();
+  readonly fillHeight = input(false);
 
   /**
    * Permission lookup function forwarded from parent
@@ -710,10 +747,23 @@ export class InlineAgentBubbleComponent {
   readonly SendIcon = Send;
   readonly CheckIcon = CheckCircle2;
   readonly XIcon = XCircle;
-  readonly ScrollTextIcon = ScrollText;
   readonly isCollapsed = signal(false);
 
   constructor() {
+    effect((onCleanup) => {
+      const key = this.parentToolUseId();
+      if (!key) return;
+      this.executionStore.retain(
+        key,
+        untracked(
+          () =>
+            this.subagentRecord()?.parentSessionId ??
+            this.sessionManager.sessionId() ??
+            undefined,
+        ),
+      );
+      onCleanup(() => this.executionStore.release(key));
+    });
     effect(() => {
       if (this.isBackground()) {
         this.isCollapsed.set(true);
@@ -721,6 +771,7 @@ export class InlineAgentBubbleComponent {
     });
     afterNextRender(
       () => {
+        this.setupScrollListener();
         this.setupMutationObserver();
       },
       { injector: this.injector },
@@ -771,6 +822,18 @@ export class InlineAgentBubbleComponent {
     });
   }
 
+  private setupScrollListener(): void {
+    const container = this.contentContainerRef()?.nativeElement;
+    if (!container || container === this.scrollElement) return;
+    this.scrollElement?.removeEventListener('scroll', this.scrollHandler);
+    this.ngZone.runOutsideAngular(() => {
+      container.addEventListener('scroll', this.scrollHandler, {
+        passive: true,
+      });
+    });
+    this.scrollElement = container;
+  }
+
   /**
    * Setup MutationObserver to watch for DOM changes in content container.
    * This ensures scroll happens after recursive ExecutionNode tree completes rendering.
@@ -799,10 +862,7 @@ export class InlineAgentBubbleComponent {
   private scheduleScroll(): void {
     const isStreaming = this.node().status === 'streaming';
     if (!isStreaming || this.isCollapsed() || !this.pinnedToBottom) return;
-    if (this.scrollTimeoutId) {
-      clearTimeout(this.scrollTimeoutId);
-    }
-    this.scrollTimeoutId = setTimeout(() => {
+    this.scrollDirty.markDirty(() => {
       if (
         this.node().status === 'streaming' &&
         !this.isCollapsed() &&
@@ -810,21 +870,18 @@ export class InlineAgentBubbleComponent {
       ) {
         this.scrollAgentContentToBottom();
       }
-      this.scrollTimeoutId = null;
-    }, this.SCROLL_DEBOUNCE_MS);
+    });
   }
 
   /**
    * Cleanup observer and timeout on component destruction.
    */
   private cleanup(): void {
+    this.scrollElement?.removeEventListener('scroll', this.scrollHandler);
+    this.scrollElement = null;
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
-    }
-    if (this.scrollTimeoutId) {
-      clearTimeout(this.scrollTimeoutId);
-      this.scrollTimeoutId = null;
     }
   }
   readonly isStreaming = computed(() => this.node().status === 'streaming');
@@ -870,14 +927,23 @@ export class InlineAgentBubbleComponent {
     return agentType.charAt(0).toUpperCase();
   });
   readonly childStats = computed(() => {
-    const children = this.node().children ?? [];
-    const toolCount = children.filter((c) => c.type === 'tool').length;
-    const textCount = children.filter((c) => c.type === 'text').length;
+    const children = this.displayChildren();
+    const count = (
+      nodes: readonly ExecutionNode[],
+      type: ExecutionNode['type'],
+    ): number =>
+      nodes.reduce(
+        (total, child) =>
+          total + (child.type === type ? 1 : 0) + count(child.children, type),
+        0,
+      );
+    const toolCount = subagentToolCount(this.subagentRecord(), children);
+    const textCount = count(children, 'text');
 
     if (toolCount > 0 && textCount > 0) {
-      return `${toolCount} tools`;
+      return `${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`;
     } else if (toolCount > 0) {
-      return `${toolCount} tools`;
+      return `${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`;
     } else if (textCount > 0) {
       return `${textCount} items`;
     }
@@ -890,26 +956,10 @@ export class InlineAgentBubbleComponent {
    * Using computed() ensures Angular tracks changes properly with OnPush
    */
   readonly hasChildren = computed(() => {
-    return (this.node().children?.length ?? 0) > 0;
-  });
-
-  /**
-   * Computed: raw model ID from the agent node (e.g., "claude-sonnet-4-20250514")
-   * Used for both display name formatting and tooltip.
-   */
-  readonly rawModelId = computed(
-    () => this.node().agentModel || this.node().model || null,
-  );
-
-  /**
-   * Computed: human-readable model display name (e.g., "Sonnet 4", "Opus 4.5")
-   * Uses agentModel (preferred) or model field, formatted via shared utility.
-   * Returns null if no model info is available.
-   */
-  readonly modelDisplayName = computed(() => {
-    const model = this.rawModelId();
-    if (!model) return null;
-    return resolveModelDisplayName(model, this.modelState.availableModels());
+    return (
+      this.displayChildren().length > 0 ||
+      (this.subagentRecord()?.toolUses ?? 0) > 0
+    );
   });
 
   /**
@@ -918,12 +968,31 @@ export class InlineAgentBubbleComponent {
    */
   readonly agentTokenUsage = computed(() => this.node().tokenUsage ?? null);
 
+  private readonly now = injectWallClock('second', () => {
+    const status = this.subagentRecord()?.status;
+    return status === 'running' || status === 'pending';
+  });
+
   /**
    * Computed: aggregated duration for the agent in milliseconds
    * Returns null if no duration data is available.
    * Note: DurationBadgeComponent handles unit normalization (seconds vs ms).
    */
-  readonly agentDuration = computed(() => this.node().duration ?? null);
+  readonly agentDuration = computed(() => {
+    const record = this.subagentRecord();
+    const duration = agentRunDurationMs(
+      {
+        running: record?.status === 'running' || record?.status === 'pending',
+        startedAt: record?.startedAt,
+        endedAt: record?.completedAt,
+        reportedMs: record?.durationMs ?? this.node().duration,
+      },
+      this.now(),
+    );
+    return duration !== null && formatAgentDuration(duration) !== null
+      ? duration
+      : null;
+  });
 
   /**
    * Computed: whether we have any stats to show in the footer
@@ -931,7 +1000,6 @@ export class InlineAgentBubbleComponent {
    */
   readonly hasStats = computed(() => {
     return !!(
-      this.modelDisplayName() ||
       this.agentTokenUsage() ||
       (this.agentCost() !== null && this.agentCost()! > 0) ||
       this.agentDuration() !== null
@@ -944,6 +1012,30 @@ export class InlineAgentBubbleComponent {
 
   /** parentToolUseId for the SDK task this bubble represents. */
   readonly parentToolUseId = computed(() => this.node().toolCallId ?? null);
+  readonly historyEntry = computed(() => {
+    const key = this.parentToolUseId();
+    return key ? this.executionStore.entryFor(key) : undefined;
+  });
+  readonly storeTree = computed(() => {
+    this.executionStore.revisionFor(this.parentToolUseId() ?? '');
+    const key = this.parentToolUseId();
+    return key ? this.executionStore.treeFor(key) : [];
+  });
+  readonly displayChildren = computed(() =>
+    this.storeTree().length > 0
+      ? this.storeTree()
+      : (this.node().children ?? []),
+  );
+  readonly canLoadHistory = computed(() => {
+    const key = this.parentToolUseId();
+    if (!key || this.storeTree().length > 0 || this.isStreaming()) return false;
+    const history = this.historyEntry()?.history;
+    return history === undefined || history === 'idle';
+  });
+  protected loadHistory(): void {
+    const key = this.parentToolUseId();
+    if (key) void this.executionStore.ensureHistory(key);
+  }
 
   /** Reactive lookup of the subagent record from AgentMonitorStore. */
   readonly subagentRecord = computed(() => {
@@ -951,6 +1043,8 @@ export class InlineAgentBubbleComponent {
     if (!key) return undefined;
     return this.agentMonitorStore.subagents().get(key);
   });
+  protected readonly nativeControlReason = NATIVE_CODEX_CONTROL_REASON;
+  readonly isNativeCodex = computed(() => isNativeCodexAgent(this.subagentRecord()));
 
   /**
    * Human-legible name for the header. Prefers the teammate name captured on
@@ -991,34 +1085,8 @@ export class InlineAgentBubbleComponent {
   /** Whether the send-message textarea should accept input. */
   readonly canSendMessage = computed(() => {
     const rec = this.subagentRecord();
-    return !!rec && rec.status === 'running';
+    return !!rec && rec.status === 'running' && !this.isNativeCodex();
   });
-
-  /**
-   * Whether the "View transcript" affordance should show. Requires both the SDK
-   * `agentId` and the owning session id on the record — the two inputs the
-   * `subagent:transcript` RPC needs. Available even after the agent finishes
-   * (records are retained), which is exactly the historical-view case.
-   */
-  readonly canViewTranscript = computed(() => {
-    const rec = this.subagentRecord();
-    return !!rec?.agentId && !!rec?.parentSessionId;
-  });
-
-  /** Open the on-demand transcript viewer for this agent. */
-  protected onViewTranscript(event: Event): void {
-    event.stopPropagation();
-    const rec = this.subagentRecord();
-    if (!rec?.agentId || !rec.parentSessionId) return;
-    void this.transcriptViewer.openFor(
-      rec.teammateName ??
-        this.node().agentType ??
-        rec.description ??
-        'Subagent',
-      rec.parentSessionId,
-      rec.agentId,
-    );
-  }
 
   /**
    * Send-to-background applies to running FOREGROUND subagents only. Gated
@@ -1035,6 +1103,7 @@ export class InlineAgentBubbleComponent {
     return (
       !!rec &&
       rec.status === 'running' &&
+      !this.isNativeCodex() &&
       !this.isBackground() &&
       !(key !== null && this.backgroundAgentStore.isBackgroundAgent(key))
     );
@@ -1064,9 +1133,6 @@ export class InlineAgentBubbleComponent {
   protected onSendDraftInput(event: Event): void {
     const target = event.target as HTMLTextAreaElement;
     this.sendDraft.set(target.value);
-    target.style.height = 'auto';
-    const max = 72; // ~3 lines @ 24px line-height
-    target.style.height = Math.min(target.scrollHeight, max) + 'px';
   }
 
   protected onSendKeydown(event: KeyboardEvent): void {

@@ -18,7 +18,6 @@
  *    ordering puts _lastActiveTabId first when multiple sessions exist.
  * 7. _lastActiveTabId fallback: register two sessions, remove the most recent;
  *    find for the removed one returns undefined while the other remains intact.
- * 8. clearAll() empties byTabId, bySessionId, and resets _lastActiveTabId to null.
  *
  * The registry is a plain class (not injectable); tests instantiate it directly.
  * Logger is a stub satisfying the nominal Logger interface.
@@ -32,6 +31,7 @@ import {
   type SessionRecord,
 } from './session-registry.service';
 import type { Query } from '../session-lifecycle-manager';
+import { NoActivityWatchdog, NO_ACTIVITY_TIMEOUT_MS } from '../no-activity-watchdog';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -65,6 +65,74 @@ function makeRegistry(): { registry: SessionRegistry; logger: Logger } {
 // ---------------------------------------------------------------------------
 
 describe('SessionRegistry', () => {
+  it('returns every tab sharing a canonical session id and drops retired owners', () => {
+    const { registry } = makeRegistry();
+    const first = registry.register('tab-1', makeConfig(), new AbortController(), 'shared-sdk');
+    const second = registry.register('tab-2', makeConfig(), new AbortController());
+    registry.bindRealSessionId('tab-2', 'shared-sdk');
+
+    expect(registry.findMatches('shared-sdk')).toEqual([first, second]);
+    expect(registry.findMatches('tab-1')).toEqual([first]);
+    registry.remove(second);
+    expect(registry.findMatches('shared-sdk')).toEqual([first]);
+  });
+
+  it('excludes aborted registrations from both session and tab matches', () => {
+    const { registry } = makeRegistry();
+    const controller = new AbortController();
+    const retired = registry.register('retired', makeConfig(), controller, 'shared-sdk');
+    const live = registry.register('live', makeConfig(), new AbortController());
+    registry.bindRealSessionId('live', 'shared-sdk');
+
+    expect(registry.findMatches('shared-sdk')).toEqual([retired, live]);
+    controller.abort();
+
+    expect(registry.find('retired')).toBe(retired);
+    expect(registry.findMatches('retired')).toEqual([]);
+    expect(registry.findMatches('shared-sdk')).toEqual([live]);
+  });
+
+  it('preserves a permission hold across the transition to an open provider turn', () => {
+    jest.useFakeTimers();
+    try {
+      const { registry } = makeRegistry();
+      const rec = registry.register('permission-hold', makeConfig(), new AbortController());
+      const onTimeout = jest.fn();
+      const watchdog = new NoActivityWatchdog(NO_ACTIVITY_TIMEOUT_MS, onTimeout);
+      rec.activityHold = watchdog;
+      watchdog.start();
+      watchdog.hold();
+      registry.markTurnStarted(rec);
+      expect(watchdog.isTurnOpen).toBe(true);
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
+      expect(onTimeout).not.toHaveBeenCalled();
+
+      watchdog.release();
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      expect(onTimeout).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('evicts the oldest ended stop context after 256 entries', () => {
+    const { registry } = makeRegistry();
+    for (let i = 0; i <= 256; i++) {
+      const rec = registry.register('old-tab', makeConfig(), new AbortController(), `sdk-${i}`);
+      registry.recordExplicitUserStop(rec, true);
+      registry.remove(rec);
+    }
+    const resume = (id: string) =>
+      registry.register(`resume-${id}`, makeConfig(), new AbortController(), id);
+    expect(registry.takeStopContext(resume('sdk-0'))).toBeUndefined();
+    expect(registry.takeStopContext(resume('sdk-1'))).toMatch(/explicit user stop/);
+    const newest = resume('sdk-256');
+    expect(registry.takeStopContext(newest)).toMatch(/explicit user stop/);
+    expect(registry.takeStopContext(newest)).toBeUndefined();
+  });
+
   // -------------------------------------------------------------------------
   // Case 1: register() inserts into byTabId only
   // -------------------------------------------------------------------------
@@ -468,53 +536,114 @@ describe('SessionRegistry', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Case 8: clearAll() empties all state
-  // -------------------------------------------------------------------------
-
-  describe('clearAll()', () => {
-    it('empties byTabId and bySessionId and resets _lastActiveTabId to null', () => {
-      const { registry } = makeRegistry();
-      registry.register('tab_clear_1', makeConfig(), new AbortController());
-      registry.register('tab_clear_2', makeConfig(), new AbortController());
-      registry.bindRealSessionId('tab_clear_1', 'real-clear-1');
-
-      registry.clearAll();
-
-      const r = registry as unknown as {
-        byTabId: Map<string, SessionRecord>;
-        bySessionId: Map<string, SessionRecord>;
-        _lastActiveTabId: string | null;
-      };
-      expect(r.byTabId.size).toBe(0);
-      expect(r.bySessionId.size).toBe(0);
-      expect(r._lastActiveTabId).toBeNull();
-    });
-
-    it('find() returns undefined for any key after clearAll()', () => {
-      const { registry } = makeRegistry();
-      registry.register('tab_gone', makeConfig(), new AbortController());
-      registry.bindRealSessionId('tab_gone', 'real-gone');
-
-      registry.clearAll();
-
-      expect(registry.find('tab_gone')).toBeUndefined();
-      expect(registry.find('real-gone')).toBeUndefined();
-    });
-
-    it('getActiveSessionIds() returns empty array after clearAll()', () => {
-      const { registry } = makeRegistry();
-      registry.register('tab_c1', makeConfig(), new AbortController());
-      registry.register('tab_c2', makeConfig(), new AbortController());
-
-      registry.clearAll();
-
-      expect(registry.getActiveSessionIds()).toEqual([]);
-    });
-  });
-
-  // -------------------------------------------------------------------------
   // Additional: entries() and getActiveSessionCount()
   // -------------------------------------------------------------------------
+
+  describe('evictStale() eviction listeners (F.1 M7)', () => {
+    const TTL = 1_000;
+
+    it('tells each listener every key of an evicted record, and only of evicted ones', () => {
+      const { registry } = makeRegistry();
+      registry.setClockForTesting(() => 0);
+      registry.register('tab_idle', makeConfig(), new AbortController());
+      registry.bindRealSessionId('tab_idle', 'real-idle');
+      registry.register('tab_unbound', makeConfig(), new AbortController());
+      registry.setClockForTesting(() => TTL - 1);
+      registry.register('tab_fresh', makeConfig(), new AbortController());
+      const listener = jest.fn();
+      registry.onEvicted(listener);
+
+      expect(registry.evictStale(TTL, TTL)).toBe(2);
+
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenCalledWith(['tab_idle', 'real-idle']);
+      expect(listener).toHaveBeenCalledWith(['tab_unbound']);
+      expect(registry.find('tab_fresh')).toBeDefined();
+    });
+
+    it('keeps the real SDK id out of the release while a live record still holds it (M5)', () => {
+      const { registry } = makeRegistry();
+      registry.setClockForTesting(() => 0);
+      registry.register(
+        'tab_stale',
+        makeConfig(),
+        new AbortController(),
+        'real-shared',
+      );
+      registry.setClockForTesting(() => TTL - 1);
+      const live = registry.register(
+        'tab_live',
+        makeConfig(),
+        new AbortController(),
+        'real-shared',
+      );
+      const listener = jest.fn();
+      registry.onEvicted(listener);
+
+      expect(registry.evictStale(TTL, TTL)).toBe(1);
+
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(['tab_stale']);
+      expect(registry.find('real-shared')).toBe(live);
+    });
+
+    it('keeps the real SDK id when the evicted record owns the index but another record still uses the id (M5)', () => {
+      const { registry } = makeRegistry();
+      registry.setClockForTesting(() => TTL - 1);
+      const live = registry.register(
+        'tab_live',
+        makeConfig(),
+        new AbortController(),
+        'real-shared',
+      );
+      registry.setClockForTesting(() => 0);
+      registry.register(
+        'tab_stale',
+        makeConfig(),
+        new AbortController(),
+        'real-shared',
+      );
+      const listener = jest.fn();
+      registry.onEvicted(listener);
+
+      expect(registry.evictStale(TTL, TTL)).toBe(1);
+
+      expect(listener).toHaveBeenCalledWith(['tab_stale']);
+      expect(registry.find('tab_live')).toBe(live);
+    });
+
+    it('a disposed listener is not called', () => {
+      const { registry } = makeRegistry();
+      registry.setClockForTesting(() => 0);
+      registry.register('tab_idle', makeConfig(), new AbortController());
+      const listener = jest.fn();
+      registry.onEvicted(listener)();
+
+      registry.evictStale(TTL, TTL);
+
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('a throwing listener is WARNed and does not stop the sweep or the others', () => {
+      const { registry, logger } = makeRegistry();
+      registry.setClockForTesting(() => 0);
+      registry.register('tab_a', makeConfig(), new AbortController());
+      registry.register('tab_b', makeConfig(), new AbortController());
+      const thrower = jest.fn(() => {
+        throw new Error('boom');
+      });
+      const listener = jest.fn();
+      registry.onEvicted(thrower);
+      registry.onEvicted(listener);
+
+      expect(registry.evictStale(TTL, TTL)).toBe(2);
+
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('eviction listener threw'),
+      );
+    });
+  });
 
   describe('entries() and getActiveSessionCount()', () => {
     it('entries() iterates byTabId entries', () => {
@@ -600,15 +729,15 @@ describe('SessionRegistry', () => {
     });
   });
 
-  // Gap 3 — register() after clearAll() produces a fresh record
-  describe('register() after clearAll() produces a fresh record (audit gap 3)', () => {
-    it('re-registering a previously cleared tabId returns a NEW record with realSessionId=null', () => {
+  // Gap 3 — register() after remove() produces a fresh record
+  describe('register() after remove() produces a fresh record (audit gap 3)', () => {
+    it('re-registering a previously removed tabId returns a NEW record with realSessionId=null', () => {
       const { registry } = makeRegistry();
       const firstCtrl = new AbortController();
       const firstRec = registry.register('tab_a', makeConfig(), firstCtrl);
       registry.bindRealSessionId('tab_a', 'old-real-uuid');
 
-      registry.clearAll();
+      registry.remove(firstRec);
 
       const secondCtrl = new AbortController();
       const secondRec = registry.register('tab_a', makeConfig(), secondCtrl);
@@ -1096,5 +1225,168 @@ describe('SessionRegistry — turn state owns the idle watchdog hold (TASK_2026_
       registry.markTurnEnded('tab_no_hold');
     }).not.toThrow();
     expect(rec.turnInFlight).toBe(false);
+  });
+});
+
+describe('SessionRegistry lifecycle notifications', () => {
+  it('reports a removed record once from remove, including its bound ID', () => {
+    const { registry } = makeRegistry();
+    const rec = registry.register(
+      'tab_remove',
+      makeConfig(),
+      new AbortController(),
+    );
+    registry.bindRealSessionId('tab_remove', 'real-remove');
+    const listener = jest.fn();
+    registry.onRecordRemoved(listener);
+
+    registry.remove(rec);
+    registry.remove(rec);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(rec);
+    expect(registry.find('tab_remove')).toBeUndefined();
+  });
+
+  it('reports each stale record removed by eviction', () => {
+    const { registry } = makeRegistry();
+    registry.setClockForTesting(() => 0);
+    const first = registry.register(
+      'tab_one',
+      makeConfig(),
+      new AbortController(),
+    );
+    const second = registry.register(
+      'tab_two',
+      makeConfig(),
+      new AbortController(),
+    );
+    const listener = jest.fn();
+    registry.onRecordRemoved(listener);
+
+    expect(registry.evictStale(1_000, 1_000)).toBe(2);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenNthCalledWith(1, first);
+    expect(listener).toHaveBeenNthCalledWith(2, second);
+    expect(registry.falseCancellation.recentAborts(first)).toEqual([
+      { sessionId: 'tab_one', origin: 'registry.evict-stale', time: 0 },
+    ]);
+  });
+
+  it('reports the displaced record and leaves its replacement registered', () => {
+    const { registry } = makeRegistry();
+    const old = registry.register(
+      'tab_restart',
+      makeConfig(),
+      new AbortController(),
+    );
+    registry.bindRealSessionId('tab_restart', 'real-old');
+    const listener = jest.fn();
+    registry.onRecordRemoved(listener);
+
+    const replacement = registry.register(
+      'tab_restart',
+      makeConfig(),
+      new AbortController(),
+    );
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(old);
+    expect(registry.find('tab_restart')).toBe(replacement);
+    expect(registry.find('real-old')).toBeUndefined();
+    expect(registry.falseCancellation.recentAborts(old)).toEqual([
+      { sessionId: 'real-old', origin: 'registry.displace-existing', time: expect.any(Number) },
+    ]);
+  });
+
+  it('reports a successful bind only, and supports disposal', () => {
+    const { registry } = makeRegistry();
+    const rec = registry.register(
+      'tab_bind',
+      makeConfig(),
+      new AbortController(),
+    );
+    const listener = jest.fn();
+    const dispose = registry.onRealSessionIdBound(listener);
+
+    expect(registry.bindRealSessionId('tab_bind', 'real-bind')).toBe('bound');
+    expect(registry.bindRealSessionId('tab_bind', 'real-bind')).toBe(
+      'already-bound',
+    );
+    expect(registry.bindRealSessionId('tab_bind', 'other')).toBe(
+      'stale-mismatch',
+    );
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(rec);
+    dispose();
+    const next = registry.register(
+      'tab_next',
+      makeConfig(),
+      new AbortController(),
+    );
+    registry.bindRealSessionId(next.tabId, 'real-next');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the old ID and owner token on a successful rebound only', () => {
+    const { registry } = makeRegistry();
+    const rec = registry.register(
+      'tab_rebound',
+      makeConfig(),
+      new AbortController(),
+    );
+    registry.bindRealSessionId(rec.tabId, 'real-old');
+    const rebound = jest.fn();
+    const removed = jest.fn();
+    registry.onRealSessionIdRebound(rebound);
+    registry.onRecordRemoved(removed);
+
+    expect(registry.bindRealSessionId(rec.tabId, 'real-new', 'wrong')).toBe(
+      'stale-mismatch',
+    );
+    expect(registry.bindRealSessionId(rec.tabId, 'real-new', rec.token)).toBe(
+      'rebound',
+    );
+    expect(rebound).toHaveBeenCalledTimes(1);
+    expect(rebound).toHaveBeenCalledWith({
+      tabId: rec.tabId,
+      oldSessionId: 'real-old',
+      newSessionId: 'real-new',
+      ownerToken: rec.token,
+    });
+    expect(removed).not.toHaveBeenCalled();
+    expect(registry.find('real-new')).toBe(rec);
+    expect(registry.find('real-old')).toBeUndefined();
+  });
+
+  it('isolates throwing listeners for all three notification types', () => {
+    const { registry, logger } = makeRegistry();
+    const rec = registry.register(
+      'tab_isolation',
+      makeConfig(),
+      new AbortController(),
+    );
+    const thrower = jest.fn(() => {
+      throw new Error('listener failed');
+    });
+    const bound = jest.fn();
+    const rebound = jest.fn();
+    const removed = jest.fn();
+    registry.onRealSessionIdBound(thrower);
+    registry.onRealSessionIdBound(bound);
+    registry.onRealSessionIdRebound(thrower);
+    registry.onRealSessionIdRebound(rebound);
+    registry.onRecordRemoved(thrower);
+    registry.onRecordRemoved(removed);
+
+    expect(registry.bindRealSessionId(rec.tabId, 'real-one')).toBe('bound');
+    expect(registry.bindRealSessionId(rec.tabId, 'real-two', rec.token)).toBe(
+      'rebound',
+    );
+    expect(() => registry.remove(rec)).not.toThrow();
+    expect(bound).toHaveBeenCalledWith(rec);
+    expect(rebound).toHaveBeenCalledTimes(1);
+    expect(removed).toHaveBeenCalledWith(rec);
+    expect(logger.warn).toHaveBeenCalledTimes(3);
   });
 });

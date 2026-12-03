@@ -109,7 +109,9 @@ describe('AgentMonitorStore — retention bounds', () => {
     store.onAgentOutput({ agentId, streamEvents: events } as AgentOutputDelta);
   }
 
+  // Output is applied once per frame; read the applied state.
   function agentOf(agentId: string) {
+    store.flushPendingOutput();
     const agent = store.agents().find((a) => a.agentId === agentId);
     if (!agent) throw new Error(`missing agent ${agentId}`);
     return agent;
@@ -311,13 +313,112 @@ describe('AgentMonitorStore — retention bounds', () => {
   });
 
   // ==========================================================================
+  // Usage totals survive the segment cap (TASK_2026_596, Decision 8)
+  //
+  // `usageTotals` is folded from each incoming segment BEFORE `capSegments`
+  // runs, so a long lane whose early usage segments were trimmed off the card
+  // still reports the exact sum of everything it streamed.
+  // ==========================================================================
+
+  it('keeps exact usage totals for a lane past 600 segments', () => {
+    spawn('usage-long');
+    const pairs = 400; // 800 segments, past the 500 + 100 cap
+    let input = 0;
+    let output = 0;
+    for (let i = 0; i < pairs; i++) {
+      store.onAgentOutput({
+        agentId: 'usage-long',
+        segments: [
+          { type: 'text', content: `t-${i} `, usage: { inputTokens: 3 } },
+        ],
+      } as AgentOutputDelta);
+      // This text delta merges into the previous text segment, and the merge
+      // keeps only the earlier segment's fields — so its usage must already
+      // be folded by the time the merge happens.
+      store.onAgentOutput({
+        agentId: 'usage-long',
+        segments: [
+          { type: 'text', content: `u-${i} `, usage: { outputTokens: 1 } },
+        ],
+      } as AgentOutputDelta);
+      input += 3;
+      output += 1;
+      store.onAgentOutput({
+        agentId: 'usage-long',
+        segments: [
+          {
+            type: 'tool-call',
+            content: '',
+            toolName: `tool-${i}`,
+            usage: {
+              model: `model-${i}`,
+              inputTokens: i + 1,
+              outputTokens: 2,
+              costUsd: i / 100,
+            },
+          },
+        ] as CliOutputSegment[],
+      } as AgentOutputDelta);
+      input += i + 1;
+      output += 2;
+    }
+
+    const agent = agentOf('usage-long');
+    // The cap really did drop segments — otherwise this proves nothing.
+    expect(markerOf(agent.segments)).toBeTruthy();
+    expect(agent.segments.length).toBeLessThanOrEqual(
+      MAX_AGENT_SEGMENTS + AGENT_SEGMENTS_CAP_SLACK,
+    );
+
+    expect(agent.usageTotals).toEqual({
+      model: `model-${pairs - 1}`,
+      inputTokens: input,
+      outputTokens: output,
+      totalTokens: undefined,
+      costUsd: (pairs - 1) / 100,
+      durationMs: undefined,
+    });
+  });
+
+  it('leaves usageTotals null when no segment carried usage — unknown, never 0', () => {
+    spawn('usage-none');
+    pushInterleaved('usage-none', 400);
+
+    expect(agentOf('usage-none').usageTotals).toBeNull();
+  });
+
+  // ==========================================================================
   // The stdout/stderr byte cap (TASK_2026_335 / defect 3)
   // ==========================================================================
+
+  // A live buffer is trimmed back to the cap only once it passes twice the
+  // cap (one trim per ~50 KB of new output, not one per delta).
+  const BUFFER_CAP = 50 * 1024;
+  const OVER_TWICE_CAP_CHUNKS = 110; // 110 x 1000 chars > 2 x 50 KB
+
+  function noticeCount(buffer: string): number {
+    const match = BUFFER_NOTICE.exec(buffer.slice(0, buffer.indexOf('\n')));
+    return match ? Number(match[1]) : 0;
+  }
+
+  function bodyOf(buffer: string): string {
+    return noticeCount(buffer) > 0
+      ? buffer.slice(buffer.indexOf('\n') + 1)
+      : buffer;
+  }
+
+  /** Lines of the buffer, after index 0, that read as a truncation notice. */
+  function noticesAfterHead(buffer: string): string[] {
+    return buffer
+      .split('\n')
+      .slice(1)
+      .filter((line) => BUFFER_NOTICE.test(line));
+  }
 
   it('says at the head of the buffer how much earlier stdout was dropped', () => {
     spawn('buffered');
     const chunk = `${'x'.repeat(999)}\n`;
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < OVER_TWICE_CAP_CHUNKS; i++) {
       store.onAgentOutput({
         agentId: 'buffered',
         stdoutDelta: chunk,
@@ -344,7 +445,7 @@ describe('AgentMonitorStore — retention bounds', () => {
         )[1],
       );
 
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < OVER_TWICE_CAP_CHUNKS; i++) {
       store.onAgentOutput({
         agentId: 'cumulative',
         stdoutDelta: chunk,
@@ -352,7 +453,7 @@ describe('AgentMonitorStore — retention bounds', () => {
     }
     const afterFirst = readCount();
 
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < OVER_TWICE_CAP_CHUNKS; i++) {
       store.onAgentOutput({
         agentId: 'cumulative',
         stdoutDelta: chunk,
@@ -363,8 +464,67 @@ describe('AgentMonitorStore — retention bounds', () => {
     // recent trim — and it is never itself eaten by a later trim.
     expect(readCount()).toBeGreaterThan(afterFirst);
     expect(agentOf('cumulative').stdout.length).toBeLessThanOrEqual(
-      50 * 1024 + 200,
+      2 * BUFFER_CAP + 200,
     );
+  });
+
+  it('a hidden interval past twice the cap, then one more trim, leaves one notice at index 0 with every dropped byte', () => {
+    spawn('hidden');
+    const chunk = `${'h'.repeat(999)}\n`;
+    let received = 0;
+    // No frame runs while hidden: everything below stays queued, and the
+    // queue itself is trimmed more than once.
+    for (let i = 0; i < 3 * OVER_TWICE_CAP_CHUNKS; i++) {
+      store.onAgentOutput({
+        agentId: 'hidden',
+        stdoutDelta: chunk,
+      } as AgentOutputDelta);
+      received += chunk.length;
+    }
+    agentOf('hidden');
+    // One more trim, this time of the applied buffer (~50 KB kept + 60 KB
+    // queued passes twice the cap only once they are folded together).
+    for (let i = 0; i < 60; i++) {
+      store.onAgentOutput({
+        agentId: 'hidden',
+        stdoutDelta: chunk,
+      } as AgentOutputDelta);
+      received += chunk.length;
+    }
+
+    const stdout = agentOf('hidden').stdout;
+    expect(noticeCount(stdout)).toBe(received - bodyOf(stdout).length);
+    expect(noticesAfterHead(stdout)).toEqual([]);
+    expect(stdout.length).toBeLessThanOrEqual(2 * BUFFER_CAP + 200);
+  });
+
+  it('counts dropped bytes per stream when stdout and stderr trim in the same interval', () => {
+    spawn('both');
+    const out = `${'o'.repeat(999)}\n`;
+    const err = `${'e'.repeat(499)}\n`;
+    let outReceived = 0;
+    let errReceived = 0;
+    for (let i = 0; i < 2 * OVER_TWICE_CAP_CHUNKS; i++) {
+      store.onAgentOutput({
+        agentId: 'both',
+        stdoutDelta: out,
+        stderrDelta: err + err + err,
+      } as AgentOutputDelta);
+      outReceived += out.length;
+      errReceived += 3 * err.length;
+    }
+
+    const agent = agentOf('both');
+    expect(noticeCount(agent.stdout)).toBeGreaterThan(0);
+    expect(noticeCount(agent.stderr)).toBeGreaterThan(0);
+    expect(noticeCount(agent.stdout)).toBe(
+      outReceived - bodyOf(agent.stdout).length,
+    );
+    expect(noticeCount(agent.stderr)).toBe(
+      errReceived - bodyOf(agent.stderr).length,
+    );
+    expect(noticesAfterHead(agent.stdout)).toEqual([]);
+    expect(noticesAfterHead(agent.stderr)).toEqual([]);
   });
 
   it('only the emitting agent object is replaced by a delta', () => {

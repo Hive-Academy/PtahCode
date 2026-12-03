@@ -67,6 +67,43 @@ export function runFileSystemContract(
       ).rejects.toThrow();
     });
 
+    it('stages exclusive binary bytes and replaces an existing file', async () => {
+      const source = `${exclusiveRoot}/staged.tmp`;
+      const destination = `${exclusiveRoot}/destination.md`;
+      const bytes = new Uint8Array([0xff, 0x00, 0x80]);
+      await provider.writeFile(destination, 'original');
+      await provider.writeFileExclusive(source, bytes);
+      await expect(provider.writeFileExclusive(source, 'clobber')).rejects.toThrow();
+      await provider.rename(source, destination);
+      expect(await provider.readFileBytes(destination)).toEqual(bytes);
+      expect(await provider.exists(source)).toBe(false);
+      await expect(provider.rename(source, destination)).rejects.toThrow();
+      expect(await provider.readFileBytes(destination)).toEqual(bytes);
+      expect((await provider.lstat(destination)).nlink).toBe(1);
+    });
+
+    it('applies an explicit mode before publishing an exclusive file', async () => {
+      const staged = `${exclusiveRoot}/private.tmp`;
+      const destination = `${exclusiveRoot}/private.md`;
+      // Force a restrictive umask so passing mode only to writeFile cannot pass on POSIX.
+      const previousUmask = process.platform === 'win32' ? undefined : process.umask(0o077);
+      try {
+        await provider.writeFileExclusive(staged, 'private instructions', { mode: 0o660 });
+        if (process.platform !== 'win32') {
+          expect((await provider.stat(staged)).mode).toBe(0o660);
+          expect((await provider.lstat(staged)).mode).toBe(0o660);
+        }
+        await expect(provider.writeFileExclusive(staged, 'clobber', { mode: 0o777 })).rejects.toThrow();
+        await provider.rename(staged, destination);
+        expect(await provider.readFile(destination)).toBe('private instructions');
+        if (process.platform !== 'win32') {
+          expect((await provider.lstat(destination)).mode).toBe(0o660);
+        }
+      } finally {
+        if (previousUmask !== undefined) process.umask(previousUmask);
+      }
+    });
+
     it('stat on missing path rejects', async () => {
       await expect(provider.stat('/fs/missing')).rejects.toThrow();
     });
@@ -82,6 +119,38 @@ export function runFileSystemContract(
       const stat = await provider.stat('/fs/sized.txt');
       expect(stat.type).toBe(FileType.File);
       expect(stat.size).toBe(4);
+    });
+
+    it('lstat and realpath identify a written file', async () => {
+      await provider.writeFile('/fs/identity.txt', 'abc');
+      expect((await provider.lstat('/fs/identity.txt')).type).toBe(FileType.File);
+      expect(await provider.realpath('/fs/identity.txt')).toContain('identity.txt');
+    });
+
+    it('bounded read returns bytes and signals truncation', async () => {
+      await provider.writeFile('/fs/bounded.txt', 'abc');
+      const read = await provider.readFileBoundedNoFollow('/fs/bounded.txt', 2);
+      expect(Array.from(read.bytes)).toEqual([97, 98]);
+      expect(read.truncated).toBe(true);
+    });
+
+    it('range read starts at the byte offset and reports remaining data', async () => {
+      if (!provider.readFileRangeNoFollow) return;
+      await provider.writeFile('/fs/range.txt', 'abcdef');
+      const middle = await provider.readFileRangeNoFollow('/fs/range.txt', 2, 2);
+      expect(Array.from(middle.bytes)).toEqual([99, 100]);
+      expect(middle.truncated).toBe(true);
+      const end = await provider.readFileRangeNoFollow('/fs/range.txt', 4, 2);
+      expect(Array.from(end.bytes)).toEqual([101, 102]);
+      expect(end.truncated).toBe(false);
+    });
+
+    it('range read enforces its 256 KiB cap and rejects non-files', async () => {
+      if (!provider.readFileRangeNoFollow) return;
+      await provider.writeFile('/fs/range-limit.txt', 'x');
+      await expect(provider.readFileRangeNoFollow('/fs/range-limit.txt', 0, 256 * 1024 + 1)).rejects.toThrow(RangeError);
+      await expect(provider.readFileRangeNoFollow('/fs/range-limit.txt', -1, 1)).rejects.toThrow(RangeError);
+      await expect(provider.readFileRangeNoFollow('/fs', 0, 1)).rejects.toThrow();
     });
 
     it('readDirectory surfaces direct children with correct FileType', async () => {
@@ -126,6 +195,29 @@ export function runFileSystemContract(
       // not the one inside Jest's sandbox, so `instanceof` is false there even
       // though the value is a genuine Error. The `code` is the load-bearing
       // part of the contract anyway — it is what callers branch on.
+      expect(Object.prototype.toString.call(captured)).toBe('[object Error]');
+      expect((captured as NodeJS.ErrnoException).code).toBe('EEXIST');
+    });
+
+    it('writeFileExclusive creates a free path, then REJECTS with EEXIST on the same path', async () => {
+      // Runs under the exclusive root for the same reason as the directory
+      // claim: the VS Code adapter backs this method with `node:fs`.
+      const target = `${exclusiveRoot}/claim-file.txt`;
+      await expect(
+        provider.writeFileExclusive(target, 'first'),
+      ).resolves.toBeUndefined();
+
+      let captured: unknown;
+      await provider.writeFileExclusive(target, 'second').then(
+        () => {
+          throw new Error(
+            'writeFileExclusive resolved on an existing path — it replaced a file',
+          );
+        },
+        (error: unknown) => {
+          captured = error;
+        },
+      );
       expect(Object.prototype.toString.call(captured)).toBe('[object Error]');
       expect((captured as NodeJS.ErrnoException).code).toBe('EEXIST');
     });

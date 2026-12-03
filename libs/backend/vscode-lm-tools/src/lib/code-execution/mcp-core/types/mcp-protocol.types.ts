@@ -1,3 +1,8 @@
+import type {
+  McpCallerBinding,
+  McpCallerCapability,
+} from '@ptah-extension/platform-core';
+
 /**
  * MCP (Model Context Protocol) wire types — JSON-RPC 2.0 over any transport.
  *
@@ -49,6 +54,44 @@ export interface MCPRequest {
    * attributed to a guess.
    */
   _callerAgentId?: string;
+
+  /** Decoded URL profile, transport-owned; resolved by resolveMcpToolProfile. */
+  _callerToolProfile?: string;
+
+  /**
+   * Transport-owned privilege. The HTTP gate sets it from the credential
+   * binding. Absent means in-process or stdio, which stays privileged.
+   * A request body cannot set it: the handler strips the field first.
+   */
+  _callerCapability?: McpCallerCapability;
+
+  /** Transport-owned credential binding. Absent off the HTTP socket. */
+  _callerBinding?: McpCallerBinding;
+
+  /**
+   * Caller's CLI/provider identity, read from a `cli` query marker on the
+   * MCP URL (`extractCallerCli`, `mcp-http/http-server.handler.ts`) the same
+   * way `_callerSessionId` is read from `/session/{id}`. Set only for the
+   * one caller that tags its own attachment's URL today: Antigravity
+   * (`'antigravity'`, tagged by `AntigravityAcpProfile.buildMcpServers`,
+   * `acp-runtime/src/lib/profiles/antigravity-acp-profile.ts`). Absent for
+   * every other caller (Claude, Codex, stdio, in-process). `handleToolsList`
+   * (TASK_2026_2331) reads it to shorten only Antigravity's oversized tool
+   * descriptions — agy silently drops any MCP tool declaration over roughly
+   * 2.1 KB.
+   */
+  _callerCli?: string;
+  /** Authenticated HTTP credential owner; never supplied by the body. */
+  _externalOwner?: import('@ptah-extension/shared').ExternalOwnerKey;
+
+  /**
+   * Aborted when the caller stops waiting for this request: the HTTP
+   * connection closed before the reply, or the stdio peer sent
+   * `notifications/cancelled` for it or ended the stream. Transport-owned like
+   * the `_caller*` fields — never read from a request body. Long-running
+   * tools (`run_check`) stop on it.
+   */
+  _abortSignal?: AbortSignal;
 }
 
 /**
@@ -112,6 +155,7 @@ export interface MCPToolDefinition {
     type: 'object';
     properties: Record<string, unknown>;
     required?: string[];
+    additionalProperties?: boolean;
   };
 
   /** MCP protocol annotations — hints for LLM clients about tool behavior */
@@ -143,6 +187,14 @@ export interface ExecuteCodeParams {
 
   /** Execution timeout in milliseconds (default: 15000, max: 30000) */
   timeout?: number;
+
+  /**
+   * Language of a string result that is source code (an id or extension,
+   * e.g. `tsx`, `.py`). An over-budget result is then outlined as that
+   * language instead of cut; ignored for non-string results. Unvalidated
+   * input: the dispatcher checks its shape.
+   */
+  resultLanguage?: unknown;
 }
 
 /**

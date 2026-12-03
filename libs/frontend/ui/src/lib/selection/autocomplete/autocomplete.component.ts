@@ -17,6 +17,7 @@ import { OverlayModule, ConnectedPosition } from '@angular/cdk/overlay';
 import { ActiveDescendantKeyManager } from '@angular/cdk/a11y';
 import { NgTemplateOutlet } from '@angular/common';
 import { OptionComponent } from '../option/option.component';
+import { PtahOverlayFirstPaintDirective } from '../../overlays/shared/overlay-first-paint';
 import { AUTOCOMPLETE_POSITIONS } from '../../overlays/shared/overlay-positions';
 
 /**
@@ -55,7 +56,7 @@ import { AUTOCOMPLETE_POSITIONS } from '../../overlays/shared/overlay-positions'
   selector: 'ptah-autocomplete',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [OverlayModule, OptionComponent, NgTemplateOutlet],
+  imports: [OverlayModule, OptionComponent, NgTemplateOutlet, PtahOverlayFirstPaintDirective],
   template: `
     <div cdkOverlayOrigin #inputOrigin="cdkOverlayOrigin">
       <ng-content select="[autocompleteInput]" />
@@ -72,13 +73,13 @@ import { AUTOCOMPLETE_POSITIONS } from '../../overlays/shared/overlay-positions'
       cdkConnectedOverlayPush
     >
       <div
-        class="suggestions-panel bg-base-200 border border-base-300 rounded-lg shadow-lg max-h-80 flex flex-col"
+        class="suggestions-panel surface-3 max-h-80 flex flex-col rounded-xl p-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
         role="listbox"
         [attr.aria-label]="ariaLabel()"
       >
         <!-- Header -->
         @if (headerTitle()) {
-          <div class="px-3 py-2 border-b border-base-300">
+          <div class="px-3 py-2 border-b border-surface-border">
             <span
               class="text-xs font-semibold text-base-content-muted uppercase tracking-wide"
             >
@@ -106,7 +107,7 @@ import { AUTOCOMPLETE_POSITIONS } from '../../overlays/shared/overlay-positions'
 
         <!-- Suggestions List -->
         @else {
-          <div class="flex flex-col overflow-y-auto overflow-x-hidden p-1">
+          <div class="flex flex-col overflow-y-auto overflow-x-hidden">
             @for (
               suggestion of suggestions();
               track trackBy()($index, suggestion);

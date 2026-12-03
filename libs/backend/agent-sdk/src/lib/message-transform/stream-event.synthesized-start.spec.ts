@@ -34,8 +34,12 @@ function makeState(): jest.Mocked<TransformerState> {
     hasBackgroundTaskToolUseId: jest.fn().mockReturnValue(false),
     getBackgroundTaskInfo: jest.fn().mockReturnValue(undefined),
     getTaskParentToolUseId: jest.fn().mockReturnValue(undefined),
+    isTaskTerminalEmitted: jest.fn().mockReturnValue(false),
+    markTaskTerminalEmitted: jest.fn(),
     isTaskStartedEmitted: jest.fn().mockReturnValue(false),
     isNonAgentTask: jest.fn().mockReturnValue(false),
+    isBackgroundShellToolUse: jest.fn().mockReturnValue(false),
+    getShellTaskToolUseId: jest.fn().mockReturnValue(undefined),
     hasActiveSkillToolUseId: jest
       .fn()
       .mockImplementation((id: string) => activeSkills.has(id)),

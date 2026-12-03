@@ -45,6 +45,7 @@ function makeCurator(): MemoryCuratorService {
     pushEvent: jest.fn(),
     recentEvents: jest.fn(() => []),
     lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+    forgetSession: jest.fn(),
   } as unknown as MemoryCuratorService;
 }
 
@@ -55,7 +56,6 @@ function makeWorkspace(
     'memory.triggers.idleMs': 0,
     'memory.triggers.turnThreshold': 0,
     'memory.triggers.bootScan': false,
-    'memory.triggers.preCompact': true,
     'memory.triggers.userPromptSubmit.enabled': true,
     'memory.triggers.userPromptSubmit.cueList': [
       'remember (this|that)',
@@ -266,6 +266,7 @@ describe('MemoryTriggerService integration — full event-loop', () => {
     service.start();
 
     postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Bash',
       toolInput: { command: 'git commit -m "x"' },
       toolOutput: '',
@@ -283,6 +284,7 @@ describe('MemoryTriggerService integration — full event-loop', () => {
     );
 
     postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Edit',
       toolInput: { command: 'noop' },
       toolOutput: '',

@@ -1,16 +1,23 @@
 import { Injectable, inject } from '@angular/core';
-import { ClaudeRpcService, ModelStateService } from '@ptah-extension/core';
+import { ClaudeRpcService } from '@ptah-extension/core';
 import type {
-  AgentPackInfoDto,
-  AgentRecommendation,
+  AnalysisStatus,
   EnhancedPromptsRunWizardResponse,
   EnhancedPromptsGetStatusResponse,
   MultiPhaseAnalysisResponse,
   SavedAnalysisMetadata,
+  SetupGenerationRejection,
   WizardGetResumableRunResponse,
-  WizardInstallPackAgentsResult,
+  SetupGenerationTabBinding,
+  SetupGenerationRunBinding,
+  SetupGenerationRunState,
+  WizardSubmitSelectionParams,
+  WizardSubmitSelectionResponse,
+  WizardCancelResponse,
+  EnhancedPromptsCancelResponse,
+  WizardGetSkillReviewResult,
+  WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
-import { AgentSelection } from './setup-wizard-state.service';
 
 /**
  * Centralized RPC timeout budget for wizard backend calls. The values
@@ -24,12 +31,73 @@ import { AgentSelection } from './setup-wizard-state.service';
  */
 const WIZARD_RPC_TIMEOUTS = {
   LIST_MS: 10_000,
-  PACK_LIST_MS: 30_000,
   SHORT_LLM_MS: 60_000,
+  SKILL_REVIEW_MS: 75_000,
   GENERATION_MS: 300_000,
-  PACK_INSTALL_MS: 60_000,
   DEEP_ANALYSIS_MS: 3_660_000,
 } as const;
+
+/**
+ * Keep/replace decisions a confirmed preview carries into
+ * `wizard:submit-selection`: the preview token, one entry per Replace and the
+ * target root. Absent fields keep the server defaults (keep, harness root).
+ */
+export type BoundAgentDecisions = Pick<
+  WizardSubmitSelectionParams,
+  'previewToken' | 'fileDecisions' | 'target'
+>;
+
+const SETUP_REFUSAL =
+  /\((provider-unknown|provider-unsupported|provider-missing|model-missing|model-stale|not-signed-in|provider-unavailable)(?:;\s*provider=([a-z0-9][a-z0-9._-]{0,63}))?\)/i;
+
+/** Transport failure with its stable code retained for fixed view copy. */
+export class WizardRpcError extends Error {
+  public constructor(
+    message: string,
+    public readonly code?: string,
+    public readonly reason?: string,
+    public readonly provider?: string,
+  ) {
+    super(message);
+    this.name = 'WizardRpcError';
+  }
+}
+
+function guidanceFailure(
+  message: string | undefined,
+  code: string | undefined,
+  fallback: string,
+): WizardRpcError {
+  const text = message || fallback;
+  const setup =
+    code === 'SETUP_MODEL_INVALID' ? SETUP_REFUSAL.exec(text) : null;
+  const reason = setup?.[1].toLowerCase();
+  const provider = setup?.[2];
+  const detail = reason
+    ? ` reason=${reason}${provider ? ` provider=${provider}` : ''}`
+    : '';
+  return new WizardRpcError(
+    code?.startsWith('SETUP_') ? `${code}${detail}: ${text}` : text,
+    code,
+    reason,
+    provider,
+  );
+}
+
+/** Only the decision fields that are set, so absent ones keep server defaults. */
+function boundDecisionFields(
+  decisions: BoundAgentDecisions | undefined,
+): BoundAgentDecisions {
+  return {
+    ...(decisions?.previewToken !== undefined
+      ? { previewToken: decisions.previewToken }
+      : {}),
+    ...(decisions?.fileDecisions !== undefined
+      ? { fileDecisions: decisions.fileDecisions }
+      : {}),
+    ...(decisions?.target !== undefined ? { target: decisions.target } : {}),
+  };
+}
 
 /**
  * Agent selection acknowledgment response from backend.
@@ -37,6 +105,8 @@ const WIZARD_RPC_TIMEOUTS = {
 export interface AgentSelectionResponse {
   /** Whether the selection was successfully received and processed */
   success: boolean;
+  /** Why the server refused to start, e.g. `preview-required`. */
+  rejection?: SetupGenerationRejection;
   /** Error message if the selection failed */
   error?: string;
 }
@@ -50,14 +120,12 @@ export interface AgentSelectionResponse {
  * Pattern: Facade pattern - provides wizard-specific API over unified RPC
  *
  * Supported RPC methods:
- * - setup-wizard:launch - Launch the wizard webview
  * - wizard:submit-selection - Submit agent selection and trigger generation
  * - wizard:cancel - Cancel the wizard session
  * - wizard:retry-item - Retry a failed generation item
  * - wizard:cancel-analysis - Cancel a running analysis
  * - wizard:deep-analyze - Deep workspace analysis (supports resume)
  * - wizard:get-resumable-run - Read-only discovery of an unfinished run
- * - wizard:recommend-agents - Get agent recommendations
  * - enhancedPrompts:runWizard - Run Enhanced Prompts wizard
  * - enhancedPrompts:getStatus - Get Enhanced Prompts status
  * - enhancedPrompts:toggle - Toggle enhanced prompts on/off
@@ -70,50 +138,108 @@ export interface AgentSelectionResponse {
 })
 export class WizardRpcService {
   private readonly rpcService = inject(ClaudeRpcService);
-  private readonly modelState = inject(ModelStateService);
 
-  /**
-   * Launch the setup wizard webview
-   * This uses the existing `setup-wizard:launch` RPC handler
-   */
-  public async launchWizard(): Promise<void> {
-    const result = await this.rpcService.call('setup-wizard:launch', {});
-    if (!result.success) {
-      throw new Error(result.error || 'Failed to launch wizard');
-    }
+  async getBoundRunState(
+    binding: SetupGenerationTabBinding,
+    runId?: string,
+  ): Promise<SetupGenerationRunState | null> {
+    const name =
+      binding.workflow === 'setup-agent-generation'
+        ? 'wizard:get-generation-run-state'
+        : 'enhancedPrompts:getRunState';
+    const result = await this.rpcService.call(
+      name,
+      { tabBinding: binding, runId },
+      { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (!result.isSuccess() || !result.data)
+      throw new Error('Run state unavailable');
+    return result.data.run;
   }
 
-  /**
-   * Submit agent selection (Step 4 -> Step 5 transition).
-   * Triggers agent generation with selected agents.
-   *
-   * Returns acknowledgment response to verify backend received the selection.
-   * The caller should check response.success before transitioning to generation step.
-   *
-   * Uses a 5-minute timeout since agent generation is a long-running operation.
-   *
-   * @param selections - Agent selections from the wizard
-   * @param analysisDir - Multi-phase analysis directory path
-   */
-  public async submitAgentSelection(
-    selections: AgentSelection[],
-    analysisDir?: string,
-  ): Promise<AgentSelectionResponse> {
-    const selectedIds = selections.filter((s) => s.selected).map((s) => s.id);
+  async cancelBoundRun(binding: SetupGenerationRunBinding): Promise<boolean> {
+    const name =
+      binding.workflow === 'setup-agent-generation'
+        ? 'wizard:cancel'
+        : 'enhancedPrompts:cancel';
+    const result = await this.rpcService.call(
+      name,
+      { tabBinding: binding },
+      { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (!result.isSuccess() || !result.data)
+      throw new Error('Stop unconfirmed');
+    const data: WizardCancelResponse | EnhancedPromptsCancelResponse =
+      result.data;
+    return data.cancelled;
+  }
+
+  async startBoundAgents(
+    binding: SetupGenerationTabBinding,
+    selectedAgentIds: string[],
+    resume = false,
+    decisions?: BoundAgentDecisions,
+  ): Promise<WizardSubmitSelectionResponse> {
     const result = await this.rpcService.call(
       'wizard:submit-selection',
       {
-        selectedAgentIds: selectedIds,
-        analysisDir,
-        model: this.modelState.currentModel() || undefined,
+        tabBinding: binding,
+        selectedAgentIds,
+        ...(resume ? { resume: true } : {}),
+        ...boundDecisionFields(decisions),
       },
       { timeout: WIZARD_RPC_TIMEOUTS.GENERATION_MS },
     );
-
-    if (result.isSuccess()) {
-      return (result.data as AgentSelectionResponse) ?? { success: true };
+    if (!result.isSuccess() || !result.data) {
+      if (
+        result.error?.includes('selected model') &&
+        result.error.includes('unavailable')
+      )
+        throw new Error(
+          'The selected model is not available for this provider.',
+        );
+      throw new Error('Start unconfirmed');
     }
-    throw new Error(result.error || 'Failed to submit agent selection');
+    return result.data;
+  }
+
+  async startBoundGuidance(
+    binding: SetupGenerationTabBinding,
+  ): Promise<EnhancedPromptsRunWizardResponse> {
+    const result = await this.rpcService.call(
+      'enhancedPrompts:runWizard',
+      {
+        workspacePath: binding.workspacePath,
+        tabBinding: binding,
+      },
+      { timeout: WIZARD_RPC_TIMEOUTS.GENERATION_MS },
+    );
+    if (!result.isSuccess() || !result.data) {
+      const error = !result.isSuccess() ? result.error : undefined;
+      const code = !result.isSuccess() ? result.errorCode : undefined;
+      throw guidanceFailure(error, code, 'Start unconfirmed');
+    }
+    return result.data;
+  }
+
+  async regenerateBoundGuidance(
+    binding: SetupGenerationTabBinding,
+  ): Promise<EnhancedPromptsRunWizardResponse> {
+    const result = await this.rpcService.call(
+      'enhancedPrompts:regenerate',
+      {
+        workspacePath: binding.workspacePath,
+        tabBinding: binding,
+        force: true,
+      },
+      { timeout: WIZARD_RPC_TIMEOUTS.GENERATION_MS },
+    );
+    if (!result.isSuccess() || !result.data) {
+      const error = !result.isSuccess() ? result.error : undefined;
+      const code = !result.isSuccess() ? result.errorCode : undefined;
+      throw guidanceFailure(error, code, 'Regeneration unconfirmed');
+    }
+    return result.data;
   }
 
   /**
@@ -137,10 +263,17 @@ export class WizardRpcService {
    *
    * @param itemId - Identifier of the generation item to retry
    */
-  public async retryGenerationItem(itemId: string): Promise<void> {
-    const result = await this.rpcService.call('wizard:retry-item', { itemId });
-    if (!result.isSuccess()) {
-      throw new Error(result.error || 'Failed to retry generation item');
+  public async retryGenerationItem(
+    itemId: string,
+    tabBinding?: SetupGenerationRunBinding,
+  ): Promise<void> {
+    const result = await this.rpcService.call(
+      'wizard:retry-item',
+      { itemId, ...(tabBinding ? { tabBinding } : {}) },
+      { timeout: WIZARD_RPC_TIMEOUTS.GENERATION_MS },
+    );
+    if (!result.isSuccess() || (tabBinding && !result.data?.success)) {
+      throw new Error('Failed to retry generation item');
     }
   }
 
@@ -180,7 +313,6 @@ export class WizardRpcService {
     const result = await this.rpcService.call(
       'wizard:deep-analyze',
       {
-        model: this.modelState.currentModel() || undefined,
         ...(options?.resume ? { resume: true } : {}),
       },
       { timeout: WIZARD_RPC_TIMEOUTS.DEEP_ANALYSIS_MS },
@@ -196,13 +328,17 @@ export class WizardRpcService {
    * Calls the read-only wizard:get-resumable-run handler.
    *
    * Discovery is best-effort: a failure returns an empty response so wizard
-   * startup never breaks on it.
+   * startup never breaks on it. Callers that need a confirmed snapshot can
+   * request an error instead.
    */
-  public async getResumableRun(): Promise<WizardGetResumableRunResponse> {
+  public async getResumableRun(
+    workspacePath?: string,
+    options?: { throwOnError?: boolean },
+  ): Promise<WizardGetResumableRunResponse> {
     try {
       const result = await this.rpcService.call(
         'wizard:get-resumable-run',
-        {},
+        workspacePath ? { workspacePath } : {},
         { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
       );
       if (result.isSuccess() && result.data) {
@@ -220,6 +356,8 @@ export class WizardRpcService {
         error instanceof Error ? error.message : String(error),
       );
     }
+    if (options?.throwOnError)
+      throw new Error('Resumable runs could not be loaded.');
     return { analysis: null, generation: null };
   }
 
@@ -244,28 +382,6 @@ export class WizardRpcService {
   }
 
   /**
-   * Get agent recommendations based on analysis results.
-   * Calls wizard:recommend-agents backend handler (registered in RpcMethodRegistry).
-   *
-   * Passes { isMultiPhase: true } to trigger all-agents-recommended path.
-   */
-  public async recommendAgents(
-    analysis: MultiPhaseAnalysisResponse,
-  ): Promise<AgentRecommendation[]> {
-    const payload = { isMultiPhase: true, analysisDir: analysis.analysisDir };
-
-    const result = await this.rpcService.call(
-      'wizard:recommend-agents',
-      payload,
-      { timeout: WIZARD_RPC_TIMEOUTS.SHORT_LLM_MS },
-    );
-    if (result.isSuccess() && result.data) {
-      return result.data as AgentRecommendation[];
-    }
-    throw new Error(result.error || 'Agent recommendation failed');
-  }
-
-  /**
    * Run Enhanced Prompts wizard to generate project-specific prompt guidance.
    * Uses the existing enhancedPrompts:runWizard RPC handler.
    *
@@ -282,7 +398,6 @@ export class WizardRpcService {
       {
         workspacePath,
         ...(analysisDir ? { analysisDir } : {}),
-        model: this.modelState.currentModel() || undefined,
       },
       { timeout: WIZARD_RPC_TIMEOUTS.GENERATION_MS },
     );
@@ -424,95 +539,109 @@ export class WizardRpcService {
   }
 
   /**
+   * Read the skill review stored with an analysis run
+   * (`wizard:get-skill-review`). Both fields are `null` when none is stored.
+   *
+   * Throws when the lookup fails, so a caller can tell "no review" from
+   * "could not check".
+   */
+  public async getSkillReview(
+    runId: string,
+    workspacePath?: string,
+  ): Promise<WizardGetSkillReviewResult> {
+    const result = await this.rpcService.call(
+      'wizard:get-skill-review',
+      workspacePath ? { runId, workspacePath } : { runId },
+      { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new WizardRpcError(
+      'The saved skill review could not be read.',
+      result.errorCode,
+    );
+  }
+
+  /**
+   * Run the judged skill review for an analysis run
+   * (`wizard:recommend-analysis-skills`). The backend stores a successful
+   * review with the analysis.
+   *
+   * Throws a {@link WizardRpcError} carrying the RPC error code
+   * (`SETUP_MODEL_INVALID`, `ANALYSIS_LOAD_FAILED`, ...) so the view can pick
+   * its fixed copy.
+   */
+  public async recommendAnalysisSkills(
+    runId: string,
+    workspacePath?: string,
+  ): Promise<WizardRecommendAnalysisSkillsResult> {
+    const result = await this.rpcService.call(
+      'wizard:recommend-analysis-skills',
+      workspacePath ? { runId, workspacePath } : { runId },
+      { timeout: WIZARD_RPC_TIMEOUTS.SKILL_REVIEW_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new WizardRpcError(
+      'Could not load skill recommendations.',
+      result.errorCode,
+    );
+  }
+
+  /**
    * List all saved analyses from .ptah/analysis/ directory.
    * Returns metadata only (lightweight, for listing cards).
    *
    * @returns Array of saved analysis metadata sorted by date (newest first)
    */
-  public async listAnalyses(): Promise<SavedAnalysisMetadata[]> {
+  public async listAnalyses(options?: {
+    throwOnError?: boolean;
+    workspacePath?: string;
+  }): Promise<SavedAnalysisMetadata[]> {
     const result = await this.rpcService.call(
       'wizard:list-analyses',
-      {},
+      options?.workspacePath ? { workspacePath: options.workspacePath } : {},
       { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
     );
 
     if (result.isSuccess() && result.data) {
-      return (result.data as { analyses: SavedAnalysisMetadata[] }).analyses;
+      const analyses = (result.data as { analyses?: unknown }).analyses;
+      if (Array.isArray(analyses)) return analyses as SavedAnalysisMetadata[];
     }
 
+    if (options?.throwOnError)
+      throw new Error('Saved analyses could not be loaded.');
     return [];
   }
 
   /**
-   * Load a specific saved analysis by slug directory name.
-   * Returns the full multi-phase analysis response.
-   *
-   * @param filename - Slug directory name from .ptah/analysis/
-   * @returns Multi-phase analysis response with manifest and phase contents
+   * Read the status of workspace analysis.
    */
-  public async loadAnalysis(
-    filename: string,
-  ): Promise<MultiPhaseAnalysisResponse> {
+  public async getAnalysisStatus(
+    workspacePath?: string,
+  ): Promise<AnalysisStatus> {
     const result = await this.rpcService.call(
-      'wizard:load-analysis',
-      { filename },
+      'wizard:analysis-status',
+      workspacePath ? { workspacePath } : {},
       { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
     );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'Failed to check analysis status');
+  }
+
+  /** Load the manifest and phase contents by directory slug or run ID. */
+  public async loadAnalysis(
+    filename: string,
+    workspacePath?: string,
+  ): Promise<MultiPhaseAnalysisResponse> {
+    // The handler also accepts a workspace to pin recovery lookups.
+    const params = workspacePath ? { filename, workspacePath } : { filename };
+    const result = await this.rpcService.call('wizard:load-analysis', params, {
+      timeout: WIZARD_RPC_TIMEOUTS.LIST_MS,
+    });
 
     if (result.isSuccess() && result.data) {
       return result.data as MultiPhaseAnalysisResponse;
     }
 
     throw new Error(result.error || 'Failed to load analysis');
-  }
-
-  /**
-   * List available community agent packs.
-   * Calls the wizard:list-agent-packs backend handler to fetch curated pack manifests.
-   *
-   * @returns Array of agent pack info DTOs, or empty array on failure
-   */
-  public async listAgentPacks(): Promise<AgentPackInfoDto[]> {
-    const result = await this.rpcService.call(
-      'wizard:list-agent-packs',
-      {},
-      { timeout: WIZARD_RPC_TIMEOUTS.PACK_LIST_MS },
-    );
-
-    if (result.isSuccess() && result.data) {
-      return (result.data as { packs: AgentPackInfoDto[] }).packs;
-    }
-
-    return [];
-  }
-
-  /**
-   * Install agents from a community pack into the workspace.
-   * Downloads specified agent files from the pack source to .claude/agents/.
-   *
-   * @param source - Manifest URL of the pack to install from
-   * @param agentFiles - Agent file names to install (must match manifest entries)
-   * @returns Install result with success status and download count
-   */
-  public async installPackAgents(
-    source: string,
-    agentFiles: string[],
-  ): Promise<WizardInstallPackAgentsResult> {
-    const result = await this.rpcService.call(
-      'wizard:install-pack-agents',
-      { source, agentFiles },
-      { timeout: WIZARD_RPC_TIMEOUTS.PACK_INSTALL_MS },
-    );
-
-    if (result.isSuccess() && result.data) {
-      return result.data as WizardInstallPackAgentsResult;
-    }
-
-    return {
-      success: false,
-      agentsDownloaded: 0,
-      fromCache: false,
-      error: result.error || 'Failed to install agents',
-    };
   }
 }

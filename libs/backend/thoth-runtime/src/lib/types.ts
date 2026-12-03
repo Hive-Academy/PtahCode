@@ -3,10 +3,7 @@ import type {
   MemoryCuratorService,
   MemoryTriggerService,
 } from '@ptah-extension/memory-curator';
-import type {
-  SkillSynthesisService,
-  SkillTriggerService,
-} from '@ptah-extension/skill-synthesis';
+import type { SkillTriggerService } from '@ptah-extension/skill-synthesis';
 import type { CronScheduler } from '@ptah-extension/cron-scheduler';
 
 /**
@@ -40,6 +37,11 @@ export interface BootThothRuntimeOptions {
    * it. An ALREADY-aborted signal skips it entirely.
    */
   signal?: AbortSignal;
+  /**
+   * Called when the skill trigger starts so the host can retain its handle
+   * for shutdown.
+   */
+  onSkillTriggerStarted?: (skillTrigger: SkillTriggerService) => void;
 }
 
 export interface StartThothCronOptions {
@@ -88,14 +90,8 @@ export interface ThothRuntimeRefs {
    */
   memoryTrigger: MemoryTriggerService | null;
   /**
-   * Skill synthesis service handle for orderly shutdown. Null when
-   * persistence-sqlite is unavailable or `start()` failed.
-   */
-  skillSynthesis: SkillSynthesisService | null;
-  /**
-   * Skill trigger service handle for orderly shutdown. Null when the
-   * parent skill synthesis did not start or `start()` failed. Must be
-   * stopped BEFORE the skill synthesis in the LIFO teardown chain.
+   * Skill trigger service handle for orderly shutdown. Null when absent or
+   * when `start()` failed.
    */
   skillTrigger: SkillTriggerService | null;
   /**
@@ -123,7 +119,6 @@ export function emptyThothRuntimeRefs(): ThothRuntimeRefs {
     sqliteConnection: null,
     memoryCurator: null,
     memoryTrigger: null,
-    skillSynthesis: null,
     skillTrigger: null,
     cronScheduler: null,
     symbolWatcher: null,

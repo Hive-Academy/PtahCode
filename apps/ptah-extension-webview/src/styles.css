@@ -3,14 +3,23 @@ PTAH VS Code Extension - Anubis Design System
 Egyptian-Inspired Theme with DaisyUI v4 + Tailwind CSS v3.4
 ============================================================================ */
 
-/* Google Fonts */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Cinzel:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+/* Self-hosted fonts (Inter, Cinzel, JetBrains Mono; SIL OFL, see fonts/OFL-*.txt). No network fetch. */
+@import './fonts/fonts.css';
 
 /* Angular CDK Overlay Prebuilt Styles - MUST come before Tailwind directives */
 @import '@angular/cdk/overlay-prebuilt.css';
 
 /* Gridstack drag-and-resize grid styles - required for Orchestra Canvas */
 @import 'gridstack/dist/gridstack.min.css';
+
+/* Ptah design tokens (custom properties only) */
+@import '../../../libs/frontend/ui/src/lib/tokens/ptah-tokens.css';
+@import '../../../libs/frontend/ui/src/lib/button/ptah-button.css';
+@import '../../../libs/frontend/ui/src/lib/form-controls/ptah-form-controls.css';
+@import '../../../libs/frontend/ui/src/lib/badge/ptah-badge.css';
+@import '../../../libs/frontend/ui/src/lib/card/ptah-card.css';
+@import '../../../libs/frontend/ui/src/lib/form-controls/ptah-field.css';
+@import '../../../libs/frontend/ui/src/lib/form-controls/rich-select/ptah-select.css';
 
 /* Tailwind CSS v3.4.x directives */
 @tailwind base;
@@ -37,6 +46,24 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
  * to create the crystalline "Wisdom of Thoth" visual language.
  */
 :root {
+  /* Shared motion timing for page and session transitions. */
+  --ptah-ease-soft: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ptah-ease-gentle-in: cubic-bezier(0.4, 0, 0.2, 1);
+  --ptah-motion-out: 180ms;
+  --ptah-motion-in: 320ms;
+  --ptah-motion-switch: 380ms;
+  --ptah-stagger-step: 36ms;
+  /* Rise is the default when data-motion-style is absent. */
+  --ptah-motion-enter-x: 0px;
+  --ptah-motion-enter-y: 18px;
+  --ptah-motion-enter-scale: 1;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: 0px;
+  --ptah-motion-leave-y: -10px;
+  --ptah-motion-leave-scale: 1;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: 1;
+
   /* Brand gold — theme-aware (overridden for light theme below) */
   --ptah-gold: #d4af37; /* primary brand gold */
   --ptah-gold-strong: #f5d97d; /* emphasis / hover (brighter in dark) */
@@ -116,6 +143,45 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
   --ptah-gold-soft: oklch(58% 0.132 75 / 0.14);
 }
 
+/* `--ptah-link` — brand gold as TEXT (links, TASK_2026_677 design-spec 1.6).
+   Plain gold measures 4.10:1 on anubis-light, under the 4.5:1 text minimum;
+   gold-strong measures 6.28:1. The 32 stock themes override this with their
+   measured `--ptah-accent-ink` (see the status-ink blocks below). */
+:root {
+  --ptah-link: var(--ptah-gold);
+}
+[data-theme-mode='light'] {
+  --ptah-link: var(--ptah-gold-strong);
+}
+
+/* ============================================================================
+   SEMANTIC SURFACES + ELEVATION (design-elevation Batch 0)
+   ============================================================================
+   Structural containers use these rather than composing `bg-base-*` and an
+   arbitrary shadow. They deliberately derive from daisyUI's b1/b2/b3/bc so
+   every picker theme works, including deferred themes. `data-theme-mode` is
+   the ThemeService marker for every dark theme; do not replace it with a
+   hand-maintained theme-name list.
+   ============================================================================ */
+:root,
+[data-theme] {
+  --surface-0: oklch(var(--b1));
+  --surface-1: color-mix(in oklch, oklch(var(--b2)) 88%, oklch(var(--b1)));
+  --surface-2: oklch(var(--b2));
+  --surface-3: color-mix(in oklch, oklch(var(--b3)) 86%, oklch(var(--b2)));
+  --surface-border: color-mix(in oklch, oklch(var(--bc)) 14%, transparent);
+  --surface-border-strong: color-mix(in oklch, oklch(var(--bc)) 22%, transparent);
+  --surface-highlight: color-mix(in oklch, oklch(var(--bc)) 10%, transparent);
+  --elev-shadow: 0 1px 2px oklch(var(--bc) / 0.1);
+  --elev-shadow-raised: 0 8px 24px oklch(var(--bc) / 0.18);
+}
+
+[data-theme-mode='dark'] {
+  --surface-highlight: color-mix(in oklch, oklch(var(--bc)) 13%, transparent);
+  --elev-shadow: 0 1px 1px oklch(0% 0 0 / 0.28);
+  --elev-shadow-raised: 0 12px 30px oklch(0% 0 0 / 0.42);
+}
+
 /* ============================================================================
    `--bcm` / base-content-muted — SECONDARY TEXT TIER, PER THEME (TASK_2026_186)
    ============================================================================
@@ -135,51 +201,270 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
    HOW THESE VALUES WERE CHOSEN
    Each is base-content interpolated toward that theme's own base-100 in OKLCH,
    by the largest fraction (capped at 40%) that still measures >= 5.0:1 — the
-   4.5:1 gate plus headroom. Themes with little headroom get little muting;
-   `aqua` gets none at all (its base-content is only 4.73:1 to begin with), which
-   is the correct answer rather than a failure.
+   4.5:1 gate plus headroom — on base-100, base-200 AND base-300: muted text
+   sits on all three surfaces (cards, banners, list rows). Themes with little
+   headroom get little muting; `aqua` gets none at all (its base-content is
+   only 4.73:1 to begin with), which is the correct answer rather than a
+   failure. TASK_2026_576 Batch 68 re-derived the 20 themes whose earlier
+   base-100-only value fell below 4.5:1 on base-200 or base-300 (axe measured
+   4.39:1 on anubis base-300 and 4.45:1 on anubis-light base-200); values that
+   already held on all three surfaces were left as they were.
 
    DO NOT hand-edit these. Every value here is re-measured by
    apps/ptah-extension-webview/src/app/base-content-muted.spec.ts, which reads
    the literal theme sources — including daisyUI's own auto-generation of an
-   absent `base-content` — and fails if any theme drops below 4.5:1 or if a
-   theme in the picker has no value at all. To ADD a theme, compute its value
-   with the rule above (largest OKLCH mix toward base-100, capped at 40%, that
-   still measures >= 5.0:1) and let the spec confirm it. A theme missing from
-   this list is safe but unmuted: the utility falls back to `var(--bc)`.
+   absent `base-content`, `base-200` and `base-300` — and fails if any theme
+   drops below 4.5:1 on any of the three surfaces or if a theme in the picker
+   has no value at all. To ADD a theme, compute its value with the rule above
+   (largest OKLCH mix toward base-100, capped at 40%, that still measures
+   >= 5.0:1 on base-100/200/300) and let the spec confirm it. A theme missing
+   from this list is safe but unmuted: the utility falls back to `var(--bc)`.
    ============================================================================ */
-[data-theme='acid'] { --bcm: 51.22539% 0 0; }
-[data-theme='aqua'] { --bcm: 89.751922% 0.025508 261.181674; }
-[data-theme='autumn'] { --bcm: 49.823638% 0 0; }
-[data-theme='black'] { --bcm: 58.480355% 0 0; }
-[data-theme='bumblebee'] { --bcm: 52% 0 0; }
-[data-theme='business'] { --bcm: 64.809638% 0 0; }
-[data-theme='cmyk'] { --bcm: 52% 0 0; }
-[data-theme='coffee'] { --bcm: 63.427702% 0.080513 59.85516; }
-[data-theme='corporate'] { --bcm: 53.433944% 0.018783 310.843373; }
-[data-theme='cupcake'] { --bcm: 53.259778% 0.041413 354.463901; }
-[data-theme='cyberpunk'] { --bcm: 49.1452% 0.09308 104.32; }
-[data-theme='dark'] { --bcm: 65.537861% 0.020546 262.216118; }
-[data-theme='dim'] { --bcm: 70.06154% 0.029339 233.121306; }
-[data-theme='dracula'] { --bcm: 70.177757% 0.013589 174.930522; }
-[data-theme='emerald'] { --bcm: 54.430434% 0.022665 291.44056; }
-[data-theme='fantasy'] { --bcm: 54.416259% 0.018687 294.86753; }
-[data-theme='forest'] { --bcm: 61.573653% 0.003925 17.911531; }
-[data-theme='garden'] { --bcm: 47.357784% 0.001864 17.270898; }
-[data-theme='halloween'] { --bcm: 65.111648% 0 0; }
-[data-theme='lemonade'] { --bcm: 51.3292% 0.0104 123.72; }
-[data-theme='light'] { --bcm: 54.416259% 0.018687 294.86753; }
-[data-theme='lofi'] { --bcm: 40% 0 0; }
-[data-theme='luxury'] { --bcm: 60.728735% 0.094705 40.211377; }
-[data-theme='night'] { --bcm: 62.507497% 0.018845 265.754875; }
-[data-theme='nord'] { --bcm: 50.944833% 0.018369 263.163395; }
-[data-theme='pastel'] { --bcm: 52% 0 0; }
-[data-theme='retro'] { --bcm: 48.662535% 0.015873 31.132774; }
-[data-theme='sunset'] { --bcm: 63.174474% 0.037278 243.196345; }
-[data-theme='synthwave'] { --bcm: 67.490532% 0.037693 295.949172; }
-[data-theme='valentine'] { --bcm: 51.274741% 0.067882 357.901888; }
-[data-theme='winter'] { --bcm: 54.458679% 0.042228 278.361426; }
-[data-theme='wireframe'] { --bcm: 52% 0 0; }
+[data-theme='acid'] {
+  --bcm: 43.344561% 0 0;
+}
+[data-theme='aqua'] {
+  --bcm: 89.751922% 0.025508 261.181674;
+}
+[data-theme='autumn'] {
+  --bcm: 41.545249% 0 0;
+}
+[data-theme='black'] {
+  --bcm: 66.75854% 0 0;
+}
+[data-theme='bumblebee'] {
+  --bcm: 44.32% 0 0;
+}
+[data-theme='business'] {
+  --bcm: 64.809638% 0 0;
+}
+[data-theme='cmyk'] {
+  --bcm: 44.32% 0 0;
+}
+[data-theme='coffee'] {
+  --bcm: 63.427702% 0.080513 59.85516;
+}
+[data-theme='corporate'] {
+  --bcm: 44.508783% 0.022383 301.421687;
+}
+[data-theme='cupcake'] {
+  --bcm: 48.955367% 0.045012 348.479126;
+}
+[data-theme='cyberpunk'] {
+  --bcm: 40.752712% 0.077185 104.32;
+}
+[data-theme='dim'] {
+  --bcm: 70.06154% 0.029339 233.121306;
+}
+[data-theme='dracula'] {
+  --bcm: 70.177757% 0.013589 174.930522;
+}
+[data-theme='emerald'] {
+  --bcm: 44.417545% 0.027645 276.376162;
+}
+[data-theme='fantasy'] {
+  --bcm: 44.412009% 0.022789 280.572926;
+}
+[data-theme='forest'] {
+  --bcm: 61.573653% 0.003925 17.911531;
+}
+[data-theme='garden'] {
+  --bcm: 39.606782% 0.001813 17.28354;
+}
+[data-theme='halloween'] {
+  --bcm: 65.111648% 0 0;
+}
+[data-theme='lemonade'] {
+  --bcm: 43.511368% 0.008816 123.72;
+}
+[data-theme='light'] {
+  --bcm: 49.104502% 0.020865 287.277809;
+}
+[data-theme='lofi'] {
+  --bcm: 40% 0 0;
+}
+[data-theme='luxury'] {
+  --bcm: 70.019686% 0.112692 62.992259;
+}
+[data-theme='night'] {
+  --bcm: 62.507497% 0.018845 265.754875;
+}
+[data-theme='nord'] {
+  --bcm: 47.232315% 0.019287 263.367731;
+}
+[data-theme='pastel'] {
+  --bcm: 45.2% 0 0;
+}
+[data-theme='retro'] {
+  --bcm: 43.052641% 0.013434 23.380988;
+}
+[data-theme='sunset'] {
+  --bcm: 63.174474% 0.037278 243.196345;
+}
+[data-theme='synthwave'] {
+  --bcm: 67.490532% 0.037693 295.949172;
+}
+[data-theme='valentine'] {
+  --bcm: 41.55436% 0.077103 2.56819;
+}
+[data-theme='winter'] {
+  --bcm: 49.732165% 0.046611 269.888552;
+}
+[data-theme='wireframe'] {
+  --bcm: 47.04% 0 0;
+}
+
+/* ============================================================================
+   STATUS INKS + ACCENT INK, PER STOCK THEME (TASK_2026_677, design-spec 8.2, D24)
+   ============================================================================
+
+   `text-state-run|need|err|done` and `bg-state-*` read `--state-ink-*`
+   (tailwind.config.js). `anubis` and `anubis-light` define their own inks
+   there. For the 32 stock themes the utilities used to fall back to daisyUI
+   `--in`, `--wa`, `--er`, `--su`, and 23 of the 32 had a status word under
+   4.5:1 on surfaces 0-2 (lowest 1.01:1, `acid` need). `--ptah-accent-ink` is
+   the accent for link text and the focus ring, which fell back to `--s`.
+
+   DO NOT hand-edit these. The values are generated by the task's
+   `prototype/assets/contrast-check.mjs emit`: hue kept, OKLCH lightness moved
+   away from the surfaces until text clears 4.6:1 on surfaces 0-2 and the ring
+   clears 4.6:1 on surfaces 0-3. Re-run it if a theme changes.
+   `state-ink-contrast.spec.ts` fails if a picker theme has no block or a
+   block lacks one of the five properties. `--state-ink-idle` is not set here:
+   it falls back to base-content, which passes by definition.
+   ============================================================================ */
+[data-theme='light'] { --state-ink-run: #0074a5; --state-ink-need: #8d6700; --state-ink-err: #d0273b; --state-ink-done: #007d50; --ptah-accent-ink: #be009c; }
+[data-theme='cupcake'] { --state-ink-run: #006f9e; --state-ink-need: #876300; --state-ink-err: #ca1f37; --state-ink-done: #00784c; --ptah-accent-ink: #944d69; }
+[data-theme='bumblebee'] { --state-ink-run: #006e9c; --state-ink-need: #846000; --state-ink-err: #c91c35; --state-ink-done: #00764b; --ptah-accent-ink: #7f4f00; }
+[data-theme='emerald'] { --state-ink-run: #006e9c; --state-ink-need: #846000; --state-ink-err: #c91c35; --state-ink-done: #00764b; --ptah-accent-ink: #0850cc; }
+[data-theme='corporate'] { --state-ink-run: #006e9c; --state-ink-need: #846000; --state-ink-err: #c91c35; --state-ink-done: #00764b; --ptah-accent-ink: #465c79; }
+[data-theme='synthwave'] { --state-ink-run: #53c0f3; --state-ink-need: #eace6c; --state-ink-err: #ec8c78; --state-ink-done: #71ead2; --ptah-accent-ink: #58c7f3; }
+[data-theme='retro'] { --state-ink-run: #1451d8; --state-ink-need: #8e4b00; --state-ink-err: #bb0e16; --state-ink-done: #006b2c; --ptah-accent-ink: #395c49; }
+[data-theme='cyberpunk'] { --state-ink-run: #00638e; --state-ink-need: #775700; --state-ink-err: #bc012b; --state-ink-done: #006b43; --ptah-accent-ink: #005a63; }
+[data-theme='valentine'] { --state-ink-run: #124fd6; --state-ink-need: #8c4a00; --state-ink-err: #b4181a; --state-ink-done: #006b2c; --ptah-accent-ink: #5a3e9c; }
+[data-theme='halloween'] { --state-ink-run: #4b85ff; --state-ink-need: #d97706; --state-ink-err: #f35248; --state-ink-done: #16a34a; --ptah-accent-ink: #b362ff; }
+[data-theme='garden'] { --state-ink-run: #005f88; --state-ink-need: #725300; --state-ink-err: #b50029; --state-ink-done: #006741; --ptah-accent-ink: #7e3354; }
+[data-theme='forest'] { --state-ink-run: #00b5ff; --state-ink-need: #ffbe00; --state-ink-err: #ff5861; --state-ink-done: #00a96e; --ptah-accent-ink: #1db88e; }
+[data-theme='aqua'] { --state-ink-run: #c9dcff; --state-ink-need: #ffd3b2; --state-ink-err: #ffd1cb; --state-ink-done: #7af396; --ptah-accent-ink: #ebd1ff; }
+[data-theme='lofi'] { --state-ink-run: #007984; --state-ink-need: #8b6700; --state-ink-err: #b34d41; --state-ink-done: #007d58; --ptah-accent-ink: #1a1919; }
+[data-theme='pastel'] { --state-ink-run: #0078ab; --state-ink-need: #926b00; --state-ink-err: #d52d3f; --state-ink-done: #008253; --ptah-accent-ink: #785459; }
+[data-theme='fantasy'] { --state-ink-run: #006e9c; --state-ink-need: #846000; --state-ink-err: #c91c35; --state-ink-done: #00764b; --ptah-accent-ink: #005c9b; }
+[data-theme='wireframe'] { --state-ink-run: #0000ff; --state-ink-need: #6f6e1d; --state-ink-err: #d70000; --state-ink-done: #007d00; --ptah-accent-ink: #616161; }
+[data-theme='black'] { --state-ink-run: #4078ff; --state-ink-need: #ffff00; --state-ink-err: #ff0000; --state-ink-done: #259321; --ptah-accent-ink: #8d8d8d; }
+[data-theme='luxury'] { --state-ink-run: #66c6ff; --state-ink-need: #e2d562; --state-ink-err: #ff6f6f; --state-ink-done: #87d039; --ptah-accent-ink: #7c93ba; }
+[data-theme='dracula'] { --state-ink-run: #8be9fd; --state-ink-need: #f1fa8c; --state-ink-err: #ff5958; --state-ink-done: #50fa7b; --ptah-accent-ink: #bd93f9; }
+[data-theme='cmyk'] { --state-ink-run: #007186; --state-ink-need: #a44e00; --state-ink-err: #ca1814; --state-ink-done: #823290; --ptah-accent-ink: #b2005e; }
+[data-theme='autumn'] { --state-ink-run: #006974; --state-ink-need: #924b00; --state-ink-err: #c00010; --state-ink-done: #196958; --ptah-accent-ink: #a21b25; }
+[data-theme='business'] { --state-ink-run: #0091d5; --state-ink-need: #dbae59; --state-ink-err: #d96657; --state-ink-done: #6bb187; --ptah-accent-ink: #7c909a; }
+[data-theme='acid'] { --state-ink-run: #0060c4; --state-ink-need: #716400; --state-ink-err: #cb0000; --state-ink-done: #00733b; --ptah-accent-ink: #943d00; }
+[data-theme='lemonade'] { --state-ink-run: #456a78; --state-ink-need: #696546; --state-ink-err: #805c59; --state-ink-done: #4c6b58; --ptah-accent-ink: #5b5c00; }
+[data-theme='night'] { --state-ink-run: #0ca5e9; --state-ink-need: #f4bf50; --state-ink-err: #fb7085; --state-ink-done: #2dd4bf; --ptah-accent-ink: #818cf8; }
+[data-theme='coffee'] { --state-ink-run: #8dcac1; --state-ink-need: #ffd25f; --state-ink-err: #fc9581; --state-ink-done: #9db787; --ptah-accent-ink: #6f898a; }
+[data-theme='winter'] { --state-ink-run: #1e7a8c; --state-ink-need: #806b52; --state-ink-err: #aa5658; --state-ink-done: #297b7d; --ptah-accent-ink: #463aa2; }
+[data-theme='dim'] { --state-ink-run: #28ebff; --state-ink-need: #efd057; --state-ink-err: #ffae9b; --state-ink-done: #62efbd; --ptah-accent-ink: #ff7d5c; }
+[data-theme='nord'] { --state-ink-run: #7f5c79; --state-ink-need: #806322; --state-ink-err: #a44953; --state-ink-done: #566e40; --ptah-accent-ink: #466481; }
+[data-theme='sunset'] { --state-ink-run: #89e0eb; --state-ink-need: #f1c891; --state-ink-err: #ffbbbd; --state-ink-done: #addfad; --ptah-accent-ink: #fd6f9c; }
+
+/* Stock-theme scope: links take the measured accent ink, and the pending-todo
+   checkbox outline (`--ptah-check-edge`, a base-content alpha) is 70% — 55%
+   gave 2.54:1 on `aqua` and 2.70:1 on `valentine`; the anubis themes set 55%
+   in tailwind.config.js. Not wrapped in `:where()` like the focus-ring rule
+   below: `--ptah-link` is also set by `:root` and `[data-theme-mode='light']`
+   on the same <html> element, and a zero-specificity rule would lose to both.
+   `:not([data-theme^='anubis'])` gives 0,2,0, which wins regardless of order. */
+[data-theme]:not([data-theme^='anubis']) {
+  --ptah-link: var(--ptah-accent-ink);
+  --ptah-check-edge: 70%;
+}
+
+/* ============================================================================
+   TABLE HEADERS + aria-disabled BUTTONS (TASK_2026_555 Batch 51)
+   ============================================================================
+   1. daisyUI draws `.table` headers in `base-content` at 60% alpha, which is
+      4.45:1 on anubis-light's base-100 (below AA at 12 px). Headers use the
+      measured muted token instead, which clears 4.5:1 on every base surface
+      (base-content-muted.spec.ts).
+   2. Settings disables a control that may hold focus with
+      `aria-disabled="true"`, never native `disabled`: native `disabled` drops
+      focus to body, and Esc then no longer reaches the enclosing popover
+      (Gate V 36 M-2, re-check 2 N3). Such a `.btn` gets daisyUI's own
+      `.btn:disabled` look (neutral/20 fill, base-content/20 text, no border),
+      but stays focusable and clickable; the handlers refuse the click. A
+      non-`.btn` button (the roles table's cell) is dimmed. Scoped to Settings,
+      whose controls are built for it; other surfaces keep their own styles.
+   Both live in `@layer components`: after daisyUI, and before utilities. ==== */
+@layer components {
+  /* Semantic structural surfaces. Keep bg-base-* for intentional local fills. */
+  .surface-1,
+  .surface-2,
+  .surface-3 {
+    border: 1px solid var(--surface-border);
+  }
+
+  .surface-1 {
+    background: oklch(var(--b2)); /* Electron fallback before color-mix. */
+    background: var(--surface-1);
+    box-shadow: inset 0 1px 0 var(--surface-highlight);
+  }
+
+  .surface-2 {
+    background: oklch(var(--b2));
+    background: var(--surface-2);
+    box-shadow: inset 0 1px 0 var(--surface-highlight), var(--elev-shadow);
+  }
+
+  .surface-3 {
+    background: oklch(var(--b3));
+    background: var(--surface-3);
+    border-color: var(--surface-border-strong);
+    box-shadow: inset 0 1px 0 var(--surface-highlight), var(--elev-shadow-raised);
+  }
+
+  .elev-0 { box-shadow: none; }
+  .elev-1 { box-shadow: var(--elev-shadow); }
+  .elev-3 { box-shadow: var(--elev-shadow-raised); }
+
+  .table :where(thead, tfoot) {
+    color: var(--fallback-bc, oklch(var(--bcm, var(--bc))));
+  }
+
+  :where(ptah-settings) .btn[aria-disabled='true'],
+  :where(ptah-settings) .btn[aria-disabled='true']:hover,
+  :where(.ptah-settings-overlay) .btn[aria-disabled='true'],
+  :where(.ptah-settings-overlay) .btn[aria-disabled='true']:hover {
+    --tw-border-opacity: 0;
+    background-color: var(--fallback-n, oklch(var(--n) / var(--tw-bg-opacity)));
+    --tw-bg-opacity: 0.2;
+    color: var(--fallback-bc, oklch(var(--bc) / var(--tw-text-opacity)));
+    --tw-text-opacity: 0.2;
+    cursor: not-allowed;
+  }
+
+  :where(ptah-settings) button[aria-disabled='true']:not(.btn),
+  :where(.ptah-settings-overlay) button[aria-disabled='true']:not(.btn) {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  /* Batch 54.1: fields, selects, checkboxes, toggles and radios disabled while a save runs keep focus too
+     (ptahBusyDisabled); they dim like a non-.btn button. */
+  :where(ptah-settings) :is(input, select, textarea)[aria-disabled='true'],
+  :where(.ptah-settings-overlay) :is(input, select, textarea)[aria-disabled='true'] {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  /* Batch 55b F1: daisyUI draws a coloured checkbox, radio or toggle's Tab ring in its own colour (primary teal is
+     1.4:1 on anubis-light) and a plain toggle's at 20% base-content. In Settings every one gets the full base-content
+     ring the other Settings controls use, which clears 3:1 in both themes. Same specificity as
+     `.checkbox-primary:focus-visible` and later, so it wins; an explicit `focus-visible:outline-*` utility still wins. */
+  :where(ptah-settings) :is(.checkbox, .radio, .toggle):focus-visible {
+    outline-style: solid;
+    outline-width: 2px;
+    outline-offset: 2px;
+    outline-color: var(--fallback-bc, oklch(var(--bc) / 1));
+  }
+}
 
 /* Light theme overrides for glass morphism and decorative elements */
 [data-theme='anubis-light'] {
@@ -301,16 +586,6 @@ ANUBIS ANIMATIONS - Egyptian Mystical Effects
   }
 }
 
-/* Cosmic Spin - Loading states */
-@keyframes cosmic-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Divine Aura - Active workflow node (uses --aura-color for theming) */
 @keyframes divine-aura {
   0%,
@@ -341,6 +616,31 @@ ANUBIS ANIMATIONS - Egyptian Mystical Effects
   }
   to {
     transform: translateX(0);
+  }
+}
+
+/* Loader pulse (`.loading-spinner`, Tailwind `animate-spin`): a breathing
+   core and a ring that fades out from it. transform / opacity only. */
+@keyframes ptah-pulse-core {
+  0%,
+  100% {
+    transform: scale(0.6);
+    opacity: 0.5;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ptah-pulse-ring {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.15);
+    opacity: 0;
   }
 }
 
@@ -392,23 +692,48 @@ AGENT STATUS ANIMATION CLASSES
   animation: ascension 1s ease-in-out;
 }
 
-.divine-loading::after {
-  content: '';
+/* Loading states (TASK_2026_860 pulse conversion): a 16 px breathing core
+   and a ring that fades out from it, in the surrounding text colour. Same
+   keyframes and geometry as `.loading-spinner`; transform / opacity only. */
+.divine-loading {
+  position: relative;
   display: inline-block;
   width: 16px;
   height: 16px;
-  border: 2px solid oklch(var(--s)); /* secondary - theme-aware */
-  border-top: 2px solid transparent;
-  border-radius: 50%;
-  animation: cosmic-spin 1s linear infinite;
+}
+
+.divine-loading::before {
+  content: '';
+  position: absolute;
+  inset: 22%;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: ptah-pulse-core 1.4s ease-in-out infinite;
+}
+
+.divine-loading::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 9999px;
+  animation: ptah-pulse-ring 1.4s ease-out infinite;
+}
+
+/* Reduced motion: the global rule ends the animations at their base
+   style, so hide the ring and leave a still dot, as `.loading-spinner`. */
+@media (prefers-reduced-motion: reduce) {
+  .divine-loading::after {
+    display: none;
+  }
+
+  .divine-loading::before {
+    opacity: 0.8;
+  }
 }
 
 .workflow-node-active {
   animation: divine-aura 3s ease-in-out infinite;
-}
-
-.message-enter {
-  animation: fadeIn 200ms ease-out;
 }
 
 .drawer-enter {
@@ -483,11 +808,250 @@ Webkit pseudo-elements kept as fallback for older webview hosts.
 }
 
 /* ============================================================================
+MOTION
+============================================================================ */
+
+html.ptah-vt-none,
+html.ptah-vt-none * {
+  view-transition-name: none !important;
+}
+
+/* A surface change crossfades the whole window (the root snapshot). No element
+   inside the window gets a view-transition-name: a named element, or one with
+   opacity below 1, is a Backdrop Root, so the glass panes' backdrop-filter
+   would stop sampling the scene during the transition and snap back at its
+   end. The root is already the Backdrop Root, so the glass stays the same.
+   The navbar, rails and dock are the same in both snapshots and do not move. */
+::view-transition {
+  pointer-events: none;
+}
+
+/* Untracked same-surface and reduced-motion navigations have no UA animation. */
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: 0s;
+}
+
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-name: none;
+}
+
+/* The old window stays opaque under the new one, and the new one fades in.
+   The new snapshot must have its own animation: it is painted above the old
+   one, so with no animation it covers it at once (a hard cut). */
+html.ptah-vt-active::view-transition-old(root),
+html.ptah-vt-active::view-transition-new(root) {
+  mix-blend-mode: normal;
+}
+
+html.ptah-vt-active::view-transition-new(root) {
+  animation: ptahPageIn var(--ptah-motion-switch) var(--ptah-ease-soft) both;
+}
+
+@keyframes ptahPageIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The root snapshot owns the entire surface change. Its entering content must
+   be still, including native animate.enter panels and chat pane switches. */
+html.ptah-vt-active :is(.ptah-motion-enter, .ptah-pane-switch-enter, .inspector-stats-enter) {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+
+html.ptah-vt-active .ptah-msg-enter {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+
+/* Child routes and panel switches use the selected preset. Root snapshots
+   above always use the same whole-window crossfade. */
+[data-motion-style='fade'] {
+  --ptah-motion-enter-x: 0px;
+  --ptah-motion-enter-y: 0px;
+  --ptah-motion-enter-scale: 1;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: 0px;
+  --ptah-motion-leave-y: 0px;
+  --ptah-motion-leave-scale: 1;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: 1;
+}
+
+[data-motion-style='rise'] {
+  --ptah-motion-enter-x: 0px;
+  --ptah-motion-enter-y: 18px;
+  --ptah-motion-enter-scale: 1;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: 0px;
+  --ptah-motion-leave-y: -10px;
+  --ptah-motion-leave-scale: 1;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: 1;
+}
+
+[data-motion-style='slide-left'] {
+  --ptah-motion-enter-x: 32px;
+  --ptah-motion-enter-y: 0px;
+  --ptah-motion-enter-scale: 1;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: -32px;
+  --ptah-motion-leave-y: 0px;
+  --ptah-motion-leave-scale: 1;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: 1;
+}
+
+[data-motion-style='slide-right'] {
+  --ptah-motion-enter-x: -32px;
+  --ptah-motion-enter-y: 0px;
+  --ptah-motion-enter-scale: 1;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: 32px;
+  --ptah-motion-leave-y: 0px;
+  --ptah-motion-leave-scale: 1;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: 1;
+}
+
+[data-motion-style='scale'] {
+  --ptah-motion-enter-x: 0px;
+  --ptah-motion-enter-y: 0px;
+  --ptah-motion-enter-scale: 0.94;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: 0px;
+  --ptah-motion-leave-y: 0px;
+  --ptah-motion-leave-scale: 1.04;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: 1;
+}
+
+[data-motion-style='directional'] {
+  --ptah-motion-enter-x: 32px;
+  --ptah-motion-enter-y: 0px;
+  --ptah-motion-enter-scale: 1;
+  --ptah-motion-enter-opacity: 0;
+  --ptah-motion-leave-x: -32px;
+  --ptah-motion-leave-y: 0px;
+  --ptah-motion-leave-scale: 1;
+  --ptah-motion-leave-opacity: 0;
+  --ptah-motion-back-sign: -1;
+}
+
+:where(.ptah-motion-stage) {
+  position: relative;
+  --ptah-motion-sign: 1;
+}
+
+.ptah-motion-stage[data-motion-dir='back'] {
+  --ptah-motion-sign: var(--ptah-motion-back-sign);
+}
+
+@keyframes ptahMotionEnter {
+  from {
+    opacity: var(--ptah-motion-enter-opacity);
+    transform: translate(calc(var(--ptah-motion-enter-x) * var(--ptah-motion-sign, 1)), var(--ptah-motion-enter-y)) scale(var(--ptah-motion-enter-scale));
+  }
+  28% {
+    opacity: 0.8;
+  }
+  56.25% {
+    opacity: 0.94;
+  }
+}
+
+@keyframes ptahMotionEnterGlass {
+  from {
+    transform: translate(calc(var(--ptah-motion-enter-x) * var(--ptah-motion-sign, 1)), var(--ptah-motion-enter-y)) scale(var(--ptah-motion-enter-scale));
+  }
+}
+
+@keyframes ptahMotionLeave {
+  75% {
+    opacity: 1;
+  }
+  to {
+    opacity: var(--ptah-motion-leave-opacity);
+    transform: translate(calc(var(--ptah-motion-leave-x) * var(--ptah-motion-sign, 1)), var(--ptah-motion-leave-y)) scale(var(--ptah-motion-leave-scale));
+  }
+}
+
+.ptah-motion-enter {
+  animation: ptahMotionEnter var(--ptah-motion-in) var(--ptah-ease-soft) backwards;
+}
+
+.ptah-motion-leave {
+  overflow: hidden;
+  pointer-events: none;
+  animation: ptahMotionLeave var(--ptah-motion-out) var(--ptah-ease-gentle-in) forwards;
+}
+
+.ptah-motion-stage > .ptah-motion-leave {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.cdk-overlay-backdrop:is(.ptah-modal-backdrop, .ptah-drawer-backdrop) {
+  background-color: rgb(0 0 0 / 60%);
+  backdrop-filter: blur(2px);
+}
+
+/* The full-width pane leaves the drawer panel in charge of sizing and hit testing. */
+.cdk-overlay-pane.ptah-drawer-pane {
+  pointer-events: none;
+}
+
+[data-motion-clone='pending'] {
+  animation-play-state: paused;
+}
+
+/* A backdrop-filter descendant must never acquire an opacity Backdrop Root.
+   Glass panels enter with transform only and their exit is an immediate cut. */
+:root[data-glass='on'] .ptah-motion-panel.ptah-motion-enter:is([data-glass-surface], [class*='backdrop-blur'], :has([data-glass-surface], [class*='backdrop-blur'])) {
+  animation-name: ptahMotionEnterGlass;
+}
+
+:root[data-glass='on'][data-motion-style='fade'] .ptah-motion-panel.ptah-motion-enter:is([data-glass-surface], [class*='backdrop-blur'], :has([data-glass-surface], [class*='backdrop-blur'])),
+:root[data-glass='on'] [data-motion-style='fade'] .ptah-motion-panel.ptah-motion-enter:is([data-glass-surface], [class*='backdrop-blur'], :has([data-glass-surface], [class*='backdrop-blur'])) {
+  --ptah-motion-enter-y: 18px;
+}
+
+:root[data-glass='on'][data-motion-style='scale'] .ptah-motion-panel.ptah-motion-enter:is([data-glass-surface], [class*='backdrop-blur'], :has([data-glass-surface], [class*='backdrop-blur'])),
+:root[data-glass='on'] [data-motion-style='scale'] .ptah-motion-panel.ptah-motion-enter:is([data-glass-surface], [class*='backdrop-blur'], :has([data-glass-surface], [class*='backdrop-blur'])) {
+  --ptah-motion-enter-y: 6px;
+}
+
+:root[data-glass='on'] .ptah-motion-panel.ptah-motion-leave:not(ptah-native-drawer):is([data-glass-surface], [class*='backdrop-blur'], :has([data-glass-surface], [class*='backdrop-blur'])) {
+  animation: none;
+  display: none;
+}
+
+/* ============================================================================
 ACCESSIBILITY STYLES
 ============================================================================ */
 
 /* Respect user's motion preferences */
 @media (prefers-reduced-motion: reduce) {
+  .ptah-motion-leave,
+  [data-motion-clone] {
+    display: none;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+
   *,
   *::before,
   *::after {
@@ -507,6 +1071,38 @@ a:focus-visible {
   outline: 2px solid #d4af37;
   outline: 2px solid oklch(var(--s));
   outline-offset: 2px;
+}
+
+/*
+ * anubis-light: `--s` gold measures 2.94-3.41:1 against the cream panels the
+ * offset ring sits on, under the 3:1 non-text minimum (TASK_2026_576 P2 visual
+ * review). The deepened brand gold `--ptah-gold-strong` measures 5.24:1 on
+ * base-300 and 6.31:1 on base-100. The first selector matches the global rule's
+ * specificity, so an explicit `focus-visible:outline-*` utility (e.g.
+ * `outline-base-content`) still wins; the second reaches the components that
+ * copied the `--s` ring as an arbitrary utility.
+ */
+:where([data-theme='anubis-light'])
+  :is(button, input, select, textarea, a):focus-visible,
+[data-theme='anubis-light']
+  .focus-visible\:outline-\[oklch\(var\(--s\)\)\]:focus-visible {
+  outline-color: var(--ptah-gold-strong);
+}
+
+/*
+ * The 32 stock themes: `--s` falls under 3:1 on their own surfaces in many of
+ * them (e.g. 1.05:1 on cyberpunk). The ring takes the measured per-theme
+ * `--ptah-accent-ink`, which clears 3:1 on surfaces 0-3 in all 32
+ * (TASK_2026_677 design-spec 8.2 table). Same selector shapes as the
+ * anubis-light rule above: the first matches the global rule's specificity,
+ * so an explicit `focus-visible:outline-*` utility still wins; the second
+ * reaches the components that copied the `--s` ring as an arbitrary utility.
+ */
+:where([data-theme]:not([data-theme^='anubis']))
+  :is(button, input, select, textarea, a):focus-visible,
+[data-theme]:not([data-theme^='anubis'])
+  .focus-visible\:outline-\[oklch\(var\(--s\)\)\]:focus-visible {
+  outline-color: var(--ptah-accent-ink);
 }
 
 /* Remove default focus outline (replaced by focus-visible) */
@@ -747,10 +1343,15 @@ Enhanced typography, visual hierarchy, and reading comfort
 }
 
 /* Remove top margin on first heading in a block */
+/* The 'full' sanitizer wraps every render in .ptah-markdown-root (TASK_2026_532). */
 .prose > h1:first-child,
 .prose > h2:first-child,
 .prose > h3:first-child,
-.prose > h4:first-child {
+.prose > h4:first-child,
+.prose > .ptah-markdown-root > h1:first-child,
+.prose > .ptah-markdown-root > h2:first-child,
+.prose > .ptah-markdown-root > h3:first-child,
+.prose > .ptah-markdown-root > h4:first-child {
   margin-top: 0;
 }
 
@@ -839,9 +1440,10 @@ Enhanced typography, visual hierarchy, and reading comfort
 /* --- Blockquotes: Callout card style --- */
 
 .prose blockquote {
-  border-left: 3px solid oklch(var(--s) / 0.25);
+  border-inline-start: 3px solid oklch(var(--s) / 0.25);
   background-color: oklch(var(--b2) / 0.3);
-  border-radius: 0 0.375rem 0.375rem 0;
+  border-start-end-radius: 0.375rem;
+  border-end-end-radius: 0.375rem;
   padding: 0.75em 1em;
   margin: 1em 0;
   font-style: italic;
@@ -861,7 +1463,7 @@ Enhanced typography, visual hierarchy, and reading comfort
 .prose ul,
 .prose ol {
   color: oklch(var(--bc));
-  padding-left: 1.5em;
+  padding-inline-start: 1.5em;
   margin: 0.75em 0;
 }
 
@@ -871,7 +1473,7 @@ Enhanced typography, visual hierarchy, and reading comfort
 
 .prose ul > li {
   position: relative;
-  padding-left: 0.25em;
+  padding-inline-start: 0.25em;
   margin-bottom: 0.4em;
 }
 
@@ -879,7 +1481,7 @@ Enhanced typography, visual hierarchy, and reading comfort
 .prose ul > li::before {
   content: '';
   position: absolute;
-  left: -1.1em;
+  inset-inline-start: -1.1em;
   top: 0.6em;
   width: 5px;
   height: 5px;
@@ -889,7 +1491,7 @@ Enhanced typography, visual hierarchy, and reading comfort
 
 .prose ol > li {
   margin-bottom: 0.4em;
-  padding-left: 0.25em;
+  padding-inline-start: 0.25em;
 }
 
 .prose ol > li::marker {
@@ -944,7 +1546,7 @@ Enhanced typography, visual hierarchy, and reading comfort
   background-color: oklch(var(--b2) / 0.6);
   border-bottom: 2px solid oklch(var(--s) / 0.1);
   padding: 0.6em 0.9em;
-  text-align: left;
+  text-align: start;
   font-weight: 600;
   color: oklch(var(--bc) / 0.95);
   font-size: 0.9em;
@@ -955,7 +1557,7 @@ Enhanced typography, visual hierarchy, and reading comfort
 .prose td {
   border-bottom: 1px solid oklch(var(--bc) / 0.07);
   padding: 0.5em 0.9em;
-  text-align: left;
+  text-align: start;
   color: oklch(var(--bc) / 0.85);
 }
 
@@ -989,9 +1591,10 @@ Optimized for VS Code sidebar (200-600px)
 
 /* --- Base Callout Card --- */
 .callout {
-  border-left: 3px solid oklch(var(--in));
+  border-inline-start: 3px solid oklch(var(--in));
   background-color: oklch(var(--b2) / 0.35);
-  border-radius: 0 0.375rem 0.375rem 0;
+  border-start-end-radius: 0.375rem;
+  border-end-end-radius: 0.375rem;
   padding: 0.5em 0.75em;
   margin: 0.75em 0;
   font-size: 0.85em;
@@ -1027,7 +1630,7 @@ Optimized for VS Code sidebar (200-600px)
 
 /* --- Callout Variants --- */
 .callout-note {
-  border-left-color: oklch(var(--in));
+  border-inline-start-color: oklch(var(--in));
   background-color: oklch(var(--in) / 0.08);
 }
 
@@ -1036,7 +1639,7 @@ Optimized for VS Code sidebar (200-600px)
 }
 
 .callout-tip {
-  border-left-color: oklch(var(--su));
+  border-inline-start-color: oklch(var(--su));
   background-color: oklch(var(--su) / 0.08);
 }
 
@@ -1045,7 +1648,7 @@ Optimized for VS Code sidebar (200-600px)
 }
 
 .callout-warning {
-  border-left-color: oklch(var(--wa));
+  border-inline-start-color: oklch(var(--wa));
   background-color: oklch(var(--wa) / 0.08);
 }
 
@@ -1054,7 +1657,7 @@ Optimized for VS Code sidebar (200-600px)
 }
 
 .callout-important {
-  border-left-color: oklch(var(--s));
+  border-inline-start-color: oklch(var(--s));
   background-color: oklch(var(--s) / 0.08);
 }
 
@@ -1063,7 +1666,7 @@ Optimized for VS Code sidebar (200-600px)
 }
 
 .callout-caution {
-  border-left-color: oklch(var(--er));
+  border-inline-start-color: oklch(var(--er));
   background-color: oklch(var(--er) / 0.08);
 }
 
@@ -1131,6 +1734,18 @@ Optimized for VS Code sidebar (200-600px)
   color: oklch(var(--bc) / 0.5);
 }
 
+/* --- Short plain-text fence: a wrapped note, not a scrolling code box --- */
+.code-block-note {
+  margin: 0.6em 0;
+  padding: 0.5em 0.75em;
+  border: 1px solid oklch(var(--bc) / 0.08);
+  border-radius: 0.5rem;
+  background-color: oklch(var(--b3) / 0.3);
+  color: oklch(var(--bc) / 0.85);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* --- Decorative Divider (hr replacement) --- */
 .prose-divider {
   position: relative;
@@ -1174,8 +1789,8 @@ Optimized for VS Code sidebar (200-600px)
 }
 
 .prose-heading-bordered {
-  padding-left: 0.6em;
-  border-left: 3px solid oklch(var(--s) / 0.18);
+  padding-inline-start: 0.6em;
+  border-inline-start: 3px solid oklch(var(--s) / 0.18);
 }
 
 /* --- List Card (Ordered & Unordered Lists in bordered card) --- */
@@ -1183,20 +1798,25 @@ Optimized for VS Code sidebar (200-600px)
   background-color: oklch(var(--b2) / 0.12);
   border: 1px solid oklch(var(--bc) / 0.08);
   border-radius: 0.5rem;
-  padding: 0.6em 0.75em 0.6em 0.4em;
+  padding-block: 0.6em;
+  padding-inline: 0.4em 0.75em;
   margin: 0.85em 0;
   font-size: 0.88em;
+}
+
+.prose-list-card:has(> :dir(rtl)) {
+  direction: rtl;
 }
 
 .prose-list-card ol,
 .prose-list-card ul {
   margin: 0;
-  padding-left: 1.8em;
+  padding-inline-start: 1.8em;
 }
 
 .prose-list-card li {
   margin-bottom: 0.4em;
-  padding-left: 0.2em;
+  padding-inline-start: 0.2em;
   line-height: 1.6;
 }
 
@@ -1230,7 +1850,7 @@ Optimized for VS Code sidebar (200-600px)
 .prose-list-card ul > li::before {
   content: '';
   position: absolute;
-  left: -1.1em;
+  inset-inline-start: -1.1em;
   top: 0.6em;
   width: 5px;
   height: 5px;
@@ -1306,7 +1926,8 @@ Optimized for VS Code sidebar (200-600px)
   }
 
   .prose-list-card {
-    padding: 0.4em 0.5em 0.4em 0.25em;
+    padding-block: 0.4em;
+    padding-inline: 0.25em 0.5em;
     font-size: 0.82em;
   }
 }
@@ -1351,7 +1972,7 @@ Scales down the main .prose typography while preserving visual hierarchy.
 .agent-prose ul,
 .agent-prose ol {
   margin: 0.35em 0;
-  padding-left: 1.25em;
+  padding-inline-start: 1.25em;
 }
 
 .agent-prose li {
@@ -1648,6 +2269,88 @@ SIDEBAR-OPTIMIZED DAISYUI COMPONENT OVERRIDES
   height: 12px;
 }
 
+/**
+ * Compositor-only daisyUI loaders (daisyUI 4.12).
+ *
+ * daisyUI draws `.loading` / `.loading-spinner` / `.loading-dots` as a
+ * `mask-image` data-URI SVG with infinite SMIL `<animate>`s. An animated SVG
+ * used as a mask is re-rasterised on the main thread every frame, so each
+ * visible spinner forced a full repaint + layerize per frame while streaming.
+ *
+ * Here the host drops the mask and a `::before` carries a STATIC SVG mask
+ * (the spinner's pulse dot and ring / the three dots), animated with
+ * `transform` / `opacity` only, which the compositor runs off the main thread.
+ * The pseudo-element pulses, not the host, because some call sites position the
+ * spinner with `-translate-y-1/2` (a `transform`) which a host animation would
+ * override.
+ *
+ * Cascade: Tailwind emits user `@layer components` rules after plugin
+ * components (daisyUI) and before utilities, so this wins over daisyUI's
+ * `.loading` / `.loading-spinner` by order at equal specificity, while
+ * utilities on the host (`absolute`, `text-*`, `w-*`) still win over it.
+ * Size modifiers (`loading-xs`..`loading-lg`) size the host; the pseudo fills
+ * it. Colour stays `currentColor` (the pseudo inherits `color`).
+ * `prefers-reduced-motion` is handled by the global rule in ACCESSIBILITY
+ * STYLES, which covers `*::before` and stops these animations.
+ */
+@layer components {
+  .loading-spinner,
+  .loading-dots {
+    position: relative;
+    background-color: transparent;
+    mask-image: none;
+  }
+
+  .loading-spinner::before,
+  .loading-dots::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-color: currentColor;
+    mask-size: 100%;
+    mask-repeat: no-repeat;
+    mask-position: center;
+  }
+
+  /* The spinner is a soft pulse: a core dot that breathes and a ring that
+     fades out from it. No mask, no rotation. */
+  .loading-spinner::before,
+  .loading-spinner::after {
+    border-radius: 9999px;
+  }
+
+  .loading-spinner::before {
+    mask-image: none;
+    inset: 22%;
+    animation: ptah-pulse-core 1.4s ease-in-out infinite;
+  }
+
+  .loading-spinner::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 1.5px solid currentColor;
+    animation: ptah-pulse-ring 1.4s ease-out infinite;
+  }
+
+  /* Reduced motion: a still, dimmed dot. The global rule ends the
+     animations at their base style, which would show a solid ring. */
+  @media (prefers-reduced-motion: reduce) {
+    .loading-spinner::after {
+      display: none;
+    }
+
+    .loading-spinner::before {
+      opacity: 0.8;
+    }
+  }
+
+  .loading-dots::before {
+    mask-image: url("data:image/svg+xml,%3Csvg width='24' height='24' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='4' cy='12' r='3'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Ccircle cx='20' cy='12' r='3'/%3E%3C/svg%3E");
+    animation: pulse 1.05s ease-in-out infinite;
+  }
+}
+
 /* ============================================================================
 LUCIDE ICON SIZING FOR SIDEBAR
 ============================================================================ */
@@ -1691,6 +2394,110 @@ lucide-angular.w-6 svg {
 }
 
 /* ============================================================================
+ANUBIS SEMANTIC INK OVERRIDES (TASK_2026_576, design-spec §0)
+============================================================================ */
+
+/**
+ * Measured per-theme substitutes for daisyUI pairings that fail WCAG AA at the
+ * small sizes the git surfaces use. Scoped to the two anubis themes only, the
+ * pairs the design measured; the other 32 themes keep daisyUI's stock pairing.
+ * Values are re-measured by
+ * apps/ptah-extension-webview/src/app/status-badge-contrast.spec.ts, which
+ * parses the `[data-theme='…'] .class { color: … }` rules below — keep each
+ * one a single-selector, single-declaration rule.
+ *
+ * - `--ptah-error-ink`: the error hue as ink on a base layer. Stock `--er`
+ *   measures 3.17-3.84:1 (dark) and 2.97-3.57:1 (light) on base-100..300,
+ *   which fails AA for text and 3:1 for the error icons and outline-button
+ *   borders. Red-400 / a deepened red measure >= 5.5:1 on every base layer.
+ *   It backs `text-error`, `border-error` and `.diff-del-text`.
+ * - `.err-solid-text`: ink on a solid `error` fill (destructive confirm
+ *   buttons, solid error chips): `error-content` measures 3.87 / 4.12:1.
+ * - `.ok-solid-text`: ink on a solid `success` or `info` fill, dark only:
+ *   `success-content` measures 2.64:1, `info-content` 2.95:1.
+ * - `.diff-add-text`: addition text; stock `text-success` is 2.36:1 in light.
+ */
+[data-theme='anubis'] {
+  --ptah-error-ink: #f87171;
+  /* ptahButton danger: `.btn[data-ptah-button].btn-error` (ptah-button.css) has
+     id-level specificity and paints `--ptah-btn-danger-fg`, so `.err-solid-text`
+     below cannot reach it. The ink here is the same measured ink. The fills move
+     toward black, so hover and active keep the ink at >= 4.5:1. */
+  --ptah-btn-danger-fg: #ffffff;
+  --ptah-btn-danger-shade: #000000;
+}
+[data-theme='anubis-light'] {
+  --ptah-error-ink: oklch(45% 0.22 20);
+  /* The fills move toward white, because the ink is dark in this theme. */
+  --ptah-btn-danger-fg: #131317;
+  --ptah-btn-danger-shade: #ffffff;
+}
+
+/* ptahButton danger in the other picker themes. The stock `error-content` ink
+   or the stock hover and active mix toward base-content measured below 4.5:1
+   in these seven themes. status-badge-contrast.spec.ts measures every picker
+   theme in the rest, hover and active states. The disabled state is exempt
+   (WCAG 1.4.3, inactive component) and uses the neutral disabled tokens. */
+[data-theme='retro'],
+[data-theme='wireframe'],
+[data-theme='cmyk'],
+[data-theme='acid'],
+[data-theme='nord'] {
+  --ptah-btn-danger-fg: #000000;
+  --ptah-btn-danger-shade: #ffffff;
+}
+[data-theme='autumn'],
+[data-theme='business'] {
+  --ptah-btn-danger-fg: #ffffff;
+  --ptah-btn-danger-shade: #000000;
+}
+
+[data-theme='anubis'] .text-error {
+  color: var(--ptah-error-ink);
+}
+[data-theme='anubis-light'] .text-error {
+  color: var(--ptah-error-ink);
+}
+[data-theme='anubis'] .border-error {
+  border-color: var(--ptah-error-ink);
+}
+[data-theme='anubis-light'] .border-error {
+  border-color: var(--ptah-error-ink);
+}
+[data-theme='anubis'] .diff-del-text {
+  color: var(--ptah-error-ink);
+}
+[data-theme='anubis-light'] .diff-del-text {
+  color: var(--ptah-error-ink);
+}
+
+[data-theme='anubis'] .err-solid-text {
+  color: #ffffff;
+}
+[data-theme='anubis-light'] .err-solid-text {
+  color: #131317;
+}
+/* Glass `.btn-error` is (0,3,0) and paints `error-content`, which beats the
+   rules above. Anubis error / error-content is #dc2626 / #e8e6e1 (3.87:1).
+   These repeat the measured ink at (0,4,0) so a glass boot that still has
+   `data-glass` cannot put that pair back on Reject. */
+:root[data-glass='on'][data-theme='anubis'] .err-solid-text {
+  color: #ffffff;
+}
+:root[data-glass='on'][data-theme='anubis-light'] .err-solid-text {
+  color: #131317;
+}
+[data-theme='anubis'] .ok-solid-text {
+  color: #131317;
+}
+[data-theme='anubis'] .diff-add-text {
+  color: #16a34a;
+}
+[data-theme='anubis-light'] .diff-add-text {
+  color: oklch(45% 0.17 162.48);
+}
+
+/* ============================================================================
 LIGHT THEME (ANUBIS-LIGHT) VISIBILITY FIXES
 Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
 ============================================================================ */
@@ -1709,23 +2516,37 @@ Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
  * 5. Permission cards have visible backgrounds
  */
 
+/*
+ * Ghost buttons, their icons and the model-selector text default to dark
+ * base-content ink in the light theme — as a DEFAULT only. These rules used to
+ * sit in the block below at (0,2,0), which beat every `text-*` utility (0,1,0)
+ * on a ghost button and silently turned e.g. `btn-ghost text-error` back into
+ * plain ink (TASK_2026_576 P2 visual review). Here they are (0,1,0) at most
+ * and live in `@layer components`, which Tailwind emits after daisyUI's own
+ * `.btn-ghost` and before utilities: they still win over daisyUI, and any
+ * `text-*` utility on the button or its child now wins over them.
+ */
+@layer components {
+  :where([data-theme='anubis-light']) .btn-ghost {
+    color: oklch(var(--bc));
+  }
+
+  /* Icons follow the button's ink, including a `text-*` set on the button. */
+  :where([data-theme='anubis-light'] .btn-ghost) :where(lucide-angular, svg) {
+    color: inherit;
+  }
+
+  /* Model selector trigger text. */
+  :where([data-theme='anubis-light'] .btn-ghost) :is(.font-medium, .text-xs) {
+    color: oklch(var(--bc));
+  }
+}
+
 [data-theme='anubis-light'] {
   /* ===== Ghost Button Fixes ===== */
-  /* Ghost buttons should use dark text, not light primary */
-  .btn-ghost {
-    color: oklch(var(--bc)); /* Use base-content (dark text) */
-  }
-
+  /* Hover tint only; the ink is the low-specificity default above. */
   .btn-ghost:hover {
     background-color: oklch(var(--bc) / 0.1); /* Subtle dark hover */
-    color: oklch(var(--bc)); /* Keep dark text on hover */
-  }
-
-  /* ===== Icon Visibility ===== */
-  /* Lucide icons in buttons should be visible */
-  .btn-ghost lucide-angular,
-  .btn-ghost svg {
-    color: oklch(var(--bc)); /* Dark icon color */
   }
 
   /* ===== Tab Bar Fixes ===== */
@@ -1740,10 +2561,11 @@ Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
   }
 
   /* ===== Navbar Header Fixes ===== */
-  /* Navbar should have clear boundary */
+  /* Navbar is the surface-1 title bar. One bottom edge, not base-100,
+     so the light theme does not flatten it back to the canvas. */
   .navbar {
-    background-color: oklch(var(--b1)); /* Ensure proper background */
-    border-bottom-color: oklch(var(--b3)); /* Visible border */
+    background-color: var(--surface-1);
+    border-bottom-color: var(--surface-border);
   }
 
   /* ===== Dropdown/Popover Fixes ===== */
@@ -1753,13 +2575,6 @@ Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
     background-color: oklch(var(--b1)); /* Warm white background */
     border: 1px solid oklch(var(--b3)); /* Visible border */
     box-shadow: 0 4px 12px oklch(var(--bc) / 0.15); /* Subtle shadow */
-  }
-
-  /* ===== Model Selector Specific ===== */
-  /* Model selector trigger button text */
-  .btn-ghost .font-medium,
-  .btn-ghost .text-xs {
-    color: oklch(var(--bc)); /* Dark text for model name */
   }
 
   /* ===== Permission Card Fixes ===== */
@@ -1809,9 +2624,13 @@ Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
   }
 
   /* ===== Popover/Overlay Backgrounds ===== */
-  /* Native popovers should have solid backgrounds */
+  /* Native popovers should have solid backgrounds. The substring match must not reach NativePopoverComponent's
+     trigger wrapper (`popover-trigger`): it drew a square border around every popover trigger in light theme,
+     e.g. the Settings scope badge (TASK_2026_555 Gate V 28). Skip the full-viewport CDK host:
+     an opaque layer blanked the whole app behind every open menu in light theme. Nor the CDK popover host
+     (`cdk-overlay-popover`), which is a full-viewport bounding box while a tooltip is open. */
   .ptah-native-popover-panel,
-  [class*='popover'] {
+  [class*='popover']:not(.popover-trigger):not(.cdk-overlay-popover) {
     background-color: oklch(var(--b1));
     border: 1px solid oklch(var(--b3));
   }
@@ -1839,63 +2658,32 @@ Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
     color: oklch(var(--nc)); /* Light text on dark background */
   }
 
-  /* Sidebar session list overrides for light theme */
+  /* Workspaces sidebar active row, light theme */
   .sidebar-item-active {
-    background-color: oklch(var(--b2));
-    border-left-color: oklch(var(--n));
-  }
-
-  .sidebar-item-open-tab {
-    border-left-color: oklch(var(--n) / 0.3);
+    background-color: oklch(var(--b3));
+    background-color: var(--surface-3);
+    /* 2px left bar on the rounded row (`rounded-md`). The row's padding
+       keeps the bar off the label. Fill is the active tile; the inset
+       accent is unchanged. */
+    border-radius: 0.375rem;
+    box-shadow: inset 2px 0 0 oklch(var(--n));
   }
 }
 
 /* ============================================================================
-SIDEBAR SESSION LIST STYLES
+WORKSPACES SIDEBAR ACTIVE ROW (Electron)
+Used by `workspace-sidebar.component.ts` for the active workspace folder.
 ============================================================================ */
 
-/* Active session in sidebar */
+/* Active workspace in the Workspaces sidebar */
 .sidebar-item-active {
-  background-color: oklch(var(--b3) / 0.7);
-  border-left-color: oklch(var(--p));
-}
-
-/* Session with open tab (but not active) */
-.sidebar-item-open-tab {
-  border-left-color: oklch(var(--p) / 0.3);
-}
-
-/* Sidebar-specific thin scrollbar (only visible on aside hover) */
-.sidebar-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: oklch(var(--bc) / 0.15) transparent;
-}
-
-aside:not(:hover) .sidebar-scroll {
-  scrollbar-color: transparent transparent;
-}
-
-/* Webkit fallback for sidebar scrollbar */
-.sidebar-scroll::-webkit-scrollbar {
-  width: 4px;
-}
-
-.sidebar-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.sidebar-scroll::-webkit-scrollbar-thumb {
-  background-color: oklch(var(--bc) / 0.15);
-  border-radius: 9999px;
-}
-
-.sidebar-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: oklch(var(--bc) / 0.25);
-}
-
-/* Hide scrollbar until sidebar is hovered */
-aside:not(:hover) .sidebar-scroll::-webkit-scrollbar-thumb {
-  background-color: transparent;
+  background-color: oklch(var(--b3));
+  background-color: var(--surface-3);
+  /* Inset 2px bar on the rounded row, so the accent is not a border box
+     and does not shift the label. Fill is the active tile (surface-3);
+     the primary inset accent is unchanged. */
+  border-radius: 0.375rem;
+  box-shadow: inset 2px 0 0 oklch(var(--p));
 }
 
 /* ============================================================================
@@ -1997,6 +2785,1388 @@ Session-related buttons use the brand gold, view pills get elegant styling
   font-weight: 500;
 }
 
+:root[data-glass='on'] .electron-tabs.tabs-lifted {
+  background: transparent;
+  border: 0;
+}
+:root[data-glass='on'] .electron-tabs.tabs-lifted > .tab {
+  --tab-bg: transparent;
+  --tab-border-color: transparent;
+  background: transparent;
+  border: 0;
+  border-radius: 9999px;
+  padding-block: 0;
+}
+:root[data-glass='on'] .electron-tabs.tabs-lifted > .tab:is(.tab-active, [aria-selected='true']) {
+  --tab-bg: var(--glass-plate);
+  --tab-border-color: var(--glass-line);
+  background: var(--glass-plate);
+  border: 1px solid var(--glass-line);
+  border-radius: 9999px;
+  padding-block: 0;
+}
+:root[data-glass='on'] .electron-tabs.tabs-lifted > .tab:is(.tab-active, [aria-selected='true'])::before,
+:root[data-glass='on'] .electron-tabs.tabs-lifted > .tab:is(.tab-active, [aria-selected='true'])::after {
+  content: none;
+  display: none;
+}
+
 /* ============================================================================
 END OF ANUBIS DESIGN SYSTEM
 ============================================================================ */
+
+/* lofi polish (flat, non-glass). The workspace sidebar already gets its
+   tint and edge from bg-surface-1 / border-r. */
+:root[data-theme='lofi'] ptah-canvas-rail > aside[aria-label='Sessions'] {
+  background: oklch(var(--b2));
+  border-inline-start: 1px solid var(--surface-border);
+  border-inline-end: 1px solid var(--surface-border);
+}
+:root[data-theme='lofi'] .electron-shell-body > ptah-sidebar-tab button {
+  border-color: var(--surface-border);
+  background: oklch(var(--b2));
+}
+:root[data-theme='lofi'] .electron-shell-body > ptah-sidebar-tab button:hover {
+  background: oklch(var(--b3));
+}
+:root[data-theme='lofi'] [data-testid='canvas-hero-new-session'].btn-primary {
+  background: oklch(var(--p));
+  border-color: oklch(var(--p));
+  color: oklch(var(--pc));
+}
+:root[data-theme='lofi'] [data-testid='canvas-hero-new-session'].btn-primary:hover {
+  background: oklch(var(--p) / 0.88);
+}
+:root[data-theme='lofi'] .electron-tabs.tabs-lifted > .tab {
+  --tab-bg: oklch(var(--b1));
+}
+
+@layer components {
+/* ==========================================================================
+   PTAH GLASS LAYER v2 — one theme-agnostic glass recipe for DaisyUI v4.
+   GENERATED FILE: edit _glass-layer.src.css, run `node build.cjs`
+   (the scene data-URIs in section 3 are produced by build.cjs).
+
+   Opt-in contract (set by ThemeService on <html>):
+     data-theme="<any daisyUI v4 theme>"
+     data-glass="on"                      (absent/off => this file does nothing)
+     data-glass-mode="light|dark"         (registry value, CSS cannot infer it)
+   Surface roles (set on elements, never on global .card/.surface-3):
+     data-glass-surface="chrome"   blurred, floating: sidebar, header, panes
+     data-glass-surface="overlay"  blurred, near-opaque: menus, modals, popovers
+     data-glass-surface="content"  stable fill, no blur: reading planes, cards
+     data-glass-surface="tile"     light fill + hairline, no blur: nested blocks
+   Base / ink / accent are DERIVED from daisyUI channel vars --b1 --b2 --b3 --bc --p.
+    Ptah Glass also adjusts blur and local text backing per theme (section 3).
+
+   Paste inside `@layer components { ... }` of styles.css (after daisyUI, before utilities).
+   ========================================================================== */
+
+/* -------------------------------------------------------------------------
+   1. Tokens (light mode is the default; dark overrides below)
+   ------------------------------------------------------------------------- */
+:root[data-theme][data-glass='on'] {
+  --glass-base: oklch(var(--b1));
+  --glass-base-2: oklch(var(--b2));
+  --glass-base-3: oklch(var(--b3));
+  --glass-ink: oklch(var(--bc));
+  --glass-accent: oklch(var(--p));
+
+  --glass-blur: 16px;
+  --glass-blur-overlay: 22px;
+  --glass-saturation: 1.15;
+  --glass-brightness: 1;
+  --glass-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)) brightness(var(--glass-brightness));
+  --glass-filter-overlay: blur(var(--glass-blur-overlay)) saturate(var(--glass-saturation));
+  --glass-radius: 22px;
+  --glass-radius-inner: 14px;
+  --glass-radius-sm: 10px;
+
+  --glass-under: transparent; /* pane under-scrim (dark mode only); the LOW pane scrim is what lets the backdrop colour show inside panels */
+  --glass-under-bar: transparent; /* same, for text-dense bars (role bar) */
+  --glass-plate: oklch(var(--b1) / 0.5); /* role plate: local text scrim, fill only */
+  --glass-fill: oklch(var(--b1) / 0.44);
+  --glass-fill-raised: oklch(var(--b1) / 0.72);
+  --glass-fill-overlay: oklch(var(--b1) / 0.9);
+  --glass-fill-tile: oklch(var(--b1) / 0.5);
+  --glass-fill-input: oklch(var(--b1) / 0.66);
+  /* Scene tint: the theme's own base-100 washed once over the scene layer
+     (::before), so panes stay clear and the scene reads through them. Scene
+     and theme rules set only the alpha; the hatches below set the tint. */
+  --glass-tint-alpha: 0.5;
+  --glass-tint: oklch(var(--b1) / var(--glass-tint-alpha));
+  /* Local text scrim: the reading plane under text-dense regions (transcript
+     column, content cards, chat bubbles). It sits on the tint, so the two
+     combine. It is a separate token from --glass-plate: the plate backs short
+     labels and stays at 0.50, while long-form reading in dark mode needs a
+     denser plane (0.62, see the dark block). */
+  --glass-scrim-text: oklch(var(--b1) / 0.5);
+  --glass-hover: oklch(var(--b1) / 0.78);
+  --glass-sel: oklch(var(--b1) / 0.94);
+  --glass-bubble-user: oklch(var(--b1) / 0.95);
+  --glass-code: oklch(var(--n) / 0.97);
+  --glass-code-ink: oklch(var(--nc));
+
+  --glass-edge-top: rgb(255 255 255 / 0.8);
+  --glass-edge-bottom: rgb(255 255 255 / 0.18);
+  --glass-line: rgb(255 255 255 / 0.85);
+  --glass-line-strong: oklch(var(--bc) / 0.3);
+  --glass-input-edge: oklch(var(--bc) / 0.64);
+  --glass-glint: rgb(255 255 255 / 0.8);
+  --glass-shadow: 0 18px 44px -20px rgb(86 68 132 / 0.24), 0 2px 8px rgb(86 68 132 / 0.08);
+  --glass-shadow-overlay: 0 30px 70px -26px rgb(70 50 130 / 0.4), 0 4px 14px rgb(70 50 130 / 0.12);
+  --glass-divider: oklch(var(--bc) / 0.14);
+  --glass-scrim: oklch(var(--bc) / 0.28);
+  --glass-focus: oklch(var(--bc));
+  --glass-scroll: oklch(var(--bc) / 0.3);
+  --glass-tint-mix: 28%; /* how far toward ink a semantic tone moves to become text */
+  --glass-badge-tint: 0.14;
+  --glass-btn-tint: 0.2;
+
+  --glass-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.035'/%3E%3C/svg%3E");
+}
+
+:root[data-theme][data-glass='on'][data-glass-mode='dark'] {
+  --glass-saturation: 1.16;
+  --glass-brightness: 1.06;
+  --glass-under: oklch(var(--b1) / 0.18);
+  --glass-under-bar: oklch(var(--b1) / 0.6);
+  --glass-plate: oklch(var(--b1) / 0.5);
+  --glass-fill: oklch(var(--bc) / 0.06);
+  --glass-fill-raised: oklch(var(--bc) / 0.2);
+  --glass-fill-overlay: oklch(var(--b2) / 0.88);
+  --glass-fill-tile: oklch(var(--b1) / 0.5); /* tiles are local scrims now (were a 4.5% white veil over the 66% pane scrim) */
+  --glass-fill-input: oklch(var(--b1) / 0.58);
+  --glass-tint-alpha: 0.7;
+  --glass-scrim-text: oklch(var(--b1) / 0.62);
+  --glass-hover: oklch(var(--bc) / 0.1);
+  --glass-sel: oklch(var(--bc) / 0.12);
+  --glass-bubble-user: oklch(var(--b3) / 0.92);
+  --glass-code: oklch(var(--b1) / 0.94);
+  --glass-code-ink: oklch(var(--bc));
+
+  --glass-edge-top: rgb(255 255 255 / 0.38);
+  --glass-edge-bottom: rgb(255 255 255 / 0.06);
+  --glass-line: rgb(255 255 255 / 0.12);
+  --glass-line-strong: oklch(var(--bc) / 0.28);
+  --glass-input-edge: oklch(var(--bc) / 0.62);
+  --glass-glint: rgb(255 255 255 / 0.24);
+  --glass-shadow: 0 18px 46px -20px rgb(5 8 14 / 0.38), 0 2px 8px rgb(5 8 14 / 0.18);
+  --glass-shadow-overlay: 0 30px 72px -24px rgb(5 8 14 / 0.5), 0 4px 14px rgb(5 8 14 / 0.25);
+  --glass-divider: rgb(255 255 255 / 0.1);
+  --glass-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.05'/%3E%3C/svg%3E");
+  --glass-scrim: rgb(8 10 14 / 0.5);
+  --glass-focus: oklch(var(--bc));
+  --glass-scroll: oklch(var(--bc) / 0.34);
+  --glass-tint-mix: 0%;
+  --glass-badge-tint: 0.09;
+  --glass-btn-tint: 0.07;
+}
+
+/* -------------------------------------------------------------------------
+   2. Escape hatches: expressed as TOKEN changes so every rule follows.
+   ------------------------------------------------------------------------- */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-theme][data-glass='on']:is([data-glass-mode='dark'], [data-glass-mode='light']) {
+    --glass-fill: oklch(var(--b1) / 0.94);
+    --glass-fill-raised: oklch(var(--b1) / 0.96);
+    --glass-fill-overlay: oklch(var(--b1) / 0.98);
+    --glass-under: oklch(var(--b1) / 0.6);
+    --glass-under-bar: oklch(var(--b1) / 0.6);
+    --glass-plate: oklch(var(--b1));
+    /* No blur to soften the scene: the panes go near-opaque above, so the
+       tint goes opaque too (a flat base plane) and the reading plane is
+       near-opaque. */
+    --glass-tint: oklch(var(--b1));
+    --glass-scrim-text: oklch(var(--b1) / 0.9);
+    --glass-filter: none;
+    --glass-filter-overlay: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-theme][data-glass='on']:is([data-glass-mode='dark'], [data-glass-mode='light']) {
+    /* The tint is set here, not by scene or theme rules (they set only
+       --glass-tint-alpha), so this opaque value always wins. */
+    --glass-tint: oklch(var(--b1));
+    --glass-scrim-text: oklch(var(--b1));
+    --glass-fill: oklch(var(--b1));
+    --glass-fill-raised: oklch(var(--b2));
+    --glass-fill-overlay: oklch(var(--b1));
+    --glass-fill-tile: oklch(var(--b2));
+    --glass-plate: oklch(var(--b1));
+    --glass-under: transparent;
+    --glass-under-bar: transparent;
+    --glass-fill-input: oklch(var(--b1));
+    --glass-hover: oklch(var(--b3));
+    --glass-sel: oklch(var(--b3));
+    --glass-bubble-user: oklch(var(--b3));
+    --glass-code: oklch(var(--b1));
+    --glass-filter: none;
+    --glass-filter-overlay: none;
+    --glass-grain: none;
+    --glass-edge-top: oklch(var(--bc) / 0.5);
+    --glass-edge-bottom: oklch(var(--bc) / 0.5);
+    --glass-line: oklch(var(--bc) / 0.35);
+    --glass-glint: transparent;
+    --glass-shadow: none;
+    --glass-shadow-overlay: 0 0 0 1px oklch(var(--bc) / 0.5);
+  }
+  :root[data-glass='on']::before { display: none; } /* solid base colour only */
+}
+@media (prefers-contrast: more) {
+  :root[data-theme][data-glass='on'] {
+    --glass-edge-top: oklch(var(--bc) / 0.8);
+    --glass-edge-bottom: oklch(var(--bc) / 0.8);
+    --glass-line: oklch(var(--bc) / 0.6);
+    --glass-input-edge: oklch(var(--bc) / 0.85);
+  }
+  :root[data-glass='on'] :focus-visible { outline-width: 3px; }
+}
+@media (forced-colors: active) {
+  :root[data-glass='on']::before { display: none; }
+  :root[data-glass='on'] [data-glass-surface],
+  :root[data-glass='on'] :is(.modal-box, .dropdown-content, .mockup-code, .chat-bubble, .alert, .collapse, .stats) {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  :root[data-glass='on'] [data-glass-surface]::after,
+  :root[data-glass='on'] :is(.modal-box, .dropdown-content)::after {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: none;
+  }
+  :root[data-glass='on'] [data-glass-surface]::before { display: none; }
+  :root[data-glass='on'] :focus-visible { outline-color: Highlight; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-glass='on'] *, :root[data-glass='on'] *::before, :root[data-glass='on'] *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* -------------------------------------------------------------------------
+   3. Backdrop + per-theme override map
+   The scene is a static, fixed layer painted once: SVG sky + glows + soft ridge
+   silhouettes that sit behind every major pane, so blur has local light to transmit.
+   No network, no photo licence: generated by build.cjs.
+   ------------------------------------------------------------------------- */
+:root[data-glass='on'] {
+  background-color: var(--glass-base);
+  color: var(--glass-ink);
+}
+:root[data-glass='on'] body { background: transparent; }
+:root[data-glass='on']::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  /* Tint first (top layer), scene under it. If the scene fails to decode the
+     tint still paints over the root base colour, so the plane stays readable. */
+  background: linear-gradient(var(--glass-tint), var(--glass-tint)), var(--glass-scene, none) center / cover no-repeat;
+}
+/* Ptah Glass scenes: let more of each backdrop through, with denser local
+   backing on chrome and reading surfaces where text needs contrast. */
+:root[data-theme='ptah-glass'][data-glass='on'] {
+  --glass-blur: 0px;
+  --glass-blur-overlay: 6px;
+  --glass-scene-aurora: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%232b2e34%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%2317191d%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%2326292f%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2711%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%200.85%200%200%200%200%200.87%200%200%200%200%200.9%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27150%27%20cy%3D%27600%27%20rx%3D%27320%27%20ry%3D%27340%27%20fill%3D%27%23b43fc4%27%20opacity%3D%270.85%27%2F%3E%3Cellipse%20cx%3D%27560%27%20cy%3D%27320%27%20rx%3D%27430%27%20ry%3D%27280%27%20fill%3D%27%238a9bd0%27%20opacity%3D%270.38%27%2F%3E%3Cellipse%20cx%3D%271000%27%20cy%3D%27610%27%20rx%3D%27380%27%20ry%3D%27170%27%20fill%3D%27%23f07a1a%27%20opacity%3D%270.7%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27220%27%20rx%3D%27300%27%20ry%3D%27250%27%20fill%3D%27%2314b2d8%27%20opacity%3D%270.95%27%2F%3E%3Cellipse%20cx%3D%271430%27%20cy%3D%27650%27%20rx%3D%27300%27%20ry%3D%27190%27%20fill%3D%27%23f07a1a%27%20opacity%3D%270.85%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.07%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%2334373d%27%20opacity%3D%270.8%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%2324262b%27%20opacity%3D%270.9%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%2317191d%27%20opacity%3D%270.96%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-aurora: 0.70;
+  --glass-scene-ember: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23322b22%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%2318191c%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%232b2721%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2721%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%200.9%200%200%200%200%200.86%200%200%200%200%200.8%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27300%27%20cy%3D%27260%27%20rx%3D%27440%27%20ry%3D%27300%27%20fill%3D%27%23e4b94a%27%20opacity%3D%270.6%27%2F%3E%3Cellipse%20cx%3D%271300%27%20cy%3D%27700%27%20rx%3D%27400%27%20ry%3D%27230%27%20fill%3D%27%23f07a1a%27%20opacity%3D%270.62%27%2F%3E%3Cellipse%20cx%3D%27900%27%20cy%3D%27110%27%20rx%3D%27380%27%20ry%3D%27200%27%20fill%3D%27%23c0476e%27%20opacity%3D%270.4%27%2F%3E%3Cellipse%20cx%3D%27140%27%20cy%3D%27780%27%20rx%3D%27330%27%20ry%3D%27240%27%20fill%3D%27%238a4b1a%27%20opacity%3D%270.55%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.07%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%233b3327%27%20opacity%3D%270.8%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%2327231f%27%20opacity%3D%270.9%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%2317191d%27%20opacity%3D%270.96%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-ember: 0.50;
+  --glass-scene-tide: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%231f2d37%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%2314181d%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%231b2630%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2731%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%200.8%200%200%200%200%200.88%200%200%200%200%200.9%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%271300%27%20cy%3D%27700%27%20rx%3D%27420%27%20ry%3D%27240%27%20fill%3D%27%2345d0be%27%20opacity%3D%270.6%27%2F%3E%3Cellipse%20cx%3D%27300%27%20cy%3D%27250%27%20rx%3D%27480%27%20ry%3D%27320%27%20fill%3D%27%234b5bd6%27%20opacity%3D%270.62%27%2F%3E%3Cellipse%20cx%3D%27700%27%20cy%3D%27860%27%20rx%3D%27420%27%20ry%3D%27200%27%20fill%3D%27%2314b2d8%27%20opacity%3D%270.38%27%2F%3E%3Cellipse%20cx%3D%27100%27%20cy%3D%27700%27%20rx%3D%27300%27%20ry%3D%27240%27%20fill%3D%27%231f8f7a%27%20opacity%3D%270.5%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.07%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23233039%27%20opacity%3D%270.8%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%231b232a%27%20opacity%3D%270.9%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%2314181d%27%20opacity%3D%270.96%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-tide: 0.45;
+  --glass-scene-horizon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%2326282d%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%2317191d%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%231e2025%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2741%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%200.88%200%200%200%200%200.88%200%200%200%200%200.9%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27800%27%20cy%3D%27760%27%20rx%3D%27820%27%20ry%3D%27140%27%20fill%3D%27%23e4b94a%27%20opacity%3D%270.85%27%2F%3E%3Cellipse%20cx%3D%27200%27%20cy%3D%27150%27%20rx%3D%27420%27%20ry%3D%27270%27%20fill%3D%27%236a5acd%27%20opacity%3D%270.38%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27250%27%20rx%3D%27340%27%20ry%3D%27230%27%20fill%3D%27%238a9bd0%27%20opacity%3D%270.24%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.06%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%232c2e34%27%20opacity%3D%270.75%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%23202226%27%20opacity%3D%270.9%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%2317191d%27%20opacity%3D%270.96%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-horizon: 0.42;
+  --glass-scene-pyramid: url("./backgrounds/pyramid_energy_apex.webp");
+  --glass-tint-alpha-pyramid: 0.68;
+  --glass-scene-temple: url("./backgrounds/temple-bg.webp");
+  --glass-tint-alpha-temple: 0.68;
+}
+:root[data-theme='ptah-glass-light'][data-glass='on'] {
+  --glass-blur: 0px;
+  --glass-blur-overlay: 6px;
+  --glass-saturation: 1.08;
+  --glass-fill: oklch(var(--b1) / 0.6);
+  --glass-scrim-text: oklch(var(--b1) / 0.6);
+  --bcm: 40% 0.0614 293.53;
+  --glass-scene-aurora: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23e9e1fb%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23f6edf8%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23fde9df%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%275%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%201%200%200%200%200%201%200%200%200%200%201%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27150%27%20cy%3D%27220%27%20rx%3D%27330%27%20ry%3D%27300%27%20fill%3D%27%23b8a3f5%27%20opacity%3D%270.7%27%2F%3E%3Cellipse%20cx%3D%27620%27%20cy%3D%27360%27%20rx%3D%27420%27%20ry%3D%27280%27%20fill%3D%27%23ffd9bd%27%20opacity%3D%270.55%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27160%27%20rx%3D%27330%27%20ry%3D%27260%27%20fill%3D%27%23a9c8ff%27%20opacity%3D%270.65%27%2F%3E%3Cellipse%20cx%3D%271050%27%20cy%3D%27800%27%20rx%3D%27420%27%20ry%3D%27260%27%20fill%3D%27%23ffbf9c%27%20opacity%3D%270.7%27%2F%3E%3Cellipse%20cx%3D%27180%27%20cy%3D%27820%27%20rx%3D%27320%27%20ry%3D%27240%27%20fill%3D%27%23ffb3d0%27%20opacity%3D%270.5%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.35%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23d7c9f2%27%20opacity%3D%270.5%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%23e6d3ea%27%20opacity%3D%270.55%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%23f3ddd8%27%20opacity%3D%270.65%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-aurora: 0.38;
+  --glass-scene-ember: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23fbf0d8%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23f8efe4%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23fbe4d2%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2725%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%201%200%200%200%200%201%200%200%200%200%201%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27200%27%20cy%3D%27200%27%20rx%3D%27400%27%20ry%3D%27300%27%20fill%3D%27%23f2cf7a%27%20opacity%3D%270.72%27%2F%3E%3Cellipse%20cx%3D%271350%27%20cy%3D%27750%27%20rx%3D%27420%27%20ry%3D%27260%27%20fill%3D%27%23ffbf9c%27%20opacity%3D%270.72%27%2F%3E%3Cellipse%20cx%3D%27900%27%20cy%3D%27150%27%20rx%3D%27380%27%20ry%3D%27220%27%20fill%3D%27%23f5b3c0%27%20opacity%3D%270.45%27%2F%3E%3Cellipse%20cx%3D%27300%27%20cy%3D%27800%27%20rx%3D%27340%27%20ry%3D%27240%27%20fill%3D%27%23ffd9a8%27%20opacity%3D%270.5%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.3%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23e9d3b0%27%20opacity%3D%270.45%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%23f0d4c0%27%20opacity%3D%270.5%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%23f7dfd0%27%20opacity%3D%270.6%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-ember: 0.35;
+  --glass-scene-tide: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23e0eef2%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23eef4f6%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23e5f1ec%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2735%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%201%200%200%200%200%201%200%200%200%200%201%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%271300%27%20cy%3D%27750%27%20rx%3D%27420%27%20ry%3D%27260%27%20fill%3D%27%238fd6cb%27%20opacity%3D%270.62%27%2F%3E%3Cellipse%20cx%3D%27300%27%20cy%3D%27200%27%20rx%3D%27440%27%20ry%3D%27290%27%20fill%3D%27%23a9c8ff%27%20opacity%3D%270.62%27%2F%3E%3Cellipse%20cx%3D%27900%27%20cy%3D%27150%27%20rx%3D%27360%27%20ry%3D%27220%27%20fill%3D%27%23c9b8f5%27%20opacity%3D%270.4%27%2F%3E%3Cellipse%20cx%3D%27200%27%20cy%3D%27800%27%20rx%3D%27320%27%20ry%3D%27240%27%20fill%3D%27%23b5ecd0%27%20opacity%3D%270.5%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.3%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23c8dfe3%27%20opacity%3D%270.5%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%23d3e8e4%27%20opacity%3D%270.55%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%23e2f1ed%27%20opacity%3D%270.65%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-tide: 0.35;
+  --glass-scene-horizon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23e8e4f3%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23f3f0f8%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23f6f1ee%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%2745%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%201%200%200%200%200%201%200%200%200%200%201%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27800%27%20cy%3D%27770%27%20rx%3D%27820%27%20ry%3D%27150%27%20fill%3D%27%23f7d58a%27%20opacity%3D%270.9%27%2F%3E%3Cellipse%20cx%3D%27200%27%20cy%3D%27150%27%20rx%3D%27420%27%20ry%3D%27260%27%20fill%3D%27%23b8a3f5%27%20opacity%3D%270.45%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27250%27%20rx%3D%27340%27%20ry%3D%27230%27%20fill%3D%27%23a9b8ff%27%20opacity%3D%270.4%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.3%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23d9d2ea%27%20opacity%3D%270.5%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%23e5ddee%27%20opacity%3D%270.55%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%23f1e3dc%27%20opacity%3D%270.65%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E");
+  --glass-tint-alpha-horizon: 0.32;
+  --glass-scene-pyramid: url("./backgrounds/pyramid_energy_apex.webp");
+  --glass-tint-alpha-pyramid: 0.55;
+  --glass-scene-temple: url("./backgrounds/temple-bg.webp");
+  --glass-tint-alpha-temple: 0.55;
+}
+:root[data-theme='ptah-glass'][data-glass='on'][data-scene='aurora'] { --glass-scene: var(--glass-scene-aurora); --glass-tint-alpha: var(--glass-tint-alpha-aurora); }
+:root[data-theme='ptah-glass'][data-glass='on'][data-scene='ember'] { --glass-scene: var(--glass-scene-ember); --glass-tint-alpha: var(--glass-tint-alpha-ember); }
+:root[data-theme='ptah-glass'][data-glass='on'][data-scene='tide'] { --glass-scene: var(--glass-scene-tide); --glass-tint-alpha: var(--glass-tint-alpha-tide); }
+:root[data-theme='ptah-glass'][data-glass='on'][data-scene='horizon'] { --glass-scene: var(--glass-scene-horizon); --glass-tint-alpha: var(--glass-tint-alpha-horizon); }
+:root[data-theme='ptah-glass'][data-glass='on'][data-scene='pyramid'] { --glass-scene: var(--glass-scene-pyramid); --glass-tint-alpha: var(--glass-tint-alpha-pyramid); }
+:root[data-theme='ptah-glass'][data-glass='on'][data-scene='temple'] { --glass-scene: var(--glass-scene-temple); --glass-tint-alpha: var(--glass-tint-alpha-temple); }
+:root[data-theme='ptah-glass-light'][data-glass='on'][data-scene='aurora'] { --glass-scene: var(--glass-scene-aurora); --glass-tint-alpha: var(--glass-tint-alpha-aurora); }
+:root[data-theme='ptah-glass-light'][data-glass='on'][data-scene='ember'] { --glass-scene: var(--glass-scene-ember); --glass-tint-alpha: var(--glass-tint-alpha-ember); }
+:root[data-theme='ptah-glass-light'][data-glass='on'][data-scene='tide'] { --glass-scene: var(--glass-scene-tide); --glass-tint-alpha: var(--glass-tint-alpha-tide); }
+:root[data-theme='ptah-glass-light'][data-glass='on'][data-scene='horizon'] { --glass-scene: var(--glass-scene-horizon); --glass-tint-alpha: var(--glass-tint-alpha-horizon); }
+:root[data-theme='ptah-glass-light'][data-glass='on'][data-scene='pyramid'] { --glass-scene: var(--glass-scene-pyramid); --glass-tint-alpha: var(--glass-tint-alpha-pyramid); }
+:root[data-theme='ptah-glass-light'][data-glass='on'][data-scene='temple'] { --glass-scene: var(--glass-scene-temple); --glass-tint-alpha: var(--glass-tint-alpha-temple); }
+:root[data-theme='nord'][data-glass='on'] { --glass-scene: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23e8edf3%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23d3dde8%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23e3eaf1%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%274%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%201%200%200%200%200%201%200%200%200%200%201%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27160%27%20cy%3D%27300%27%20rx%3D%27330%27%20ry%3D%27300%27%20fill%3D%27%23a3bad3%27%20opacity%3D%270.55%27%2F%3E%3Cellipse%20cx%3D%27620%27%20cy%3D%27350%27%20rx%3D%27420%27%20ry%3D%27280%27%20fill%3D%27%23ffffff%27%20opacity%3D%270.6%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27170%27%20rx%3D%27320%27%20ry%3D%27260%27%20fill%3D%27%239fb8d6%27%20opacity%3D%270.55%27%2F%3E%3Cellipse%20cx%3D%271050%27%20cy%3D%27800%27%20rx%3D%27420%27%20ry%3D%27260%27%20fill%3D%27%23c8d5e3%27%20opacity%3D%270.6%27%2F%3E%3Cellipse%20cx%3D%27180%27%20cy%3D%27820%27%20rx%3D%27320%27%20ry%3D%27240%27%20fill%3D%27%23b3c7dc%27%20opacity%3D%270.45%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.4%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23aebdce%27%20opacity%3D%270.55%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%2397a9bf%27%20opacity%3D%270.55%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%238196af%27%20opacity%3D%270.6%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E"); }
+:root[data-theme='cupcake'][data-glass='on'] { --glass-scene: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%23fbeee6%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%23f9e6ec%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%23fdf3e3%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%276%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%201%200%200%200%200%201%200%200%200%200%201%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27150%27%20cy%3D%27240%27%20rx%3D%27330%27%20ry%3D%27300%27%20fill%3D%27%23f5b6c9%27%20opacity%3D%270.6%27%2F%3E%3Cellipse%20cx%3D%27620%27%20cy%3D%27360%27%20rx%3D%27420%27%20ry%3D%27280%27%20fill%3D%27%23fff1d6%27%20opacity%3D%270.7%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27170%27%20rx%3D%27320%27%20ry%3D%27260%27%20fill%3D%27%23bfe6dd%27%20opacity%3D%270.6%27%2F%3E%3Cellipse%20cx%3D%271050%27%20cy%3D%27800%27%20rx%3D%27420%27%20ry%3D%27260%27%20fill%3D%27%23fbc8a4%27%20opacity%3D%270.65%27%2F%3E%3Cellipse%20cx%3D%27180%27%20cy%3D%27820%27%20rx%3D%27320%27%20ry%3D%27240%27%20fill%3D%27%23e8c2e0%27%20opacity%3D%270.5%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.4%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%23f0cfd8%27%20opacity%3D%270.5%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%23ebc4cf%27%20opacity%3D%270.5%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%23f3d4c4%27%20opacity%3D%270.6%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E"); }
+:root[data-theme='dracula'][data-glass='on'] { --glass-scene: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201600%201000%27%20preserveAspectRatio%3D%27xMidYMid%20slice%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27s%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%232f2c45%27%2F%3E%3Cstop%20offset%3D%27.62%27%20stop-color%3D%27%231d1c2c%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%232c2a40%27%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%27g%27%20x%3D%27-50%25%27%20y%3D%27-50%25%27%20width%3D%27200%25%27%20height%3D%27200%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%2770%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r0%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%277%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r1%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%275%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27r2%27%20x%3D%27-5%25%27%20y%3D%27-20%25%27%20width%3D%27110%25%27%20height%3D%27140%25%27%3E%3CfeGaussianBlur%20stdDeviation%3D%273%27%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%27n%27%20x%3D%270%27%20y%3D%270%27%20width%3D%27100%25%27%20height%3D%27100%25%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.0032%20.0055%27%20numOctaves%3D%273%27%20seed%3D%279%27%2F%3E%3CfeColorMatrix%20type%3D%27matrix%27%20values%3D%270%200%200%200%200.85%200%200%200%200%200.8%200%200%200%200%200.95%200%200%200%201.6%20-.55%27%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20fill%3D%27url(%23s)%27%2F%3E%3Cg%20filter%3D%27url(%23g)%27%3E%3Cellipse%20cx%3D%27160%27%20cy%3D%27580%27%20rx%3D%27300%27%20ry%3D%27330%27%20fill%3D%27%238b6fb8%27%20opacity%3D%270.14%27%2F%3E%3Cellipse%20cx%3D%27600%27%20cy%3D%27340%27%20rx%3D%27420%27%20ry%3D%27280%27%20fill%3D%27%23b8aadb%27%20opacity%3D%270.09%27%2F%3E%3Cellipse%20cx%3D%271010%27%20cy%3D%27800%27%20rx%3D%27380%27%20ry%3D%27220%27%20fill%3D%27%23d9807a%27%20opacity%3D%270.11%27%2F%3E%3Cellipse%20cx%3D%271400%27%20cy%3D%27240%27%20rx%3D%27280%27%20ry%3D%27240%27%20fill%3D%27%237f6fb5%27%20opacity%3D%270.13%27%2F%3E%3Cellipse%20cx%3D%271420%27%20cy%3D%27760%27%20rx%3D%27260%27%20ry%3D%27240%27%20fill%3D%27%23d9807a%27%20opacity%3D%270.11%27%2F%3E%3C%2Fg%3E%3Crect%20width%3D%271600%27%20height%3D%271000%27%20filter%3D%27url(%23n)%27%20opacity%3D%270.07%27%2F%3E%3Cpath%20d%3D%27M0%20640%20C140%20590%20260%20560%20400%20590%20S640%20660%20800%20610%20S1100%20520%201280%20570%20S1500%20640%201600%20600%20V1000%20H0Z%27%20fill%3D%27%233b3757%27%20opacity%3D%270.7%27%20filter%3D%27url(%23r0)%27%2F%3E%3Cpath%20d%3D%27M0%20770%20C180%20700%20340%20690%20520%20735%20S820%20810%201000%20745%20S1320%20660%201480%20715%20S1560%20745%201600%20735%20V1000%20H0Z%27%20fill%3D%27%232a2740%27%20opacity%3D%270.82%27%20filter%3D%27url(%23r1)%27%2F%3E%3Cpath%20d%3D%27M0%20890%20C200%20845%20420%20855%20640%20885%20S1020%20925%201240%20872%20S1500%20835%201600%20865%20V1000%20H0Z%27%20fill%3D%27%231c1a2c%27%20opacity%3D%270.92%27%20filter%3D%27url(%23r2)%27%2F%3E%3C%2Fsvg%3E"); }
+
+
+/* Rare per-theme ink/tint overrides (measured; see NOTES.md). */
+/* Per-theme tint alpha, measured over each theme's own scene: the smallest alpha at which the caption ink (--bcm) clears 4.5:1 and
+   body ink 6.2:1 at the single worst pixel, bare and on a chrome pane, at
+   1280 and 900 wide, plus a 0.06 margin, kept inside the 0.38-0.50 light
+   band unless the scene needs more. Only the alpha is set here: the escape
+   hatches own --glass-tint. The mode attribute keeps these at (0,4,0) so they
+    outrank the token blocks above. The ptah-glass pair uses its scene values
+    above, with local chrome and reading scrims for image scenes. The scene
+    rules set only --glass-scene and --glass-tint-alpha.
+    glass-scrim.spec.ts pins these measured values.
+     nord     needs 0.65 (caption 3.99:1 bare at 0.50) -> 0.72
+     cupcake  needs 0.16                              -> 0.38 (band floor) */
+:root[data-theme='nord'][data-glass='on'][data-glass-mode='light'] { --glass-tint-alpha: 0.72; }
+:root[data-theme='cupcake'][data-glass='on'][data-glass-mode='light'] { --glass-tint-alpha: 0.38; }
+/* Dracula's caption ink is limited by the chrome pane's own light fill
+   (base-content at 6 %), so tint alpha cannot fix it. Its glass caption ink
+   is re-derived instead by the rule of the --bcm block (base-content mixed
+   toward base-100 in OKLCH by the largest fraction that clears 4.6:1),
+   against the brightest pixel of the tinted scene and a pane at 0.70.
+   Glass only: the solid --bcm above is unchanged.
+     dracula  caption 4.96:1 bare / 4.36:1 pane -> 4.64:1 (mix 37.5 %, 5.75:1 on base-100) */
+:root[data-theme='dracula'][data-glass='on'][data-glass-mode='dark'] { --bcm: 71.9009% 0.013235 170.6564; }
+
+/* -------------------------------------------------------------------------
+   4. Surface roles
+   ------------------------------------------------------------------------- */
+:where([data-glass-surface]) { position: relative; isolation: isolate; }
+
+/* The fill and the blur sit on ::after, not on the surface. `backdrop-filter`
+   on the surface makes that element the containing block for position:fixed
+   descendants. A settings scroller (overflow-y: auto) or a pane
+   (overflow: hidden) inside that box then clips the popover, and floating-ui's
+   viewport coordinates are applied relative to the pane, so the panel lands
+   under the next card. The pseudo is not an ancestor, so fixed panels stay
+   viewport-fixed. isolation keeps z-index -1 inside the surface. The element
+   background stays transparent so the pseudo blurs the scene, not its own fill. */
+:root[data-glass='on'] :is([data-glass-surface='chrome'], [data-glass-surface='bar']),
+:root[data-glass='on'] [data-glass-surface='overlay'],
+:root[data-glass='on'] :is(.modal-box, .dropdown-content) {
+  background: transparent;
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-pane-shadow, inset 0 1px 0 var(--glass-glint), var(--glass-shadow));
+  color: var(--glass-ink);
+  isolation: isolate;
+}
+:root[data-glass='on'] :is([data-glass-surface='chrome'], [data-glass-surface='bar'])::after,
+:root[data-glass='on'] [data-glass-surface='overlay']::after,
+:root[data-glass='on'] :is(.modal-box, .dropdown-content)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--glass-grain), linear-gradient(var(--glass-fill), var(--glass-fill)), linear-gradient(var(--glass-under), var(--glass-under));
+  background-size: 160px 160px, auto, auto;
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+:root[data-glass='on'] [data-glass-surface='overlay'],
+:root[data-glass='on'] :is(.modal-box, .dropdown-content) {
+  background: transparent;
+  box-shadow: var(--glass-overlay-shadow, inset 0 1px 0 var(--glass-glint), var(--glass-shadow-overlay));
+}
+:root[data-glass='on'] [data-glass-surface='overlay']::after,
+:root[data-glass='on'] :is(.modal-box, .dropdown-content)::after {
+  background: var(--glass-grain), var(--glass-fill-overlay);
+  background-size: 160px 160px, auto;
+  -webkit-backdrop-filter: var(--glass-filter-overlay);
+  backdrop-filter: var(--glass-filter-overlay);
+}
+:root[data-glass='on'] :is(.dropdown-content) { border-radius: var(--glass-radius-inner); padding: 0.375rem; }
+
+/* Keep the glass palette while removing backdrop sampling for accessibility,
+   the user's preference, or software GPU composition. */
+:root[data-glass-effects='off'] [data-glass-surface]::after,
+:root[data-glass-effects='off'] :is(.modal-box, .dropdown-content)::after,
+:root[data-gpu-compositing='software'] [data-glass-surface]::after,
+:root[data-gpu-compositing='software'] :is(.modal-box, .dropdown-content)::after,
+:root[data-gpu-compositing='disabled'] [data-glass-surface]::after,
+:root[data-gpu-compositing='disabled'] :is(.modal-box, .dropdown-content)::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: oklch(var(--b1) / 0.96) !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root [data-glass-surface]::after,
+  :root :is(.modal-box, .dropdown-content)::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: oklch(var(--b1) / 0.96) !important;
+  }
+}
+
+/* bar: chrome recipe with a denser under-scrim, for text-dense strips (app header, toolbars). Same single blur, still on ::after. */
+:root[data-glass='on'] [data-glass-surface='bar'] {
+  background: transparent;
+}
+:root[data-glass='on'] [data-glass-surface='bar']::after {
+  background: var(--glass-grain), linear-gradient(var(--glass-fill), var(--glass-fill)), linear-gradient(var(--glass-under-bar), var(--glass-under-bar));
+  background-size: 160px 160px, auto, auto;
+}
+/* plate: local text scrim for an unframed block of text that sits directly on a chrome pane (list groups, section headings,
+   date pills, progress rows). Fill only: no blur, no rim. Replaces the old blanket pane scrim. */
+:root[data-glass='on'] [data-glass-surface='plate'] {
+  background: var(--glass-plate);
+  border-radius: var(--glass-radius-inner);
+  color: var(--glass-ink);
+}
+:root[data-glass='on'] [data-glass-surface='plate'].pill { display: inline-block; padding: 2px 12px; border-radius: 9999px; }
+
+/* content: stable reading plane, no blur */
+:root[data-glass='on'] [data-glass-surface='content'] {
+  background: var(--glass-scrim-text);
+  border-radius: var(--glass-radius-inner);
+  box-shadow: var(--glass-content-shadow, inset 0 1px 0 var(--glass-glint), var(--glass-shadow));
+  color: var(--glass-ink);
+}
+/* TASK_2026_2285_304a: one card inset for every content card of the Settings page. */
+:root[data-glass='on'] .settings-page [data-glass-surface='content'] { padding: var(--ptah-card-padding-lg); }
+/* tile: nested block, fill + hairline, no blur */
+:root[data-glass='on'] [data-glass-surface='tile'] {
+  background: var(--glass-fill-tile);
+  border: 1px solid var(--glass-frame, var(--glass-line));
+  border-radius: var(--glass-radius-inner);
+  box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint));
+  color: var(--glass-ink);
+}
+:root[data-glass='on'][data-glass-mode='light'] [data-glass-surface='tile'] {
+  box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint), 0 8px 18px -12px rgb(86 68 132 / 0.3));
+}
+
+/* directional rim: masked 1px gradient, strongest top-left, weakest bottom-right */
+:root[data-glass='on'] :is([data-glass-surface='chrome'], [data-glass-surface='bar'])::before,
+:root[data-glass='on'] [data-glass-surface='overlay']::before,
+:root[data-glass='on'] [data-glass-surface='content']::before,
+:root[data-glass='on'] :is(.modal-box, .dropdown-content)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(145deg, var(--glass-edge-top), var(--glass-edge-bottom) 70%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+:root[data-glass='on'] [data-glass-surface='content']::before { opacity: 0.8; }
+
+/* modal scrim: flat dim, never blurred */
+:root[data-glass='on'] .modal[open],
+:root[data-glass='on'] .modal.modal-open,
+:root[data-glass='on'] .modal:target,
+:root[data-glass='on'] .modal-toggle:checked + .modal {
+  background-color: var(--glass-scrim);
+}
+
+:root[data-glass='on'] .cdk-overlay-backdrop:is(.ptah-modal-backdrop, .ptah-drawer-backdrop) {
+  background-color: var(--glass-scrim);
+  backdrop-filter: none;
+}
+
+:root[data-glass='on'] .ptah-cdk-modal-box {
+  position: relative;
+}
+
+:root[data-glass='on'] .ptah-cdk-modal-box .ptah-modal-scroll-shadow {
+  background: none;
+}
+
+/* The header bar isolates (surface role); lift it so its dropdowns (theme picker) paint above the panes below. */
+:root[data-glass='on'] [data-glass-surface='bar'] { z-index: 30; }
+
+/* Every surface role isolates, which traps the z-40/z-50 of a native
+   popover (panel + fixed backdrop stay in the component DOM) inside the
+   surface that hosts it — later siblings then paint above the panel and
+   intercept its clicks (marketplace provider cards, the canvas rail menu
+   over the board panes). `.popover-panel`
+   exists in the DOM only while a popover is open, so lift exactly the
+   hosting surface for exactly that time. Same lift level as the bar.
+   The surface's own z-index does not escape an inline custom-element host
+   (a host with no display), so the following block sibling
+   paints over the panel. Lift the host that directly wraps that surface. */
+:root[data-glass='on'] [data-glass-surface]:has(.popover-panel, .suggestions-panel) { z-index: 30; }
+:root[data-glass='on'] :has(> [data-glass-surface='content']:has(.popover-panel, .suggestions-panel)) {
+  position: relative;
+  z-index: 30;
+}
+
+/* Open dialogs must lift every enclosing glass context above the header.
+   Keep blur on ::after: these ancestors must not contain fixed descendants.
+   The Electron body is a flex item, so z-index works without positioning it.
+   Preserve absolute/fixed/sticky positioning on all hosting surfaces.
+   Native top-layer popovers still paint above the dialog. */
+:root[data-glass='on'] [data-glass-surface]:has(.modal:is([open], .modal-open, :target), .modal-toggle:checked + .modal),
+:root[data-glass='on'] .electron-shell-root > .electron-shell-body:has(> [data-glass-surface] .modal:is([open], .modal-open, :target), > [data-glass-surface] .modal-toggle:checked + .modal) {
+  z-index: 40;
+}
+
+:root[data-glass='on'] .border-base-300 { border-color: var(--glass-line); }
+
+:root[data-glass='on'] .divider { color: oklch(var(--bcm, var(--bc))); font-size: 0.75rem; }
+:root[data-glass='on'] .divider::before,
+:root[data-glass='on'] .divider::after { background-color: var(--glass-divider); height: 1px; }
+
+/* -------------------------------------------------------------------------
+   5. Components (all theme-agnostic: only channel vars + glass tokens)
+   ------------------------------------------------------------------------- */
+/* semantic tone -> text ink = tone mixed toward the theme ink (keeps contrast on any theme) */
+:root[data-glass='on'] :is(.btn-primary, .btn-secondary, .badge-primary, .badge-secondary, .alert-primary, .progress-primary) { --g-tone-fill: var(--p); }
+:root[data-glass='on'] :is(.btn-accent, .badge-accent) { --g-tone-fill: var(--a); }
+:root[data-glass='on'] :is(.btn-info, .badge-info, .alert-info) { --g-tone-fill: var(--in); }
+:root[data-glass='on'] :is(.btn-success, .badge-success, .alert-success) { --g-tone-fill: var(--su); }
+:root[data-glass='on'] :is(.btn-warning, .badge-warning, .alert-warning) { --g-tone-fill: var(--wa); }
+:root[data-glass='on'] :is(.btn-error, .badge-error, .alert-error) { --g-tone-fill: var(--er); }
+:root[data-glass='on'] :is([class*='btn-'], [class*='badge-'], [class*='alert-']) {
+  --g-tone: color-mix(in oklch, oklch(var(--g-tone-fill, var(--bc))) var(--glass-tint-mix), oklch(var(--bc)));
+}
+
+/* buttons */
+:root[data-glass='on'] .btn {
+  background: var(--glass-fill-tile);
+  border: var(--border-btn, 1px) solid var(--glass-frame, var(--glass-line));
+  color: var(--glass-ink);
+  box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint));
+  text-transform: none;
+  font-weight: 550;
+}
+:root[data-glass='on'] .btn:hover { background: var(--glass-hover); border-color: var(--glass-frame, var(--glass-line-strong)); }
+:root[data-glass='on'] .btn:active { transform: translateY(1px); }
+:root[data-glass='on'] .btn-active { background: var(--glass-sel); border-color: var(--glass-line-strong); }
+:root[data-glass='on'] .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; }
+:root[data-glass='on'] .btn-ghost:hover { background: var(--glass-hover); border-color: var(--glass-frame, var(--glass-line)); }
+:root[data-glass='on'] .btn-link { background: transparent; border-color: transparent; box-shadow: none; color: var(--glass-ink); text-decoration: underline; }
+:root[data-glass='on'] .btn-link:hover { background: transparent; border-color: transparent; }
+:root[data-glass='on'] .btn-outline { background: var(--glass-outline-fill, transparent); border-color: var(--glass-frame, var(--glass-line-strong)); box-shadow: var(--glass-outline-raise, var(--glass-raise, none)); }
+:root[data-glass='on'] .btn-outline:hover { background: var(--glass-outline-hover, var(--glass-hover)); }
+
+/* primary = the one saturated action (theme's own --p); filled, glint on top */
+:root[data-glass='on'] .btn-primary {
+  background: oklch(var(--p));
+  border-color: transparent;
+  color: oklch(var(--pc));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), 0 8px 20px -10px oklch(var(--p) / 0.7);
+}
+:root[data-glass='on'] .btn-primary:hover { background: oklch(var(--p)); filter: brightness(1.08); border-color: transparent; }
+:root[data-glass='on'] .btn-primary.btn-outline { background: transparent; border-color: oklch(var(--p) / 0.7); color: var(--g-tone); box-shadow: none; }
+:root[data-glass='on'] .btn-primary.btn-outline:hover { background: oklch(var(--p) / 0.14); filter: none; }
+
+:root[data-glass='on'] :is(.btn-secondary, .btn-accent) {
+  background: oklch(var(--g-tone-fill) / var(--glass-btn-tint));
+  border-color: oklch(var(--g-tone-fill) / 0.55);
+  color: var(--g-tone);
+}
+:root[data-glass='on'] :is(.btn-secondary, .btn-accent):hover { background: oklch(var(--g-tone-fill) / 0.3); }
+:root[data-glass='on'] .btn-neutral { background: oklch(var(--n) / 0.9); border-color: var(--glass-line-strong); color: oklch(var(--nc)); }
+:root[data-glass='on'] .btn-neutral:hover { background: oklch(var(--n)); filter: brightness(1.12); }
+:root[data-glass='on'] :is(.btn-info, .btn-success, .btn-warning, .btn-error) {
+  background: oklch(var(--g-tone-fill));
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+:root[data-glass='on'] .btn-info { color: oklch(var(--inc)); }
+:root[data-glass='on'] .btn-success { color: oklch(var(--suc)); }
+:root[data-glass='on'] .btn-warning { color: oklch(var(--wac)); }
+:root[data-glass='on'] .btn-error { color: oklch(var(--erc)); }
+:root[data-glass='on'] :is(.btn-info, .btn-success, .btn-warning, .btn-error):hover { background: oklch(var(--g-tone-fill)); filter: brightness(1.08); border-color: transparent; }
+:root[data-glass='on'] :is(.btn-secondary, .btn-accent, .btn-info, .btn-success, .btn-warning, .btn-error).btn-outline { background: transparent; border-color: oklch(var(--g-tone-fill) / 0.65); color: var(--g-tone); box-shadow: none; filter: none; }
+:root[data-glass='on'] :is(.btn-secondary, .btn-accent, .btn-info, .btn-success, .btn-warning, .btn-error).btn-outline:hover { background: oklch(var(--g-tone-fill) / 0.16); }
+:root[data-glass='on'] .btn:is(:disabled, [disabled], .btn-disabled) { background: var(--glass-fill-tile); border-color: var(--glass-line); color: oklch(var(--bc) / 0.4); box-shadow: none; filter: none; }
+
+/* forms */
+:root[data-glass='on'] :is(.input, .select, .textarea):not([data-ptah-control]) {
+  background: var(--glass-fill-input);
+  border-color: var(--glass-input-edge);
+  color: var(--glass-ink);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1);
+}
+:root[data-glass='on'] :is(.input, .select, .textarea)::placeholder { color: oklch(var(--bcm, var(--bc))); opacity: 1; }
+:root[data-glass='on'] .textarea:not([data-ptah-control]) { border-radius: var(--glass-radius-inner); }
+:root[data-glass='on'] :is(.input, .select, .textarea):not([data-ptah-control]):focus,
+:root[data-glass='on'] .input:not([data-ptah-control]):focus-within {
+  outline: 2px solid var(--glass-focus);
+  outline-offset: 2px;
+  border-color: var(--glass-focus);
+  box-shadow: 0 0 0 5px oklch(var(--p) / 0.28);
+}
+:root[data-glass='on'] .input input { background: transparent; }
+:root[data-glass='on'] :is(.input, .select, .textarea):not([data-ptah-control]):disabled { background: var(--glass-fill-tile); border-color: var(--glass-line); color: oklch(var(--bc) / 0.4); }
+:root[data-glass='on'] .label-text { color: var(--glass-ink); }
+:root[data-glass='on'] :is(.checkbox, .radio) { border-color: var(--glass-input-edge); }
+:root[data-glass='on'] .toggle { color: var(--glass-input-edge); background-color: var(--glass-fill-input); --tglbg: var(--glass-input-edge); border-color: var(--glass-input-edge); }
+:root[data-glass='on'] .toggle:checked { background-color: oklch(var(--p)); border-color: oklch(var(--p)); color: oklch(var(--pc)); --tglbg: oklch(var(--pc)); }
+:root[data-glass='on'] :is(.checkbox, .radio):checked { background-color: oklch(var(--p)); border-color: oklch(var(--p)); }
+:root[data-glass='on'] .checkbox:checked { color: oklch(var(--pc)); }
+:root[data-glass='on'] .range { --range-shdw: var(--p); }
+:root[data-glass='on'] .range::-webkit-slider-runnable-track { background: var(--glass-input-edge); height: 0.5rem; border-radius: 9999px; }
+:root[data-glass='on'] .range::-webkit-slider-thumb { background-color: oklch(var(--bc)); border: 3px solid oklch(var(--p)); }
+
+/* menu / nav: neutral selected glass + a small primary indicator */
+:root[data-glass='on'] .menu li > :is(a, button, summary),
+:root[data-glass='on'] .menu li > details > summary { color: inherit; text-decoration: none; }
+:root[data-glass='on'] .menu li > *:not(ul, .menu-title, details, .btn) { border-radius: var(--glass-radius-sm); border: 1px solid transparent; }
+:root[data-glass='on'] .menu li > *:not(ul, .menu-title, details, .btn):hover,
+:root[data-glass='on'] .menu li > *:not(ul, .menu-title, details, .btn):focus-visible { background: var(--glass-hover); cursor: pointer; }
+:root[data-glass='on'] .menu li > *:not(ul, .menu-title, details, .btn):active,
+:root[data-glass='on'] .menu li > *:not(ul, .menu-title, details, .btn).active,
+:root[data-glass='on'] .menu li > *:not(ul, .menu-title, details, .btn)[aria-current='page'],
+:root[data-glass='on'] .menu li > details > summary:active {
+  background-color: var(--glass-sel);
+  background-image: linear-gradient(oklch(var(--p)), oklch(var(--p)));
+  background-repeat: no-repeat;
+  background-size: 3px 52%;
+  background-position: 5px center;
+  border-color: var(--glass-line-strong);
+  color: var(--glass-ink);
+  box-shadow: inset 0 1px 0 var(--glass-glint);
+}
+:root[data-glass='on'] .menu-title { color: oklch(var(--bcm, var(--bc))); font-size: 0.6875rem; letter-spacing: 0.1em; text-transform: uppercase; }
+:root[data-glass='on'] .link { color: inherit; }
+:root[data-glass='on'] :is(.link-primary, .link-secondary) { color: var(--g-tone, inherit); }
+:root[data-glass='on'] :is(.menu, .tabs, .navbar, .btn, .dropdown-content, .breadcrumbs) a:not(.link) { color: inherit; }
+
+:root[data-glass='on'] .tabs-boxed { background: var(--glass-fill-tile); border: 1px solid var(--glass-line); border-radius: 9999px; padding: 0.25rem; box-shadow: inset 0 1px 0 var(--glass-glint); }
+:root[data-glass='on'] .tab { color: oklch(var(--bcm, var(--bc))); }
+:root[data-glass='on'] .tab:hover { color: var(--glass-ink); }
+:root[data-glass='on'] .tabs-boxed .tab { border-radius: 9999px; }
+:root[data-glass='on'] .tabs-boxed .tab.tab-active:not(.tab-disabled):not([disabled]),
+:root[data-glass='on'] .tabs-boxed :is(input:checked) {
+  background: var(--glass-sel);
+  color: var(--glass-ink);
+  box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint), 0 6px 14px -8px rgb(5 8 14 / 0.5));
+}
+:root[data-glass='on'] .tabs-bordered > .tab { border-bottom-color: var(--glass-line-strong); }
+:root[data-glass='on'] .tabs-bordered > .tab.tab-active:not(.tab-disabled):not([disabled]) { border-bottom-color: oklch(var(--p)); color: var(--glass-ink); }
+:root[data-glass='on'] .join > :is(.btn:not(.btn-primary), .input, .select) { background: var(--glass-fill-tile); border-color: var(--glass-line-strong); }
+:root[data-glass='on'] .join > .btn-active { background: var(--glass-sel); }
+:root[data-glass='on'] .join :where(.btn, .input, .select):focus-visible { outline-offset: -2px; }
+
+/* feedback + data */
+:root[data-glass='on'] .badge { background: var(--glass-fill-tile); border: 1px solid var(--glass-line-strong); color: var(--glass-ink); }
+:root[data-glass='on'] .badge:is(.badge-primary, .badge-secondary, .badge-accent, .badge-info, .badge-success, .badge-warning, .badge-error) {
+  background: oklch(var(--g-tone-fill) / var(--glass-badge-tint));
+  border-color: oklch(var(--g-tone-fill) / 0.55);
+  color: var(--g-tone);
+}
+:root[data-glass='on'] .badge-outline { background: transparent; }
+:root[data-glass='on'] .badge-ghost { background: var(--glass-fill-tile); border-color: var(--glass-line); }
+:root[data-glass='on'] .badge-neutral { background: oklch(var(--n) / 0.9); color: oklch(var(--nc)); }
+
+:root[data-glass='on'] .alert { background: var(--glass-fill-tile); background-image: none; border: 1px solid var(--glass-line-strong); border-radius: var(--glass-radius-inner); color: var(--glass-ink); box-shadow: inset 0 1px 0 var(--glass-glint); }
+:root[data-glass='on'] .alert:is(.alert-info, .alert-success, .alert-warning, .alert-error) { background: oklch(var(--g-tone-fill) / 0.16); border-color: oklch(var(--g-tone-fill) / 0.55); color: var(--glass-ink); }
+:root[data-glass='on'] .alert > svg { color: var(--g-tone, var(--glass-ink)); flex-shrink: 0; }
+
+:root[data-glass='on'] :is(.collapse, .stats) { background: var(--glass-fill-tile); border: 1px solid var(--glass-frame, var(--glass-line)); border-radius: var(--glass-radius-inner); box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint)); color: var(--glass-ink); }
+:root[data-glass='on'][data-glass-mode='light'] :is(.collapse, .stats) { box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint), 0 8px 18px -12px rgb(86 68 132 / 0.3)); }
+:root[data-glass='on'] .collapse-title { color: var(--glass-ink); }
+:root[data-glass='on'] .collapse:has(> input:focus-visible) { outline: 2px solid var(--glass-focus); outline-offset: 2px; }
+:root[data-glass='on'] .stats > :not([hidden]) ~ :not([hidden]) { border-color: var(--glass-divider); }
+:root[data-glass='on'] :is(.stat-title, .stat-desc) { color: oklch(var(--bcm, var(--bc))); opacity: 1; }
+:root[data-glass='on'] .stat-value { color: var(--glass-ink); }
+
+:root[data-glass='on'] .table { color: var(--glass-ink); }
+:root[data-glass='on'] .table :where(thead, tfoot) { color: oklch(var(--bcm, var(--bc))); }
+:root[data-glass='on'] .table :where(thead tr, tbody tr:not(:last-child), tbody tr:first-child:last-child) { border-bottom-color: var(--glass-divider); }
+:root[data-glass='on'] .table-zebra tbody tr:nth-child(even) :is(th, td), :root[data-glass='on'] .table-zebra tbody tr:nth-child(even) { background-color: var(--glass-fill-tile); }
+:root[data-glass='on'] .table tbody tr.hover:hover :is(th, td) { background-color: var(--glass-hover); }
+
+:root[data-glass='on'] .progress { background-color: var(--glass-hover); }
+:root[data-glass='on'] .progress::-webkit-progress-bar { background-color: var(--glass-hover); border-radius: 9999px; }
+:root[data-glass='on'] .progress-primary { color: oklch(var(--p)); }
+:root[data-glass='on'] .progress-primary::-webkit-progress-value { background: linear-gradient(90deg, oklch(var(--p) / 0.75), oklch(var(--p))); }
+
+:root[data-glass='on'] .tooltip:before { border-radius: 0.75rem; padding: 0.375rem 0.75rem; font-size: 0.75rem; box-shadow: inset 0 0 0 1px var(--glass-line-strong), 0 10px 24px -8px rgb(5 8 14 / 0.5); }
+
+/* chat: near-solid reading planes, never blurred */
+:root[data-glass='on'] .chat-bubble { background: var(--glass-scrim-text); border: 1px solid var(--glass-frame, var(--glass-line)); color: var(--glass-ink); border-radius: var(--glass-radius-inner); box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint)); }
+:root[data-glass='on'] .chat-bubble::before { display: none; }
+:root[data-glass='on'] .chat-start .chat-bubble { border-end-start-radius: 0.375rem; }
+:root[data-glass='on'] .chat-end .chat-bubble { border-end-end-radius: 0.375rem; }
+:root[data-glass='on'] .chat-bubble-primary { background: var(--glass-bubble-user); border-color: var(--glass-frame, var(--glass-line-strong)); color: var(--glass-ink); }
+:root[data-glass='on'] .chat-header { color: oklch(var(--bcm, var(--bc))); background: var(--glass-plate); border-radius: 9999px; padding: 1px 9px; } /* message meta sits directly on the pane: it carries its own plate */
+:root[data-glass='on'] .kbd { background: var(--glass-fill-tile); border-color: var(--glass-line-strong); color: var(--glass-ink); }
+:root[data-glass='on'] .mockup-code { background: var(--glass-code); color: var(--glass-code-ink); border: 1px solid var(--glass-frame, var(--glass-line)); border-radius: var(--glass-radius-inner); box-shadow: var(--glass-raise, inset 0 1px 0 var(--glass-glint)); }
+:root[data-glass='on'] .mockup-code::before { display: none; }
+
+/* -------------------------------------------------------------------------
+   6. Text, selection, focus, scrollbars
+   ------------------------------------------------------------------------- */
+:root[data-glass='on'] ::selection { background: oklch(var(--p) / 0.38); color: inherit; }
+:root[data-glass='on'] :focus-visible { outline: 2px solid var(--glass-focus); outline-offset: 2px; }
+/* dark glass: the ring is bounded by a dark halo (fills the 2px gap and 1px beyond the ring) so it holds 3:1 even over the brightest backdrop colour */
+:root[data-glass='on'][data-glass-mode='dark'] :focus-visible { box-shadow: 0 0 0 5px oklch(var(--b1) / 0.9); }
+/* Opt-in for elements whose own outline colour (a Tailwind utility or a component rule)
+   would otherwise beat the glass focus ink above. */
+:root[data-glass='on'] [data-glass-focus]:focus-visible { outline-color: var(--glass-focus); }
+/* Shared selection / attention glow (glass on): the solid frame gives way to a tinted
+   1px ring and a blurred halo in --glass-glow-ink (default: the theme secondary).
+   More contrast, reduced transparency and forced colours keep the solid frame. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
+  :root[data-theme][data-glass='on'] .glass-glow {
+    border-color: transparent;
+    box-shadow:
+      0 0 0 1px color-mix(in oklch, var(--glass-glow-ink, oklch(var(--s))) var(--glass-glow-ring, 40%), transparent),
+      0 0 var(--glass-glow-blur, 12px) -2px color-mix(in oklch, var(--glass-glow-ink, oklch(var(--s))) var(--glass-glow-halo, 45%), transparent);
+  }
+}
+:root[data-glass='on'] * { scrollbar-width: thin; scrollbar-color: var(--glass-scroll) transparent; }
+:root[data-glass='on'] ::-webkit-scrollbar { width: 10px; height: 10px; }
+:root[data-glass='on'] ::-webkit-scrollbar-thumb { background: var(--glass-scroll); border-radius: 9999px; border: 3px solid transparent; background-clip: content-box; }
+
+/* -------------------------------------------------------------------------
+   7. Ptah brand extras (only the two curated themes)
+   ------------------------------------------------------------------------- */
+:root[data-theme^='ptah-glass'][data-glass='on'] {
+  --glass-focus: var(--g-ptah-focus);
+  --ptah-gold: var(--g-ptah-gold);
+  --ptah-link: var(--g-ptah-link);
+}
+:root[data-theme='ptah-glass'][data-glass='on'] { --g-ptah-focus: #f2cd6b; --g-ptah-gold: #e4b94a; --g-ptah-link: #f0cf7a; --g-gold-a: #f6d675; --g-gold-b: #d9a928; --g-gold-ink: #1b1403; --g-hov-a: #fbe08a; --g-hov-b: #e3b238; --g-btn-glow: rgb(228 185 74 / 0.6); }
+:root[data-theme='ptah-glass-light'][data-glass='on'] { --g-ptah-focus: #6e4a00; --g-ptah-gold: #9a6b12; --g-ptah-link: #6e4a00; --g-gold-a: #f6d675; --g-gold-b: #dfac33; --g-gold-ink: #241a02; --g-hov-a: #fbe08a; --g-hov-b: #e3b238; --g-btn-glow: rgb(228 185 74 / 0.6); }
+:root[data-theme^='ptah-glass'][data-glass='on'] .btn-primary {
+  background: linear-gradient(180deg, var(--g-gold-a), var(--g-gold-b));
+  color: var(--g-gold-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), 0 10px 22px -10px var(--g-btn-glow);
+}
+:root[data-theme^='ptah-glass'][data-glass='on'] .btn-primary:hover { background: linear-gradient(180deg, var(--g-hov-a), var(--g-hov-b)); filter: none; }
+:root[data-glass='on'] .join > .btn-primary:focus-visible { outline-color: oklch(var(--pc)); } /* inset ring sits on the filled button: use its own ink */
+:root[data-theme^='ptah-glass'][data-glass='on'] .join > .btn-primary:focus-visible { outline-color: var(--g-gold-ink); } /* ptah fill is a gradient with dark ink in both modes */
+:root[data-theme^='ptah-glass'][data-glass='on'] .btn-primary:focus-visible { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55); outline-offset: 3px; }
+:root[data-theme^='ptah-glass'][data-glass='on'][data-glass-mode='dark'] .btn-primary:focus-visible { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), 0 0 0 6px oklch(var(--b1) / 0.9); } /* no accent glow behind the ring: ring contrast is measured against the plain panel */
+:root[data-theme^='ptah-glass'][data-glass='on'] .progress-primary::-webkit-progress-value { background: linear-gradient(90deg, var(--g-gold-b), var(--g-gold-a)); }
+:root[data-theme^='ptah-glass'][data-glass='on'] .btn-link,
+:root[data-theme^='ptah-glass'][data-glass='on'] .link-primary { color: var(--g-ptah-link); }
+
+/* -------------------------------------------------------------------------
+   8. Primary accent: <html data-accent="violet|teal"> (gold = default, no attribute)
+   Only ptah-glass / ptah-glass-light react. DaisyUI 4 stores colours as OKLCH channels.
+   Specificity (0,4,0) beats theme.css [data-theme] (0,1,0) and section 7 (0,3,0).
+   ------------------------------------------------------------------------- */
+:root[data-theme='ptah-glass'][data-accent='rose'] { --p: 80.9997% 0.0891 1.33; --pf: 87.5233% 0.0606 0.19; --pc: 23.8239% 0.0759 4.92; }
+:root[data-theme='ptah-glass'][data-accent='rose'][data-glass='on'] { --g-ptah-focus: #ffd3df; --g-ptah-gold: #f2a9bd; --g-ptah-link: #ffc3d3; --g-gold-a: #f9c6d4; --g-gold-b: #e98fab; --g-gold-ink: #3a0a1a; --g-hov-a: #ffd5e0; --g-hov-b: #f09db6; --g-btn-glow: rgb(233 143 171 / 0.55); }
+:root[data-theme='ptah-glass'][data-accent='moonstone'] { --p: 87.5556% 0.0233 266.89; --pf: 95.7874% 0.0099 267.36; --pc: 19.7542% 0.0207 271.47; }
+:root[data-theme='ptah-glass'][data-accent='moonstone'][data-glass='on'] { --g-ptah-focus: #f2f5fb; --g-ptah-gold: #cfd6e6; --g-ptah-link: #dfe5f2; --g-gold-a: #eef1f8; --g-gold-b: #bcc4d6; --g-gold-ink: #12151f; --g-hov-a: #ffffff; --g-hov-b: #c8d0e0; --g-btn-glow: rgb(207 214 230 / 0.45); }
+:root[data-theme='ptah-glass-light'][data-accent='rose'] { --p: 48.5109% 0.1659 359.51; --pf: 41.9783% 0.1441 359.82; --pc: 97.0527% 0.0164 353.63; }
+:root[data-theme='ptah-glass-light'][data-accent='rose'][data-glass='on'] { --g-ptah-focus: #861d4a; --g-ptah-gold: #b02f68; --g-ptah-link: #861d4a; --g-gold-a: #f7b3c6; --g-gold-b: #e97d9c; --g-gold-ink: #3a0618; --g-hov-a: #fbc4d3; --g-hov-b: #ef8fa9; --g-btn-glow: rgb(214 90 130 / 0.5); }
+:root[data-theme='ptah-glass-light'][data-accent='moonstone'] { --p: 39.4938% 0.0471 271.39; --pf: 33.6832% 0.0418 271; --pc: 97.3048% 0.007 268.55; }
+:root[data-theme='ptah-glass-light'][data-accent='moonstone'][data-glass='on'] { --g-ptah-focus: #363d58; --g-ptah-gold: #4a5273; --g-ptah-link: #363d58; --g-gold-a: #5d678a; --g-gold-b: #3f4766; --g-gold-ink: #f4f6fb; --g-hov-a: #6b759a; --g-hov-b: #4a5376; --g-btn-glow: rgb(61 69 96 / 0.45); }
+
+/* -------------------------------------------------------------------------
+   9. Glass elevation: shadow depth instead of light frames, for every theme
+   with glass on. Values per glass mode (data-glass-mode), never per theme
+   name. The selectors keep [data-theme] so their specificity matches the
+   shared token blocks above, and source order lets them win. Glass off is
+   untouched: none of this matches. The shared rules above read hook tokens;
+   their fallbacks are the old recipe, which the contrast hatches restore:
+     --glass-frame           border colour of a framed glass element
+     --glass-raise           shadow of a nested raised element (tile, btn, ...)
+     --glass-pane-shadow     chrome / bar
+     --glass-content-shadow  content
+     --glass-overlay-shadow  overlay / modal / dropdown
+     --glass-outline-fill, --glass-outline-hover, --glass-outline-raise
+                             neutral .btn-outline fill / hover / shadow
+     --glass-glow-ring/-halo (color-mix %), --glass-glow-ring-a/-halo-a
+     (alpha), --glass-glow-blur   selection and status glows (see the
+                             unlayered "Selection and status" block)
+   Model: elev-1 = nested tiles, cards, chips, buttons; elev-2 = panes, bars;
+   elev-3 = overlays. Each level opens with a 1px contact shadow (a dark edge,
+   never a light frame), then key + ambient blur with negative spread so a pane
+   does not darken its neighbour across the 8px gutter.
+   Light on glass is never a crisp line. The masked 1px ::before ring is off
+   (--glass-lip-display: none). A pane, bar or overlay instead carries
+   --glass-sheen as the top layer of its ::after fill: a glow that is
+   brightest at the top edge and fades out within a few px, then a faint
+   sheen that fades out by ~80px. It sits under the content and follows the
+   corner radius. --glass-rim, the top highlight of nested elements, is a
+   blurred inset glow that fades over ~5px, not a 1px inset line. The contrast
+   hatches turn the ring back on and the sheen off. Neutral hairlines
+   (--surface-border*) soften to separators.
+   ------------------------------------------------------------------------- */
+:root[data-theme][data-glass='on'][data-glass-mode='light'] {
+  --glass-line: rgb(255 255 255 / 0.5);
+  --glass-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.62) 0, rgb(255 255 255 / 0.26) 6px, rgb(255 255 255 / 0) 96px);
+  --glass-elev-1: 0 0 0 1px rgb(36 44 72 / 0.05), 0 1px 2px rgb(36 44 72 / 0.08), 0 4px 12px -6px rgb(36 44 72 / 0.18);
+  --glass-elev-2: 0 0 0 1px rgb(36 44 72 / 0.06), 0 2px 6px -2px rgb(36 44 72 / 0.1), 0 10px 24px -12px rgb(36 44 72 / 0.26);
+  --glass-elev-3: 0 0 0 1px rgb(36 44 72 / 0.08), 0 10px 24px -8px rgb(36 44 72 / 0.18), 0 32px 70px -24px rgb(36 44 72 / 0.36);
+  --surface-border: oklch(var(--bc) / 0.08);
+  --surface-border-strong: oklch(var(--bc) / 0.14);
+  --glass-glow-ring: 36%;
+  --glass-glow-halo: 40%;
+  --glass-glow-ring-a: 0.3;
+  --glass-glow-halo-a: 0.34;
+  --glass-glow-blur: 12px;
+}
+:root[data-theme][data-glass='on'][data-glass-mode='dark'] {
+  --glass-line: rgb(255 255 255 / 0.06);
+  --glass-glint: rgb(255 255 255 / 0.14);
+  --glass-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.075) 0, rgb(255 255 255 / 0.03) 6px, rgb(255 255 255 / 0) 80px);
+  /* "New session" and other neutral outline buttons: a lifted fill one step
+     above the pane, a soft inner glow and the contact shadow, so the edge
+     reads without a ring. */
+  --glass-outline-fill: oklch(var(--bc) / 0.075);
+  --glass-outline-hover: oklch(var(--bc) / 0.13);
+  --glass-outline-raise: var(--glass-rim), inset 0 0 8px rgb(255 255 255 / 0.05), var(--glass-elev-1);
+  --glass-elev-1: 0 0 0 1px rgb(4 6 12 / 0.26), 0 1px 2px rgb(4 6 12 / 0.28), 0 4px 12px -4px rgb(4 6 12 / 0.4);
+  --glass-elev-2: 0 0 0 1px rgb(4 6 12 / 0.32), 0 1px 3px rgb(4 6 12 / 0.3), 0 10px 24px -12px rgb(4 6 12 / 0.62);
+  --glass-elev-3: 0 0 0 1px rgb(4 6 12 / 0.4), 0 8px 20px -6px rgb(4 6 12 / 0.4), 0 32px 72px -20px rgb(4 6 12 / 0.66);
+  --surface-border: rgb(255 255 255 / 0.06);
+  --surface-border-strong: rgb(255 255 255 / 0.11);
+  --glass-glow-ring: 45%;
+  --glass-glow-halo: 55%;
+  --glass-glow-ring-a: 0.36;
+  --glass-glow-halo-a: 0.44;
+  --glass-glow-blur: 14px;
+}
+:root[data-theme][data-glass='on'] {
+  /* The hole is grown 4px and shifted 6px down: the glow shows at the top
+     edge only and fades over ~5px; the sides and bottom stay clear. */
+  --glass-rim: inset 0 6px 6px -4px var(--glass-glint);
+  --glass-frame: transparent;
+  --glass-raise: var(--glass-rim), var(--glass-elev-1);
+  --glass-pane-shadow: var(--glass-elev-2); /* the top light is the --glass-sheen fill layer */
+  --glass-content-shadow: var(--glass-elev-1);
+  --glass-overlay-shadow: var(--glass-elev-3);
+  --glass-lip-display: none;
+  --glass-outline-fill: var(--glass-fill-tile);
+  --elev-shadow: var(--glass-elev-1);
+  --elev-shadow-raised: var(--glass-elev-2);
+}
+/* A floating pane or overlay never draws a frame: its own edge utilities
+   (border-r, border-l, border-b) yield to the shadow. */
+:root[data-theme][data-glass='on'] :is([data-glass-surface='chrome'], [data-glass-surface='bar'], [data-glass-surface='overlay']),
+:root[data-theme][data-glass='on'] :is(.modal-box, .dropdown-content) {
+  border-color: var(--glass-frame);
+}
+/* The 1px ring is off; the hatches below turn it back on. */
+:root[data-theme][data-glass='on'] :is([data-glass-surface='chrome'], [data-glass-surface='bar'], [data-glass-surface='overlay'], [data-glass-surface='content'], .modal-box, .dropdown-content)::before {
+  display: var(--glass-lip-display, block);
+}
+/* Sheen: the top layer of the fill, under the content, clipped to the radius. */
+:root[data-theme][data-glass='on'] [data-glass-surface='chrome']::after {
+  background: var(--glass-sheen, none), var(--glass-grain), linear-gradient(var(--glass-fill), var(--glass-fill)), linear-gradient(var(--glass-under), var(--glass-under));
+  background-size: auto, 160px 160px, auto, auto;
+}
+:root[data-theme][data-glass='on'] [data-glass-surface='bar']::after {
+  background: var(--glass-sheen, none), var(--glass-grain), linear-gradient(var(--glass-fill), var(--glass-fill)), linear-gradient(var(--glass-under-bar), var(--glass-under-bar));
+  background-size: auto, 160px 160px, auto, auto;
+}
+:root[data-theme][data-glass='on'] :is([data-glass-surface='overlay'], .modal-box, .dropdown-content)::after {
+  background: var(--glass-sheen, none), var(--glass-grain), linear-gradient(var(--glass-fill-overlay), var(--glass-fill-overlay));
+  background-size: auto, 160px 160px, auto;
+}
+/* Contrast hatches: the token blocks above outrank the shared hatches, so
+   restore their values here; the hook tokens fall back to the stock recipe. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-theme][data-glass='on'][data-glass-mode] {
+    --glass-line: oklch(var(--bc) / 0.35);
+    --glass-glint: transparent;
+    --glass-frame: var(--glass-line);
+    --glass-raise: initial;
+    --glass-pane-shadow: initial;
+    --glass-content-shadow: initial;
+    --glass-overlay-shadow: initial;
+    --glass-outline-fill: initial;
+    --glass-outline-hover: initial;
+    --glass-outline-raise: initial;
+    --glass-lip-display: block;
+    --glass-sheen: none;
+    --glass-elev-1: 0 0 #0000;
+    --glass-elev-2: 0 0 #0000;
+    --glass-elev-3: 0 0 0 1px oklch(var(--bc) / 0.5);
+    --surface-border: var(--glass-line);
+    --surface-border-strong: var(--glass-line-strong);
+  }
+}
+@media (prefers-contrast: more) {
+  :root[data-theme][data-glass='on'][data-glass-mode] {
+    --glass-edge-top: oklch(var(--bc) / 0.8);
+    --glass-edge-bottom: oklch(var(--bc) / 0.8);
+    --glass-line: oklch(var(--bc) / 0.6);
+  }
+}
+/* Forced colours draw a CanvasText border; keep the ring and sheen off. */
+@media (forced-colors: active) {
+  :root[data-theme][data-glass='on'][data-glass-mode] {
+    --glass-lip-display: none;
+    --glass-sheen: none;
+  }
+}
+
+
+}
+
+/* Unlayered glass overrides: utilities must not replace role fills.
+   Shell canvases opt in to a clear backdrop so chrome and bar panes blur the
+   scene. Nested reading fills keep bg-surface-0/1 and bg-base-100 (the
+   previous-sessions panel, its header, the composer). Role rules below still
+   clear chrome, bar, and overlay. The app root <main> and the orchestra
+   canvas root are root planes too: a solid base-100 there would hide the
+   tinted scene (the canvas root covers the whole centre of the workspace and
+   chat screens). The Electron welcome paints no plane of its own. */
+:root[data-glass='on'] :is(
+  .electron-shell-root,
+  ptah-root > main,
+  ptah-orchestra-canvas > .bg-base-100,
+  ptah-app-shell > .bg-surface-0,
+  ptah-marketplace-shell > .bg-surface-0,
+  ptah-thoth-shell > .bg-surface-0,
+  ptah-tasks-view > .bg-base-100,
+  ptah-workspace-sidebar > .bg-surface-1,
+  ptah-dashboard-grid > .bg-surface-0
+) { background-color: transparent; }
+:root[data-glass='on'] .bg-base-200 { background-color: var(--glass-fill-tile); }
+:root[data-glass='on'] .bg-base-300 { background-color: var(--glass-hover); }
+
+/* .surface-1 / .surface-2 are in-page structural blocks (cards, sidebars, list planes). In glass they
+   become the reading plane. Floating surfaces use .surface-3 / role attributes and are excluded. */
+:root[data-glass='on'] :is(.surface-1, .surface-2):not([data-glass-surface], [role='menu'], .dropdown-content, .modal-box, .navbar) {
+  background-color: var(--glass-scrim-text);
+  border-color: var(--glass-frame, var(--glass-line));
+  box-shadow: var(--glass-content-shadow, inset 0 1px 0 var(--glass-glint), var(--glass-shadow));
+}
+/* Sticky headers sit over scrolling rows, so they need a near-opaque floor. */
+:root[data-glass='on'] :is(.surface-1, .surface-2).sticky:not([data-glass-surface]) {
+  background-color: var(--glass-fill-overlay);
+}
+
+/* Composer lists sit over text, so their local scrim is denser than menus.
+   Native wrappers keep positioning/top-layer ownership; the projected panel
+   owns the glass fill and rim. No shared native-popover styling changes. */
+:root[data-glass='on'] [data-composer-overlay] {
+  --glass-composer-overlay-alpha: 0.98;
+  --glass-fill-overlay: oklch(var(--b1) / var(--glass-composer-overlay-alpha));
+}
+:root[data-glass='on'] :is(.popover-panel, .dropdown-panel):has(> [data-composer-overlay]) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+/* Full-strength option descriptions stay readable on selected/hover rows too. */
+:root[data-glass='on'] [data-composer-overlay] ptah-suggestion-option .opacity-70 {
+  opacity: 1;
+}
+/* Keep the selection fill and ink paired, including badges: glass badge
+   tinting and secondary-text opacity must not weaken selected-row contrast.
+   The badge inverts the pair (a solid ink pill), so its 9px text sits on a
+   solid fill rather than an outline. `.badge.badge` outranks Tailwind's
+   hover-variant copy of the glass tone badge rule, emitted later at (0,5,0). */
+:root .suggestions-panel ptah-suggestion-option.suggestion-active {
+  background: oklch(var(--p));
+  color: oklch(var(--pc));
+}
+:root .suggestions-panel ptah-suggestion-option.suggestion-active .opacity-70 {
+  opacity: 1;
+}
+/* The row's badges are ptahBadge spans ([data-ptah-badge]); a raw DaisyUI
+   .badge is kept for any other caller. Without the attribute selector the
+   Built-in badge kept its gold tint on the gold selection fill (S5). */
+:root .suggestions-panel ptah-suggestion-option.suggestion-active :is(.badge.badge, [data-ptah-badge]) {
+  background: oklch(var(--pc));
+  color: oklch(var(--p));
+  border-color: transparent;
+}
+/* Preserve dark glass's warning appearance; solid themes use full-strength
+   warning ink, and light surfaces use the existing deep warm text token. */
+:root[data-glass='on'][data-glass-mode='dark'] .autopilot-warning {
+  color: oklch(var(--wa) / 0.8);
+}
+:root[data-theme-mode='light'] .autopilot-warning {
+  color: var(--ptah-gold-strong);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-glass='on'] [data-composer-overlay] {
+    --glass-composer-overlay-alpha: 1;
+  }
+}
+/* The Electron dock already owns a chrome pane. Its flat header/tab strip
+   must transmit that pane instead of covering it with a second canvas. */
+:root[data-glass='on'] .electron-git-dock ptah-git-dock-header > div,
+:root[data-glass='on'] .electron-git-dock .review-shell-tabs > div:first-child,
+:root[data-glass='on'] .electron-git-dock :is([data-testid='changed-file-tree'], [data-testid='review-canvas-list']) {
+  background: transparent;
+}
+
+/* Glass elevation for hand-framed boxes (glass on, any theme). Neutral
+   hairline utilities soften to the separator tone (--surface-border), and a
+   rounded box framed by one of them (cards, chips, rail cards) takes elev-1 in
+   place of the frame. Utility-level specificity at most, so state wins:
+   hover/focus/selected utilities, component state styles (the rail card's gold
+   ring) and the dark focus halo. Inputs and role surfaces are excluded, and so
+   is a box whose frame a flat presentation removes (!border-0: the CLI lane's
+   agent card, whose rim would read as a line under the agent dock). */
+:where(:root[data-theme][data-glass='on']) .border-base-content\/10 {
+  border-color: var(--surface-border);
+}
+:where(:root[data-theme][data-glass='on'] :is(.card, .border:is(.rounded, .rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl)):is(.border-surface-border, .border-base-300, .border-base-content\/10, .border-\[color\:var\(--surface-border\)\], .border-\[color\:var\(--surface-border-strong\)\]):not(.input, .select, .textarea, input, select, textarea, .btn, .\!border-0, [data-glass-surface])) {
+  box-shadow: var(--glass-rim), var(--glass-elev-1);
+}
+
+/* Chat column: one glass surface (glass on, any theme). A session layout
+   shows the pane it sits in from the title row to the window bottom:
+     - a chrome panel that hosts a session layout inside another glass pane
+       (the chat view's panel in an Electron rail pane, and the subagent and
+       CLI lane panels) paints no fill, sheen, ring, shadow or radius of its
+       own, so no lighter messages panel sits on the pane;
+     - the composer's band (.ptah-composer, bg-surface-0) is clear, so no
+       darker footer sits behind the composer card.
+   The layout is unchanged: the transcript scrolls, the composer stays at the
+   bottom. The rail pane's title row and agent dock clear themselves in their
+   components (canvas-focus-area / -header / -lane-tabs). Glass off keeps
+   both panels. */
+:root[data-theme][data-glass='on'] [data-glass-surface] [data-glass-surface='chrome']:has(> ptah-chat-session-layout) {
+  border-radius: 0;
+  box-shadow: none;
+}
+:root[data-theme][data-glass='on'] [data-glass-surface] [data-glass-surface='chrome']:has(> ptah-chat-session-layout)::after,
+:root[data-theme][data-glass='on'] [data-glass-surface] [data-glass-surface='chrome']:has(> ptah-chat-session-layout)::before {
+  display: none;
+}
+:root[data-theme][data-glass='on'] ptah-chat-session-layout .ptah-composer {
+  background-color: transparent;
+}
+/* A lane's control row sits right under the agent dock; its divider would
+   read as a separation under the dock, so the clear column drops it. */
+:root[data-theme][data-glass='on'] ptah-chat-session-layout ptah-execution-header .border-b {
+  border-bottom-color: transparent;
+}
+/* The composer card is the one raised block on the clear column: elev-2 and
+   the soft top glow give it an edge in light mode without a hard border; a
+   denser fill keeps the text plane calm over the scene. */
+:root[data-theme][data-glass='on'] .chat-composer-column[data-glass-surface='tile'] {
+  box-shadow: var(--glass-rim), var(--glass-elev-2);
+}
+:root[data-theme][data-glass='on'][data-glass-mode='light'] .chat-composer-column[data-glass-surface='tile'] {
+  background: oklch(var(--b1) / 0.74);
+  /* One step above elev-2 on a light column: a firmer contact shadow and a
+     deeper key shadow, still no border. */
+  box-shadow: var(--glass-rim), 0 0 0 1px rgb(36 44 72 / 0.08), 0 2px 6px -2px rgb(36 44 72 / 0.16), 0 12px 28px -12px rgb(36 44 72 / 0.36);
+}
+/* Tool-call rows and agent tiles in the transcript are list rows, not raised
+   cards: they drop the elev-1 drop shadow and rim, as they have no shadow
+   with glass off. */
+:root[data-theme][data-glass='on'] :is(ptah-tool-call-item > [data-glass-surface='tile'], ptah-subagent-tile > [data-glass-surface='tile']) {
+  box-shadow: none;
+}
+/* A tool-call row has no fill with glass off either: it sits clear on the
+   transcript scrim, so each tool does not read as its own dark plate. The
+   border stays 1px wide (transparent) so the row does not shift. */
+:root[data-theme][data-glass='on'] ptah-tool-call-item > [data-glass-surface='tile'] {
+  background: transparent;
+  border-color: transparent;
+}
+/* The docked Stats pane (chrome) shows the scene like the git dock: the
+   inspector's solid surface blocks (plan-limit cards, the selected agent row)
+   become glass fills. The compact sheet and the overlay dock keep theirs, and
+   so do menus (they float over rows with no blur of their own). The contrast
+   hatches keep the solid utilities. */
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  :root[data-theme][data-glass='on'] aside[data-inspector-dock][data-glass-surface='chrome'] .bg-surface-1:not([role='menu']) {
+    background-color: var(--glass-fill-tile);
+  }
+  :root[data-theme][data-glass='on'] aside[data-inspector-dock][data-glass-surface='chrome'] li.bg-surface-2[aria-current='true'] {
+    background-color: oklch(var(--bc) / 0.08);
+  }
+}
+/* The transcript scroller's top edge under the dock: content that scrolls
+   out fades over 8px instead of being cut on a line (a clipped bubble
+   shadow or a row's bottom border read as a rule under the dock). The
+   content gets the same 8px at the top, so nothing is faded at rest. The
+   subagent lane's scroller does the same; its column already has an 8px
+   top padding (pt-2). More contrast, reduced transparency and forced
+   colours keep the hard edge: the fade would dim scrolled text. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
+  :root[data-theme][data-glass='on'] ptah-chat-session-layout :is(.chat-scroll-container, ptah-subagent-lane [data-testid='lane-scroll']) {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+  }
+}
+:root[data-theme][data-glass='on'] ptah-chat-session-layout .chat-scroll-content {
+  padding-top: 8px;
+}
+/* The transcript column is the one reading plane of a conversation: it carries
+   the local text scrim over the tinted scene. Every other scrim surface inside
+   it (content cards and assistant chat bubbles) goes clear, so
+   no plate stacks on a plate; they keep their padding and bubbles keep their
+   frame. Painted only once a message exists, so an empty transcript draws no
+   empty card. The user bubble keeps its accent tint, code keeps
+   --glass-code and the composer keeps --glass-fill-input. */
+:root[data-theme][data-glass='on'] :is(ptah-chat-transcript, ptah-lane-transcript) .chat-scroll-content:has(> :is(.chat-msg-slot, .chat-msg-item)) {
+  background: var(--glass-scrim-text);
+  border-radius: var(--glass-radius);
+  padding-inline: var(--sidebar-spacing-md);
+  padding-bottom: var(--sidebar-spacing-md);
+}
+:root[data-theme][data-glass='on'] :is(ptah-chat-transcript, ptah-lane-transcript) .chat-scroll-content:has(> :is(.chat-msg-slot, .chat-msg-item)) :is([data-glass-surface='content'], .chat-bubble:not(.chat-bubble-primary):not(.cs-user-bubble)) {
+  background: transparent;
+  box-shadow: none;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-theme][data-glass='on'] .chat-composer-column[data-glass-surface='tile'] {
+    box-shadow: none;
+  }
+  :root[data-theme][data-glass='on'][data-glass-mode='light'] .chat-composer-column[data-glass-surface='tile'] {
+    background: var(--glass-fill-tile);
+  }
+}
+
+/* Active composer: while focus is anywhere in the main chat composer, the
+   whole card takes the selected-session frame (below) instead of a ring on
+   the textarea alone: the theme primary (gold in ptah-glass), info in plan
+   mode. Solid themes and the contrast / transparency fallbacks keep a solid
+   1px frame; glass gets the tinted glow on an overlay, so the card keeps its
+   own rim and elevation shadows. Forced colours keep the textarea's own
+   focus outline. */
+.chat-composer-card {
+  --composer-focus-ink: oklch(var(--p));
+}
+.chat-composer-card.chat-composer-card--plan {
+  --composer-focus-ink: oklch(var(--in));
+}
+:root:not([data-glass='on']) .chat-composer-card:focus-within {
+  border-color: var(--composer-focus-ink);
+  box-shadow: inset 0 0 0 1px var(--composer-focus-ink), inset 0 1px 0 var(--surface-highlight), var(--elev-shadow);
+}
+@media (forced-colors: none) {
+  :root[data-glass='on'] .chat-composer-card textarea:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-glass='on'] .chat-composer-card:focus-within {
+    outline: 1px solid var(--composer-focus-ink);
+    outline-offset: -1px;
+  }
+}
+@media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
+  :root[data-theme][data-glass='on'] .chat-composer-card:focus-within::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklch, var(--composer-focus-ink) var(--glass-glow-ring), transparent),
+      inset 0 0 var(--glass-glow-blur) 0 color-mix(in oklch, var(--composer-focus-ink) var(--glass-glow-halo), transparent);
+  }
+}
+
+/* Selection and status: a tinted glow in place of a solid frame (glass on,
+   any theme). The ring is a low-alpha 1px contact edge, the halo a blurred
+   shadow of the same ink; strength comes from section 9 (--glass-glow-*,
+   per glass mode). Keyboard :focus-visible outlines and input edges are not
+   touched. More contrast, reduced transparency and forced colours keep the
+   solid frames, so these rules apply only without them.
+     - the selected session card (compact rail card, and its attention
+       frame), in its own focus ink --rc-focus-frame (the theme primary,
+       gold in ptah-glass). Its ring is the card's own border and its halo is
+       inset, because the card and its host clip overflow (an outer glow is
+       cut at the box). The attention frame's card fills the frame, so the
+       frame's halo is an overlay above its content;
+     - status-tone cards: a rounded, fully bordered box whose border utility
+       is a success / warning / error / info tone, and toned .alert boxes.
+       Buttons, badges, tabs and form controls keep their tone edge. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
+  :root[data-theme][data-glass='on'] ptah-compact-rail-card.rc-focused:not(.rail-attention-frame ptah-compact-rail-card),
+  :root[data-theme][data-glass='on'] .rail-attention-frame:has(.rc-focused) {
+    border-color: color-mix(in oklch, var(--rc-focus-frame) var(--glass-glow-ring), transparent);
+  }
+  :root[data-theme][data-glass='on'] ptah-compact-rail-card.rc-focused:not(.rail-attention-frame ptah-compact-rail-card) {
+    box-shadow: inset 0 0 var(--glass-glow-blur) 0 color-mix(in oklch, var(--rc-focus-frame) var(--glass-glow-halo), transparent);
+  }
+  :root[data-theme][data-glass='on'] .rail-attention-frame:has(.rc-focused) {
+    box-shadow: none;
+  }
+  :root[data-theme][data-glass='on'] .rail-attention-frame:has(.rc-focused)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: inset 0 0 var(--glass-glow-blur) 0 color-mix(in oklch, var(--rc-focus-frame) var(--glass-glow-halo), transparent);
+  }
+  /* The rail card's state callout ("needs you", error): its state ink. */
+  :root[data-theme][data-glass='on'] ptah-compact-rail-card .rc-callout {
+    border-color: transparent;
+    box-shadow:
+      0 0 0 1px color-mix(in oklch, var(--rail-state-ink) var(--glass-glow-ring), transparent),
+      0 0 8px -2px color-mix(in oklch, var(--rail-state-ink) var(--glass-glow-halo), transparent);
+  }
+  :root[data-theme][data-glass='on'] .border:is([class^='border-success'], [class*=' border-success']) { --g-glow: var(--su); }
+  :root[data-theme][data-glass='on'] .border:is([class^='border-warning'], [class*=' border-warning']) { --g-glow: var(--wa); }
+  :root[data-theme][data-glass='on'] .border:is([class^='border-error'], [class*=' border-error']) { --g-glow: var(--er); }
+  :root[data-theme][data-glass='on'] .border:is([class^='border-info'], [class*=' border-info']) { --g-glow: var(--in); }
+  :root[data-theme][data-glass='on'] .alert:is(.alert-info, .alert-success, .alert-warning, .alert-error) { --g-glow: var(--g-tone-fill); }
+  :root[data-theme][data-glass='on'] .border:is(.rounded, .rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl, .rounded-box):is([class^='border-success'], [class*=' border-success'], [class^='border-warning'], [class*=' border-warning'], [class^='border-error'], [class*=' border-error'], [class^='border-info'], [class*=' border-info']):not(.btn, .badge, .tab, .input, .select, .textarea, .checkbox, .radio, .toggle, input, select, textarea, button),
+  :root[data-theme][data-glass='on'] .alert:is(.alert-info, .alert-success, .alert-warning, .alert-error) {
+    border-color: transparent;
+    box-shadow:
+      0 0 0 1px oklch(var(--g-glow) / var(--glass-glow-ring-a)),
+      0 0 var(--glass-glow-blur) -3px oklch(var(--g-glow) / var(--glass-glow-halo-a));
+  }
+}
+
+/* A utility on a component must not erase its glass recipe. */
+:root[data-glass='on'] :is(.input, .select, .textarea):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: var(--glass-fill-input);
+}
+:root[data-glass='on'] :is(.input, .select, .textarea):disabled:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: var(--glass-fill-tile);
+}
+:root[data-glass='on'] .btn:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: var(--glass-fill-tile);
+}
+:root[data-glass='on'] .btn:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1):hover {
+  background: var(--glass-hover);
+}
+:root[data-glass='on'] .btn:is(.btn-ghost, .btn-link, .btn-outline):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: transparent;
+}
+:root[data-glass='on'] .btn:is(.btn-ghost, .btn-outline):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1):hover {
+  background: var(--glass-hover);
+}
+:root[data-glass='on'] .btn.btn-primary:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: oklch(var(--p));
+}
+:root[data-glass='on'] .btn.btn-primary.btn-outline:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: transparent;
+}
+:root[data-glass='on'] .btn.btn-primary.btn-outline:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1):hover {
+  background: oklch(var(--p) / 0.14);
+}
+:root[data-glass='on'] .btn:disabled:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: var(--glass-fill-tile);
+}
+:root[data-glass='on'] :is(.card, .menu, .alert, .badge):not([data-glass-surface], .dropdown-content, .modal-box):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: var(--glass-fill-tile);
+}
+:root[data-glass='on'] .badge:is(.badge-primary, .badge-secondary, .badge-accent, .badge-info, .badge-success, .badge-warning, .badge-error):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: oklch(var(--g-tone-fill) / var(--glass-badge-tint));
+}
+:root[data-glass='on'] .badge.badge-outline:is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: transparent;
+}
+:root[data-glass='on'] .alert:is(.alert-info, .alert-success, .alert-warning, .alert-error):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: oklch(var(--g-tone-fill) / 0.16);
+}
+:root[data-glass='on'] :is(.modal-box, .dropdown-content, [data-glass-surface='overlay']):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1) {
+  background: transparent;
+}
+:root[data-glass='on'] :is(.modal-box, .dropdown-content, [data-glass-surface='overlay']):is(.bg-base-100, .bg-base-200, .bg-base-300, .bg-surface-0, .bg-surface-1)::after {
+  background: var(--glass-grain), var(--glass-fill-overlay);
+  background-size: 160px 160px, auto;
+}
+:root[data-glass='on'] [data-glass-surface='chrome'] {
+  background: transparent;
+}
+:root[data-glass='on'] [data-glass-surface='bar'] {
+  background: transparent;
+}
+:root[data-glass='on'] [data-glass-surface='content'] { background: var(--glass-scrim-text); }
+/* Prism Tomorrow is a dark palette loaded globally. Give glass-light answer
+   fences an opaque reading plane and a dark fallback for every token, including
+   punctuation/comments. All foregrounds exceed 4.5:1 against #f5f3ff. */
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer pre {
+  background: #f5f3ff;
+  color: #243047;
+}
+/* Fence metadata sits outside pre; keep both labels opaque on a known plane. */
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer .code-block-header {
+  background: #f5f3ff;
+  color: #243047;
+}
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer .code-block-header :is(.code-lang-badge, .code-line-count) {
+  color: #243047;
+}
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer pre code,
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer pre .token {
+  color: #243047;
+  text-shadow: none;
+}
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer pre :is(.token.keyword, .token.atrule, .token.builtin, .token.selector) {
+  color: #654187;
+}
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer pre :is(.token.string, .token.char, .token.attr-value, .token.regex, .token.inserted) {
+  color: #23583a;
+}
+:root[data-theme='ptah-glass-light'][data-glass='on'] .cs-answer pre :is(.token.function, .token.function-name, .token.class-name, .token.number, .token.boolean, .token.constant) {
+  color: #805000;
+}
+:root[data-glass='on'] [data-glass-surface='tile'] { background: var(--glass-fill-tile); }
+:root[data-glass='on'] [data-glass-surface='plate'] { background: var(--glass-plate); }
+:root[data-glass='on'] :is(.modal-box, .dropdown-content, [data-glass-surface='overlay']):is(.bg-base-100, .bg-base-200, .bg-base-300) { background-color: transparent; }
+/* Menus nested in a bar: opaque fill prevents underlying text ghosting through
+   the unblurred layer. Keep the fill on ::after, as for the other surfaces. */
+:root[data-glass='on'] [data-glass-surface='bar'] .dropdown-content { background-color: transparent; }
+:root[data-glass='on'] [data-glass-surface='bar'] .dropdown-content::after {
+  background: oklch(var(--b1));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Chat bubbles and lane rows keep only an inset edge in every host. */
+ptah-message-bubble .chat-bubble:not(.cs-user-bubble),
+ptah-chat-transcript .chat-bubble:not(.cs-user-bubble),
+ptah-lane-transcript .chat-bubble:not(.cs-user-bubble),
+ptah-lane-event article {
+  box-shadow: inset 0 1px 0 var(--surface-highlight);
+}
+:root[data-glass='on'] ptah-message-bubble .chat-bubble:not(.cs-user-bubble),
+:root[data-glass='on'] ptah-chat-transcript .chat-bubble:not(.cs-user-bubble),
+:root[data-glass='on'] ptah-lane-transcript .chat-bubble:not(.cs-user-bubble),
+:root[data-glass='on'] ptah-lane-event article {
+  box-shadow: inset 0 1px 0 var(--glass-glint);
+}
+/* A lane row lifts slightly on hover and keeps its inset edge. */
+ptah-lane-event article:hover {
+  box-shadow: inset 0 1px 0 var(--surface-highlight), 0 1px 3px oklch(var(--bc) / 0.12);
+}
+:root[data-glass='on'] ptah-lane-event article:hover {
+  box-shadow: inset 0 1px 0 var(--glass-glint), 0 1px 3px oklch(var(--bc) / 0.12);
+}
+:root[data-glass='on'] ptah-message-bubble .cs-own-user-bubble {
+  background: oklch(var(--p) / 0.1);
+  border-color: oklch(var(--p) / 0.2);
+  box-shadow: none;
+}
+:root[data-glass='on'] ptah-message-bubble .cs-peer-chat .cs-user-bubble {
+  background: var(--glass-bubble-user);
+  border-color: oklch(var(--s));
+  box-shadow: inset 0 1px 0 var(--glass-glint);
+}
+ptah-message-bubble .cs-own-user-bubble,
+ptah-chat-transcript .cs-own-user-bubble,
+ptah-lane-transcript .cs-own-user-bubble {
+  box-shadow: none;
+}

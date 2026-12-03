@@ -22,6 +22,15 @@
  * "Enhance now" is also no longer a blind write: it previews a proposal, shows
  * the Monaco diff and the judge's verdict, and only writes on Apply.
  *
+ * On the desktop Agents tab only (TASK_2026_609): one chip per provider copy
+ * on each agent card, each card's per-provider model section (loaded once per
+ * tab entry, Refresh and workspace switch), a Sync action, and the
+ * quarantined-agents panel. Every
+ * mutation there confirms through the single {@link ReconcileGuardComponent}
+ * placed in this template. The harness is verified once per tab entry, per
+ * Refresh and per guarded mutation; there is no polling, and the other tabs
+ * make no harness call.
+ *
  * Smart component — owns the RPC calls and orchestrates the presentational
  * card / drawer children. Signals + `computed()` + `inject()`, OnPush.
  */
@@ -33,22 +42,44 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
+  untracked,
+  viewChild,
 } from '@angular/core';
-import { VSCodeService } from '@ptah-extension/core';
-import { NativeTab, NativeTabGroupComponent } from '@ptah-extension/ui';
+import {
+  AppStateManager,
+  PluginCatalogService,
+  VSCodeService,
+} from '@ptah-extension/core';
+import { HarnessHealthStore } from '@ptah-extension/marketplace/services';
+import {
+  NativeTab,
+  NativeTabGroupComponent,
+  PtahButtonDirective,
+} from '@ptah-extension/ui';
 import type {
+  AgentOutcomeSignals,
   AgentScorecard,
   CloneSummary,
   ScorecardInvocationRow,
   SkillCloneKind,
+  SkillClonePhaseFile,
   SkillSynthesisPreviewEnhancementResult,
 } from '@ptah-extension/shared';
 
-import { SkillSynthesisRpcService } from '../../services/skill-synthesis-rpc.service';
+import {
+  SkillSynthesisRpcService,
+  SkillsPausedError,
+} from '../../services/skill-synthesis-rpc.service';
+import {
+  SKILLS_PAUSED_NOTICE,
+  SKILLS_PAUSED_REASON,
+} from '../../services/skill-synthesis-state.service';
 import { SkillClonesStateService } from '../../services/skill-clones-state.service';
 import { CloneBulkRebaseService } from '../../services/clone-bulk-rebase.service';
 import { CloneCardComponent } from './clone-card.component';
+import { PhaseScorecardsComponent } from './phase-scorecards.component';
 import {
   CloneBodySaveRequest,
   CloneDetailDrawerComponent,
@@ -60,10 +91,27 @@ import { CloneBulkToolbarComponent } from './clone-bulk-toolbar.component';
 import { EnhancePreviewDrawerComponent } from './enhance-preview-drawer.component';
 import {
   canEditCloneBody,
+  bulkSkippedRoleCount,
   eligibleForBulkRebase,
+  isRetiredRoleClone,
   KEEP_MINE_EXPLANATION,
   REBASE_EXPLANATION,
+  RETIRED_ROLE_REASON,
 } from './clone-action-gating';
+import {
+  agentSyncChips,
+  reconcileWriteFailures,
+  type AgentSyncChip,
+} from './agent-sync-chips';
+import { ReconcileGuardComponent } from './reconcile-guard';
+import { AgentModelsStore } from './agent-models.store';
+import {
+  QuarantinedAgentsPanelComponent,
+  type QuarantineNotice,
+} from './quarantined-agents-panel.component';
+
+/** Shared empty value so cards without chips keep one input identity. */
+const NO_CHIPS: readonly AgentSyncChip[] = [];
 
 interface ClonesToast {
   readonly message: string;
@@ -99,26 +147,37 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
   skill:
     'No skills in your library yet. Skills arrive when you install a plugin or accept a recommendation.',
   agent:
-    'No agents in your library yet. Agents arrive when you install a plugin that ships them.',
+    'No agents in your Library yet. Agents arrive from the setup wizard, from files in .claude/agents, or from plugins that ship agents.',
   command:
     'No commands in your library yet. Commands arrive when you install a plugin that ships them.',
 };
+
+/**
+ * D14 pointer copy. The choice itself is made only in the Marketplace (F7i);
+ * the Library only says one is needed and links there.
+ */
+export const PLUGIN_SETTINGS_POINTER_COPY =
+  'This repository has plugin settings that need a choice.';
 
 @Component({
   selector: 'ptah-skill-clones-view',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PtahButtonDirective,
     NativeTabGroupComponent,
     CloneCardComponent,
+    PhaseScorecardsComponent,
     CloneDetailDrawerComponent,
     CloneBulkToolbarComponent,
     BulkRebaseConfirmComponent,
     EnhancePreviewDrawerComponent,
+    ReconcileGuardComponent,
+    QuarantinedAgentsPanelComponent,
   ],
   // Per-surface, deliberately not root: a finished batch's outcomes must die
   // with the surface rather than reappear on the next visit.
-  providers: [CloneBulkRebaseService],
+  providers: [CloneBulkRebaseService, AgentModelsStore],
   template: `
     @if (!isElectron()) {
       <div
@@ -127,7 +186,7 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
         data-testid="clones-desktop-notice"
       >
         <p class="text-sm font-medium">
-          Skill clones are only available in the Ptah desktop app.
+          Skill clones are only available in the PtahCode desktop app.
         </p>
       </div>
     } @else {
@@ -139,7 +198,10 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
           </p>
           <button
             type="button"
-            class="btn btn-ghost btn-xs shrink-0 transition-colors duration-150"
+            ptahButton
+            variant="ghost"
+            size="xs"
+            class="shrink-0"
             data-testid="clones-refresh"
             [disabled]="actionsLocked()"
             (click)="onRefresh()"
@@ -147,6 +209,24 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
             {{ loading() ? 'Refreshing…' : 'Refresh' }}
           </button>
         </div>
+
+        @if (pluginSettingsNeedChoice()) {
+          <p
+            class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-base-content"
+            role="status"
+            data-testid="clones-plugin-settings-pointer"
+          >
+            <span>{{ pluginSettingsPointerCopy }}</span>
+            <button
+              type="button"
+              class="link link-hover font-medium text-base-content underline"
+              data-testid="clones-plugin-settings-open"
+              (click)="onOpenSkillsAndPlugins()"
+            >
+              Open Skills &amp; Plugins
+            </button>
+          </p>
+        }
 
         <dl
           class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-base-content-muted"
@@ -185,6 +265,37 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
           </div>
         }
 
+        @if (skillsPaused()) {
+          <p
+            class="rounded border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-base-content"
+            role="status"
+            data-testid="clones-paused-notice"
+          >
+            Skills is paused, so "Enhance now" is unavailable. Turn Skills on at
+            the top of this tab to enhance.
+          </p>
+        }
+
+        @if (libraryNotice(); as n) {
+          @if (n.kind === 'failed') {
+            <div
+              role="alert"
+              class="alert alert-error py-2 text-sm"
+              data-testid="clones-library-failed"
+            >
+              <span>{{ n.message }}</span>
+            </div>
+          } @else {
+            <p
+              role="status"
+              class="alert alert-info py-2 text-sm"
+              data-testid="clones-library-updated"
+            >
+              {{ n.message }}
+            </p>
+          }
+        }
+
         @if (toast(); as t) {
           <div
             role="alert"
@@ -214,19 +325,79 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
               (divergedOnlyToggled)="divergedOnly.set($event)"
               (bulkRebaseRequested)="bulkConfirmOpen.set(true)"
             />
+            @if (bulkSkippedRoles() > 0) {
+              <p
+                class="mb-3 text-xs text-base-content-muted"
+                data-testid="clones-bulk-skipped-roles"
+              >
+                Rebase all skips {{ bulkSkippedRoles() }} role
+                {{ bulkSkippedRoles() === 1 ? 'agent' : 'agents' }}. Rebase a
+                role from its own card.
+              </p>
+            }
+
+            @if (onAgentTab()) {
+              <div
+                class="mb-3 flex flex-wrap items-center justify-between gap-2"
+                data-testid="clones-agent-sync"
+              >
+                <p class="text-xs text-base-content-muted">
+                  @if (harness.error(); as harnessError) {
+                    <span data-testid="clones-agent-sync-error"
+                      >Provider status unavailable: {{ harnessError }}</span
+                    >
+                  } @else {
+                    Each agent shows the state of its copy for every provider.
+                  }
+                </p>
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
+                  class="shrink-0"
+                  data-testid="clones-agent-sync-btn"
+                  [disabled]="actionsLocked()"
+                  (click)="onSync()"
+                >
+                  {{
+                    harness.reconciling() ? 'Syncing…' : 'Sync provider copies'
+                  }}
+                </button>
+              </div>
+            }
 
             @if (visibleClones().length === 0) {
-              <p
-                class="px-1 py-8 text-center text-sm text-base-content-muted"
-                data-testid="clones-empty"
+              <div
+                class="flex flex-col items-center gap-2 px-1 py-8 text-center"
               >
-                @if (loading()) {
-                  Loading library…
-                } @else {
-                  {{ emptyCopy() }}
+                <p
+                  class="text-sm text-base-content-muted"
+                  data-testid="clones-empty"
+                >
+                  @if (loading()) {
+                    Loading library…
+                  } @else {
+                    {{ emptyCopy() }}
+                  }
+                </p>
+                @if (showOpenWizard()) {
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="primary"
+                    size="xs"
+                    data-testid="clones-open-wizard"
+                    (click)="onOpenSetupWizard()"
+                  >
+                    Open setup wizard
+                  </button>
                 }
-              </p>
+              </div>
             } @else {
+              @if (onAgentTab()) {
+                <ptah-phase-scorecards [scorecards]="phaseScorecards()" />
+              }
               <ul
                 class="grid grid-cols-1 gap-3 lg:grid-cols-2"
                 data-testid="clones-grid"
@@ -236,7 +407,16 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
                     <ptah-clone-card
                       [clone]="c"
                       [scorecard]="scorecardFor(c.slug)"
+                      [outcomeSignals]="outcomeSignalsFor(c.slug)"
+                      [outcomeWindowDays]="outcomeWindowDays()"
+                      [outcomeStatus]="outcomeStatus()"
                       [busy]="busySlug() === c.slug || bulk.running()"
+                      [syncChips]="chipsFor(c)"
+                      [notOwned]="isNotOwned(c)"
+                      [enhanceBlockedReason]="enhanceBlockedReason()"
+                      [modelGuard]="
+                        onAgentTab() ? (reconcileGuard() ?? null) : null
+                      "
                       (opened)="onOpenDetail($event)"
                       (enhance)="onEnhance($event)"
                       (revert)="onOpenDetail($event)"
@@ -247,6 +427,19 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
                 }
               </ul>
             }
+
+            @if (onAgentTab()) {
+              <ptah-quarantined-agents-panel
+                [guard]="guard"
+                [locked]="actionsLocked()"
+                (notice)="onPanelNotice($event)"
+                (notOwnedChange)="notOwnedSlugs.set($event)"
+              />
+              <!-- The one reconcile guard on this surface (PR7). Sync (via
+                   viewChild), Restore and Finish restore all confirm through
+                   it before they mutate. Agents tab only, like its callers. -->
+              <ptah-reconcile-guard #guard />
+            }
           </div>
         </ptah-native-tab-group>
       </div>
@@ -255,8 +448,12 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
         [clone]="selected()"
         [body]="detailBody()"
         [history]="history()"
+        [phaseFiles]="phaseFiles()"
         [detailLoading]="detailLoading()"
         [scorecard]="selectedScorecard()"
+        [outcomeSignals]="selectedOutcomeSignals()"
+        [outcomeWindowDays]="outcomeWindowDays()"
+        [outcomeStatus]="outcomeStatus()"
         [scorecardRows]="selectedScorecardRows()"
         [scorecardFindings]="selectedScorecardFindings()"
         [scorecardLoading]="selectedScorecardLoading()"
@@ -265,12 +462,15 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
         [historyDiffLoading]="historyDiffLoading()"
         [canEditBody]="canEditSelectedBody()"
         [bodySaving]="bodySaving()"
+        [enhanceBlockedReason]="enhanceBlockedReason()"
         (bodySaved)="onSaveBody($event)"
         (closed)="onCloseDetail()"
         (enhance)="onEnhance($event)"
         (rebase)="onRequestReconcile($event, 'rebase')"
         (keep)="onRequestReconcile($event, 'keep')"
         (revertTo)="onRevertTo($event)"
+        (phaseEnhance)="onEnhance($event.clone, $event.file)"
+        (phaseRevert)="onRevertTo($event)"
         (historyDiffRequested)="onLoadHistoryDiff($event)"
         (historyDiffCleared)="historyDiff.set(null)"
       />
@@ -281,7 +481,7 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
         [loading]="previewLoading()"
         [applying]="previewApplying()"
         [error]="previewError()"
-        (apply)="onApplyProposal($event)"
+        (save)="onSaveDraft($event)"
         (discard)="onDiscardPreview()"
       />
 
@@ -323,7 +523,7 @@ const EMPTY_COPY: Record<SkillCloneKind, string> = {
             <div class="modal-action">
               <button
                 type="button"
-                class="btn btn-sm"
+                ptahButton
                 data-testid="clones-reconcile-cancel"
                 (click)="reconcile.set(null)"
               >
@@ -349,7 +549,23 @@ export class SkillClonesViewComponent implements OnInit {
   private readonly state = inject(SkillClonesStateService);
   private readonly rpc = inject(SkillSynthesisRpcService);
   private readonly vscodeService = inject(VSCodeService);
+  /** Navigation (A-nav): the setup wizard and Skills & Plugins. */
+  private readonly appState = inject(AppStateManager);
+  /** Read only for `configHome` (D14 pointer); the choice is the Marketplace's. */
+  private readonly pluginCatalog = inject(PluginCatalogService);
   protected readonly bulk = inject(CloneBulkRebaseService);
+  /**
+   * Provider-copy health for the agent chips and Sync. Only read on the
+   * desktop host's Agents tab ({@link onAgentTab}); other tabs make no harness
+   * call.
+   */
+  protected readonly harness = inject(HarnessHealthStore);
+
+  /** Per-agent model settings for the agent cards' model section. */
+  private readonly agentModels = inject(AgentModelsStore);
+
+  protected readonly reconcileGuard = viewChild(ReconcileGuardComponent);
+  private readonly quarantinePanel = viewChild(QuarantinedAgentsPanelComponent);
 
   /**
    * The deep link's request to arrive pre-filtered to diverged entries (R2.5),
@@ -366,9 +582,77 @@ export class SkillClonesViewComponent implements OnInit {
    */
   public readonly divergedFilterRequest = input<number>(0);
 
+  /**
+   * The Skills switch is paused. "Enhance now" (which calls
+   * `skillSynthesis:previewEnhancement`, refused by the host while paused) is
+   * greyed out on every card and in the drawer.
+   */
+  public readonly skillsPaused = input<boolean>(false);
+  /** The host refused an enhancement with `PAUSED` (Skills paused elsewhere). */
+  public readonly pausedRefusal = output<void>();
+
+  protected readonly enhanceBlockedReason = computed<string | null>(() =>
+    this.skillsPaused() ? SKILLS_PAUSED_REASON : null,
+  );
+
+  protected readonly pluginSettingsPointerCopy = PLUGIN_SETTINGS_POINTER_COPY;
+
+  /**
+   * D14: the current repository's plugin settings need a choice. Shown for
+   * `conflict` and `differs` only; `null`, `home` and `imported` hide it. The
+   * whole surface is Electron-only, and the host sends no notice elsewhere.
+   */
+  protected readonly pluginSettingsNeedChoice = computed(() => {
+    const state = this.pluginCatalog.configHome()?.state;
+    return state === 'conflict' || state === 'differs';
+  });
+
+  /** Whether the last effect run saw the Agents tab; detects tab ENTRY. */
+  private wasOnAgentTab = false;
+  /** The workspace root the last effect run saw; detects a workspace switch. */
+  private lastWorkspaceRoot = '';
+  /** The root the list was last read for; `undefined` before the first run. */
+  private listWorkspaceRoot: string | undefined;
+
   public constructor() {
+    // A workspace switch re-reads the list and the plugin catalog (8.2b):
+    // Electron does not reload the view, so both would otherwise describe the
+    // previous workspace. The first run is the mount, which `ngOnInit` reads.
+    effect(() => {
+      const workspaceRoot = this.vscodeService.config()?.workspaceRoot ?? '';
+      const changed =
+        this.listWorkspaceRoot !== undefined &&
+        workspaceRoot !== this.listWorkspaceRoot;
+      this.listWorkspaceRoot = workspaceRoot;
+      if (!changed || !this.isElectron()) return;
+      untracked(() => {
+        void this.state.refreshClones();
+        void this.pluginCatalog.ensureLoaded();
+      });
+    });
     effect(() => {
       if (this.divergedFilterRequest() > 0) this.divergedOnly.set(true);
+    });
+    // One fresh verify per ENTRY into the desktop Agents tab, never a poll:
+    // staying on the tab, or re-rendering it, does not re-read. A workspace
+    // switch while the tab stays open re-verifies too, because Electron does
+    // not reload the view and the chips would otherwise describe the previous
+    // workspace. `AgentModelsStore` follows the root itself, so only entry
+    // loads it.
+    effect(() => {
+      const onAgentTab = this.onAgentTab();
+      const workspaceRoot = this.vscodeService.config()?.workspaceRoot ?? '';
+      const workspaceChanged = workspaceRoot !== this.lastWorkspaceRoot;
+      this.lastWorkspaceRoot = workspaceRoot;
+      if (onAgentTab && !this.wasOnAgentTab) {
+        untracked(() => {
+          void this.harness.refresh({ refresh: true });
+          void this.agentModels.load();
+        });
+      } else if (onAgentTab && workspaceChanged) {
+        untracked(() => void this.harness.refresh({ refresh: true }));
+      }
+      this.wasOnAgentTab = onAgentTab;
     });
   }
 
@@ -381,6 +665,12 @@ export class SkillClonesViewComponent implements OnInit {
   public readonly error = this.state.error;
   public readonly detailLoading = this.state.detailLoading;
   public readonly scorecards = this.state.scorecards;
+  protected readonly phaseScorecards = this.state.phaseScorecards;
+  public readonly agentOutcomeSignals = this.state.agentOutcomeSignals;
+  public readonly outcomeWindowDays = this.state.outcomeWindowDays;
+  public readonly outcomeStatus = this.state.outcomeStatus;
+  /** "Library updated: ..." or the C10 failure notice, from the feed. */
+  public readonly libraryNotice = this.state.libraryNotice;
 
   /** Which kind tab is showing. Two-way bound to the tab group. */
   public readonly activeKind = signal<string | null>('skill');
@@ -401,6 +691,8 @@ export class SkillClonesViewComponent implements OnInit {
   public readonly historyDiffLoading = signal<string | null>(null);
 
   public readonly previewClone = signal<CloneSummary | null>(null);
+  /** The phase file of the open preview, or `null` for the main body. */
+  public readonly previewFile = signal<SkillClonePhaseFile | null>(null);
   public readonly previewResult =
     signal<SkillSynthesisPreviewEnhancementResult | null>(null);
   public readonly previewLoading = signal<boolean>(false);
@@ -411,6 +703,9 @@ export class SkillClonesViewComponent implements OnInit {
   protected readonly rebaseExplanation = REBASE_EXPLANATION;
 
   public readonly history = computed(() => this.state.detail()?.history ?? []);
+  public readonly phaseFiles = computed<readonly SkillClonePhaseFile[]>(
+    () => this.state.detail()?.phaseFiles ?? [],
+  );
   public readonly detailBody = computed(
     () => this.state.detail()?.body ?? null,
   );
@@ -432,6 +727,11 @@ export class SkillClonesViewComponent implements OnInit {
     eligibleForBulkRebase(this.clones(), this.currentKind()),
   );
 
+  /** Diverged role agents of the current tab that the bulk rebase skips. */
+  public readonly bulkSkippedRoles = computed<number>(() =>
+    bulkSkippedRoleCount(this.clones(), this.currentKind()),
+  );
+
   /**
    * Eligible entries sitting in the OTHER kind tabs. Reported, never acted on —
    * it exists so a user who cleared one tab does not believe they are finished.
@@ -451,14 +751,42 @@ export class SkillClonesViewComponent implements OnInit {
    * `loading()` belongs here. A clone-list refresh replaces every row, so a
    * write started mid-refresh was authorised against rows that are already
    * gone — including the eligibility the confirmation counted.
+   *
+   * `harness.busy()` belongs here too: a harness verify or reconcile is
+   * rewriting or re-reading the provider copies Sync and Restore act on.
    */
   public readonly actionsLocked = computed<boolean>(
     () =>
       this.loading() ||
       this.bulk.running() ||
       this.busySlug() !== null ||
-      this.bodySaving(),
+      this.bodySaving() ||
+      this.harness.busy(),
   );
+
+  /** The desktop host's Agents tab: the only place harness state is read. */
+  protected readonly onAgentTab = computed<boolean>(
+    () => this.isElectron() && this.currentKind() === 'agent',
+  );
+
+  /** Kept foreign agent slugs, as the quarantine panel last listed them. */
+  protected readonly notOwnedSlugs = signal<readonly string[]>([]);
+  private readonly notOwnedSet = computed(
+    () => new Set<string>(this.notOwnedSlugs()),
+  );
+
+  /** Chips per agent slug, from the store's last report. Agents tab only. */
+  private readonly agentChips = computed<Map<string, AgentSyncChip[]>>(() => {
+    const chips = new Map<string, AgentSyncChip[]>();
+    if (!this.onAgentTab()) return chips;
+    const health = this.harness.health();
+    for (const c of this.visibleClones()) {
+      // A retired role has no active provider copy; show history only.
+      if (isRetiredRoleClone(c)) continue;
+      chips.set(c.slug, agentSyncChips(health, c.slug));
+    }
+    return chips;
+  });
 
   /**
    * R3.1/R3.9. Every condition lives in {@link canEditCloneBody} — including
@@ -481,18 +809,91 @@ export class SkillClonesViewComponent implements OnInit {
     this.divergedOnly() ? DIVERGED_EMPTY_COPY : EMPTY_COPY[this.currentKind()],
   );
 
+  /** The empty Agents tab offers the wizard; a filtered or loading list does not. */
+  protected readonly showOpenWizard = computed(
+    () =>
+      this.currentKind() === 'agent' && !this.divergedOnly() && !this.loading(),
+  );
+
   public ngOnInit(): void {
     if (!this.isElectron()) return;
     void this.state.refreshClones();
+    void this.pluginCatalog.ensureLoaded();
+  }
+
+  /**
+   * A-nav: open onboarding Home through
+   * `AppStateManager.setCurrentView('onboarding')`. No-op while the app
+   * cannot switch views.
+   */
+  protected onOpenSetupWizard(): void {
+    this.appState.setCurrentView('onboarding');
+  }
+
+  /**
+   * A-nav: Skills & Plugins is the Marketplace's installed-skills page, opened
+   * through the one cross-library entry point (`openMarketplace`).
+   */
+  protected onOpenSkillsAndPlugins(): void {
+    this.appState.openMarketplace({ page: 'skills' });
   }
 
   protected onRefresh(): void {
     void this.state.refreshClones();
+    if (!this.onAgentTab()) return;
+    void this.harness.refresh({ refresh: true });
+    void this.quarantinePanel()?.load();
+    void this.agentModels.load();
+  }
+
+  // ── Provider copies (Agents tab) ─────────────────────────────────────────
+
+  /**
+   * Sync = the reconcile guard's fresh verify and confirmation, then one
+   * reconcile. Cancel at the guard writes nothing.
+   */
+  protected async onSync(): Promise<void> {
+    const guard = this.reconcileGuard();
+    if (guard === undefined || !this.onAgentTab()) return;
+    if ((await guard.check({ confirmLabel: 'Sync' })) !== 'approved') return;
+
+    await this.harness.reconcile();
+    const error = this.harness.error();
+    if (error !== null) {
+      this.showToast(`Sync failed: ${error}`, 'error');
+      return;
+    }
+    const failed = reconcileWriteFailures(this.harness.health()).length;
+    if (failed > 0) {
+      this.showToast(
+        `Synced, but ${failed} file${failed === 1 ? '' : 's'} could not be written. The chips name each path and reason.`,
+        'warning',
+      );
+      return;
+    }
+    this.showToast('Provider copies updated.', 'success');
+  }
+
+  protected onPanelNotice(notice: QuarantineNotice): void {
+    this.showToast(notice.message, notice.kind);
+  }
+
+  protected chipsFor(c: CloneSummary): readonly AgentSyncChip[] {
+    return c.kind === 'agent'
+      ? (this.agentChips().get(c.slug) ?? NO_CHIPS)
+      : NO_CHIPS;
+  }
+
+  protected isNotOwned(c: CloneSummary): boolean {
+    return (
+      c.kind === 'agent' && this.onAgentTab() && this.notOwnedSet().has(c.slug)
+    );
   }
 
   // ── Detail drawer ────────────────────────────────────────────────────────
 
   protected onOpenDetail(c: CloneSummary): void {
+    this.state.clearLibraryNotice();
     this.selected.set(c);
     this.historyDiff.set(null);
     void this.state.loadDetail(c.slug, c.kind);
@@ -529,17 +930,26 @@ export class SkillClonesViewComponent implements OnInit {
   }
 
   protected async onRevertTo(req: CloneHistoryRequest): Promise<void> {
+    if (isRetiredRoleClone(req.clone)) {
+      this.showToast(RETIRED_ROLE_REASON, 'error');
+      return;
+    }
     this.busySlug.set(req.clone.slug);
     try {
       const result = await this.rpc.revertEnhancement(
         req.clone.kind,
         req.clone.slug,
         req.ts,
+        req.file,
       );
+      const label =
+        req.file === undefined
+          ? req.clone.slug
+          : `${req.clone.slug}/${req.file}`;
       if (result.reverted) {
-        this.showToast(`Reverted "${req.clone.slug}".`, 'success');
+        this.showToast(`Reverted "${label}".`, 'success');
       } else {
-        this.showToast(`Could not revert "${req.clone.slug}".`, 'error');
+        this.showToast(`Could not revert "${label}".`, 'error');
       }
       this.onCloseDetail();
       await this.state.refreshClones();
@@ -556,32 +966,83 @@ export class SkillClonesViewComponent implements OnInit {
    * Start a preview. Never writes: the result is a candidate body plus the
    * judge verdict, which the preview drawer renders as a diff.
    */
-  protected async onEnhance(c: CloneSummary): Promise<void> {
+  protected async onEnhance(
+    c: CloneSummary,
+    file?: SkillClonePhaseFile,
+  ): Promise<void> {
+    if (this.skillsPaused()) return;
     this.previewClone.set(c);
+    this.previewFile.set(file ?? null);
     this.previewResult.set(null);
     this.previewError.set(null);
     this.previewLoading.set(true);
     try {
-      const result = await this.rpc.previewEnhancement(c.kind, c.slug);
+      const result = await this.rpc.previewEnhancement(c.kind, c.slug, file);
       this.previewResult.set(result);
     } catch (err: unknown) {
-      this.previewError.set(this.toMessage(err));
+      if (err instanceof SkillsPausedError) {
+        // Paused elsewhere after this tab last read the switch: close the
+        // preview and say so, rather than showing a failed enhancement.
+        this.closePreview();
+        this.showToast(SKILLS_PAUSED_NOTICE, 'info');
+        this.pausedRefusal.emit();
+      } else {
+        this.previewError.set(this.toMessage(err));
+      }
     } finally {
       this.previewLoading.set(false);
     }
   }
 
-  protected async onApplyProposal(proposalId: string): Promise<void> {
+  protected async onSaveDraft(draft: {
+    body: string;
+    expectedSourceHash: string;
+  }): Promise<void> {
     const c = this.previewClone();
-    if (c === null) return;
+    const preview = this.previewResult();
+    if (
+      c === null ||
+      !preview?.proposed ||
+      !preview.draft ||
+      draft.body !== preview.draft.after ||
+      draft.expectedSourceHash !== preview.draft.sourceHash
+    )
+      return;
     this.previewApplying.set(true);
+    this.previewError.set(null);
+    const phaseFile = this.previewFile();
     try {
-      const result = await this.rpc.applyProposal(c.kind, c.slug, proposalId);
-      if (result.applied) {
-        this.showToast(`Enhanced "${c.slug}".`, 'success');
+      if (phaseFile !== null) {
+        // `saveCloneBody` writes only SKILL.md. A phase file goes through the
+        // proposal, which the backend re-checks against the phase contract.
+        if (preview.proposalId === null) return;
+        const applied = await this.rpc.applyProposal(
+          c.kind,
+          c.slug,
+          preview.proposalId,
+        );
+        if (!applied.applied) {
+          if (this.previewClone() === c && this.previewResult() === preview) {
+            this.previewError.set(
+              `The phase file was not changed (${applied.skipReason ?? 'refused'}).`,
+            );
+          }
+          return;
+        }
       } else {
-        this.showToast(`Nothing was applied for "${c.slug}".`, 'info');
+        await this.rpc.saveCloneBody(
+          c.kind,
+          c.slug,
+          draft.body,
+          draft.expectedSourceHash,
+          'enhancement',
+        );
       }
+      if (this.previewClone() !== c || this.previewResult() !== preview) return;
+      this.showToast(
+        `Enhanced "${phaseFile === null ? c.slug : `${c.slug}/${phaseFile}`}".`,
+        'success',
+      );
       this.closePreview();
       await this.state.refreshClones();
       // Refresh the open detail drawer so the body and history reflect the
@@ -592,7 +1053,9 @@ export class SkillClonesViewComponent implements OnInit {
         void this.state.loadDetail(c.slug, c.kind);
       }
     } catch (err: unknown) {
-      this.previewError.set(this.toMessage(err));
+      if (this.previewClone() === c && this.previewResult() === preview) {
+        this.previewError.set(this.toMessage(err));
+      }
     } finally {
       this.previewApplying.set(false);
     }
@@ -742,6 +1205,17 @@ export class SkillClonesViewComponent implements OnInit {
   protected scorecardFor(slug: string): AgentScorecard | null {
     return this.scorecards()[slug] ?? null;
   }
+
+  /** Signals for one agent slug. Missing means "no data yet", never zeros. */
+  protected outcomeSignalsFor(slug: string): AgentOutcomeSignals | null {
+    return this.agentOutcomeSignals()[slug] ?? null;
+  }
+
+  protected readonly selectedOutcomeSignals =
+    computed<AgentOutcomeSignals | null>(() => {
+      const c = this.selected();
+      return c === null ? null : (this.agentOutcomeSignals()[c.slug] ?? null);
+    });
 
   protected readonly selectedScorecard = computed<AgentScorecard | null>(() => {
     const c = this.selected();

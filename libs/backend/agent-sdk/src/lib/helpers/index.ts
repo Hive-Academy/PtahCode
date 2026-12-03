@@ -55,7 +55,19 @@ export {
   isPreCompactHook,
   isPostCompactHook,
 } from './compaction-hook-handler';
+export type {
+  SubagentBudgetMonitor,
+  AgentBudgetState,
+} from './compaction/subagent-budget-monitor';
+export {
+  adviseSubagentResume,
+  buildBudgetResumeRefusal,
+  type SubagentResumeAdvice,
+  type SubagentResumeAdviceInput,
+} from './compaction/subagent-resume-advice';
 export { CompactionCallbackRegistry } from './compaction-callback-registry';
+export type { ManualCompactAdmission } from './compaction/manual-compact-admission.types';
+export type { ManualCompactDecision } from './compaction/compaction-state.types';
 export { CompactionBoundaryGenerationRegistry } from './compaction-boundary-generation-registry';
 export {
   SessionTurnStateRegistry,
@@ -63,6 +75,7 @@ export {
   type TurnStopSnapshot,
   type TurnFailureSnapshot,
 } from './session-turn-state.registry';
+export { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
 export {
   SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
@@ -77,9 +90,23 @@ export {
   type SessionCliNoticePayload,
   type SessionMcpStatusRegistryCallback,
 } from './session-mcp-status-callback-registry';
-export { redactMcpUrl, redactMcpOverrideMap } from './redact-mcp-url';
+export {
+  McpServerBackoffService,
+  STDERR_MCP_FAILURE_PATTERN,
+  type McpServerBackoffRecord,
+  type McpServerBackoffOptions,
+} from './mcp-server-backoff.service';
+export {
+  redactMcpUrl,
+  redactMcpOverrideMap,
+  redactMcpErrorText,
+} from './redact-mcp-url';
 export {
   SessionEndCallbackRegistry,
+  SESSION_END_CAUSES,
+  SessionEndCauseSchema,
+  parseSessionEndCause,
+  type SessionEndCause,
   type SessionEndCallback,
   type SessionEndPayload,
 } from './session-end-callback-registry';
@@ -98,6 +125,7 @@ export {
   type PostToolUseCallback,
   type PostToolUsePayload,
 } from './post-tool-use-callback-registry';
+export { SubagentToolStartCallbackRegistry, type SubagentToolStartPayload } from './subagent-tool-start-callback-registry';
 export { PostToolUseHookHandler } from './post-tool-use-hook-handler';
 export {
   SessionStartCallbackRegistry,
@@ -176,6 +204,7 @@ export {
 } from './sdk-query-options-builder';
 export {
   buildSessionName,
+  buildUniqueSuffix,
   deriveWorkspaceLabel,
   type SessionNameInput,
 } from './session-name.builder';
@@ -188,6 +217,7 @@ export {
   type InteractiveRunInput,
   type InteractiveRunResult,
 } from './sdk-query-runner.service';
+export { isChildExitProved, spawnedChildPid } from './child-exit-proof';
 export {
   OffThreadProcessSpawner,
   type OffThreadSpawnHooks,
@@ -204,8 +234,10 @@ export {
   TIER_METADATA_ENV_VAR_MAP,
   ALL_TIER_ENV_KEYS,
   buildTierEnvDefaults,
+  buildTierCapabilityEnv,
   type ModelTier,
   type EnvMappedTier,
+  type ApiModelsRead,
 } from './sdk-model-service';
 export {
   SlashCommandInterceptor,
@@ -245,3 +277,23 @@ export {
   type SdkAdapterSubagentEndedEvent,
   type SdkAdapterTeammateIdleEvent,
 } from './sdk-adapter-events.service';
+export { applyClaudeAccountRouteEnv } from './claude-account-route-env';
+export {
+  CLAUDE_CERTIFIED_ENV_KEYS,
+  CLAUDE_SETTINGS_SAFE_ENV_KEYS,
+  ClaudeCertifiedLaunchRefusal,
+  assertCertifiedLaunch,
+  buildCertifiedClaudeEnv,
+  certifiedEnvDigest,
+  certifiedNamedEnv,
+  claudeVersionIdentity,
+  compareClaudeVersions,
+  claudeSettingsOverride,
+  isCertifiedClaudeEnvKey,
+  isClaudeSettingsEnvKeyAllowed,
+  type ClaudeActualLaunch,
+  type ClaudeCertifiedLaunchRefusalCode,
+  type ClaudeRunPolicyKey,
+} from './claude-certified-launch';
+export { claudeIdentityReference } from './claude-identity-reference';
+export * from './named-account-prompt-gate';

@@ -1,0 +1,310 @@
+@let judged = mode() === 'judged';
+@let state = message();
+@if (judged) {
+  <p class="mb-1 text-base-content-muted" [id]="instanceId + '-legend'">
+    Verdict is what the AI decided. Coverage is what you selected from the
+    registry.
+  </p>
+}
+<ptah-table
+  #table
+  size="xs"
+  density="compact"
+  [columns]="stackColumns()"
+  [collapseBelow]="640"
+  wideDetail
+  [label]="
+    judged
+      ? 'Stack items and chosen skills'
+      : 'Stack items and registry coverage'
+  "
+  role="group"
+  [attr.aria-describedby]="judged ? instanceId + '-legend' : null"
+  [attr.aria-busy]="busy() || state?.kind === 'loading'"
+>
+  <thead>
+    <tr>
+      <th scope="col" ptahColumn="item" class="stack-item-heading">
+        Stack item
+      </th>
+      @if (judged) {
+        <th scope="col" ptahColumn="verdict" class="stack-verdict-cell">
+          <span>Verdict</span>
+        </th>
+        <th scope="col" ptahColumn="skill">Skill</th>
+        <th scope="col" ptahColumn="source" class="stack-source-heading">
+          Source
+        </th>
+        <th
+          scope="col"
+          ptahColumn="installs"
+          ptahNumeric
+          class="stack-installs-heading"
+        >
+          Installs
+        </th>
+        <th scope="col" ptahColumn="coverage" class="stack-coverage-heading">
+          Coverage
+        </th>
+      } @else {
+        <th scope="col" ptahColumn="coverage" class="stack-coverage-heading">
+          Coverage
+        </th>
+        <th scope="col" ptahColumn="skills">Skills</th>
+      }
+      <th scope="col" ptahColumn="expand" class="stack-expand-heading">
+        <span class="sr-only">Details</span>
+      </th>
+    </tr>
+  </thead>
+  <tbody>
+    @if (state || !rows().length) {
+      <tr>
+        <td [ptahMessageCell]="table.visibleColumnCount()">
+          <p [attr.role]="state?.kind === 'error' ? 'alert' : 'status'">
+            {{
+              state?.text ??
+                (judged
+                  ? 'No skills found for this stack.'
+                  : 'No stack items to review.')
+            }}
+          </p>
+          <ng-container [ngTemplateOutlet]="messageActions()" />
+        </td>
+      </tr>
+      @if (state?.kind === 'loading') {
+        @for (skeleton of skeletonRows; track skeleton) {
+          <tr aria-hidden="true">
+            <td [ptahMessageCell]="table.visibleColumnCount()">
+              <span class="stack-skeleton"></span>
+            </td>
+          </tr>
+        }
+      }
+    } @else {
+      @for (row of rows(); track row.itemId) {
+        @let details = detailId(row.itemId);
+        @let open = isOpen(row.itemId);
+        @let primary = row.primary;
+        @let itemTitle = row.name + (row.version ? ' ' + row.version : '');
+        @let rowCoverage = coverage[row.coverage];
+
+        <ng-template #verdictBadges>
+          <span class="stack-verdicts">
+            @for (verdict of row.verdicts; track verdict) {
+              <span
+                ptahBadge
+                appearance="outline"
+                size="xs"
+                [tone]="verdicts[verdict].tone"
+              >
+                {{ verdicts[verdict].label }}
+              </span>
+            }
+          </span>
+        </ng-template>
+        <ng-template #coverageBadge>
+          <span
+            ptahBadge
+            appearance="outline"
+            size="xs"
+            [tone]="rowCoverage.tone"
+            >{{ rowCoverage.label }}</span
+          >
+        </ng-template>
+
+        <tr>
+          <th scope="row" ptahColumn="item" class="text-start font-normal">
+            <span class="stack-item-name block truncate" [title]="itemTitle">
+              <span class="font-medium">{{ row.name }}</span>
+              @if (row.version) {
+                <span class="text-base-content-muted"> {{ row.version }}</span>
+              }
+            </span>
+            <span class="stack-kind block text-base-content-muted">{{
+              row.kind
+            }}</span>
+            @if (judged) {
+              <span class="stack-inline-verdict">
+                <span class="sr-only">Verdict</span>
+                <ng-container [ngTemplateOutlet]="verdictBadges" />
+              </span>
+            }
+          </th>
+          @if (judged) {
+            <td ptahColumn="verdict" class="stack-verdict-cell">
+              <ng-container [ngTemplateOutlet]="verdictBadges" />
+            </td>
+            <td ptahColumn="skill">
+              @if (primary) {
+                <div class="stack-skill-line">
+                  <input
+                    ptahCheckbox
+                    type="checkbox"
+                    [id]="details + '-skill-' + primary.candidateId"
+                    [checked]="selectedCandidateIds().has(primary.selectionKey)"
+                    [disabled]="busy()"
+                    [attr.aria-label]="'Select ' + primary.name"
+                    [attr.aria-describedby]="details + '-meta'"
+                    (change)="toggleSkill.emit(primary.selectionKey)"
+                  />
+                  <span
+                    class="stack-skill-name font-medium"
+                    [title]="primary.fullId"
+                    >{{ primary.name }}</span
+                  >
+                </div>
+                <span class="sr-only" [id]="details + '-meta'">
+                  {{ itemTitle }}. {{ primary.repo || 'Unknown source' }}.
+                  {{
+                    primary.installs === null
+                      ? 'Installs unknown'
+                      : (primary.installs | number: '1.0-0' : 'en-US') +
+                        ' installs'
+                  }}.
+                  @if (primary.installed) {
+                    Installed. Selecting it reinstalls it.
+                  }
+                </span>
+                @if (row.extraChosen) {
+                  <span
+                    class="stack-wide-skill-meta text-base-content-muted"
+                    [title]="additionalSkills(row)"
+                    >+{{ row.extraChosen }} more</span
+                  >
+                }
+                @if (primary.installed) {
+                  <span
+                    ptahBadge
+                    class="stack-wide-skill-meta"
+                    appearance="outline"
+                    size="xs"
+                    tone="ok"
+                    >Installed</span
+                  >
+                }
+              } @else if (row.proposalIds.length) {
+                <span class="stack-skill-name block text-base-content-muted">
+                  Project skill
+                  @if (proposalNames().get(row.proposalIds[0]); as name) {
+                    <span>: {{ name }}</span>
+                  }
+                </span>
+              } @else {
+                <span class="text-base-content-muted">None</span>
+              }
+            </td>
+            <td ptahColumn="source" class="text-base-content-muted">
+              <span class="block truncate" [title]="primary?.repo || ''">{{
+                primary ? primary.repo || 'Unknown source' : '—'
+              }}</span>
+            </td>
+            @let installs = primary?.installs ?? null;
+            @let exactInstalls =
+              installs === null
+                ? 'Installs unknown'
+                : (installs | number: '1.0-0' : 'en-US') + ' installs';
+            <td
+              ptahColumn="installs"
+              ptahNumeric
+              class="whitespace-nowrap"
+              [title]="exactInstalls"
+            >
+              <span aria-hidden="true">{{
+                installs === null ? '—' : shortInstalls(installs)
+              }}</span>
+              <span class="sr-only">{{ exactInstalls }}</span>
+            </td>
+            <td ptahColumn="coverage">
+              <ng-container [ngTemplateOutlet]="coverageBadge" />
+            </td>
+          } @else {
+            <td ptahColumn="coverage">
+              <ng-container [ngTemplateOutlet]="coverageBadge" />
+            </td>
+            <td ptahColumn="skills">
+              @if (row.totalCount) {
+                {{ row.selectedCount }} of {{ row.totalCount }} selected
+              } @else {
+                {{
+                  row.coverage === 'search-failed'
+                    ? 'Search failed'
+                    : 'No recommendation matched'
+                }}
+              }
+            </td>
+          }
+          <td ptahColumn="expand" class="stack-expand-cell" #expanderHost>
+            <button
+              #expander
+              ptahIconButton
+              [label]="'Details for ' + itemTitle"
+              type="button"
+              class="stack-expander"
+              [attr.aria-controls]="details"
+              [attr.aria-expanded]="open"
+              (click)="
+                rowToggled.emit({
+                  itemId: row.itemId,
+                  expanded: !open,
+                  opener: expander,
+                })
+              "
+            >
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                [class.rotate-90]="open"
+              >
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+          </td>
+        </tr>
+        <tr
+          [ptahDetailRow]="open"
+          [id]="details"
+          (keydown.escape)="escape($event, row.itemId, expanderHost)"
+        >
+          <td
+            ptahDetailCell
+            class="stack-detail-cell"
+            [colspan]="table.visibleColumnCount()"
+          >
+            @if (open) {
+              <ptah-stack-skill-row-detail
+                [row]="row"
+                [mode]="mode()"
+                [narrow]="table.narrow()"
+                [hiddenFacts]="{
+                  source: judged && table.isColumnHidden('source'),
+                  installs: judged && table.isColumnHidden('installs'),
+                  coverage: table.isColumnHidden('coverage'),
+                }"
+                [selectedCandidateIds]="selectedCandidateIds()"
+                [busy]="busy()"
+                [scopedSearch]="scopedSearchByItemId().get(row.itemId) ?? null"
+                [searchBusy]="searchBusy()"
+                [manualSkillCreated]="createdManualItemIds().has(row.itemId)"
+                [manualDraftBlockedReason]="manualDraftBlockedReason()"
+                [buildReasons]="buildReasonsByItemId().get(row.itemId) ?? []"
+                [proposalNames]="proposalNames()"
+                [draftPreview]="draftPreview()"
+                (toggleSkill)="toggleSkill.emit($event)"
+                (itemSearchRequested)="itemSearchRequested.emit($event)"
+                (manualDraftRequested)="manualDraftRequested.emit($event)"
+                (reSearchRequested)="reSearchRequested.emit($event)"
+                (proposalRequested)="proposalRequested.emit($event)"
+              />
+            }
+          </td>
+        </tr>
+      }
+    }
+  </tbody>
+</ptah-table>

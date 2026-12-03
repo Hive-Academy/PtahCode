@@ -25,17 +25,8 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import {
-  Logger,
-  RpcHandler,
-  TOKENS,
-  LicenseService,
-} from '@ptah-extension/vscode-core';
-import {
-  SDK_TOKENS,
-  SECRET_KEYS,
-  countPopulatedSecrets,
-} from '@ptah-extension/agent-sdk';
+import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
+import { SDK_TOKENS, countPopulatedSecrets } from '@ptah-extension/agent-sdk';
 import type {
   SettingsExportService,
   SettingsImportService,
@@ -54,18 +45,42 @@ import {
   isFileBasedSettingKey,
 } from '@ptah-extension/platform-core';
 import type {
-  IPlatformCommands,
   ISaveDialogProvider,
   IUserInteraction,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import {
+  findAdvancedSetting,
+  validateAdvancedSettingValue,
+} from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
+import { z } from 'zod';
+
+const motionPreferenceSchema = z.enum(['always', 'system', 'reduce']);
+
+/**
+ * File-based keys that `settings:set` refuses. Each one has its own RPC that
+ * validates the value; the generic writer cannot, so it would save a shape
+ * the owning service later reads as unset and still report success.
+ * - `agentOrchestration.decisionModel`: saved by `agent:setConfig` through
+ *   `DecisionModelConfig.setSelection`, which checks it against
+ *   `DecisionModelSelectionSchema` (TASK_2026_646_136a).
+ * - `setup.provider` and `setup.model`: validated and saved together by
+ *   `wizard:set-setup-model`.
+ */
+const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
+  'agentOrchestration.decisionModel',
+  'setup.provider',
+  'setup.model',
+]);
 
 @injectable()
 export class SettingsRpcHandlers {
   static readonly METHODS = [
     'settings:get',
     'settings:set',
+    'settings:getMotion',
+    'settings:setMotion',
     'settings:export',
     'settings:import',
   ] as const satisfies readonly RpcMethodName[];
@@ -83,20 +98,43 @@ export class SettingsRpcHandlers {
     private readonly userInteraction: IUserInteraction,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
-    @inject(TOKENS.PLATFORM_COMMANDS)
-    private readonly platformCommands: IPlatformCommands,
-    @inject(TOKENS.LICENSE_SERVICE)
-    private readonly licenseService: LicenseService,
   ) {}
 
   register(): void {
     this.registerGet();
     this.registerSet();
+    this.registerMotion();
     this.registerExport();
     this.registerImport();
 
     this.logger.debug('Settings RPC handlers registered', {
       methods: [...SettingsRpcHandlers.METHODS],
+    });
+  }
+
+  private registerMotion(): void {
+    this.rpcHandler.registerMethod('settings:getMotion', async () => {
+      if (!process.versions['electron']) return { success: false, error: 'unsupported' };
+      try {
+        const stored = this.workspaceProvider.getConfiguration('ptah', 'motionPreference');
+        const parsed = motionPreferenceSchema.safeParse(stored);
+        return { success: true, preference: parsed.success ? parsed.data : 'always' };
+      } catch (error: unknown) {
+        this.logger.error('[RPC] settings:getMotion failed', error instanceof Error ? error : new Error(String(error)));
+        return { success: false, error: 'Could not load Motion setting' };
+      }
+    });
+    this.rpcHandler.registerMethod('settings:setMotion', async (rawParams) => {
+      if (!process.versions['electron']) return { success: false, error: 'unsupported' };
+      const parsed = z.object({ preference: motionPreferenceSchema }).safeParse(rawParams);
+      if (!parsed.success) return { success: false, error: 'Invalid Motion setting' };
+      try {
+        await this.workspaceProvider.setConfiguration('ptah', 'motionPreference', parsed.data.preference);
+        return { success: true };
+      } catch (error: unknown) {
+        this.logger.error('[RPC] settings:setMotion failed', error instanceof Error ? error : new Error(String(error)));
+        return { success: false, error: 'Could not save Motion setting' };
+      }
     });
   }
 
@@ -138,7 +176,14 @@ export class SettingsRpcHandlers {
    *
    * The `isFileBasedSettingKey` guard is the write allow-list: only a key the
    * registry knows about may be written, so a renderer cannot mint arbitrary
-   * entries in `~/.ptah/settings.json`.
+   * entries in `~/.ptah/settings.json`. A key in `SETTINGS_SET_DENIED_KEYS`
+   * is refused too: it must be saved through its own validating RPC.
+   *
+   * A key with an `ADVANCED_SETTINGS` descriptor is also value-checked: a
+   * wrong type or an out-of-range value is refused with the descriptor's
+   * plain-words message and nothing is written. Refusals are expected user
+   * input, so they are returned, not logged. Keys without a descriptor are
+   * written as given.
    */
   private registerSet(): void {
     this.rpcHandler.registerMethod('settings:set', async (rawParams) => {
@@ -152,11 +197,26 @@ export class SettingsRpcHandlers {
           error: `Setting key '${params.key}' is not writable`,
         };
       }
+      if (SETTINGS_SET_DENIED_KEYS.has(params.key)) {
+        return {
+          success: false,
+          error: `Setting key '${params.key}' is not writable through settings:set; save it from its own settings row`,
+        };
+      }
+      let value: unknown = params.value;
+      const setting = findAdvancedSetting(params.key);
+      if (setting) {
+        const checked = validateAdvancedSettingValue(setting, params.value);
+        if (!checked.ok) {
+          return { success: false, error: checked.error };
+        }
+        value = checked.value ?? undefined;
+      }
       try {
         await this.workspaceProvider.setConfiguration(
           'ptah',
           params.key,
-          params.value,
+          value,
         );
         return { success: true };
       } catch (error: unknown) {
@@ -225,8 +285,7 @@ export class SettingsRpcHandlers {
 
   /**
    * settings:import — show open dialog, read file, delegate to service,
-   * apply config values via IWorkspaceProvider, optionally reload after a
-   * license key import.
+   * apply config values via IWorkspaceProvider.
    */
   private registerImport(): void {
     this.rpcHandler.registerMethod('settings:import', async () => {
@@ -379,32 +438,6 @@ export class SettingsRpcHandlers {
           skipped: importResult.skipped.length,
           errors: importResult.errors.length,
         });
-        if (importResult.imported.includes(SECRET_KEYS.LICENSE_KEY)) {
-          this.logger.info(
-            '[RPC] License key imported, verifying and scheduling reload',
-          );
-          try {
-            const status = await this.licenseService.verifyLicense();
-            if (status.valid) {
-              setTimeout(() => {
-                void this.platformCommands.reloadWindow();
-              }, 1500);
-            } else {
-              this.logger.warn(
-                '[RPC] License key imported but verification returned invalid',
-                { reason: status.reason } as unknown as Error,
-              );
-            }
-          } catch (verifyError) {
-            this.logger.warn(
-              '[RPC] License verification after import failed — user should restart manually',
-              verifyError instanceof Error
-                ? verifyError
-                : new Error(String(verifyError)),
-            );
-          }
-        }
-
         return {
           cancelled: false,
           result: importResult,

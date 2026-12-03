@@ -24,8 +24,11 @@ const STORAGE_HEALTH: MemoryStorageHealthDto = {
     processedBytesEstimate: 1280,
     measuredAt: 1700000001000,
     quarantineLedgerRows: 3,
+    bootScanFailuresPending: 0,
+    bootScanFailuresGivenUp: 0,
   },
   retention: {
+    healthVerdict: 'healthy',
     enabled: true,
     processedDays: 30,
     stuckDays: 7,
@@ -145,7 +148,6 @@ function makeSqlite(
 
 function makeWorkspace(): IWorkspaceProvider {
   const cfg: Record<string, unknown> = {
-    'memory.triggers.preCompact': true,
     'memory.triggers.idleMs': 600000,
     'memory.triggers.turnThreshold': 20,
     'memory.triggers.bootScan': true,

@@ -7,6 +7,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
+import type { PhaseKind } from '@ptah-extension/shared';
 import {
   OrchestrationNamespace,
   OrchestrationState,
@@ -46,17 +47,28 @@ const STRATEGY_PHASE_SEQUENCE: Record<string, OrchestrationPhase[]> = {
   CREATIVE: ['planning', 'design', 'implementation', 'complete'],
 };
 
-/**
- * Agent recommendations by phase
- * Maps phases to the agents that should be invoked
- */
-const PHASE_AGENTS: Record<OrchestrationPhase, string[]> = {
-  planning: ['project-manager'],
-  design: ['software-architect'],
-  implementation: ['team-leader'],
-  qa: ['senior-tester', 'code-style-reviewer', 'code-logic-reviewer'],
-  complete: [],
+const PHASE_KIND_BY_PHASE: Partial<Record<OrchestrationPhase, PhaseKind>> = {
+  planning: 'plan',
+  design: 'architecture',
+  implementation: 'batch',
+  qa: 'tests',
 };
+
+function phaseAction(
+  phase: OrchestrationPhase,
+  context: OrchestrationNextAction['context'],
+  requiredInputs?: string[],
+): OrchestrationNextAction | null {
+  const phaseKind = PHASE_KIND_BY_PHASE[phase];
+  return phaseKind
+    ? {
+        action: 'invoke-phase',
+        phaseKind,
+        context,
+        ...(requiredInputs ? { requiredInputs } : {}),
+      }
+    : null;
+}
 
 /**
  * Checkpoints required before proceeding to next phase
@@ -182,7 +194,7 @@ export function buildOrchestrationNamespace(
       planning: [['task-description.md']],
       design: [['implementation-plan.md']],
       implementation: [['batches.md', 'tasks.md']],
-      qa: [],
+      qa: [['test-report.md']],
       complete: [],
     };
 
@@ -248,14 +260,14 @@ export function buildOrchestrationNamespace(
     },
 
     /**
-     * Analyze current state and recommend the next action
+     * Analyze current state and recommend the next action.
      */
     getNextAction: async (taskId: string): Promise<OrchestrationNextAction> => {
       const state = await readStateFile(taskId);
       if (!state) {
         return {
-          action: 'invoke-agent',
-          agent: 'project-manager',
+          action: 'invoke-phase',
+          phaseKind: 'plan',
           context: { taskId, isNewTask: true },
           requiredInputs: ['user-request'],
         };
@@ -278,16 +290,12 @@ export function buildOrchestrationNamespace(
         };
       }
       if (state.lastCheckpoint.status === 'rejected') {
-        const agents = PHASE_AGENTS[state.phase];
-        return {
-          action: 'invoke-agent',
-          agent: agents[0] || 'project-manager',
-          context: {
-            taskId,
-            phase: state.phase,
-            feedback: 'Checkpoint rejected, please revise',
-          },
-        };
+        const rejectedPhaseAction = phaseAction(state.phase, {
+          taskId,
+          phase: state.phase,
+          feedback: 'Checkpoint rejected, please revise',
+        });
+        if (rejectedPhaseAction) return rejectedPhaseAction;
       }
       const requirementsMet = await checkPhaseRequirementsMet(
         taskId,
@@ -295,13 +303,12 @@ export function buildOrchestrationNamespace(
       );
 
       if (!requirementsMet) {
-        const agents = PHASE_AGENTS[state.phase];
-        return {
-          action: 'invoke-agent',
-          agent: agents[0] || 'project-manager',
-          context: { taskId, phase: state.phase },
-          requiredInputs: ['task-context'],
-        };
+        const missingInputsPhaseAction = phaseAction(
+          state.phase,
+          { taskId, phase: state.phase },
+          ['task-context'],
+        );
+        if (missingInputsPhaseAction) return missingInputsPhaseAction;
       }
       const nextPhase = getNextPhase(state.phase, state.strategy);
 
@@ -311,15 +318,16 @@ export function buildOrchestrationNamespace(
           context: { taskId, completedAt: new Date().toISOString() },
         };
       }
-      const nextAgents = PHASE_AGENTS[nextPhase];
+      const nextPhaseAction = phaseAction(nextPhase, {
+        taskId,
+        previousPhase: state.phase,
+        nextPhase,
+      });
+      if (nextPhaseAction) return nextPhaseAction;
       return {
-        action: 'invoke-agent',
-        agent: nextAgents[0] || 'team-leader',
-        context: {
-          taskId,
-          previousPhase: state.phase,
-          nextPhase: nextPhase,
-        },
+        action: 'invoke-phase',
+        phaseKind: 'completion',
+        context: { taskId, previousPhase: state.phase, nextPhase },
       };
     },
   };

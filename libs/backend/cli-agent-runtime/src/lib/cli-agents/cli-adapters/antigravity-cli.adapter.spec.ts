@@ -1,21 +1,15 @@
 /**
  * AntigravityCliAdapter Unit Tests
  *
- * The adapter spawns the `agy` binary in print mode with
- * `--output-format stream-json` and parses the resulting JSONL event stream.
- * Tests mock cli-adapter.utils (spawnCli / resolveCliPath / probeCliVersion)
- * and fs so no real `agy` process or disk write happens.
- * Covers: detect() (installed/not), listModels() parsing of `agy models`,
- * runSdk() arg construction (stream-json/print/model/effort/skip-permissions/
- * conversation/add-dir), the stream-json → segment mapping, the non-JSON
- * fallback, and session-id capture from the `init` event.
- *
- * Every stream-json fixture below is copied from output captured by running the
- * real binary (agy 1.1.11) — see `.ptah/specs/TASK_2026_199/stream-json-capture.md`.
+ * The adapter is ACP-only: its lanes are covered by
+ * `antigravity-cli.adapter.acp.spec.ts` (fake ACP transport). This spec
+ * covers what needs no lane: detect() (installed/not, version, no `--help`
+ * read), capabilities(), listModels() parsing of `agy models`, parseOutput()
+ * and agyModelId(). It mocks cli-adapter.utils (spawnCli / resolveCliPath /
+ * probeCliVersion) and fs, so no real `agy` process or disk write happens.
  */
-// The adapter reaches the MCP facet through the `harness-sync` barrel, which
-// pulls in `vscode-core`'s tsyringe decorators. Same reason the other DI-touching
-// specs in this lib import it first.
+// Imported first, like the other specs in this lib whose imports may load
+// tsyringe decorators.
 import 'reflect-metadata';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
@@ -25,12 +19,13 @@ interface FakeChildControls {
   stderr: PassThrough;
   emitClose: (code: number | null, signal?: NodeJS.Signals | null) => void;
   emitError: (err: Error) => void;
+  emitStdinError: (err: Error) => void;
   killed: boolean;
   kill: jest.Mock;
   child: EventEmitter & {
     stdout: PassThrough;
     stderr: PassThrough;
-    stdin: { end: jest.Mock; write: jest.Mock };
+    stdin: EventEmitter & { end: jest.Mock; write: jest.Mock };
     kill: jest.Mock;
     killed: boolean;
     pid: number;
@@ -50,7 +45,7 @@ function createFakeChild(): FakeChildControls {
   const emitter = new EventEmitter() as EventEmitter & {
     stdout: PassThrough;
     stderr: PassThrough;
-    stdin: { end: jest.Mock; write: jest.Mock };
+    stdin: EventEmitter & { end: jest.Mock; write: jest.Mock };
     kill: jest.Mock;
     killed: boolean;
     pid: number;
@@ -58,7 +53,10 @@ function createFakeChild(): FakeChildControls {
   };
   emitter.stdout = stdout;
   emitter.stderr = stderr;
-  emitter.stdin = { end: jest.fn(), write: jest.fn() };
+  emitter.stdin = Object.assign(new EventEmitter(), {
+    end: jest.fn(),
+    write: jest.fn(),
+  });
   emitter.pid = FAKE_PID;
   emitter.whenSpawned = Promise.resolve(FAKE_PID);
   emitter.killed = false;
@@ -72,6 +70,7 @@ function createFakeChild(): FakeChildControls {
     stderr,
     emitClose: (code, signal) => emitter.emit('close', code, signal ?? null),
     emitError: (err) => emitter.emit('error', err),
+    emitStdinError: (err) => emitter.stdin.emit('error', err),
     get killed() {
       return emitter.killed;
     },
@@ -81,6 +80,58 @@ function createFakeChild(): FakeChildControls {
 }
 
 let currentChild: FakeChildControls | null = null;
+
+/**
+ * `agy models` stdout as agy 1.5.14 printed it on 2026-11-22 (A7: suffixed
+ * ids, `id<TAB>name`; the "Fetching available models..." status line goes to
+ * stderr). The ACP lane derives its `model` option from these ids.
+ */
+const AGY_MODELS_STDOUT = [
+  'gemini-4-neon-high\tGemini 4 Neon (High)',
+  'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+  'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+  'gemini-4-neon-low\tGemini 4 Neon (Low)',
+  'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
+  'gemini-4-carbon-high\tGemini 4 Carbon (High)',
+  'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
+  'gemini-4-argon-medium\tGemini 4 Argon (Medium)',
+  'gemini-4-argon-high\tGemini 4 Argon (High)',
+  'gemini-4-argon-low\tGemini 4 Argon (Low)',
+  'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+  'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
+  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+  'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
+  'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+  'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+  'gemini-pro-orchestrator-argon\tOrchestrator (Argon)',
+  'gemini-3.8-flash-high\tGemini 3.8 Flash (High)',
+  'gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)',
+  'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)',
+  'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
+  'claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)',
+  'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+  'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+  'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
+  'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
+  'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
+  '',
+].join('\r\n');
+
+/**
+ * What an `agy models` spawn prints; `undefined` routes the probe to
+ * `currentChild` like any other spawn (the listModels specs drive it).
+ */
+let servedModels: string | undefined;
+
+/** A child that prints `stdout` and closes, outside `currentChild`. */
+function servingChild(stdout: string): FakeChildControls['child'] {
+  const fake = createFakeChild();
+  setImmediate(() => {
+    fake.stdout.end(stdout);
+    setImmediate(() => fake.emitClose(0));
+  });
+  return fake.child;
+}
 
 const mockSpawnCli = jest.fn();
 const mockResolveCliPath = jest.fn();
@@ -96,8 +147,15 @@ jest.mock('./cli-adapter.utils', () => {
     spawnCli: (...args: unknown[]) => mockSpawnCli(...args),
     resolveCliPath: (...args: unknown[]) => mockResolveCliPath(...args),
     probeCliVersion: (...args: unknown[]) => mockProbeCliVersion(...args),
-    // Abort handlers tree-kill the child by PID. Mock it so the test never
-    // issues a real process.kill(-pid) group-kill against the runner.
+  };
+});
+
+jest.mock('@ptah-extension/platform-core', () => {
+  const actual = jest.requireActual<
+    typeof import('@ptah-extension/platform-core')
+  >('@ptah-extension/platform-core');
+  return {
+    ...actual,
     killProcessTree: (...args: unknown[]) => mockKillProcessTree(...args),
   };
 });
@@ -108,29 +166,8 @@ jest.mock('fs/promises', () => ({
   mkdir: jest.fn().mockResolvedValue(undefined),
 }));
 
-import { AntigravityCliAdapter } from './antigravity-cli.adapter';
-import type { SdkHandle } from './cli-adapter.interface';
-import type {
-  AgentRoleDefinition,
-  CliOutputSegment,
-} from '@ptah-extension/shared';
-import {
-  buildTaskPrompt,
-  CliCommandLineTooLongError,
-  renderRoleBlock,
-} from './cli-adapter.utils';
-
-/** Drain a handle's raw output + structured segments into arrays. */
-function collect(handle: SdkHandle): {
-  output: string[];
-  segments: CliOutputSegment[];
-} {
-  const output: string[] = [];
-  const segments: CliOutputSegment[] = [];
-  handle.onOutput((data) => output.push(data));
-  handle.onSegment?.((seg) => segments.push(seg));
-  return { output, segments };
-}
+import { AntigravityCliAdapter, agyModelId } from './antigravity-cli.adapter';
+import { antigravityAcpManifest } from './antigravity-acp-lane';
 
 describe('AntigravityCliAdapter', () => {
   let adapter: AntigravityCliAdapter;
@@ -138,7 +175,11 @@ describe('AntigravityCliAdapter', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     currentChild = null;
-    mockSpawnCli.mockImplementation(() => {
+    servedModels = AGY_MODELS_STDOUT;
+    mockSpawnCli.mockImplementation((_binary: string, args: string[]) => {
+      if (args[0] === 'models' && servedModels !== undefined) {
+        return servingChild(servedModels);
+      }
       currentChild = createFakeChild();
       return currentChild.child;
     });
@@ -155,7 +196,7 @@ describe('AntigravityCliAdapter', () => {
       expect(result.installed).toBe(true);
       expect(result.path).toBe('/usr/local/bin/agy');
       expect(result.version).toBe('agy 1.1.3');
-      expect(result.messagingMode).toBe('none');
+      expect(result.messagingMode).toBe('interrupt');
     });
 
     it('reports NOT installed when resolveCliPath returns null', async () => {
@@ -163,10 +204,59 @@ describe('AntigravityCliAdapter', () => {
       const result = await adapter.detect();
       expect(result.installed).toBe(false);
     });
+
+    it('reads the version only: no --help spawn at detection', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      mockProbeCliVersion.mockResolvedValue('agy 1.5.14');
+      await expect(adapter.detect()).resolves.toMatchObject({ installed: true });
+      expect(mockProbeCliVersion).toHaveBeenCalledTimes(1);
+      expect(mockSpawnCli).not.toHaveBeenCalled();
+    });
   });
 
   describe('listModels()', () => {
-    it('parses `agy models` stdout into id/name pairs', async () => {
+    beforeEach(() => {
+      servedModels = undefined;
+    });
+
+    it('parses the pinned agy 1.5.14 `agy models` output (A7)', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      servedModels = AGY_MODELS_STDOUT;
+      const models = await adapter.listModels();
+      expect(models).toHaveLength(27);
+      expect(models[0]).toEqual({ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' });
+      expect(models).toContainEqual({ id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' });
+    });
+
+    it('tree-kills the model probe once on timeout and throws a timeout', async () => {
+      // The worker has not forwarded exit; the fake child deliberately emits no exit event.
+      jest.useFakeTimers();
+      const realPlatform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      try {
+        mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+        const models = adapter.listModels().catch((error: unknown) => error);
+        await Promise.resolve();
+        await jest.advanceTimersByTimeAsync(8000);
+        // A timeout is a failure, not an empty answer: the code lets the
+        // model-list classifier report `timeout`.
+        expect(await models).toMatchObject({ code: 'ETIMEDOUT' });
+        expect(mockKillProcessTree).toHaveBeenCalledTimes(1);
+        expect(mockKillProcessTree).toHaveBeenCalledWith(
+          FAKE_PID,
+          'SIGTERM',
+          undefined,
+          { groupOnly: process.platform !== 'win32' },
+        );
+        expect(mockSpawnCli).toHaveBeenCalledWith('/usr/local/bin/agy', ['models'],
+          expect.objectContaining({ detached: true }));
+        expect(currentChild?.kill).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true });
+        jest.useRealTimers();
+      }
+    });
+    it('old format: one spaced label per line still lists models', async () => {
       mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
       const models = adapter.listModels();
 
@@ -188,6 +278,104 @@ describe('AntigravityCliAdapter', () => {
       expect(argsArg).toEqual(['models']);
     });
 
+    it('old format: status and error lines on stdout are ignored (final review M-4)', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.stdout.write(
+        [
+          'Fetching available models...',
+          'Error: not signed in',
+          'warning: cache is stale',
+          'Loading models',
+          'Loading…',
+          'Usage limit reached',
+          'Failed to refresh token',
+          'Models:',
+          'Gemini 3.1 Pro (High)',
+          '',
+        ].join('\n'),
+      );
+      currentChild?.emitClose(0);
+
+      expect(await models).toEqual([
+        { id: 'Gemini 3.1 Pro (High)', name: 'Gemini 3.1 Pro (High)' },
+      ]);
+    });
+
+    it('an error-only stdout with a non-zero exit throws instead of listing nothing', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.stdout.write('Error: not signed in. Run agy login.\n');
+      currentChild?.emitClose(1);
+      await expect(models).rejects.toThrow('agy models exited with code 1');
+    });
+
+    it('rows printed before a failing exit are not a catalog', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.stdout.write('gemini-3-pro-medium\tGemini 3 Pro (Medium)\n');
+      currentChild?.emitClose(1);
+      await expect(models).rejects.toThrow('agy models exited with code 1');
+    });
+
+    it('rows printed before a signal termination are not a catalog', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.stdout.write('gemini-3-pro-medium\tGemini 3 Pro (Medium)\n');
+      // A signal-terminated child closes with a null exit code.
+      currentChild?.emitClose(null, 'SIGKILL');
+      await expect(models).rejects.toThrow('agy models was terminated by a signal');
+    });
+
+    it('throws with the spawn error code when agy cannot start', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.emitError(
+        Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' }),
+      );
+      await expect(models).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('new format: when any line has a tab, only tab lines are models (final review M-4)', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.stdout.write(
+        [
+          'Fetching available models...',
+          'Gemini 3.1 Pro (High)',
+          'Note this list may change',
+          'claude-sonnet-4-6\tClaude Sonnet 4.6',
+          '',
+        ].join('\n'),
+      );
+      currentChild?.emitClose(0);
+
+      expect(await models).toEqual([
+        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+      ]);
+    });
+
+    it('agy 1.2 format: skips the status line and splits `id<TAB>name` (TASK_2026_555 Batch 52.2)', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
+      const models = adapter.listModels();
+      await Promise.resolve();
+      currentChild?.stdout.write(
+        'Fetching available models...\r\ngemini-3.1-pro-high\tGemini 3.1 Pro (High)\r\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\r\n',
+      );
+      currentChild?.emitClose(0);
+
+      expect(await models).toEqual([
+        { id: 'gemini-3.1-pro-high', name: 'Gemini 3.1 Pro (High)' },
+        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6 (Thinking)' },
+      ]);
+    });
+
     it('returns an empty list when the probe produces no output', async () => {
       mockResolveCliPath.mockResolvedValue('/usr/local/bin/agy');
       const models = adapter.listModels();
@@ -197,590 +385,53 @@ describe('AntigravityCliAdapter', () => {
     });
   });
 
-  describe('runSdk() — argument construction', () => {
-    const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
-
-    it('spawns print mode with stream-json, skip-permissions and the prompt LAST', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [binaryArg, argsArg] = mockSpawnCli.mock.calls[0] as [
-        string,
-        string[],
-      ];
-      expect(binaryArg).toBe('agy');
-      expect(argsArg[argsArg.indexOf('--output-format') + 1]).toBe(
-        'stream-json',
-      );
-      expect(argsArg).toContain('--dangerously-skip-permissions');
-      expect(argsArg).toContain('--add-dir');
-      expect(argsArg[argsArg.indexOf('--add-dir') + 1]).toBe('/proj');
-      // --print is the LAST flag and its value is the built task prompt.
-      expect(argsArg[argsArg.length - 2]).toBe('--print');
-      expect(argsArg[argsArg.length - 1]).toContain('Do the thing');
-    });
-
-    it('adds --model when a model is provided', async () => {
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        model: 'Gemini 3.1 Pro (High)',
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg[argsArg.indexOf('--model') + 1]).toBe(
-        'Gemini 3.1 Pro (High)',
-      );
-    });
-
-    it('adds --effort for a value agy accepts', async () => {
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        reasoningEffort: 'high',
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg[argsArg.indexOf('--effort') + 1]).toBe('high');
-    });
-
-    it('drops --effort for a value agy does not accept', async () => {
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        reasoningEffort: 'xhigh',
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg).not.toContain('--effort');
-    });
-
-    it('adds --conversation when resuming a session', async () => {
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        resumeSessionId: 'abc-123',
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg[argsArg.indexOf('--conversation') + 1]).toBe('abc-123');
-    });
-
-    it('omits skip-permissions when autoApprove is false', async () => {
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        autoApprove: false,
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg).not.toContain('--dangerously-skip-permissions');
-    });
-
-    it('passes binaryPath through to spawnCli when provided', async () => {
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        binaryPath: 'C:/agy/bin/agy.exe',
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [binaryArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(binaryArg).toBe('C:/agy/bin/agy.exe');
-    });
-  });
-
-  describe('runSdk() — role delivery (task-prompt)', () => {
-    const role: AgentRoleDefinition = {
-      name: 'reviewer',
-      body: 'Review the diff before approving.',
-      sourcePath: '/proj/.claude/agents/reviewer.md',
-      bytes: 33,
-    };
-    const baseOptions = {
-      task: 'Do the thing',
-      workingDirectory: '/proj',
-      projectGuidance: 'HARNESS CONTEXT',
-      model: 'Gemini 3.1 Pro (High)',
-      reasoningEffort: 'high',
-    };
-
-    function spyOnMcpWrite(): jest.SpyInstance {
-      return jest
-        .spyOn(
-          adapter as unknown as {
-            configureMcpServer: () => Promise<undefined>;
-          },
-          'configureMcpServer',
-        )
-        .mockResolvedValue(undefined);
-    }
-
-    it('declares the task-prompt channel', () => {
-      expect(adapter.roleChannel).toBe('task-prompt');
-    });
-
-    it('puts the role block in the --print value', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, role });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg[argsArg.length - 2]).toBe('--print');
-      const prompt = argsArg[argsArg.length - 1];
-      expect(prompt).toBe(
-        buildTaskPrompt({ ...baseOptions, role }, 'antigravity'),
-      );
-      expect(prompt).toContain(renderRoleBlock(role, 'antigravity'));
-    });
-
-    it('rejects an oversized role before writing the MCP entry or spawning', async () => {
-      const mcpWrite = spyOnMcpWrite();
-      const hugeBody = 'x'.repeat(1_100_000);
-
-      await expect(
-        adapter.runSdk({
-          ...baseOptions,
-          mcpPort: 51820,
-          role: { ...role, body: hugeBody, bytes: hugeBody.length },
-        }),
-      ).rejects.toBeInstanceOf(CliCommandLineTooLongError);
-      expect(mcpWrite).not.toHaveBeenCalled();
-      expect(mockSpawnCli).not.toHaveBeenCalled();
-    });
-
-    it('still writes the MCP entry before spawning a role-carrying run', async () => {
-      const mcpWrite = spyOnMcpWrite();
-
-      const handle = await adapter.runSdk({
-        ...baseOptions,
-        mcpPort: 51820,
-        role,
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      expect(mcpWrite).toHaveBeenCalledTimes(1);
-      expect(mcpWrite.mock.invocationCallOrder[0]).toBeLessThan(
-        mockSpawnCli.mock.invocationCallOrder[0],
-      );
-    });
-
-    it('keeps every argument except the prompt identical when a role is set', async () => {
-      const first = await adapter.runSdk(baseOptions);
-      collect(first);
-      currentChild?.emitClose(0);
-      await first.done;
-
-      const second = await adapter.runSdk({ ...baseOptions, role });
-      collect(second);
-      currentChild?.emitClose(0);
-      await second.done;
-
-      const [, roleless] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      const [, withRole] = mockSpawnCli.mock.calls[1] as [string, string[]];
-      expect(withRole.slice(0, -1)).toEqual(roleless.slice(0, -1));
-    });
-  });
-
-  describe('runSdk() — stream-json → segment parsing', () => {
-    const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
-    const CONV_ID = '917bf234-79d8-496b-88b0-c3d7e376d066';
-
-    /** `init` line as emitted by agy 1.1.11 (tool list truncated). */
-    const initLine = JSON.stringify({
-      event: 'init',
-      conversation_id: CONV_ID,
-      init: {
-        cwd: 'D:\\projects\\ptah-extension',
-        tools: ['list_dir', 'view_file', 'run_command'],
-        permission_mode: 'always-proceed',
-      },
-    });
-
-    const stepLine = (step: Record<string, unknown>): string =>
-      JSON.stringify({
-        event: 'step_update',
-        step_update: { conversation_id: CONV_ID, ...step },
-      });
-
-    it('maps a tool step to a tool-call then a tool-result', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stdout.write(initLine + '\n');
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 3,
-          state: 'ACTIVE',
-          step_type: 'tool',
-          tool_name: 'list_dir',
-          tool_info: {
-            name: 'list_dir',
-            parameters: { DirectoryPath: 'D:\\projects\\ptah-extension' },
-          },
-        }) + '\n',
-      );
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 3,
-          state: 'DONE',
-          step_type: 'tool',
-          tool_name: 'list_dir',
-          duration_seconds: 0.2881932,
-          tool_info: {
-            name: 'list_dir',
-            parameters: { DirectoryPath: 'D:\\projects\\ptah-extension' },
-            output: 'apps/\nlibs/\npackage.json',
-          },
-        }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const call = segments.find((s) => s.type === 'tool-call');
-      const result = segments.find((s) => s.type === 'tool-result');
-      expect(call).toMatchObject({
-        toolName: 'list_dir',
-        toolCallId: '3',
-        toolInput: { DirectoryPath: 'D:\\projects\\ptah-extension' },
-      });
-      expect(result).toMatchObject({
-        toolName: 'list_dir',
-        toolCallId: '3',
-        content: 'apps/\nlibs/\npackage.json',
-      });
-    });
-
-    it('emits incremental agent_response text_deltas as text segments', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { output, segments } = collect(handle);
-
-      currentChild?.stdout.write(initLine + '\n');
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 5,
-          state: 'ACTIVE',
-          step_type: 'agent_response',
-          text_delta: 'Here are the files ',
-        }) + '\n',
-      );
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 5,
-          state: 'DONE',
-          step_type: 'agent_response',
-          text_delta: 'in the repo root.\n',
-          duration_seconds: 4.43,
-          usage: { input_tokens: 5112, output_tokens: 2390 },
-        }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const text = segments.filter((s) => s.type === 'text');
-      expect(text.map((s) => s.content)).toEqual([
-        'Here are the files ',
-        'in the repo root.\n',
-      ]);
-      expect(output.join('')).toContain('Here are the files in the repo root.');
-    });
-
-    it('produces no segment for structural steps', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stdout.write(initLine + '\n');
-      currentChild?.stdout.write(
-        stepLine({ step_index: 0, state: 'DONE', step_type: 'user_input' }) +
-          '\n',
-      );
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 1,
-          state: 'DONE',
-          step_type: 'unknown',
-          duration_seconds: 0.0009982,
-        }) + '\n',
-      );
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 4,
-          state: 'DONE',
-          step_type: 'checkpoint',
-          usage: { input_tokens: 103, output_tokens: 4 },
-        }) + '\n',
-      );
-      // An agent_response that only produced thinking carries usage but no
-      // text_delta — agy never streams reasoning text, so nothing is emitted.
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 2,
-          state: 'DONE',
-          step_type: 'agent_response',
-          usage: { output_tokens: 168, thinking_tokens: 125 },
-        }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      expect(segments).toHaveLength(0);
-    });
-
-    it('emits a usage info segment on a SUCCESS result without repeating the response', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stdout.write(initLine + '\n');
-      currentChild?.stdout.write(
-        JSON.stringify({
-          event: 'result',
-          result: {
-            conversation_id: CONV_ID,
-            status: 'SUCCESS',
-            response: 'Here are the files in the repo root.',
-            duration_seconds: 6.72,
-            num_turns: 1,
-            usage: { input_tokens: 25269, output_tokens: 2562 },
-          },
-        }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      expect(segments).toEqual([
-        { type: 'info', content: 'Usage: 25269 input, 2562 output tokens' },
-      ]);
-    });
-
-    it('emits an error segment for a non-SUCCESS result', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stdout.write(
-        JSON.stringify({
-          event: 'result',
-          result: {
-            conversation_id: CONV_ID,
-            status: 'ERROR',
-            response: 'model quota exceeded',
-          },
-        }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const errors = segments.filter((s) => s.type === 'error');
-      expect(errors[0].content).toBe('ERROR: model quota exceeded');
-    });
-
-    it('falls back to verbatim text for a line that is not JSON', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { output, segments } = collect(handle);
-
-      currentChild?.stdout.write('Warning: update available\n');
-      currentChild?.stdout.write('{"event":"step_update",\n'); // truncated JSON
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const text = segments.filter((s) => s.type === 'text');
-      expect(text.map((s) => s.content)).toEqual([
-        'Warning: update available',
-        '{"event":"step_update",',
-      ]);
-      expect(output.join('')).toContain('Warning: update available');
-    });
-
-    it('surfaces an unrecognized event name as info rather than dropping it', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stdout.write(
-        JSON.stringify({ event: 'future_event', payload: 1 }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      expect(segments).toEqual([
-        {
-          type: 'info',
-          content: '{"event":"future_event","payload":1}',
-        },
-      ]);
-    });
-
-    it('flushes a trailing partial line on close', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stdout.write(
-        stepLine({
-          step_index: 5,
-          state: 'DONE',
-          step_type: 'agent_response',
-          text_delta: 'Final answer',
-        }),
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      const text = segments.filter((s) => s.type === 'text');
-      expect(text).toHaveLength(1);
-      expect(text[0].content).toBe('Final answer');
-    });
-
-    it('emits an error segment for stderr and a non-zero exit', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      const { segments } = collect(handle);
-
-      currentChild?.stderr.write('fatal: authentication failed\n');
-      currentChild?.emitClose(1);
-      await handle.done;
-
-      const errors = segments.filter((s) => s.type === 'error');
-      expect(errors.length).toBeGreaterThanOrEqual(1);
-      expect(
-        errors.some((e) => e.content.includes('authentication failed')),
-      ).toBe(true);
-      expect(errors.some((e) => e.content.includes('exited with code 1'))).toBe(
-        true,
-      );
-    });
-
-    it('resolves done with the child exit code', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      collect(handle);
-      currentChild?.emitClose(0);
-      expect(await handle.done).toBe(0);
-    });
-
-    it('tree-kills the child process group and resolves 1 on abort', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      collect(handle);
-
-      handle.abort.abort();
-      currentChild?.emitClose(null, 'SIGTERM');
-      const code = await handle.done;
-
-      expect(mockKillProcessTree).toHaveBeenCalledWith(FAKE_PID);
-      expect(code).toBe(1);
-    });
-
-    it('tree-kills with the pid whenSpawned reports, not the synchronous one', async () => {
-      // Off-thread the child is created on a worker, so `pid` is still
-      // undefined when abort fires. The tree kill has to read `whenSpawned`
-      // instead, or the whole subtree is orphaned (TASK_2026_367).
-      const OFF_THREAD_PID = 7777;
-      mockSpawnCli.mockImplementationOnce(() => {
-        currentChild = createFakeChild();
-        const child = currentChild.child as unknown as {
-          pid: number | undefined;
-          whenSpawned: Promise<number | null>;
-        };
-        child.pid = undefined;
-        child.whenSpawned = Promise.resolve(OFF_THREAD_PID);
-        return currentChild.child;
-      });
-
-      const handle = await adapter.runSdk(baseOptions);
-      collect(handle);
-
-      handle.abort.abort();
-      currentChild?.emitClose(null, 'SIGTERM');
-      await handle.done;
-
-      expect(mockKillProcessTree).toHaveBeenCalledWith(OFF_THREAD_PID);
-    });
-  });
-
-  describe('runSdk() — session id capture', () => {
-    const CONV_ID = '917bf234-79d8-496b-88b0-c3d7e376d066';
-
-    it('captures the conversation id from the init event, mid-run', async () => {
-      const handle = await adapter.runSdk({
-        task: 'X',
-        workingDirectory: '/proj',
-      });
-      collect(handle);
-
-      currentChild?.stdout.write(
-        JSON.stringify({
-          event: 'init',
-          conversation_id: CONV_ID,
-          init: { cwd: '/proj', tools: [], permission_mode: 'always-proceed' },
-        }) + '\n',
-      );
-      // Available before the process exits — no post-run mtime scan.
-      expect(handle.getSessionId?.()).toBe(CONV_ID);
-
-      currentChild?.emitClose(0);
-      await handle.done;
-      expect(handle.getSessionId?.()).toBe(CONV_ID);
-    });
-
-    it('falls back to the id on a step_update when init was missed', async () => {
-      const handle = await adapter.runSdk({
-        task: 'X',
-        workingDirectory: '/proj',
-      });
-      collect(handle);
-
-      currentChild?.stdout.write(
-        JSON.stringify({
-          event: 'step_update',
-          step_update: {
-            conversation_id: CONV_ID,
-            step_index: 0,
-            state: 'DONE',
-            step_type: 'user_input',
-          },
-        }) + '\n',
-      );
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      expect(handle.getSessionId?.()).toBe(CONV_ID);
-    });
-
-    it('returns undefined when the stream carried no conversation id', async () => {
-      const handle = await adapter.runSdk({
-        task: 'X',
-        workingDirectory: '/proj',
-      });
-      collect(handle);
-      currentChild?.emitClose(0);
-      await handle.done;
-
-      expect(handle.getSessionId?.()).toBeUndefined();
-    });
-  });
-
   describe('capabilities() / parseOutput()', () => {
-    it('reports no messaging capability at all', () => {
-      expect(adapter.capabilities()).toEqual({
-        steer: false,
-        interrupt: false,
-        continuation: false,
-      });
+    it('declares the ACP manifest on a fresh adapter, with no probe', () => {
+      expect(new AntigravityCliAdapter().capabilities()).toEqual(
+        antigravityAcpManifest('task-prompt'),
+      );
+      expect(mockProbeCliVersion).not.toHaveBeenCalled();
+      expect(mockSpawnCli).not.toHaveBeenCalled();
     });
 
     it('strips ANSI escape codes', () => {
       expect(adapter.parseOutput('\x1b[32mok\x1b[0m')).toBe('ok');
     });
+
+    it('serves a stopped lane its thought levels, none for a model with an effort suffix', () => {
+      expect(adapter.laneEfforts('gemini-3-pro')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+      expect(adapter.laneEfforts('gemini-3-pro-high')).toEqual([]);
+    });
+  });
+});
+
+describe('agyModelId', () => {
+  const live = new Set([
+    'claude-sonnet-5-5',
+    'claude-sonnet-5-5-low',
+    'claude-sonnet-5-5-high',
+    'claude-opus-5-5-low',
+    'claude-opus-5-5-high',
+  ]);
+
+  it('prefers the chosen effort, then the unsuffixed base', () => {
+    expect(agyModelId('claude-sonnet-4-6-high', live)).toBe('claude-sonnet-5-5-high');
+    expect(agyModelId('claude-sonnet-4-6', live, undefined, 'low')).toBe('claude-sonnet-5-5-low');
+    expect(agyModelId('claude-sonnet-4-6', live)).toBe('claude-sonnet-5-5');
+    // `medium` is not live for this base: the bare base wins over the effort.
+    expect(agyModelId('claude-sonnet-4-6-medium', live)).toBe('claude-sonnet-5-5');
+  });
+
+  it('falls back to a listed effort variant when the bare base is not live', () => {
+    expect(agyModelId('claude-opus-4-8', live)).toBe('claude-opus-5-5-high');
+    expect(agyModelId('claude-opus-4-8-medium', live)).toBe('claude-opus-5-5-high');
+  });
+
+  it('never derives an id the live list does not hold', () => {
+    for (const saved of ['claude-sonnet-4-6', 'claude-opus-4-8-xhigh', 'claude-sonnet-1-0-max']) {
+      expect(live.has(agyModelId(saved, live))).toBe(true);
+    }
+    // No close base: the saved id passes unchanged (agy reports it).
+    expect(agyModelId('glm-5', live)).toBe('glm-5');
   });
 });

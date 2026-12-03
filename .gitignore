@@ -4,8 +4,6 @@
 dist
 tmp
 
-# @vscode/test-electron downloads VS Code into this dir
-.vscode-test/
 out-tsc
 
 # dependencies
@@ -75,19 +73,13 @@ docker-compose.override.yml
 # Database backups
 backups/
 
-# ============================================
-# License Server Environment Files
-# ============================================
 # Local environment files (contain secrets)
 .env
-apps/ptah-license-server/.env
-apps/ptah-license-server/.env
 
 # ============================================
 # Build Output
 # ============================================
 build-output.txt
-generated-prisma-client
 
 # ============================================
 # Google OAuth Client Secrets
@@ -129,10 +121,22 @@ ptah-settings-export.json
 # Security audit reports (may contain redacted findings)
 # ============================================
 .ptah/**
-# ...except the task specs, which are tracked history: carriers, planning prose,
-# review artifacts and their screenshots.
+# ...except the task specs, which are tracked history: carriers, planning prose
+# and review artifacts.
 !.ptah/specs/
 !.ptah/specs/**
+# ...and the shared workspace analysis; its own .gitignore keeps machine-local files out.
+!.ptah/analysis/
+!.ptah/analysis/**
+# Session handoff notes are per-session working state, never history.
+.ptah/specs/**/HANDOFF.md
+/HANDOFF.md
+# Screenshots stay local: they are large binary evidence, not history.
+.ptah/specs/**/*.png
+.ptah/specs/**/*.jpg
+.ptah/specs/**/*.jpeg
+.ptah/specs/**/*.webp
+.ptah/specs/**/*.gif
 # ...except the GENERATED files inside them, which are re-excluded here.
 # Later patterns win, so these come after the allow-list above.
 #   .harvested.json  — written by skill-synthesis when it harvests a trajectory
@@ -196,9 +200,13 @@ ptah-settings-export.json
 .zencoder/
 .codex/**
 skills/
-!apps/ptah-extension-vscode/assets/plugins/**/skills/
-!apps/ptah-cli/src/skills/
-!apps/ptah-cli/src/skills/**
+!plugins/**/skills/
+!libs/frontend/marketplace/src/lib/pages/skills/
+!libs/frontend/marketplace/src/lib/pages/skills/**
+!tools/mcp-bench/src/memory-skills/suites/skills/
+!tools/mcp-bench/src/memory-skills/suites/skills/**
+!tools/mcp-bench/fixtures/memory-skills/cassettes/skills/
+!tools/mcp-bench/fixtures/memory-skills/cassettes/skills/**
 # Project-owned `.claude/skills` — must sit AFTER the broad `skills/` rule above,
 # because the last matching rule wins and `skills/` would re-ignore the directory.
 !.claude/skills/
@@ -209,8 +217,6 @@ skills-lock.json
 .remocn-fetch
 
 apps/coverage/**
-apps/ptah-video-studio/build/**
-apps/ptah-video-studio/selfshot/**
 libs/frontend/webview-e2e-harness/test-results/**
 
 # Developer scratch, matching the eslint `ignores` in eslint.config.mjs.
@@ -222,25 +228,20 @@ libs/frontend/webview-e2e-harness/test-results/**
 *.bak
 tmp-scratch-*
 
-# tools/video-editor is a local editorial workspace, ignored WHOLE.
-#
-# An earlier version of this block tried to track the editorial record — the
-# transcript, the cut lists, the graphics compositions — while ignoring the
-# media beside it. That is a per-directory allowlist maintained by hand, and it
-# had already failed once: `vendor/`, `raw/`, `outputs/` and the graphics
-# renders were listed, `export/` and `.scratch/` were not, and `export/` was
-# where the weight actually sat. Measured 2026-09-07: 2,216 MB untracked, of
-# which 2,103 MB was three MP4 cuts of 795, 787 and 513 MB. GitHub refuses any
-# blob over 100 MB, so one such file does not merely bloat the history — it
-# makes the branch unpushable, and the way back out is a history rewrite.
-#
-# A rule that must enumerate every directory a video tool might invent is a
-# rule that fails again on the next one. Ignoring the tree whole cannot.
-tools/video-editor/
-tools/video-editor/projects/*/graphics/**/node_modules/
-
 # ptah:harness:begin
 # Managed by Ptah. Derived copies of ~/.ptah/user — edit the source, not these.
 # Delete this whole block to opt out, or set harness.manageGitignore to false.
-.github/skills/
 # ptah:harness:end
+.opencode/agent/
+.ptah/specs/**/*.log
+
+# tools/perf probe output (traces can be hundreds of MB)
+tools/perf/out/
+
+.ptah/tmp/
+
+# Local-only notes and external skill
+.ptah/specs/TASK_2026_AGENT_BUDGET/usage-burn-investigation.md
+.ptah/specs/TASK_2026_AGENT_BUDGET/usage-burn-named-account.md
+.ptah/specs/TASK_2026_AGENT_BUDGET/usage-scripts/
+.claude/skills/stitch-loop/

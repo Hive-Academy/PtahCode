@@ -25,8 +25,25 @@
  * - NativeDropdownComponent - dropdown without CDK Overlay
  * - NativePopoverComponent - popover without CDK FocusTrap
  * - NativeAutocompleteComponent - autocomplete without CDK
+ *
+ * KEEP THIS FILE A PURE LIST OF `export * from` LINES (R7, TASK_2026_533
+ * Batch 24a). esbuild never emits a star-only barrel, but a concrete export
+ * here would make it a kept module whose every import esbuild follows, pulling
+ * every domain barrel, the brand-mark artwork table included, onto the eager
+ * path. `native/brand-mark/brand-mark-barrels.spec.ts` enforces this.
  */
 
 export * from './lib/overlays';
 export * from './lib/selection';
 export * from './lib/native';
+export * from './lib/surfaces';
+export * from './lib/motion';
+export * from './lib/foundation';
+export * from './lib/extracted';
+export * from './lib/button';
+export * from './lib/form-controls';
+export * from './lib/badge';
+export * from './lib/time';
+export * from './lib/charts';
+export * from './lib/card';
+export * from './lib/patterns';

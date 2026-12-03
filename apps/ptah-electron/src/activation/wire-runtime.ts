@@ -4,32 +4,50 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import {
   TOKENS,
-  bringUpSubsystems,
   armDiagnostics,
+  registerCodeExecutionMcpForSubagents,
+  startCodeExecutionMcp,
 } from '@ptah-extension/vscode-core';
 import type {
   DegradationReporter,
   DegradationSnapshot,
   Logger,
 } from '@ptah-extension/vscode-core';
-import { setPtahMcpPort } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, setPtahMcpPort } from '@ptah-extension/agent-sdk';
+import type { SessionLifecycleManager } from '@ptah-extension/agent-sdk';
+import {
+  LANE_OUTCOME_TOKENS,
+  type LaneOutcomesDisposer,
+} from '@ptah-extension/lane-outcomes';
 import {
   AGENT_GENERATION_TOKENS,
   EnhancedPromptsService,
 } from '@ptah-extension/agent-generation';
 import type { IMultiPhaseAnalysisReader } from '@ptah-extension/agent-generation';
-import { registerRpcSurface } from '@ptah-extension/rpc-handlers';
+import {
+  CHAT_TOKENS,
+  registerRpcSurface,
+  type HostRoutingCoordinator,
+} from '@ptah-extension/rpc-handlers';
 import { createElectronRpcHostProfile } from '../rpc-host-profile';
 import { createApplicationMenu } from '../menu/application-menu';
 import { propagateHarness } from './plugin-activation';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
-import type { EmbedderWorkerClient } from '@ptah-extension/memory-curator';
+import {
+  MEMORY_TOKENS,
+  type EmbedderWorkerClient,
+} from '@ptah-extension/memory-curator';
 import type { DependencyGraphService } from '@ptah-extension/workspace-intelligence';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
-import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  type ISessionSpawner,
+} from '@ptah-extension/cli-agent-runtime';
 
 import type { BootCoordinator } from './boot-coordinator';
+import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
+import { bootStep } from './boot-trace';
 
 /**
  * How much heap the embedder warmup may ADD to the Electron MAIN process.
@@ -279,6 +297,55 @@ export interface WireRuntimePreWindowResult {
   postWindow: () => Promise<void>;
 }
 
+export async function reconnectRemoteMachines(
+  container: DependencyContainer,
+  coordinator: BootCoordinator,
+  logger: Pick<Logger, 'warn'>,
+): Promise<void> {
+  const { abortSignal, refs } = coordinator;
+  if (abortSignal.aborted) return;
+
+  let machines: MachinesService;
+  try {
+    machines = container.resolve(MachinesService);
+    refs.remoteMachines = machines;
+  } catch {
+    // degradation-audit: reported - The boot logger warns that remote machines failed to initialize.
+    logger.warn('[Ptah Electron] Remote machines initialization failed');
+    return;
+  }
+
+  try {
+    const { machines: registered } = await machines.list();
+    if (abortSignal.aborted) return;
+
+    // Retry also reloads credentials for legacy rows without a worker ID.
+    // Retained cleanup belongs to recovery, not the reconnect path.
+    await Promise.all(
+      registered.map(async ({ machineId, security }) => {
+        if (
+          security?.tunnel === 'cleanup-pending' ||
+          security?.pairing === 're-pair-required'
+        )
+          return;
+        try {
+          await machines.retry(machineId);
+        } catch {
+          if (!abortSignal.aborted) {
+            logger.warn('[Ptah Electron] Remote machine connection failed', {
+              machineId,
+            });
+          }
+        }
+      }),
+    );
+  } catch {
+    if (!abortSignal.aborted) {
+      logger.warn('[Ptah Electron] Remote machines startup failed');
+    }
+  }
+}
+
 /**
  * The pre-window half of Electron activation (TASK_2026_331 B1.T3).
  *
@@ -324,6 +391,8 @@ export async function wireRuntimePreWindow(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
   );
+  void reconnectRemoteMachines(container, coordinator, rpcLogger);
+  bootStep('RPC surface registered');
 
   console.log(
     '[Ptah Electron] IPC bridge, WebviewManager, and RPC methods initialized',
@@ -382,9 +451,16 @@ export async function wireRuntimePreWindow(
   // bring-up — got `mcpServerRunning: true, mcpPort: 51820`. Same work, two
   // different tool surfaces, decided by activation ordering alone.
   //
-  // Nothing in `bringUpSubsystems` depends on the Thoth boot: it resolves
-  // `CODE_EXECUTION_MCP`, binds a local port and writes the `ptah` entry into
-  // `{ws}/.mcp.json`. The dependency runs the other way, which is the bug.
+  // Nothing in the MCP start depends on the Thoth boot: it resolves
+  // `CODE_EXECUTION_MCP` and binds a local port. The dependency runs the other
+  // way, which is the bug.
+  //
+  // ONLY the start, not the subagent registration (TASK_2026_556). Registration
+  // plans the rival-CLI config slots, and that probes every installed CLI one
+  // after another — 4-12 s measured, over 30 s at the sum of the probe
+  // timeouts. Awaited here it held the window on the preparing shell for all of
+  // it, and was the whole of the intermittent e2e start-up timeout. It runs in
+  // `postWindow` below instead, still ahead of the heavy boot.
   //
   // Placement is also what keeps the workspace-change listener honest. It is
   // registered AFTER this await and immediately before the startup boot
@@ -393,14 +469,14 @@ export async function wireRuntimePreWindow(
   try {
     const logger = container.resolve<Logger>(TOKENS.LOGGER);
 
-    await bringUpSubsystems({
+    await startCodeExecutionMcp({
       container,
       logger,
       onMcpPortChange: (port) => {
         setPtahMcpPort(port ?? 0);
       },
     });
-    console.log('[Ptah Electron] Subsystems brought up');
+    bootStep('MCP server started');
   } catch (bringUpError: unknown) {
     console.warn(
       '[Ptah Electron] Subsystem bring-up failed (non-fatal):',
@@ -499,29 +575,78 @@ export async function wireRuntimePreWindow(
   });
 
   const postWindow = async (): Promise<void> => {
+    // Started, NOT awaited, and beside the heavy boot rather than ahead of it.
+    // It waits on `CliDetectionService`, which probes every installed CLI in
+    // turn — 13 s measured on Windows `.CMD` shims — and awaiting it held the
+    // boot on `starting`, and the user on the boot screen, for all of it while
+    // the real boot took ~1.5 s. Nothing in the heavy boot reads the entries it
+    // writes: Thoth queries read the MCP port live, started above, and every
+    // session starter awaits its own `ensureRegisteredForSubagents()`, which the
+    // server's op queue serializes behind this one. Never rejects.
+    void registerCodeExecutionMcpForSubagents({ container, logger: rpcLogger });
     booter.openWindowGate();
     if (startupWorkspaceRoot) {
       await booter.startOrJoin(startupWorkspaceRoot);
     }
-    captureShutdownHandles(container, coordinator);
+    captureShutdownHandles(container, coordinator, rpcLogger);
   };
 
   return { resolvedStateStorage, postWindow };
 }
 
 /**
- * Eagerly construct the two disposal handles whose dependency graphs must NOT
+ * Eagerly construct the disposal handles whose dependency graphs must NOT
  * be built during teardown.
  *
- * Resolving either of these in `will-quit` forces a first-time lazy build
+ * Resolving these in `will-quit` forces a first-time lazy build
  * mid-teardown, which races with DI shutdown and can hang or throw (observed in
  * the auto-updater e2e: production build, blocked network). Non-fatal: a null
  * ref simply means `will-quit` has nothing to dispose.
  */
-function captureShutdownHandles(
+export function captureShutdownHandles(
   container: DependencyContainer,
   coordinator: BootCoordinator,
+  logger: Pick<Logger, 'warn'>,
 ): void {
+  try {
+    coordinator.refs.sdkAdapter = container.isRegistered(
+      SDK_TOKENS.SDK_AGENT_ADAPTER,
+    )
+      ? container.resolve<{
+          dispose: () => Promise<void>;
+          getLiveSessionUsageIds?: () => string[];
+        }>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+      : null;
+  } catch (error: unknown) {
+    // degradation-audit: reported - shutdown can continue without an adapter.
+    logger.warn(
+      '[Ptah Electron] SDK adapter eager resolve failed (non-fatal)',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    coordinator.refs.sdkAdapter = null;
+  }
+  if (container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK)) {
+    coordinator.refs.sessionUsageSink = container.resolve<{
+      flush: () => Promise<void>;
+      requestFinalization?: (id: string) => Promise<void> | void;
+    }>(PLATFORM_TOKENS.SESSION_USAGE_SINK);
+  }
+  // Capture the registered drain while the container is healthy. Quit uses
+  // this ref after the agent reap, without resolving DI during teardown.
+  try {
+    coordinator.refs.laneOutcomesDisposer = container.isRegistered(
+      LANE_OUTCOME_TOKENS.DISPOSER,
+    )
+      ? container.resolve<LaneOutcomesDisposer>(LANE_OUTCOME_TOKENS.DISPOSER)
+      : null;
+  } catch (error: unknown) {
+    console.warn(
+      '[Ptah Electron] Lane outcomes disposer capture failed (non-fatal):',
+      error instanceof Error ? error.message : String(error),
+    );
+    coordinator.refs.laneOutcomesDisposer = null;
+  }
+
   try {
     coordinator.refs.cliRegistry = container.resolve<{
       disposeAll: () => void;
@@ -553,6 +678,98 @@ function captureShutdownHandles(
     coordinator.refs.agentProcessManager = null;
   }
 
+  // Child chat sessions (TASK_2026_584), captured for the same reason. Safe to
+  // construct this early: the spawner looks its chat host up at `start()`
+  // time, never at construction (Task 6.6).
+  try {
+    coordinator.refs.sessionSpawner = container.isRegistered(
+      CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+    )
+      ? container.resolve<ISessionSpawner>(
+          CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+        )
+      : null;
+  } catch (sessionSpawnerError: unknown) {
+    // degradation-audit: reported - logged at warn; a null ref means
+    // `will-quit` has no child sessions to end.
+    console.warn(
+      '[Ptah Electron] Session spawner eager resolve failed (non-fatal):',
+      sessionSpawnerError instanceof Error
+        ? sessionSpawnerError.message
+        : String(sessionSpawnerError),
+    );
+    coordinator.refs.sessionSpawner = null;
+  }
+
+  // Main-chat SDK sessions, captured for the same reason. Their quit-time
+  // dispose releases named Claude account run leases through SQLite, so
+  // `will-quit` must reach the instance before it closes the connection.
+  // Resolving it starts no session.
+  try {
+    coordinator.refs.chatSessions = container.isRegistered(
+      SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+    )
+      ? container.resolve<SessionLifecycleManager>(
+          SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+        )
+      : null;
+  } catch (chatSessionsError: unknown) {
+    // degradation-audit: reported - logged at warn; a null ref means
+    // `will-quit` has no chat sessions to end and their leases stay held.
+    console.warn(
+      '[Ptah Electron] Chat session lifecycle eager resolve failed (non-fatal):',
+      chatSessionsError instanceof Error
+        ? chatSessionsError.message
+        : String(chatSessionsError),
+    );
+    coordinator.refs.chatSessions = null;
+  }
+
+  // Host routing coordinator, captured for the same reason: `will-quit`
+  // releases its subscriptions through this ref and never builds it at quit.
+  // Resolving it subscribes to events and makes no model call.
+  try {
+    coordinator.refs.hostRouting = container.isRegistered(
+      CHAT_TOKENS.HOST_ROUTING_COORDINATOR,
+    )
+      ? container.resolve<HostRoutingCoordinator>(
+          CHAT_TOKENS.HOST_ROUTING_COORDINATOR,
+        )
+      : null;
+  } catch (hostRoutingError: unknown) {
+    // degradation-audit: reported - logged at warn; a null ref means
+    // `will-quit` has no routing subscriptions to release.
+    console.warn(
+      '[Ptah Electron] Host routing coordinator eager resolve failed (non-fatal):',
+      hostRoutingError instanceof Error ? hostRoutingError.name : 'unknown',
+    );
+    coordinator.refs.hostRouting = null;
+  }
+
+  // The SQLite search worker is a utilityProcess forked once the database is
+  // migrated (`search-worker-prestart.ts`), or on the first search otherwise.
+  // Captured here so `will-quit` kills the instance the stores hold; resolving
+  // forks nothing. Unregistered when memory-curator registration was skipped.
+  try {
+    coordinator.refs.searchWorker = container.isRegistered(
+      MEMORY_TOKENS.SQLITE_SEARCH_WORKER,
+    )
+      ? container.resolve<{ dispose: () => Promise<void> }>(
+          MEMORY_TOKENS.SQLITE_SEARCH_WORKER,
+        )
+      : null;
+  } catch (searchWorkerError: unknown) {
+    // degradation-audit: reported - logged at warn; a null ref means
+    // `will-quit` leaves the search process to Electron's child teardown.
+    console.warn(
+      '[Ptah Electron] SQLite search worker eager resolve failed (non-fatal):',
+      searchWorkerError instanceof Error
+        ? searchWorkerError.message
+        : String(searchWorkerError),
+    );
+    coordinator.refs.searchWorker = null;
+  }
+
   // The watch host is a child process: `will-quit` must kill it through the
   // instance consumers hold, never through a first resolve mid-teardown.
   // Resolving forks nothing — the host starts on the first `watch`.
@@ -575,6 +792,41 @@ function captureShutdownHandles(
     );
     coordinator.refs.workspaceWatcher = null;
   }
+
+  // Phase 2 already built the parser (its registration resolves it), so this
+  // returns that singleton; `will-quit` then stops the tree-sitter worker it
+  // owns without ever constructing a parser mid-teardown.
+  try {
+    coordinator.refs.treeSitterParser = container.isRegistered(
+      TOKENS.TREE_SITTER_PARSER_SERVICE,
+    )
+      ? container.resolve<{ dispose: () => void }>(
+          TOKENS.TREE_SITTER_PARSER_SERVICE,
+        )
+      : null;
+  } catch (treeSitterError: unknown) {
+    // degradation-audit: reported - quit then leaves the worker to process exit.
+    logger.warn(
+      '[Ptah Electron] Tree-sitter parser eager resolve failed (non-fatal)',
+      treeSitterError instanceof Error
+        ? treeSitterError
+        : new Error(String(treeSitterError)),
+    );
+    coordinator.refs.treeSitterParser = null;
+  }
+}
+
+/**
+ * Whether background learning is fully paused: both `memory.enabled` and
+ * `skillSynthesis.enabled` are `false` (TASK_2026_620, row M15). Both default
+ * to `true`, so an unset key never pauses anything.
+ */
+export function isBackgroundLearningPaused(
+  workspace: Pick<IWorkspaceProvider, 'getConfiguration'>,
+): boolean {
+  const off = (key: string): boolean =>
+    workspace.getConfiguration<boolean>('ptah', key, true) === false;
+  return off('memory.enabled') && off('skillSynthesis.enabled');
 }
 
 /**
@@ -583,11 +835,27 @@ function captureShutdownHandles(
  * Invoked by {@link BootCoordinator} once the warmup barrier opens — the window
  * has finished loading AND the memory curator exists. Fire-and-forget and
  * non-fatal; the coordinator owns the 3-second idle delay.
+ *
+ * Memory and skills share this embedder, so the warmup runs while EITHER switch
+ * is on and is skipped only when both are paused. No re-warm on resume: the
+ * embedder lazy-loads on its first `embed`, so a both-paused boot costs one
+ * cold start later.
  */
-async function runEmbedderWarmup(
+export async function runEmbedderWarmup(
   container: DependencyContainer,
 ): Promise<void> {
   try {
+    const workspace = container.resolve<IWorkspaceProvider>(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+    );
+    if (isBackgroundLearningPaused(workspace)) {
+      container
+        .resolve<Logger>(TOKENS.LOGGER)
+        .info(
+          '[Ptah Electron] Embedder warmup skipped — memory and skills are both paused',
+        );
+      return;
+    }
     const embedderClient = container.resolve<EmbedderWorkerClient>(
       PERSISTENCE_TOKENS.EMBEDDER,
     );

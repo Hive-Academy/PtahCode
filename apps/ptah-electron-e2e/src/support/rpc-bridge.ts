@@ -26,7 +26,7 @@ export interface RpcCallEnvelope {
  *   - 'rpc'                  : renderer -> main, fire-and-forget RPC dispatch
  *   - 'to-renderer'          : main -> renderer, RPC responses + push events
  *   - 'get-state' / 'set-state' : webview state persistence (sync get, async set)
- *   - 'get-startup-config'   : sync read of license/workspace bootstrap
+ *   - 'get-startup-config'   : sync read of initial view/workspace bootstrap
  *   - 'clipboard:read-text' / 'clipboard:write-text'
  *
  * NOTE: 'rpc' is fire-and-forget at the IPC layer -- responses come back on
@@ -67,6 +67,7 @@ export class RpcBridge {
 
         return await new Promise<unknown>((resolve, reject) => {
           const timer = setTimeout(() => {
+            cleanup();
             reject(
               new Error(
                 `[RpcBridge] sendRpc timed out after ${args.timeoutMs}ms (channel="${args.channel}")`,
@@ -77,14 +78,25 @@ export class RpcBridge {
             send: (channel: string, ...args: unknown[]) => void;
           };
           const originalSend = patchable.send.bind(win.webContents);
+          const cleanup = (): void => {
+            clearTimeout(timer);
+            win.removeListener('closed', onClosed);
+            if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+              patchable.send = originalSend;
+            }
+          };
+          const onClosed = (): void => {
+            cleanup();
+            reject(new Error('[RpcBridge] window closed while waiting for RPC response'));
+          };
+          win.once('closed', onClosed);
           patchable.send = (sendChannel: string, ...sendArgs: unknown[]) => {
             if (sendChannel === 'to-renderer') {
               const message = sendArgs[0] as
                 | { correlationId?: string }
                 | undefined;
               if (message?.correlationId === args.correlationId) {
-                clearTimeout(timer);
-                patchable.send = originalSend;
+                cleanup();
                 resolve(message);
                 return;
               }
@@ -93,7 +105,11 @@ export class RpcBridge {
           };
           ipcMain.emit(
             args.channel,
-            { sender: win.webContents } as Electron.IpcMainEvent,
+            {
+              sender: win.webContents,
+              // The IPC sender guard trusts only the main frame of the main window.
+              senderFrame: win.webContents.mainFrame,
+            } as Electron.IpcMainEvent,
             args.payload,
           );
         });
@@ -112,7 +128,11 @@ export class RpcBridge {
         const win = BrowserWindow.getAllWindows()[0];
         ipcMain.emit(
           payload.channel,
-          { sender: win?.webContents, returnValue: undefined } as
+          {
+            sender: win?.webContents,
+            senderFrame: win?.webContents.mainFrame,
+            returnValue: undefined,
+          } as
             | Electron.IpcMainEvent
             | Electron.IpcMainInvokeEvent,
           ...payload.args,
@@ -147,22 +167,33 @@ export class RpcBridge {
             send: (channel: string, ...args: unknown[]) => void;
           };
           const originalSend = patchable.send.bind(win.webContents);
+          const cleanup = (): void => {
+            clearTimeout(timer);
+            win.removeListener('closed', onClosed);
+            if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+              patchable.send = originalSend;
+            }
+          };
+          const onClosed = (): void => {
+            cleanup();
+            reject(new Error('[RpcBridge] window closed while waiting for renderer message'));
+          };
           const timer = setTimeout(() => {
-            patchable.send = originalSend;
+            cleanup();
             reject(
               new Error(
                 `[RpcBridge] waitForRendererMessage timed out after ${args.timeoutMs}ms`,
               ),
             );
           }, args.timeoutMs);
+          win.once('closed', onClosed);
 
           patchable.send = (sendChannel: string, ...sendArgs: unknown[]) => {
             if (sendChannel === 'to-renderer') {
               const message = sendArgs[0];
 
               if (predicate(message)) {
-                clearTimeout(timer);
-                patchable.send = originalSend;
+                cleanup();
                 resolve(message);
                 return;
               }
@@ -185,6 +216,7 @@ export class RpcBridge {
       let captured: unknown = undefined;
       const fakeEvent = {
         sender: win?.webContents,
+        senderFrame: win?.webContents.mainFrame,
         get returnValue() {
           return captured;
         },
@@ -206,7 +238,10 @@ export class RpcBridge {
       const win = BrowserWindow.getAllWindows()[0];
       ipcMain.emit(
         'set-state',
-        { sender: win?.webContents } as Electron.IpcMainEvent,
+        {
+          sender: win?.webContents,
+          senderFrame: win?.webContents.mainFrame,
+        } as Electron.IpcMainEvent,
         payload,
       );
     }, state);

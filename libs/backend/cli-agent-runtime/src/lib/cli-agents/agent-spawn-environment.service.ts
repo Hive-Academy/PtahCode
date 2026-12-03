@@ -4,6 +4,7 @@ import {
   type IHarnessPreflight,
 } from '@ptah-extension/agent-sdk';
 import { promises as fsPromises } from 'fs';
+import { freemem } from 'os';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import {
@@ -23,17 +24,57 @@ import {
   normalizeWorkspaceRoot,
 } from '@ptah-extension/shared';
 import { CliDetectionService } from './cli-detection.service';
+import type { CliLaneBudgets } from './cli-adapters/cli-adapter.interface';
+import type { CliAdapter } from './cli-adapters/cli-adapter.interface';
+import type {
+  CliAdapterManifest,
+  SpawnAgentRequest,
+} from '@ptah-extension/shared';
+import {
+  parseAgentBudgetSetting,
+  DEFAULT_AGENT_BUDGET_SETTINGS,
+  type AgentBudgetSettings,
+} from '@ptah-extension/shared';
+import { translateLaneSpawnPolicy } from './lane-spawn-policy';
+import { resolveCliLanePolicy } from './cli-lane-policy-resolver';
+import {
+  CODEX_DEFAULT_LANE_BUDGETS,
+  resolveCodexLaneBudgets,
+} from './cli-adapters/codex/codex-lane-budgets';
+import {
+  resolveLaneEffort,
+  resolveLaneModel,
+  type LaneEffortResolution,
+  type LaneEffortInput,
+  type LaneModelResolution,
+  type TrustedSpawnRouteFacts,
+} from './lane-spawn-policy';
 import {
   SDK_IDLE_RELEASE_MS,
   MIN_SDK_IDLE_RELEASE_MS,
 } from './agent-process-manager-helpers';
 
+import type { LaneBudgetThresholds } from './lane-budget-guard';
+import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
+
+export interface IAgentSpawnTrustedRoots {
+  roots(): readonly string[];
+}
+
+/** Mirrors the `FILE_BASED_SETTINGS_DEFAULTS` lane-guard values. */
+const DEFAULT_LANE_GUARD_THRESHOLDS: LaneBudgetThresholds = {
+  repeatAt: 20,
+};
+
 export const MIN_CONCURRENT_AGENTS = 1;
-export const MAX_CONCURRENT_AGENTS = 20;
+export const MAX_CONCURRENT_AGENTS = 100;
 export const DEFAULT_CONCURRENT_AGENTS = 5;
 
 @injectable()
 export class AgentSpawnEnvironment {
+  /** Invalid lane-guard values already warned about (key plus values). */
+  private readonly warnedLaneGuard = new Set<string>();
+
   private static readonly MODEL_CONFIG_KEYS: Partial<Record<CliType, string>> =
     {
       codex: 'codexModel',
@@ -42,6 +83,8 @@ export class AgentSpawnEnvironment {
       antigravity: 'antigravityModel',
       opencode: 'opencodeModel',
       pi: 'piModel',
+      grok: 'grokModel',
+      claude: 'claudeModel',
     };
 
   constructor(
@@ -79,103 +122,275 @@ export class AgentSpawnEnvironment {
      */
     @inject(PLATFORM_TOKENS.CALLER_WORKSPACE_RESOLVER, { isOptional: true })
     private readonly callerWorkspaceResolver: ICallerWorkspaceResolver | null = null,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.AGENT_SPAWN_TRUSTED_ROOTS, {
+      isOptional: true,
+    })
+    private readonly trustedRoots: IAgentSpawnTrustedRoots | null = null,
   ) {}
 
-  /** Allowlist an effort value to what Codex/Copilot accept (`max` → `xhigh`). */
-  private static mapEffortToCli(effort: string): string | undefined {
-    switch (effort) {
-      case 'low':
-      case 'medium':
-      case 'high':
-      case 'xhigh':
-      case 'minimal':
-        return effort;
-      case 'max':
-        return 'xhigh';
-      default:
-        return undefined;
-    }
-  }
+  /**
+   * Per-CLI effort setting keys.
+   */
+  private static readonly EFFORT_CONFIG_KEYS: Partial<Record<CliType, string>> =
+    {
+      codex: 'codexReasoningEffort',
+      copilot: 'copilotReasoningEffort',
+      grok: 'grokReasoningEffort',
+      antigravity: 'antigravityReasoningEffort',
+      pi: 'piReasoningEffort',
+      claude: 'claudeReasoningEffort',
+    };
 
-  /** Clamp a UI effort value onto the `low|medium|high` scale `agy` accepts. */
-  private static mapEffortToAgy(effort: string): string | undefined {
-    switch (effort) {
-      case 'minimal':
-      case 'low':
-        return 'low';
-      case 'medium':
-        return 'medium';
-      case 'high':
-      case 'xhigh':
-      case 'max':
-        return 'high';
-      default:
-        return undefined;
-    }
-  }
-
-  /** UI reasoning-effort selection drives Codex/Copilot; per-CLI config is the fallback. */
-  resolveReasoningEffort(cli: CliType): string | undefined {
-    // Pi maps reasoning effort to `--thinking` and supports the full scale
-    // (off|minimal|low|medium|high|xhigh|max), so the configured value flows
-    // through raw — no in-chat driver and no `max`→`xhigh` coercion.
-    if (cli === 'pi') {
-      const piEffort =
-        this.workspace.getConfiguration<string>(
-          'ptah.agentOrchestration',
-          'piReasoningEffort',
+  /**
+   * The lane's effort, in R2.3 order (see `resolveLaneEffort`). This reads
+   * the per-CLI setting and the in-chat effort; the policy decides. A saved
+   * `inherit` resolves to the in-chat effort and never reaches a CLI raw.
+   */
+  resolveReasoningEffort(
+    cli: CliType,
+    spawn: {
+      readonly effort?: string;
+      readonly routedEffort?: string;
+      readonly roleName?: string;
+      readonly phaseKind?: LaneEffortInput['phaseKind'];
+      readonly nativeEfforts?: LaneEffortInput['nativeEfforts'];
+    } = {},
+  ): LaneEffortResolution {
+    const settingKey = AgentSpawnEnvironment.EFFORT_CONFIG_KEYS[cli];
+    const setting = settingKey
+      ? (this.workspace.getConfiguration<string>(
+          'ptah',
+          `agentOrchestration.${settingKey}`,
           '',
-        ) ?? '';
-      return piEffort || undefined;
-    }
-    // `agy --effort` takes low|medium|high only, and has no per-CLI config key
-    // (the Antigravity settings pane is model-only), so the in-chat selection
-    // is the sole driver and is clamped onto that three-value scale.
-    if (cli === 'antigravity') {
-      return AgentSpawnEnvironment.mapEffortToAgy(
-        this.reasoningSettings.effort.get(),
-      );
-    }
-    if (cli !== 'codex' && cli !== 'copilot') return undefined;
-    const uiEffort = AgentSpawnEnvironment.mapEffortToCli(
-      this.reasoningSettings.effort.get(),
-    );
-    if (uiEffort) return uiEffort;
-    const effortKey =
-      cli === 'codex' ? 'codexReasoningEffort' : 'copilotReasoningEffort';
-    const effort =
-      this.workspace.getConfiguration<string>(
-        'ptah.agentOrchestration',
-        effortKey,
-        '',
-      ) ?? '';
-    return AgentSpawnEnvironment.mapEffortToCli(effort);
+        ) ?? '')
+      : undefined;
+    return resolveLaneEffort({
+      cli,
+      spawnEffort: spawn.effort,
+      routedEffort: spawn.routedEffort,
+      setting,
+      chatEffort: this.reasoningSettings.effort.get(),
+      roleName: spawn.roleName,
+      phaseKind: spawn.phaseKind,
+      nativeEfforts: spawn.nativeEfforts,
+    });
   }
 
-  resolveAutoApprove(cli: CliType): boolean | undefined {
-    if (cli === 'codex') return undefined;
-    if (cli !== 'copilot') return undefined;
-    return this.workspace.getConfiguration<boolean>(
-      'ptah.agentOrchestration',
-      'copilotAutoApprove',
-      true,
+  /** Validate explicit spawn controls before an adapter creates a process. */
+  resolveLanePolicy(
+    adapter: CliAdapter,
+    request: Pick<
+      SpawnAgentRequest,
+      'permission' | 'network' | 'parentLevel' | 'resumePolicy'
+    >,
+  ) {
+    const saved = this.workspace.getConfiguration<unknown>(
+      'ptah',
+      'agentOrchestration.cliLaneDefaults',
+      {},
+    );
+    const absent = Symbol('codex sandbox mode absent');
+    const storedLegacy =
+      adapter.name === 'codex'
+        ? this.workspace.getConfiguration<string | typeof absent>(
+            'ptah',
+            'agentOrchestration.codexSandboxMode',
+            absent,
+          )
+        : absent;
+    const legacy = storedLegacy === absent ? undefined : storedLegacy;
+    return AgentSpawnEnvironment.resolveLanePolicy(
+      adapter,
+      request,
+      saved,
+      legacy,
     );
   }
 
+  static resolveLanePolicy(
+    adapter: { readonly name: CliType; capabilities(): CliAdapterManifest },
+    request: Pick<
+      SpawnAgentRequest,
+      'permission' | 'network' | 'parentLevel' | 'resumePolicy'
+    >,
+    saved: unknown = {},
+    legacyCodexMode?: string,
+  ) {
+    const resolved = resolveCliLanePolicy({
+      cli: adapter.name,
+      manifest: adapter.capabilities(),
+      request,
+      saved,
+      legacyCodexMode,
+      parentLevel: request.parentLevel,
+      resumePolicy: request.resumePolicy,
+    });
+    return translateLaneSpawnPolicy(
+      adapter.name,
+      adapter.capabilities(),
+      resolved,
+    );
+  }
+
+  /** The lane's model and where it came from (see `resolveLaneModel`). */
   resolveModel(
     cli: CliType,
     requestModel: string | undefined,
-  ): string | undefined {
-    if (requestModel) return requestModel;
+    modelTier?: SpawnAgentRequest['modelTier'],
+    routeFacts?: TrustedSpawnRouteFacts,
+  ): LaneModelResolution {
+    // A whitespace-only value means "unset", never a model id to send.
+    const request =
+      requestModel?.trim() || (cli === 'claude' ? modelTier : undefined);
+    const routedModel = routeFacts?.spawnRoutingPolicy === 'off'
+      ? undefined
+      : routeFacts?.model;
+    const offered = resolveLaneModel(cli, request, undefined, routedModel);
+    if (offered.model !== undefined) return offered;
     const configKey = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
-    if (!configKey) return requestModel;
-    const configuredModel =
-      this.workspace.getConfiguration<string>(
-        'ptah.agentOrchestration',
-        configKey,
-        '',
-      ) ?? '';
-    return configuredModel || requestModel;
+    const configuredModel = configKey
+      ? (
+          this.workspace.getConfiguration<string>(
+            'ptah',
+            `agentOrchestration.${configKey}`,
+            '',
+          ) ?? ''
+        ).trim()
+      : undefined;
+    return resolveLaneModel(cli, undefined, configuredModel);
+  }
+
+  /**
+   * Resolve the global budgets at spawn, before passing them to Codex.
+   */
+  resolveLaneBudgets(): CliLaneBudgets {
+    const defaults = CODEX_DEFAULT_LANE_BUDGETS;
+    const resolved = resolveCodexLaneBudgets({
+      warnRatio: this.workspace.getConfiguration(
+        'ptah',
+        'agentBudget.warnRatio',
+        DEFAULT_AGENT_BUDGET_SETTINGS.warnRatio,
+      ),
+      handoffContextTokens: this.workspace.getConfiguration(
+        'ptah',
+        'agentBudget.handoffContextTokens',
+        DEFAULT_AGENT_BUDGET_SETTINGS.handoffContextTokens,
+      ),
+      toolOutputTokenLimit: this.workspace.getConfiguration(
+        'ptah',
+        'compaction.toolOutputBudgetTokens',
+        defaults.toolOutputTokenLimit,
+      ),
+      webSearch: this.workspace.getConfiguration(
+        'ptah',
+        'agentOrchestration.codexWebSearch',
+        defaults.webSearch,
+      ),
+    });
+    for (const warning of resolved.warnings) {
+      if (this.warnedLaneGuard.has(warning)) continue;
+      this.warnedLaneGuard.add(warning);
+      this.logger.warn(`[AgentSpawnEnvironment] ${warning}`);
+    }
+    return resolved.budgets;
+  }
+
+  /**
+   * The lane repeat-call guard threshold. The file value must be an integer
+   * >= 2; anything else falls back to the default.
+   */
+  resolveLaneGuardThresholds(): LaneBudgetThresholds {
+    const d = DEFAULT_LANE_GUARD_THRESHOLDS;
+    const repeat: unknown = this.workspace.getConfiguration<number>(
+      'ptah',
+      'agentOrchestration.laneRepeatCallStopAt',
+      d.repeatAt,
+    );
+    const repeatOk =
+      typeof repeat === 'number' && Number.isInteger(repeat) && repeat >= 2;
+    // Numbers are logged as-is, anything else as its typeof (a hand-edited
+    // value may be a string or object; never log it verbatim).
+    const shown = (v: unknown): number | string =>
+      typeof v === 'number' ? v : typeof v;
+    if (!repeatOk) {
+      this.warnLaneGuardOnce('agentOrchestration.laneRepeatCallStopAt', {
+        provided: { repeat: shown(repeat) },
+        defaults: { repeatAt: d.repeatAt },
+      });
+    }
+    return { repeatAt: repeatOk ? repeat : d.repeatAt };
+  }
+
+  /** Call `listener` when any `ptah.agentBudget.*` setting changes. */
+  onAgentBudgetSettingsChanged(listener: () => void): { dispose(): void } {
+    return (
+      this.workspace.onDidChangeConfiguration?.((event) => {
+        if (event.affectsConfiguration('ptah.agentBudget')) listener();
+      }) ?? {
+        dispose() {
+          /* Test hosts without a configuration event. */
+        },
+      }
+    );
+  }
+
+  /** Read the live budget settings through the same workspace configuration surface. */
+  resolveAgentBudgetSettings(): AgentBudgetSettings {
+    const defaults = DEFAULT_AGENT_BUDGET_SETTINGS;
+    const values = {
+      warnRatio: this.workspace.getConfiguration(
+        'ptah',
+        'agentBudget.warnRatio',
+        defaults.warnRatio,
+      ),
+      stopWeightedTokens: this.workspace.getConfiguration(
+        'ptah',
+        'agentBudget.stopWeightedTokens',
+        defaults.stopWeightedTokens,
+      ),
+      handoffContextTokens: this.workspace.getConfiguration(
+        'ptah',
+        'agentBudget.handoffContextTokens',
+        defaults.handoffContextTokens,
+      ),
+      maxDurationMin: this.workspace.getConfiguration(
+        'ptah',
+        'agentBudget.maxDurationMin',
+        defaults.maxDurationMin,
+      ),
+    };
+    const resolved = { ...defaults };
+    for (const key of Object.keys(defaults) as Array<
+      keyof AgentBudgetSettings
+    >) {
+      const parsed = parseAgentBudgetSetting(key, values[key]);
+      if (parsed !== undefined) {
+        resolved[key] = parsed;
+      } else {
+        const signature = `agentBudget.${key}\u0000${typeof values[key]}:${String(values[key])}`;
+        if (!this.warnedLaneGuard.has(signature)) {
+          this.warnedLaneGuard.add(signature);
+          this.logger.warn(
+            `[AgentSpawnEnvironment] Invalid agent budget setting ${key}; using default`,
+          );
+        }
+      }
+    }
+    return resolved;
+  }
+
+  /** Warn once per distinct key and rejected values, not on every spawn. */
+  private warnLaneGuardOnce(
+    key: string,
+    detail: Record<string, Record<string, number | string>>,
+  ): void {
+    const signature = `${key}\u0000${JSON.stringify(detail['provided'])}`;
+    if (this.warnedLaneGuard.has(signature)) return;
+    this.warnedLaneGuard.add(signature);
+    this.logger.warn(
+      '[AgentSpawnEnvironment] Invalid lane repeat-call guard value, using the default',
+      { key, ...detail },
+    );
   }
 
   /**
@@ -214,9 +429,9 @@ export class AgentSpawnEnvironment {
    *
    * The extension manifest schema protects only the VS Code settings UI.
    * Electron, CLI, and hand-edited settings reach this runtime unchecked, so
-   * the 1..20 bounds are enforced here and non-finite values fall back to 5.
+   * the 1..100 bounds are enforced here and non-finite values fall back to 5.
    *
-   * `ptah.agentOrchestration.maxConcurrentAgents` — DEFAULT 5, MAXIMUM 20, both
+   * `ptah.agentOrchestration.maxConcurrentAgents` — DEFAULT 5, MAXIMUM 100, both
    * declared in the extension's `package.json`. Prompt text and docs that say
    * "max 3 concurrent" are stale and describe a limit that has not existed for
    * some time; the number here is the one the runtime enforces.
@@ -237,6 +452,28 @@ export class AgentSpawnEnvironment {
       MIN_CONCURRENT_AGENTS,
       Math.min(MAX_CONCURRENT_AGENTS, configured),
     );
+  }
+
+  minFreeMemoryGb(): number {
+    const value = this.workspace.getConfiguration<number>('ptah', 'agentOrchestration.minFreeMemoryGb', 3);
+    return typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.min(100, value)) : 3;
+  }
+
+  spawnQueueTimeoutMs(): number {
+    const value = this.workspace.getConfiguration<number>('ptah', 'agentOrchestration.spawnQueueTimeoutMs', 300_000);
+    return typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(60_000, Math.min(600_000, value)) : 300_000;
+  }
+
+  freeMemory(): number {
+    const fake = process.env['PTAH_VERIFY_FAKE_FREE_GB'];
+    if (fake !== undefined) {
+      const gb = Number(fake);
+      if (Number.isFinite(gb) && gb >= 0) return gb * 1024 ** 3;
+      this.logger.warn('[AgentSpawnEnvironment] Invalid PTAH_VERIFY_FAKE_FREE_GB');
+    }
+    return freemem();
   }
 
   async preferredCli(): Promise<CliType | null> {
@@ -366,8 +603,31 @@ export class AgentSpawnEnvironment {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Cannot resolve working directory scope: ${message}`);
     }
+    const resolvedRoots = await Promise.allSettled(
+      (this.trustedRoots?.roots() ?? []).map((root) =>
+        fsPromises.realpath(root),
+      ),
+    );
+    const realTrustedRoots = resolvedRoots.flatMap((result) => {
+      if (result.status === 'fulfilled') return [result.value];
+      this.logger.warn(
+        '[AgentSpawnEnvironment] Skipping unresolved trusted root',
+        {
+          error:
+            result.reason instanceof Error
+              ? result.reason.message
+              : String(result.reason),
+        },
+      );
+      return [];
+    });
 
-    if (!isPathWithinRoots(realDirectory, [realWorkspaceRoot])) {
+    if (
+      !isPathWithinRoots(realDirectory, [
+        realWorkspaceRoot,
+        ...realTrustedRoots,
+      ])
+    ) {
       throw new Error(
         `Working directory must be within workspace root. ` +
           `Got: ${dir}, Expected root: ${workspaceRoot}`,

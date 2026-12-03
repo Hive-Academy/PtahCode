@@ -48,7 +48,20 @@
  * the whole lib rests on, so it is one bug, not two.
  */
 
-import type { SessionStatus, TabState } from '@ptah-extension/chat-types';
+import { z } from 'zod';
+import {
+  CHILD_SETTING_SOURCES,
+  EFFORT_LEVELS,
+  type ChildSettingSource,
+  type EffortLevel,
+} from '@ptah-extension/shared';
+import { isWorkflowKind } from '@ptah-extension/chat-types';
+import type {
+  SessionStatus,
+  TabAgentOrigin,
+  TabState,
+  TabViewMode,
+} from '@ptah-extension/chat-types';
 import { DEFAULT_SESSION_NAME_PATTERN } from './session-identity';
 
 function legacyTitleOrigin(tab: TabState): 'default' | 'history' {
@@ -80,6 +93,7 @@ const NON_PERSISTED_TAB_KEYS: ReadonlySet<string> = new Set([
   'attachedBinding',
   'lastTurnStateRevision',
   'lastTurnStateSessionId',
+  'liveBudgetStage',
 ]);
 
 /**
@@ -105,6 +119,10 @@ export interface PersistedTabState {
 export function projectTabForPersist(tab: TabState): TabState {
   return {
     ...tab,
+    workflow: isWorkflowKind(tab.workflow) ? tab.workflow : undefined,
+    firstMessagePreamble: isWorkflowKind(tab.workflow)
+      ? tab.firstMessagePreamble
+      : null,
     // Persist the once-only marker with the title. Without it, a reload could
     // mistake an auto-titled session for an untouched default and derive again.
     // Only recognized placeholder/generated names on a pre-feature empty draft
@@ -114,19 +132,108 @@ export function projectTabForPersist(tab: TabState): TabState {
     attachedBinding: null,
     lastTurnStateRevision: undefined,
     lastTurnStateSessionId: undefined,
+    // A live budget stage belongs to the turn that produced it.
+    liveBudgetStage: null,
   };
 }
 
-/** Build the storage envelope for a tab set. */
+/**
+ * Build the storage envelope for a tab set.
+ *
+ * Legacy Setup tabs (D6, TASK_2026_2330) are left out: Setup runs live in
+ * Setup records now, so a tab of either Setup workflow is never written again.
+ * An active id that pointed at one is written as `null`.
+ */
 export function buildPersistedTabState(
   tabs: readonly TabState[],
   activeTabId: string | null,
 ): PersistedTabState {
+  const kept = tabs.filter((tab) => !isLegacySetupWorkflow(tab.workflow));
   return {
-    tabs: tabs.map(projectTabForPersist),
-    activeTabId,
+    tabs: kept.map(projectTabForPersist),
+    activeTabId:
+      activeTabId !== null && kept.some((tab) => tab.id === activeTabId)
+        ? activeTabId
+        : null,
     version: PERSISTED_TAB_STATE_VERSION,
   };
+}
+
+/** The two workflows whose tabs were replaced by Setup run records (D6). */
+export type LegacySetupWorkflow =
+  | 'setup-agent-generation'
+  | 'setup-project-prompt';
+
+/** One dropped Setup tab, handed once to the Setup run store. */
+export interface LegacySetupTab {
+  readonly tabId: string;
+  readonly workflow: LegacySetupWorkflow;
+  readonly workspacePath: string;
+  readonly lastActivityAt: number;
+}
+
+function isLegacySetupWorkflow(value: unknown): value is LegacySetupWorkflow {
+  return value === 'setup-agent-generation' || value === 'setup-project-prompt';
+}
+
+/**
+ * Setup tabs dropped on restore and not yet consumed.
+ *
+ * Module state on purpose: chat-state cannot import setup-wizard, and the
+ * restore path runs in the `TabManagerService` constructor, before any Setup
+ * store exists. Bounded by the number of tabs in storage; drained by
+ * {@link consumeLegacySetupTabs}.
+ */
+const pendingLegacySetupTabs = new Map<string, LegacySetupTab>();
+
+/**
+ * Take the Setup tabs dropped on restore since the last call (D6).
+ *
+ * One-shot: the queue is drained, so a second call returns `[]` until another
+ * workspace with legacy Setup tabs is restored. `SetupRunStore` calls it on
+ * init and adopts each entry into a Setup record.
+ */
+export function consumeLegacySetupTabs(): ReadonlyArray<LegacySetupTab> {
+  const taken = [...pendingLegacySetupTabs.values()];
+  pendingLegacySetupTabs.clear();
+  return taken;
+}
+
+/**
+ * Remove legacy Setup tabs from a restored set and queue them for hand-off.
+ *
+ * A tab restored without a known workspace (the pre-workspace global key)
+ * is dropped without a hand-off entry: the contract needs a workspace path,
+ * and the Setup store adopts such runs from `wizard:get-resumable-run`.
+ */
+function dropLegacySetupTabs(
+  tabs: readonly TabState[],
+  workspacePath: string | undefined,
+): TabState[] {
+  const kept: TabState[] = [];
+  const workspace = workspacePath?.trim() ?? '';
+  const now = Date.now();
+  for (const tab of tabs) {
+    if (!isLegacySetupWorkflow(tab.workflow)) {
+      kept.push(tab);
+      continue;
+    }
+    if (workspace && typeof tab.id === 'string' && tab.id) {
+      const { lastActivityAt } = tab;
+      pendingLegacySetupTabs.set(`${workspace}\u0000${tab.id}`, {
+        tabId: tab.id,
+        workflow: tab.workflow,
+        workspacePath: workspace,
+        lastActivityAt:
+          Number.isFinite(lastActivityAt) &&
+          lastActivityAt > 0 &&
+          lastActivityAt <= now
+            ? lastActivityAt
+            : 0,
+      });
+    }
+  }
+  return kept;
 }
 
 /**
@@ -149,6 +256,101 @@ const NON_RESTORABLE_STATUSES: ReadonlySet<SessionStatus> = new Set([
   'sleeping',
 ]);
 
+/** The retired view-mode value, only ever read from old stored blobs. */
+const LEGACY_COMPACT_TALL_VIEW_MODE = 'compact-tall';
+
+/**
+ * Stored view mode, validated.
+ *
+ * Persisted JSON is external input. The one retired value is the legacy
+ * `'compact-tall'` mode, which migrates to `'compact'`; every other value
+ * passes through unchanged.
+ */
+function restoredViewMode(tab: TabState): TabViewMode | undefined {
+  const storedMode: string | undefined = tab.viewMode;
+  return storedMode === LEGACY_COMPACT_TALL_VIEW_MODE
+    ? 'compact'
+    : tab.viewMode;
+}
+
+const MAX_CHILD_MODEL_LENGTH = 200;
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function isValidChildModel(value: unknown): value is string {
+  return isNonEmptyString(value) && value.length <= MAX_CHILD_MODEL_LENGTH;
+}
+
+function isEffortLevel(value: unknown): value is EffortLevel {
+  return EFFORT_LEVELS.some((level) => level === value);
+}
+
+function isChildSettingSource(value: unknown): value is ChildSettingSource {
+  return CHILD_SETTING_SOURCES.some((source) => source === value);
+}
+
+/**
+ * Stored agent origin, validated (TASK_2026_584).
+ *
+ * `agentOrigin` is persisted on purpose — it is a fact of the session, not a
+ * live flag — so it is written verbatim by {@link projectTabForPersist}. On
+ * the way back in it is external input: a malformed record is dropped rather
+ * than rendered, and the tab restores as an ordinary tab.
+ */
+function restoredAgentOrigin(tab: TabState): TabAgentOrigin | undefined {
+  const raw: unknown = tab.agentOrigin;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const origin = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(origin['parentTabId']) ||
+    !isNonEmptyString(origin['label']) ||
+    typeof origin['branch'] !== 'string' ||
+    typeof origin['worktreePath'] !== 'string' ||
+    typeof origin['startedAt'] !== 'number' ||
+    !Number.isFinite(origin['startedAt'])
+  ) {
+    return undefined;
+  }
+  const parentSessionId = origin['parentSessionId'];
+  const taskId = origin['taskId'];
+  const model = origin['model'];
+  const effort = origin['effort'];
+  const modelSource = origin['modelSource'];
+  const effortSource = origin['effortSource'];
+  return {
+    parentTabId: origin['parentTabId'],
+    parentSessionId: isNonEmptyString(parentSessionId) ? parentSessionId : null,
+    label: origin['label'],
+    branch: origin['branch'],
+    worktreePath: origin['worktreePath'],
+    ...(isNonEmptyString(taskId) ? { taskId } : {}),
+    startedAt: origin['startedAt'],
+    ...(isValidChildModel(model) ? { model } : {}),
+    ...(isEffortLevel(effort) ? { effort } : {}),
+    ...(isChildSettingSource(modelSource) ? { modelSource } : {}),
+    ...(isChildSettingSource(effortSource) ? { effortSource } : {}),
+  };
+}
+
+/** A persisted marker is trusted only after all of its fields are checked. */
+export function validCommandCenterOrigin(
+  value: unknown,
+): value is NonNullable<TabState['commandCenterOrigin']> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const marker = value as Record<string, unknown>;
+  return (
+    isNonEmptyString(marker['workspaceId']) &&
+    typeof marker['createdAt'] === 'number' &&
+    Number.isFinite(marker['createdAt']) &&
+    marker['createdAt'] >= 0 &&
+    marker['version'] === 1
+  );
+}
+
 /**
  * Bring one stored tab back to a state the running app can own.
  *
@@ -167,16 +369,33 @@ const NON_RESTORABLE_STATUSES: ReadonlySet<SessionStatus> = new Set([
  * on the way back in, so neither can arrive from an older blob either.
  */
 export function sanitizeRestoredTab(tab: TabState): TabState {
-  return {
+  const providerId = z.string().trim().min(1).max(128).safeParse(tab.providerId);
+  const sanitized: TabState & { compactHeightUnits?: unknown } = {
     ...tab,
+    providerId: providerId.success ? providerId.data : undefined,
+    workflow: isWorkflowKind(tab.workflow) ? tab.workflow : undefined,
+    firstMessagePreamble:
+      isWorkflowKind(tab.workflow) &&
+      typeof tab.firstMessagePreamble === 'string'
+        ? tab.firstMessagePreamble
+        : null,
+    // Persisted, but external input on the way back: a malformed record is
+    // dropped and the tab restores as an ordinary one.
+    agentOrigin: restoredAgentOrigin(tab),
+    commandCenterOrigin: validCommandCenterOrigin(tab.commandCenterOrigin)
+      ? tab.commandCenterOrigin
+      : undefined,
+    viewMode: restoredViewMode(tab),
     // Mirror projectTabForPersist explicitly. Only a recognized placeholder or
     // generated name on an empty draft is safe to treat as default.
     titleOrigin: tab.titleOrigin ?? legacyTitleOrigin(tab),
     // The live flat-event model belongs to a process that no longer exists.
     streamingState: null,
     status: NON_RESTORABLE_STATUSES.has(tab.status) ? 'loaded' : tab.status,
-    // Queued input is auto-sent when the CURRENT turn finishes. There is no
-    // current turn after a reload, so the queue has nothing to attach to.
+    // Follow-ups are not tab state any more (TASK_2026_884): the backend
+    // holds them per session and `QueuedFollowUpStore` mirrors them, filled
+    // again from `chat:queued-list` when the session view opens. A legacy
+    // blob's renderer-side queue is dropped so nothing auto-sends it.
     queuedContent: null,
     queuedOptions: null,
     // Messaging attachment is a live, push-driven flag — a restored tab is
@@ -186,12 +405,32 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     // reconciler's first `turn_state` must never be dropped as a replay.
     lastTurnStateRevision: undefined,
     lastTurnStateSessionId: undefined,
+    // The live stage was an estimate for a turn that ended with the old
+    // process; an older blob may still carry one, so it must not flash at the
+    // start of the next turn.
+    liveBudgetStage: null,
   };
+
+  // Legacy tolerance: a pre-R9s blob can still carry the retired
+  // `compactHeightUnits` key (the old compact-tile grid height). Dropped from
+  // this fresh copy so it cannot re-enter memory — or, via the persist
+  // spread, a later save.
+  delete sanitized.compactHeightUnits;
+
+  return sanitized;
 }
 
-/** Bring a whole stored tab set back. See {@link sanitizeRestoredTab}. */
-export function sanitizeRestoredTabs(tabs: readonly TabState[]): TabState[] {
-  return tabs.map(sanitizeRestoredTab);
+/**
+ * Bring a whole stored tab set back. See {@link sanitizeRestoredTab}.
+ *
+ * Tabs of the two legacy Setup workflows are dropped (D6) and, when the
+ * workspace is known, queued for {@link consumeLegacySetupTabs}.
+ */
+export function sanitizeRestoredTabs(
+  tabs: readonly TabState[],
+  workspacePath?: string,
+): TabState[] {
+  return dropLegacySetupTabs(tabs, workspacePath).map(sanitizeRestoredTab);
 }
 
 /**

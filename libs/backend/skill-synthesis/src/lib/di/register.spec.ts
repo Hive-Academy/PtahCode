@@ -10,11 +10,9 @@
 import 'reflect-metadata';
 import { container as rootContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { SkillBacklogCleanupService } from '../cleanup/skill-backlog-cleanup.service';
-import { SkillBacklogCleanupStore } from '../cleanup/skill-backlog-cleanup.store';
+import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
+import { SkillTelemetrySeamAdapter } from '../outcome-seam/skill-telemetry-seam.adapter';
 import { registerSkillSynthesisServices } from './register';
 import {
   PROVIDER_AUTH_RESOLVER_TOKEN,
@@ -30,65 +28,63 @@ const stubLogger = {
 } as unknown as Logger;
 
 describe('registerSkillSynthesisServices', () => {
-  it('registers every declared SKILL_SYNTHESIS_TOKENS member', () => {
+  it('binds the outcome telemetry seam to one adapter instance', () => {
     const container = rootContainer.createChildContainer();
-    registerSkillSynthesisServices(container, stubLogger);
-
-    const unregistered = Object.entries(SKILL_SYNTHESIS_TOKENS)
-      .filter(([, token]) => !container.isRegistered(token))
-      .map(([name]) => name);
-
-    expect(unregistered).toEqual([]);
-  });
-
-  it('resolves the backlog cleanup store and service tokens as singletons', () => {
-    // Resolve through the REAL registration twice and compare identity. Only
-    // the host-provided tokens the constructors inject are supplied; the
-    // constructors store them and touch nothing, so inert stubs suffice.
-    const container = rootContainer.createChildContainer();
-    container.registerInstance(TOKENS.LOGGER, stubLogger);
     container.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {});
-    container.registerInstance(SDK_TOKENS.SDK_JSONL_READER, {});
-    container.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {});
+    container.registerInstance(PERSISTENCE_TOKENS.VEC_STATUS, {});
+    // The seam reads through the owning stores, which inject the host Logger.
+    container.registerInstance(TOKENS.LOGGER, stubLogger);
+    registerSkillSynthesisServices(container, stubLogger);
+    const seam = container.resolve(LANE_OUTCOME_TOKENS.SKILL_TELEMETRY_SEAM);
+    expect(seam).toBeInstanceOf(SkillTelemetrySeamAdapter);
+    expect(container.resolve(LANE_OUTCOME_TOKENS.SKILL_TELEMETRY_SEAM)).toBe(
+      seam,
+    );
+  });
+  it('registers the retained skill-synthesis tokens', () => {
+    const container = rootContainer.createChildContainer();
     registerSkillSynthesisServices(container, stubLogger);
 
-    const store = container.resolve<SkillBacklogCleanupStore>(
-      SKILL_SYNTHESIS_TOKENS.SKILL_BACKLOG_CLEANUP_STORE,
-    );
-    const service = container.resolve<SkillBacklogCleanupService>(
-      SKILL_SYNTHESIS_TOKENS.SKILL_BACKLOG_CLEANUP_SERVICE,
-    );
-
-    expect(store).toBeInstanceOf(SkillBacklogCleanupStore);
-    expect(service).toBeInstanceOf(SkillBacklogCleanupService);
+    const retained = [
+      'FOREGROUND_ACTIVITY_TRACKER',
+      'SKILL_JUDGE_SERVICE',
+      'SKILL_TRIGGER_SERVICE',
+      'SKILL_INVOCATION_RECORDER',
+      'SKILL_REGISTRY_STORE',
+      'SKILL_TASK_GRADE_STORE',
+      'SKILL_MD_MIGRATION_STATE_STORE',
+      'SKILL_REGISTRY_CATALOG_SERVICE',
+      'SKILL_ENHANCER_SERVICE',
+      'SPEC_HARVESTER_SERVICE',
+      'SUBAGENT_METRICS_EXTRACTOR',
+      'SKILL_SCORECARD_SERVICE',
+      'NETWORK_BACKOFF',
+      'LANE_RESOLVER_SERVICE',
+      'LANE_RUNNER_SERVICE',
+      'SESSION_VERDICT_STORE',
+    ] as const;
+    for (const key of retained) {
+      expect(container.isRegistered(SKILL_SYNTHESIS_TOKENS[key])).toBe(true);
+    }
     expect(
-      container.resolve(SKILL_SYNTHESIS_TOKENS.SKILL_BACKLOG_CLEANUP_STORE),
-    ).toBe(store);
+      container.isRegistered(Symbol.for('PtahSkillSynthesisService')),
+    ).toBe(false);
+    expect(container.isRegistered(Symbol.for('PtahSkillCandidateStore'))).toBe(
+      false,
+    );
     expect(
-      container.resolve(SKILL_SYNTHESIS_TOKENS.SKILL_BACKLOG_CLEANUP_SERVICE),
-    ).toBe(service);
+      container.isRegistered(Symbol.for('PtahSkillSynthesisBudgetStore')),
+    ).toBe(false);
+    expect(
+      container.isRegistered(Symbol.for('PtahSkillSynthesisQueueStore')),
+    ).toBe(false);
   });
 
-  it('gives the queue and budget stores globally unique token descriptions', () => {
+  it('gives the retained tokens globally unique descriptions', () => {
     const descriptions = Object.values(SKILL_SYNTHESIS_TOKENS).map(
       (t) => t.description,
     );
     expect(new Set(descriptions).size).toBe(descriptions.length);
-    expect(SKILL_SYNTHESIS_TOKENS.SKILL_QUEUE_STORE.description).toBe(
-      'PtahSkillSynthesisQueueStore',
-    );
-    expect(SKILL_SYNTHESIS_TOKENS.SKILL_BUDGET_STORE.description).toBe(
-      'PtahSkillSynthesisBudgetStore',
-    );
-  });
-
-  it('gives the drain service and foreground tracker their planned descriptions', () => {
-    expect(SKILL_SYNTHESIS_TOKENS.SKILL_DRAIN_SERVICE.description).toBe(
-      'PtahSkillSynthesisDrainService',
-    );
-    expect(SKILL_SYNTHESIS_TOKENS.FOREGROUND_ACTIVITY_TRACKER.description).toBe(
-      'PtahSkillForegroundActivityTracker',
-    );
   });
 
   it('gives the lane resolver its planned description', () => {

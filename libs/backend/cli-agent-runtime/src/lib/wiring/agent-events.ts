@@ -1,5 +1,5 @@
 /**
- * Agent monitor + Copilot permission wiring.
+ * Agent monitor wiring.
  *
  * Shared across VS Code, Electron, TUI. Lazily resolves DI services so the
  * helper can run before some app-side services are registered; when a required
@@ -7,32 +7,87 @@
  * with the previous per-app try/catch shape.
  *
  * Options let the caller opt out of platform-specific broadcasts:
- *   - `copilotPermission` (VS Code + Electron): forward Copilot SDK permission
- *     requests to the webview. TUI has no Copilot UI.
  *   - `persistCliSession` (VS Code + Electron): persist CLI session references
- *     on spawn/exit for session resume. TUI does not persist.
+ *     on spawn, throttled activity checkpoints, and exit. TUI does not persist.
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import { ZodError } from 'zod';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
   retryWithBackoff,
+  type AgentActionNotice,
+  type AgentMonitorActionNoticePayload,
   type AgentProcessInfo,
   type AgentOutputDelta,
-  type AgentPermissionRequest,
   type CliOutputSegment,
   type CliSessionReference,
+  type CliType,
   type FlatStreamEventUnion,
+  type ToolCallSummary,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  PLATFORM_TOKENS,
+  type ISessionOrganizationRecorder,
+} from '@ptah-extension/platform-core';
+import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
+import type { ISessionHandoffChain } from '../session-children/session-handoff-chain.port';
+
+import { registerAgentDeliveryPushSinks } from './agent-delivery-push-sinks-registration';
+
+export { registerAgentDeliveryPushSinks };
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
-import type { CopilotPermissionBridge } from '../cli-agents/cli-adapters/copilot-permission-bridge';
+import type { RecoveredOutputTracker } from '../cli-agents/lane-restore';
+import { laneAccountFields, snapshotLaneAccountReference } from '../cli-agents/lane-resume-gate';
+import { ParentEnvelopeStoreService } from '../cli-agents/parent-delivery/parent-envelope-store.service';
+import type { ParentCompletionOutboxEntry } from '../cli-agents/parent-delivery/parent-envelope.schema';
+import type { LaneTerminalCheckpoint } from '../cli-agents/lane-terminal-checkpoint.port';
+import type { AgentOutputJournal } from '../cli-agents/agent-output-journal.service';
+
+/** Running lanes checkpoint activity without writing output bodies. */
+const ACTIVITY_CHECKPOINT_INTERVAL_MS = 30_000;
+const TERMINAL_CHECKPOINT_TIMEOUT_MS = 15_000;
+
+/** Retries stay in lane order, so an old checkpoint cannot follow an exit write. */
+const lanePersistQueues = new WeakMap<
+  DependencyContainer,
+  Map<string, Promise<void>>
+>();
+
+/**
+ * Runs `operation` after the lane's previous persist settles (resolved or
+ * rejected), so writes of one lane never overlap or reorder. Returns the
+ * queued write; the queue entry is dropped once the newest write settles.
+ */
+function enqueueLanePersist(
+  container: DependencyContainer,
+  info: AgentProcessInfo,
+  operation: () => Promise<void>,
+): Promise<void> {
+  let queues = lanePersistQueues.get(container);
+  if (!queues) {
+    queues = new Map<string, Promise<void>>();
+    lanePersistQueues.set(container, queues);
+  }
+  const key = `${info.parentSessionId ?? ''}:${String(info.agentId)}`;
+  const previous = queues.get(key);
+  const next = previous
+    ? previous.then(operation, operation)
+    : operation();
+  queues.set(key, next);
+  void next.finally(() => {
+    if (queues.get(key) === next) queues.delete(key);
+  });
+  return next;
+}
 
 /** Minimal shape of the webview manager used by the wiring. */
 interface WebviewManagerLike {
   broadcastMessage(type: string, payload: unknown): Promise<void>;
+  sendMessage(viewType: string, type: string, payload: unknown): Promise<boolean>;
 }
 
 /** Minimal shape of the subagent registry used by `wireSdkCallbacks`. */
@@ -59,27 +114,19 @@ interface SdkSessionMetadataStoreLike {
       stdout?: string;
       segments?: readonly CliOutputSegment[];
       streamEvents?: readonly FlatStreamEventUnion[];
+      cli?: CliType;
+      model?: string;
+      startedAt?: string;
+      segmentsTruncated?: boolean;
+      toolCallSummary?: ToolCallSummary;
     },
+    sessionId?: string,
   ): Promise<void>;
-}
-
-/** Minimal shape of the CLI detection service (for Copilot permission bridge). */
-interface CliDetectionServiceLike {
-  getAdapter(cli: string):
-    | {
-        permissionBridge?: CopilotPermissionBridge;
-      }
-    | undefined;
 }
 
 export type AgentEventPlatform = 'vscode' | 'electron' | 'cli';
 
 export interface WireAgentEventListenersOptions {
-  /**
-   * Forward Copilot SDK permission-request events to the webview.
-   * VS Code + Electron only.
-   */
-  readonly copilotPermission?: boolean;
   /**
    * Persist CLI session references to the parent session's metadata on
    * spawn/exit. VS Code + Electron only. TUI skips persistence.
@@ -98,6 +145,51 @@ export interface WireAgentEventListenersContext {
   readonly logger: Logger;
   readonly platform: AgentEventPlatform;
   readonly options?: WireAgentEventListenersOptions;
+}
+
+/** Persist the terminal replay record with bounded retries and one deadline. */
+export function createLaneTerminalCheckpoint(
+  container: DependencyContainer,
+  logger: Logger,
+): LaneTerminalCheckpoint {
+  return {
+    async checkpoint(entry: ParentCompletionOutboxEntry) {
+      if (
+        !entry.parentSessionId ||
+        !container.isRegistered(ParentEnvelopeStoreService, true)
+      ) {
+        return 'not-applicable';
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const store = container.resolve(ParentEnvelopeStoreService);
+        const write = retryWithBackoff(
+          () => store.putCompletionOutbox(entry),
+          {
+            retries: 3,
+            initialDelay: 1000,
+            shouldRetry: (error: unknown) => !(error instanceof ZodError),
+          },
+        );
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Lane terminal checkpoint timed out')),
+            TERMINAL_CHECKPOINT_TIMEOUT_MS,
+          );
+        });
+        await Promise.race([write, deadline]);
+        return 'durable';
+      } catch (error: unknown) {
+        logger.error(
+          '[agent-events] Lane terminal checkpoint failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        return 'failed';
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
 }
 
 /**
@@ -125,6 +217,11 @@ export function wireAgentEventListeners(
   }
 
   try {
+    registerAgentDeliveryPushSinks(container, logger, platform);
+    container.registerInstance(
+      CLI_AGENT_RUNTIME_TOKENS.LANE_TERMINAL_CHECKPOINT,
+      createLaneTerminalCheckpoint(container, logger),
+    );
     const agentProcessManager = container.resolve<AgentProcessManager>(
       TOKENS.AGENT_PROCESS_MANAGER,
     );
@@ -132,6 +229,7 @@ export function wireAgentEventListeners(
       TOKENS.WEBVIEW_MANAGER,
     );
 
+    wireHandoffChainBroadcast(container, webviewManager, logger, tag);
     wireAgentMonitorListeners(
       agentProcessManager,
       webviewManager,
@@ -142,10 +240,6 @@ export function wireAgentEventListeners(
       options.getSdkSessionId,
     );
 
-    if (options.copilotPermission === true) {
-      wireCopilotPermissionForwarding(container, webviewManager, logger, tag);
-    }
-
     logger.info(`${tag} Agent event listeners wired`);
   } catch (error) {
     logger.warn(
@@ -155,6 +249,52 @@ export function wireAgentEventListeners(
   }
 }
 
+/** One subscriber: a kept chain edge tells open inspectors to reload. */
+function wireHandoffChainBroadcast(
+  container: DependencyContainer,
+  webviewManager: WebviewManagerLike,
+  logger: Logger,
+  tag: string,
+): void {
+  const token = CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_CHAIN;
+  if (!container.isRegistered(token)) return;
+  let chain: ISessionHandoffChain;
+  try {
+    chain = container.resolve<ISessionHandoffChain>(token);
+  } catch (error: unknown) {
+    logger.error(
+      `${tag} Failed to resolve the handoff chain`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return;
+  }
+  chain.onLinkWritten((link) => {
+    try {
+      webviewManager
+        .broadcastMessage(MESSAGE_TYPES.SESSION_HANDOFF_LINKED, {
+          fromSessionId: link.fromSessionId,
+          toSessionId: link.toSessionId,
+        })
+        .catch((error: unknown) => {
+          logger.error(
+            `${tag} Failed to send sessionHandoff:linked to webview`,
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        });
+    } catch (error: unknown) {
+      logger.error(
+        `${tag} Failed to send sessionHandoff:linked to webview`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  });
+}
+
+/**
+ * Forwards agent lifecycle events to the webview and, when
+ * `persistCliSession` is set, persists each lane's session reference:
+ * activity checkpoints, exits and recovered output after a host restart.
+ */
 function wireAgentMonitorListeners(
   agentProcessManager: AgentProcessManager,
   webviewManager: WebviewManagerLike,
@@ -164,7 +304,14 @@ function wireAgentMonitorListeners(
   persistCliSession: boolean,
   getSdkSessionId: ((ptahCliId: string) => string | undefined) | undefined,
 ): void {
+  const activityCheckpoints = new Map<string, number>();
+  const journal = persistCliSession
+    ? resolveOutputJournal(container, logger, tag)
+    : undefined;
+  if (journal) void journal.pruneExpired();
+
   agentProcessManager.events.on('agent:spawned', (info: AgentProcessInfo) => {
+    activityCheckpoints.delete(String(info.agentId));
     webviewManager
       .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_SPAWNED, info)
       .catch((error) => {
@@ -182,6 +329,56 @@ function wireAgentMonitorListeners(
     }
   });
 
+  agentProcessManager.events.on(
+    'agent:reparented',
+    (payload: { agentIds: readonly string[]; parentSessionId: string }) => {
+      webviewManager
+        .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_REPARENTED, payload)
+        .catch((error: unknown) => {
+          logger.error(
+            `${tag} Failed to send agent-monitor:reparented to webview`,
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        });
+    },
+  );
+
+  // A Ptah monitor asked a live lane for a handoff or paused its new work, or later released
+  // that notice. The lane stays alive, so the card needs these pushes: no spawn or exit event
+  // follows them (TASK_2026_2297_920a). A release carries the remaining notice or `null`.
+  for (const eventName of ['agent:action-notice', 'agent:action-notice-cleared'] as const) {
+    agentProcessManager.events.on(
+      eventName,
+      (event: {
+        info: AgentProcessInfo;
+        notice: AgentActionNotice | null;
+        text: string;
+      }) => {
+        // The card shows the lane's current notice. Another monitor can hold a higher phase than
+        // the notice that was just announced, and `info.actionNotice` already mirrors the
+        // highest one. The host text fits only the announced notice.
+        const notice = event.info.actionNotice ?? event.notice;
+        const announced = event.notice;
+        const payload: AgentMonitorActionNoticePayload = {
+          agentId: String(event.info.agentId),
+          notice,
+          text:
+            notice && announced && notice.action === announced.action && notice.reason === announced.reason
+              ? event.text
+              : '',
+        };
+        webviewManager
+          .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE, payload)
+          .catch((error: unknown) => {
+            logger.error(
+              `${tag} Failed to send agent-monitor:action-notice to webview`,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          });
+      },
+    );
+  }
+
   agentProcessManager.events.on('agent:output', (delta: AgentOutputDelta) => {
     webviewManager
       .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_OUTPUT, delta)
@@ -191,9 +388,56 @@ function wireAgentMonitorListeners(
           error instanceof Error ? error : new Error(String(error)),
         );
       });
+
+    if (persistCliSession) {
+      const info = agentProcessManager.findAgentInfo(delta.agentId);
+      // Marks only; the journal's one interval writes it (no per-delta write).
+      if (info?.status === 'running' || info?.status === 'starting')
+        journal?.markDirty(String(delta.agentId));
+      const activityAt = Date.parse(info?.lastActivityAt ?? '');
+      const previousCheckpoint = activityCheckpoints.get(String(delta.agentId));
+      if (
+        (info?.status === 'running' || info?.status === 'starting') &&
+        info.cliSessionId &&
+        Number.isFinite(activityAt) &&
+        (previousCheckpoint === undefined ||
+          activityAt - previousCheckpoint >= ACTIVITY_CHECKPOINT_INTERVAL_MS)
+      ) {
+        const agentKey = String(delta.agentId);
+        activityCheckpoints.set(agentKey, activityAt);
+        // The stamp guards the checkpoint in flight. A failed one releases
+        // only its own stamp, so later output retries it; a spawn or exit
+        // reset, or a newer stamp, is left alone.
+        persistCliSessionReference(container, logger, tag, info, getSdkSessionId, () => {
+          if (activityCheckpoints.get(agentKey) === activityAt) {
+            activityCheckpoints.delete(agentKey);
+          }
+        });
+      }
+    }
+  });
+
+  agentProcessManager.events.on('agent:turn-settled', (info: AgentProcessInfo) => {
+    if (persistCliSession && info.cliSessionId && (info.agentBudget || info.notice)) {
+      persistCliSessionReference(container, logger, tag, info, getSdkSessionId);
+    }
   });
 
   agentProcessManager.events.on('agent:exited', (info: AgentProcessInfo) => {
+    activityCheckpoints.delete(String(info.agentId));
+    // Completion only persists output. It cannot attach an SDK session or
+    // authorize a prompt; the adapter awaits its admission checkpoint.
+    const current = agentProcessManager.findAgentInfo(info.agentId);
+    if (
+      current &&
+      (current.startedAt !== info.startedAt ||
+        current.status === 'running' ||
+        current.status === 'starting' ||
+        (info.turnSeq !== undefined &&
+          current.turnSeq !== undefined &&
+          info.turnSeq < current.turnSeq))
+    )
+      return;
     webviewManager
       .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_EXITED, info)
       .catch((error) => {
@@ -204,14 +448,60 @@ function wireAgentMonitorListeners(
       });
 
     if (persistCliSession) {
-      persistCliSessionReference(container, logger, tag, info, getSdkSessionId);
+      // The exit checkpoint starts before the completion persist; it is
+      // removed only once that reference is durable.
+      const agentKey = String(info.agentId);
+      const written = journal?.checkpointNow(agentKey);
+      persistCliSessionReference(container, logger, tag, info, getSdkSessionId, undefined, () => {
+        void written?.then((seq) => (seq === undefined ? undefined : journal?.remove(agentKey, seq)));
+      });
     }
   });
+
+  // A restored host-restart lane's checkpoint is newer than its persisted
+  // output: persist it as the lane's output, with `outputLostAfter`. The
+  // checkpoint itself stays for the fresh handoff until it expires. `track`
+  // hands the queued write back to the manager, so a restore path can wait
+  // for it before the webview pages that output.
+  agentProcessManager.events.on(
+    'agent:output-recovered',
+    (info: AgentProcessInfo, track?: RecoveredOutputTracker) => {
+      if (!persistCliSession) return;
+      // Persist first: `track?.(persist(...))` would skip the write when
+      // nothing tracks it, as an optional call skips its arguments.
+      const settled = persistCliSessionReference(container, logger, tag, info, getSdkSessionId);
+      track?.(settled);
+    },
+  );
+
+  // A run's quota owner became known after spawn (TASK_2026_596). Persisted at
+  // once so a host that dies before the run exits still restores the owner.
+  // A running run without a CLI session id is skipped, as on spawn: its
+  // reference would be keyed by the agent id and never replaced by the real
+  // one; the exit persist carries the owner instead.
+  agentProcessManager.events.on(
+    'agent:quota-owner',
+    (info: AgentProcessInfo) => {
+      if (
+        persistCliSession &&
+        (info.cliSessionId ||
+          (info.status !== 'running' && info.status !== 'starting'))
+      ) {
+        persistCliSessionReference(
+          container,
+          logger,
+          tag,
+          info,
+          getSdkSessionId,
+        );
+      }
+    },
+  );
 
   // The TTL sweep that drops a completed agent from the manager's map. Not a
   // lifecycle transition — the agent already exited — but the webview's card is
   // still on screen offering a follow-up, and this is the only notice it gets
-  // that `agent:continue` will now fail.
+  // that an in-process follow-up will now fail.
   agentProcessManager.events.on(
     'agent:expired',
     (payload: { agentId: string }) => {
@@ -230,7 +520,7 @@ function wireAgentMonitorListeners(
   // that is not a shortcut. The message means exactly "in-process continuation
   // is no longer available for this agentId", which is precisely what a release
   // makes true — the record and its output survive, but the process behind
-  // `agent:continue` is gone. The card flips to its resume-by-session mode
+  // an in-process follow-up is gone. The card flips to its resume-by-session mode
   // either way, so a second message type would carry no information the first
   // does not (TASK_2026_323 B11).
   agentProcessManager.events.on(
@@ -250,54 +540,35 @@ function wireAgentMonitorListeners(
   );
 }
 
-function wireCopilotPermissionForwarding(
+/** The running-output journal, when this host registers one. */
+function resolveOutputJournal(
   container: DependencyContainer,
-  webviewManager: WebviewManagerLike,
   logger: Logger,
   tag: string,
-): void {
+): AgentOutputJournal | undefined {
+  if (!container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.AGENT_OUTPUT_JOURNAL, true)) return undefined;
   try {
-    if (!container.isRegistered(TOKENS.CLI_DETECTION_SERVICE)) {
-      logger.info(
-        `${tag} CliDetectionService not registered — Copilot permission forwarding skipped`,
-      );
-      return;
-    }
-    const cliDetection = container.resolve<CliDetectionServiceLike>(
-      TOKENS.CLI_DETECTION_SERVICE,
+    return container.resolve<AgentOutputJournal>(CLI_AGENT_RUNTIME_TOKENS.AGENT_OUTPUT_JOURNAL);
+  } catch (error: unknown) {
+    logger.error(
+      `${tag} Failed to resolve the running-output journal`,
+      error instanceof Error ? error : new Error(String(error)),
     );
-    const copilotAdapter = cliDetection.getAdapter('copilot');
-    if (copilotAdapter && copilotAdapter.permissionBridge) {
-      const bridge = copilotAdapter.permissionBridge;
-      bridge.events.on(
-        'permission-request',
-        (request: AgentPermissionRequest) => {
-          webviewManager
-            .broadcastMessage(
-              MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
-              request,
-            )
-            .catch((error) => {
-              logger.error(
-                `${tag} Failed to send agent permission request to webview`,
-                error instanceof Error ? error : new Error(String(error)),
-              );
-            });
-        },
-      );
-      logger.info(`${tag} Copilot SDK permission forwarding registered`);
-    }
-  } catch (error) {
-    logger.info(
-      `${tag} Copilot SDK permission forwarding not available (non-fatal)`,
-      { error: error instanceof Error ? error.message : String(error) },
-    );
+    return undefined;
   }
 }
 
 /**
  * Persist a CLI session reference to the parent session's metadata store.
- * Fire-and-forget with retry — errors are logged, never thrown.
+ * Fire-and-forget with retry — errors are logged, never thrown. `onFailed`
+ * runs once when the reference was not persisted: skipped for a missing
+ * parent or store, or failed after its retries. `onPersisted` runs only after
+ * `addCliSession` accepted the reference; a write skipped as stale (a newer
+ * run or turn of the lane) runs neither callback.
+ *
+ * The returned promise settles (never rejects) once this write left the
+ * lane's queue — written, skipped or failed — so a restore path can wait for
+ * it; it is already settled when nothing was queued.
  *
  * Exported so `sdk-callbacks.ts` can re-persist exited agents once their
  * parent session IDs resolve from tab ID to real SDK UUID.
@@ -308,9 +579,16 @@ export function persistCliSessionReference(
   tag: string,
   info: AgentProcessInfo,
   getSdkSessionId: ((ptahCliId: string) => string | undefined) | undefined,
-): void {
+  onFailed?: () => void,
+  onPersisted?: () => void,
+): Promise<void> {
   const { parentSessionId } = info;
   if (!parentSessionId) {
+    // Nothing was persisted: a caller's checkpoint stamp must not stay set.
+    onFailed?.();
+    // Named parentless lanes have an awaited durable registry/reference
+    // checkpoint. This optional parent-card projection is not that receipt.
+    if (laneAccountFields(info).accountBindingId !== undefined) return Promise.resolve();
     // The reference has nowhere to go — `addCliSession` is keyed by the parent
     // session. This used to be a silent `return`, so an agent spawned without
     // a parent simply never appeared under any session and nothing said why.
@@ -325,7 +603,7 @@ export function persistCliSessionReference(
         cliSessionId: info.cliSessionId ?? null,
       },
     );
-    return;
+    return Promise.resolve();
   }
   const effectiveCliSessionId = info.cliSessionId || info.agentId;
 
@@ -334,7 +612,8 @@ export function persistCliSessionReference(
       logger.warn(
         `${tag} SessionMetadataStore not registered — CLI session persist skipped`,
       );
-      return;
+      onFailed?.();
+      return Promise.resolve();
     }
     const metadataStore = container.resolve<SdkSessionMetadataStoreLike>(
       SDK_TOKENS.SDK_SESSION_METADATA_STORE,
@@ -345,6 +624,11 @@ export function persistCliSessionReference(
           stdout?: string;
           segments?: readonly CliOutputSegment[];
           streamEvents?: readonly FlatStreamEventUnion[];
+          cli?: CliType;
+          model?: string;
+          startedAt?: string;
+          segmentsTruncated?: boolean;
+          toolCallSummary?: ToolCallSummary;
         }
       | undefined;
 
@@ -352,7 +636,8 @@ export function persistCliSessionReference(
     // `agent:spawned` too, and copying the accumulated output there was half
     // the cost of TASK_2026_323 blocker B5 for output that is empty by
     // definition.
-    const agentHasFinished = info.status !== 'running';
+    const agentHasFinished =
+      info.status !== 'running' && info.status !== 'starting';
 
     if (
       agentHasFinished &&
@@ -386,18 +671,37 @@ export function persistCliSessionReference(
       (info.ptahCliId && getSdkSessionId
         ? getSdkSessionId(info.ptahCliId)
         : undefined) ??
-      (info.cli === 'ptah-cli' && info.cliSessionId
+      ((info.cli === 'ptah-cli' || laneAccountFields(info).accountBindingId !== undefined) && info.cliSessionId
         ? info.cliSessionId
         : undefined);
 
     const bulkInline = !metadataStore.saveAgentOutput;
     const ref: CliSessionReference = {
+      ...snapshotLaneAccountReference(laneAccountFields(info)),
       cliSessionId: effectiveCliSessionId,
+      ...(info.replacesCliSessionIds?.length
+        ? { replacesCliSessionIds: info.replacesCliSessionIds }
+        : {}),
       cli: info.cli,
+      ...(info.model ? { model: info.model } : {}),
       agentId: info.agentId,
       task: info.task,
       startedAt: info.startedAt,
+      ...(info.turnSeq !== undefined ? { turnSeq: info.turnSeq } : {}),
+      ...(info.completedAt ? { completedAt: info.completedAt } : {}),
+      ...(info.lastActivityAt ? { lastActivityAt: info.lastActivityAt } : {}),
       status: info.status,
+      ...(info.effectivePolicy ? { effectivePolicy: info.effectivePolicy } : {}),
+      ...(info.requestedPolicy ? { requestedPolicy: info.requestedPolicy } : {}),
+      ...(info.stopReason ? { stopReason: info.stopReason } : {}),
+      ...(info.agentBudget ? { agentBudget: info.agentBudget } : {}),
+      ...(info.notice ? { notice: info.notice } : {}),
+      ...(typeof info.stopResetAt === 'number' &&
+      Number.isFinite(info.stopResetAt) &&
+      info.stopResetAt > 0
+        ? { stopResetAt: info.stopResetAt }
+        : {}),
+      ...(info.outputLostAfter ? { outputLostAfter: info.outputLostAfter } : {}),
       ...(bulkInline && persistedOutput?.stdout
         ? { stdout: persistedOutput.stdout }
         : {}),
@@ -405,7 +709,20 @@ export function persistCliSessionReference(
         ? { segments: persistedOutput.segments }
         : {}),
       ...(info.ptahCliId ? { ptahCliId: info.ptahCliId } : {}),
+      // The agent's configured name, so a card rebuilt from this reference
+      // keeps "Glm" instead of falling back to "Ptah CLI" (TASK_2026_905).
+      ...(info.ptahCliName ? { ptahCliName: info.ptahCliName } : {}),
+      // The lane's provider, so a restored Ptah CLI lane keeps its provider mark.
+      ...(info.providerId ? { providerId: info.providerId } : {}),
+      ...(info.potentialCapabilities !== undefined
+        ? { potentialCapabilities: info.potentialCapabilities }
+        : {}),
+      ...(info.workspaceKey ? { workspaceKey: info.workspaceKey } : {}),
       ...(sdkSessionId ? { sdkSessionId } : {}),
+      // The full non-secret owner reference, so a restored run still names the
+      // owner it ran on even when the ledger holds nothing for it (Gate 2 G3).
+      ...(info.quotaOwner ? { quotaOwner: info.quotaOwner } : {}),
+      ...(info.modelScope !== undefined ? { modelScope: info.modelScope } : {}),
     };
 
     // Bulk FIRST, reference SECOND, both inside ONE retry.
@@ -419,47 +736,130 @@ export function persistCliSessionReference(
     // (TASK_2026_324 finding 2). Sequencing them makes the reference the
     // receipt for the bulk: it cannot become durable first, and a retry
     // re-runs the bulk, which is a whole-record overwrite and so idempotent.
-    const persistBulkThenReference = async (): Promise<void> => {
+    // Resolves `written` only once `addCliSession` accepted the reference; a
+    // stale skip resolves `skipped` so no caller treats it as durable.
+    const persistBulkThenReference = async (): Promise<'written' | 'skipped'> => {
+      const isStale = (): boolean => {
+        if (!container.isRegistered(TOKENS.AGENT_PROCESS_MANAGER)) return false;
+        const current = container
+          .resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER)
+          .findAgentInfo(info.agentId);
+        return (
+          current !== undefined &&
+          (current.startedAt !== info.startedAt ||
+            (agentHasFinished &&
+              (current.status === 'running' || current.status === 'starting')))
+        );
+      };
+      if (isStale()) return 'skipped';
       if (
         agentHasFinished &&
         persistedOutput &&
         metadataStore.saveAgentOutput
       ) {
-        await metadataStore.saveAgentOutput(info.agentId, {
-          stdout: persistedOutput.stdout,
-          segments: persistedOutput.segments,
-          streamEvents: persistedOutput.streamEvents,
-        });
+        const cli = persistedOutput.cli ?? info.cli;
+        const model =
+          persistedOutput.model ?? info.observedModel ?? info.model;
+        const startedAt = persistedOutput.startedAt ?? info.startedAt;
+        await metadataStore.saveAgentOutput(
+          info.agentId,
+          {
+            ...(persistedOutput.stdout
+              ? { stdout: persistedOutput.stdout }
+              : {}),
+            ...(persistedOutput.segments?.length
+              ? { segments: persistedOutput.segments }
+              : {}),
+            ...(persistedOutput.streamEvents?.length
+              ? { streamEvents: persistedOutput.streamEvents }
+              : {}),
+            ...(cli ? { cli } : {}),
+            ...(model ? { model } : {}),
+            ...(startedAt ? { startedAt } : {}),
+            ...(persistedOutput.segmentsTruncated !== undefined
+              ? { segmentsTruncated: persistedOutput.segmentsTruncated }
+              : {}),
+            ...(persistedOutput.toolCallSummary !== undefined
+              ? { toolCallSummary: persistedOutput.toolCallSummary }
+              : {}),
+          },
+          parentSessionId,
+        );
       }
+      if (isStale()) return 'skipped';
       await metadataStore.addCliSession(parentSessionId, ref);
+      return 'written';
     };
 
-    retryWithBackoff(persistBulkThenReference, {
-      retries: 3,
-      initialDelay: 1000,
-      shouldRetry: (error: unknown) => {
-        const msg = error instanceof Error ? error.message : String(error);
-        return !msg.includes('Parent session not found');
-      },
-    })
-      .then(() => {
-        logger.info(
-          `${tag} CLI session reference persisted: ${effectiveCliSessionId} -> parent ${parentSessionId}`,
-        );
+    const persist = (): Promise<void> =>
+      retryWithBackoff(persistBulkThenReference, {
+        retries: 3,
+        initialDelay: 1000,
+        shouldRetry: (error: unknown) => {
+          if (error instanceof Error) {
+            if (
+              error.name === 'ElectronStateWorkerProtocolError' ||
+              error.message.includes('Parent session not found') ||
+              error.message.includes('Worker message') ||
+              error.message.includes('non-JSON-compatible') ||
+              error.message.includes('non-cloneable')
+            ) {
+              return false;
+            }
+          }
+          const msg = error instanceof Error ? error.message : String(error);
+          return (
+            !msg.includes('Parent session not found') &&
+            !msg.includes('Worker message') &&
+            !msg.includes('non-JSON-compatible') &&
+            !msg.includes('non-cloneable') &&
+            !msg.includes('ElectronStateWorkerProtocolError')
+          );
+        },
       })
-      .catch((error) => {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (msg.includes('Parent session not found')) {
-          logger.debug(
-            `${tag} CLI session persist deferred (parent not yet resolved): ${parentSessionId}`,
+        .then((result) => {
+          if (result === 'skipped') {
+            // Superseded by a newer run or turn of this lane: nothing was
+            // written, so `onPersisted` must not acknowledge it (an exit
+            // checkpoint would be removed although its reference never landed).
+            logger.debug(
+              `${tag} CLI session reference write skipped as stale: ${effectiveCliSessionId}`,
+              { agentId: info.agentId, startedAt: info.startedAt },
+            );
+            return;
+          }
+          logger.info(
+            `${tag} CLI session reference persisted: ${effectiveCliSessionId} -> parent ${parentSessionId}`,
           );
-        } else {
-          logger.error(
-            `${tag} Failed to persist CLI session reference after retries`,
-            error instanceof Error ? error : new Error(msg),
-          );
-        }
-      });
+          onPersisted?.();
+          // Only after `addCliSession` accepted the reference: a parent that is
+          // still a tab id is rejected there ("Parent session not found"), so a
+          // success means `parentSessionId` is a real SDK session UUID — the
+          // recorder port accepts nothing else.
+          if (sdkSessionId && sdkSessionId !== parentSessionId) {
+            recordChildLineage(container, logger, tag, {
+              sessionId: sdkSessionId,
+              parentSessionId,
+              workspaceRootHint: info.workingDirectory,
+            });
+          }
+        })
+        .catch((error) => {
+          onFailed?.();
+          const msg = error instanceof Error ? error.message : String(error);
+          if (msg.includes('Parent session not found')) {
+            logger.debug(
+              `${tag} CLI session persist deferred (parent not yet resolved): ${parentSessionId}`,
+            );
+          } else {
+            logger.error(
+              `${tag} Failed to persist CLI session reference after retries`,
+              error instanceof Error ? error : new Error(msg),
+            );
+          }
+        });
+
+    const settled = enqueueLanePersist(container, info, persist);
 
     // Proactively flag the ptah-cli agent's own SDK session as a hidden child
     // so it never surfaces as a top-level entry in the session sidebar. The
@@ -481,9 +881,49 @@ export function persistCliSessionReference(
           );
         });
     }
+    return settled;
   } catch (error) {
+    onFailed?.();
     logger.warn(
       `${tag} Could not persist CLI session reference`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return Promise.resolve();
+  }
+}
+
+/**
+ * Record that an agent started `sessionId` as a child of `parentSessionId`.
+ * The recorder is optional (registered only alongside SQLite); when absent
+ * this is a no-op. Its contract is never-throw — the `try` only keeps a faulty
+ * implementation from being reported as a failed reference persist.
+ */
+function recordChildLineage(
+  container: DependencyContainer,
+  logger: Logger,
+  tag: string,
+  input: {
+    readonly sessionId: string;
+    readonly parentSessionId: string;
+    readonly workspaceRootHint: string;
+  },
+): void {
+  if (!container.isRegistered(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER)) {
+    return;
+  }
+  try {
+    const recorder = container.resolve<ISessionOrganizationRecorder>(
+      PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER,
+    );
+    recorder.recordLineage({
+      sessionId: input.sessionId,
+      parentSessionId: input.parentSessionId,
+      startedBy: 'agent',
+      workspaceRootHint: input.workspaceRootHint,
+    });
+  } catch (error: unknown) {
+    logger.warn(
+      `${tag} Could not record child session lineage: ${input.sessionId}`,
       error instanceof Error ? error : new Error(String(error)),
     );
   }

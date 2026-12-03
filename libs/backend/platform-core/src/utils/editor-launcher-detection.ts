@@ -1,10 +1,16 @@
 import * as path from 'node:path';
 import { stat } from 'node:fs/promises';
 import type {
+  EditorMergeRequest,
   EditorTarget,
   EditorTargetId,
 } from '../interfaces/editor-launcher.interface';
 import type { IProcessSpawner } from '../interfaces/process-spawner.interface';
+import {
+  TERMINAL_DISPLAY_NAME,
+  terminalCommand,
+  terminalExecutableCandidates,
+} from './terminal-launch';
 
 export interface EditorExecutableCandidate {
   readonly kind: 'executable';
@@ -16,16 +22,33 @@ export interface EditorDetectionDefinition {
   readonly displayName: string;
   readonly command: string;
   readonly installCandidates: readonly EditorExecutableCandidate[];
+  /** See {@link EditorDescriptor.mergeArgs}. */
+  readonly mergeArgs?: readonly string[];
 }
 
 export interface EditorDescriptor {
   readonly id: EditorTargetId;
   readonly displayName: string;
   readonly command: string;
+  /**
+   * The argv that precedes `<local> <remote> <base> <result>` to open this
+   * editor's three-way merge view. Only a target that declares it is offered a
+   * merge launch (A11); every other target opens the result file instead.
+   * Declare it only for a CLI whose `--help` documents the form.
+   */
+  readonly mergeArgs?: readonly string[];
 }
 
 export const EDITOR_DESCRIPTORS = [
-  { id: 'vscode', displayName: 'VS Code', command: 'code' },
+  // `code --help`: "-m --merge <path1> <path2> <base> <result>". Cursor, Kiro
+  // and Antigravity are VS Code forks, but their CLIs' merge form is not
+  // verified, so they open the file.
+  {
+    id: 'vscode',
+    displayName: 'VS Code',
+    command: 'code',
+    mergeArgs: ['--merge'],
+  },
   { id: 'cursor', displayName: 'Cursor', command: 'cursor' },
   {
     id: 'antigravity',
@@ -63,7 +86,14 @@ export interface EditorWorkspaceLaunch {
   readonly cwd: string;
 }
 
-const EDITOR_APP_NAMES: Readonly<Record<EditorTargetId, string>> = {
+export interface EditorMergeLaunch {
+  readonly args: readonly string[];
+  readonly cwd: string;
+}
+
+const EDITOR_APP_NAMES: Readonly<
+  Record<Exclude<EditorTargetId, 'terminal'>, string>
+> = {
   vscode: 'Visual Studio Code',
   cursor: 'Cursor',
   antigravity: 'Antigravity',
@@ -81,6 +111,8 @@ export function editorExecutableCandidates(
   // Kiro documents the `kiro` shell command. Installer locations are not
   // treated as stable public API, so detection is PATH-only.
   if (id === 'kiro') return [];
+  if (id === 'terminal')
+    return terminalExecutableCandidates(platform, env, homeDir);
   const command = id === 'vscode' ? 'code' : id;
   const appName =
     id === 'vscode' && platform === 'win32'
@@ -111,13 +143,25 @@ export function editorExecutableCandidates(
   ];
 }
 
-/** Build executable-only detection definitions from the shared editor facts. */
+/**
+ * Build executable-only detection definitions from the shared editor facts,
+ * followed by the external `terminal` target. The terminal is listed by
+ * detection only when one of its launchers exists on this machine.
+ */
 export function createExecutableEditorDefinitions(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,
   homeDir: string,
 ): readonly EditorDetectionDefinition[] {
-  return EDITOR_DESCRIPTORS.map((descriptor) => ({
+  const descriptors: readonly EditorDescriptor[] = [
+    ...EDITOR_DESCRIPTORS,
+    {
+      id: 'terminal',
+      displayName: TERMINAL_DISPLAY_NAME,
+      command: terminalCommand(platform),
+    },
+  ];
+  return descriptors.map((descriptor) => ({
     ...descriptor,
     installCandidates: editorExecutableCandidates(
       descriptor.id,
@@ -499,6 +543,8 @@ export function prepareEditorFileLaunch(
   filePath: string,
   line?: number,
 ): EditorFileLaunch {
+  if (target.id === 'terminal')
+    throw new Error(`${target.displayName} cannot open a file`);
   const normalizedPath = normalizeAbsolute(filePath, 'File path');
   if (line !== undefined && (!Number.isInteger(line) || line < 1))
     throw new Error('Line must be a positive integer');
@@ -520,6 +566,25 @@ export function prepareEditorWorkspaceLaunch(
     normalizedRoot,
     args: [normalizedRoot],
     cwd: normalizedRoot,
+  };
+}
+
+/**
+ * Validate a merge request and build the argv for a target's three-way merge:
+ * `mergeArgs` then `<local> <remote> <base> <result>`, each path its own argv
+ * element. The editor runs in the result file's directory.
+ */
+export function prepareEditorMergeLaunch(
+  mergeArgs: readonly string[],
+  request: EditorMergeRequest,
+): EditorMergeLaunch {
+  const local = normalizeAbsolute(request.local, 'Local path');
+  const remote = normalizeAbsolute(request.remote, 'Remote path');
+  const base = normalizeAbsolute(request.base, 'Base path');
+  const result = normalizeAbsolute(request.result, 'Result path');
+  return {
+    args: [...mergeArgs, local, remote, base, result],
+    cwd: path.dirname(result),
   };
 }
 

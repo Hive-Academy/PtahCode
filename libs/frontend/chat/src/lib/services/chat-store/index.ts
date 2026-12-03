@@ -15,13 +15,17 @@
  * - CompactionLifecycleService: SDK session-compaction state machine
  * - MessageDispatchService: Send/queue routing + slash-command guard
  * - SessionStatsAggregatorService: SESSION_STATS aggregation + auto-send re-steering
- * - ChatLifecycleService: Bootstrap, license fetch, agent-summary routing,
- *   session-ID resolution, chat-error handling
+ * - ChatLifecycleService: Bootstrap, agent-summary routing, session-ID
+ *   resolution, chat-error handling
  */
 /** @deprecated Import from `@ptah-extension/chat-streaming` instead. */
 export { StreamingHandlerService } from '@ptah-extension/chat-streaming';
 export { CompletionHandlerService } from './completion-handler.service';
 export { SessionLoaderService } from './session-loader.service';
+export {
+  HistoryPagingService,
+  type OlderHistoryLoadOutcome,
+} from './history-paging.service';
 export { ConversationService } from './conversation.service';
 /** @deprecated Import from `@ptah-extension/chat-streaming` instead. */
 export { PermissionHandlerService } from '@ptah-extension/chat-streaming';
@@ -31,3 +35,4 @@ export { SessionStatsAggregatorService } from './session-stats-aggregator.servic
 export { ChatLifecycleService } from './chat-lifecycle.service';
 export { SessionLivenessReconcilerService } from './session-liveness-reconciler.service';
 export { TaskPromptBridgeService } from './task-prompt-bridge.service';
+export { SessionOpenBridgeService } from './session-open-bridge.service';

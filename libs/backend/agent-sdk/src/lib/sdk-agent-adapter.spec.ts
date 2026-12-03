@@ -28,6 +28,7 @@ jest.mock('./helpers/sdk-module-loader', () => ({
 }));
 
 import { existsSync } from 'fs';
+import { join } from 'node:path';
 import type {
   Logger,
   ConfigManager,
@@ -35,8 +36,16 @@ import type {
 } from '@ptah-extension/vscode-core';
 import type {
   AISessionConfig,
+  AuthEnv,
   FlatStreamEventUnion,
+  ModelPricing,
+  ProviderAccountSelection,
+  ProviderProfile,
+  SessionBudgetState,
   SessionId,
+  SessionStatsEntry,
+  SessionStatsLivePayload,
+  PhaseDispatchV1,
 } from '@ptah-extension/shared';
 import {
   createMockLogger,
@@ -57,10 +66,20 @@ import {
   SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
 } from './helpers/session-id-resolved-callback-registry';
-import { SdkError } from './errors';
+import { AgentNoticeCallbackRegistry } from './helpers/agent-notice-callback-registry';
+import { CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, SdkError } from './errors';
 import type { SessionMetadataStore } from './session-metadata-store';
+import type { SessionHistoryReaderService } from './session-history-reader.service';
+import {
+  SessionStatsOwnerService,
+  type RunUsageResult,
+  type SessionStatsPrefix,
+} from './session-stats/session-stats-owner.service';
+import { SessionBudgetService } from './helpers/session-budget/session-budget.service';
+import { SessionLifecycleManager } from './helpers/session-lifecycle-manager';
+import { ContextUsagePort } from './helpers/compaction/context-usage.port';
+import { SessionEndCallbackRegistry } from './helpers/session-end-callback-registry';
 import type {
-  SessionLifecycleManager,
   StreamTransformer,
   SdkModuleLoader,
   SdkModelService,
@@ -69,8 +88,13 @@ import type {
   Query,
   ResultStatsCallback,
 } from './helpers';
+import { SESSION_BUDGET_DEFAULT_CONFIG } from './helpers/session-budget/session-budget-config.provider';
 import { NoActivityWatchdog } from './helpers';
-import type { IAuthEnvProvider } from './auth-env.port';
+import {
+  LiveSessionStatsPublisher,
+  type LiveStatsClock,
+} from './helpers/live-session-stats-publisher';
+import type { IAuthEnvProvider, IModelResolver } from './auth-env.port';
 import type {
   ClaudeCliDetector,
   ClaudeInstallation,
@@ -109,9 +133,16 @@ function createMockSentry(): jest.Mocked<
 function createMockIAuthEnvProvider(): jest.Mocked<
   Pick<
     IAuthEnvProvider,
-    'configureAuthentication' | 'clearAuthentication' | 'resolveActiveAuth'
+    | 'configureAuthentication'
+    | 'clearAuthentication'
+    | 'resolveActiveAuth'
+    | 'resolveActiveAuthWithDefault'
+    | 'resolveActiveAuthForPath'
   >
 > {
+  const resolveActiveAuth = jest
+    .fn()
+    .mockReturnValue({ authMethod: 'apiKey', providerId: 'anthropic' });
   return {
     configureAuthentication: jest.fn().mockResolvedValue({
       configured: true,
@@ -119,7 +150,10 @@ function createMockIAuthEnvProvider(): jest.Mocked<
       errorMessage: undefined,
     }),
     clearAuthentication: jest.fn(),
-    resolveActiveAuth: jest
+    resolveActiveAuth,
+    // Same answer as the synchronous reader unless a test overrides it.
+    resolveActiveAuthWithDefault: jest.fn(async () => resolveActiveAuth()),
+    resolveActiveAuthForPath: jest
       .fn()
       .mockReturnValue({ authMethod: 'apiKey', providerId: 'anthropic' }),
   };
@@ -157,12 +191,13 @@ function createMockModelService(): jest.Mocked<
 }
 
 function createMockMetadataStore(): jest.Mocked<
-  Pick<SessionMetadataStore, 'create' | 'touch' | 'get'>
+  Pick<SessionMetadataStore, 'create' | 'touch' | 'get' | 'updateProvider'>
 > {
   return {
     create: jest.fn().mockResolvedValue(undefined),
     touch: jest.fn().mockResolvedValue(undefined),
     get: jest.fn().mockResolvedValue(null),
+    updateProvider: jest.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -179,9 +214,14 @@ function createMockModuleLoader(): jest.Mocked<
 function createMockSessionLifecycle(): jest.Mocked<
   Pick<
     SessionLifecycleManager,
+    | 'getLastContextUsage'
     | 'executeQuery'
     | 'executeSlashCommandQuery'
     | 'disposeAllSessions'
+    | 'getLiveSessionIds'
+    | 'getSessionIdsForWorkspace'
+    | 'getLiveWorkspaceRoots'
+    | 'disposeSessionsForWorkspace'
     | 'dispose'
     | 'endSession'
     | 'find'
@@ -189,23 +229,38 @@ function createMockSessionLifecycle(): jest.Mocked<
     | 'sendMessage'
     | 'interruptCurrentTurn'
     | 'markTurnEnded'
+    | 'onTurnTerminal'
     | 'setSessionPermissionLevel'
     | 'setSessionModel'
+    | 'getSessionToken'
+    | 'endSessionIfTokenMatches'
+    | 'onSessionEvicted'
   >
 > {
   return {
+    getLastContextUsage: jest.fn(),
+    onSessionEvicted: jest.fn().mockReturnValue(jest.fn()),
     executeQuery: jest.fn(),
     executeSlashCommandQuery: jest.fn(),
     disposeAllSessions: jest.fn().mockResolvedValue(undefined),
+    getLiveSessionIds: jest.fn().mockReturnValue([]),
+    getSessionIdsForWorkspace: jest.fn().mockReturnValue([]),
+    getLiveWorkspaceRoots: jest.fn().mockReturnValue([]),
+    disposeSessionsForWorkspace: jest.fn().mockResolvedValue(undefined),
     dispose: jest.fn(),
     endSession: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockReturnValue(undefined),
-    bindRealSessionId: jest.fn(),
+    // The adapter announces only on a SUCCESSFUL bind outcome, so the double
+    // must report one. A test that needs a refusal overrides this.
+    bindRealSessionId: jest.fn().mockReturnValue('bound'),
     sendMessage: jest.fn().mockResolvedValue(undefined),
     interruptCurrentTurn: jest.fn().mockResolvedValue(true),
     markTurnEnded: jest.fn().mockReturnValue(true),
+    onTurnTerminal: jest.fn(),
     setSessionPermissionLevel: jest.fn().mockResolvedValue(undefined),
     setSessionModel: jest.fn().mockResolvedValue(undefined),
+    getSessionToken: jest.fn().mockReturnValue(null),
+    endSessionIfTokenMatches: jest.fn().mockResolvedValue(true),
   };
 }
 
@@ -303,8 +358,23 @@ function createFakeQuery(): Query {
   return q as unknown as Query;
 }
 
+function createMockHistoryReader(): jest.Mocked<
+  Pick<
+    SessionHistoryReaderService,
+    'readSessionUsagePrefix' | 'readLastSavedCostState'
+  >
+> {
+  return {
+    readSessionUsagePrefix: jest.fn().mockResolvedValue(null),
+    readLastSavedCostState: jest.fn().mockResolvedValue(null),
+  };
+}
+
 interface AdapterHarness {
   adapter: SdkAgentAdapter;
+  /** Real owner: the arithmetic is the owner's own spec; here it is wiring. */
+  statsOwner: SessionStatsOwnerService;
+  historyReader: ReturnType<typeof createMockHistoryReader>;
   logger: MockLogger;
   config: MockConfigManager;
   sentry: ReturnType<typeof createMockSentry>;
@@ -321,6 +391,23 @@ interface AdapterHarness {
   events: SdkAdapterEvents;
   activityRegistry: SessionActivityRegistry;
   sessionIdResolvedRegistry: SessionIdResolvedCallbackRegistry;
+  agentNoticeRegistry: AgentNoticeCallbackRegistry;
+  sessionBudget: ReturnType<typeof createMockSessionBudget>;
+}
+
+function createMockSessionBudget(): jest.Mocked<
+  Pick<
+    SessionBudgetService,
+    'observe' | 'observeLive' | 'recordCompaction' | 'release' | 'clearAll'
+  >
+> {
+  return {
+    observe: jest.fn().mockReturnValue(undefined),
+    observeLive: jest.fn(),
+    recordCompaction: jest.fn(),
+    release: jest.fn(),
+    clearAll: jest.fn(),
+  };
 }
 
 function makeAdapter(
@@ -328,6 +415,8 @@ function makeAdapter(
     config?: Record<string, unknown>;
     platformInfo?: Partial<IPlatformInfo>;
     workspaceRoot?: string | null;
+    budgetWindow?: number | null;
+    budgetEnvWindow?: number | null;
   } = {},
 ): AdapterHarness {
   const logger = createMockLogger();
@@ -354,6 +443,10 @@ function makeAdapter(
   const sessionIdResolvedRegistry = new SessionIdResolvedCallbackRegistry(
     asLogger(logger),
   );
+  const agentNoticeRegistry = new AgentNoticeCallbackRegistry(asLogger(logger));
+  const statsOwner = new SessionStatsOwnerService();
+  const historyReader = createMockHistoryReader();
+  const sessionBudget = createMockSessionBudget();
 
   const adapter = new SdkAgentAdapter(
     asLogger(logger),
@@ -373,10 +466,23 @@ function makeAdapter(
     activityRegistry,
     workspaceProvider,
     sessionIdResolvedRegistry,
+    statsOwner,
+    historyReader as unknown as SessionHistoryReaderService,
+    sessionBudget,
+    {
+      getConfig: () => ({
+        enabled: true,
+        contextTokenThreshold: options.budgetWindow ?? null,
+        envWindow: options.budgetEnvWindow ?? null,
+      }),
+    },
+    agentNoticeRegistry,
   );
 
   return {
     adapter,
+    statsOwner,
+    historyReader,
     logger,
     config,
     sentry,
@@ -393,6 +499,8 @@ function makeAdapter(
     events,
     activityRegistry,
     sessionIdResolvedRegistry,
+    agentNoticeRegistry,
+    sessionBudget,
   };
 }
 
@@ -433,6 +541,51 @@ function deferred<T>(): Deferred<T> {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/** A live-stats clock whose timers never fire on their own. */
+class ManualClock implements LiveStatsClock {
+  private nextId = 1;
+  private readonly timers = new Set<number>();
+
+  now(): number {
+    return 0;
+  }
+
+  setTimeout(): unknown {
+    const id = this.nextId++;
+    this.timers.add(id);
+    return id;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.timers.delete(handle as number);
+  }
+
+  get pending(): number {
+    return this.timers.size;
+  }
+}
+
+/** One main-loop `assistant` frame carrying usage, as the SDK streams it. */
+function liveAssistantFrame(
+  messageId: string,
+  inputTokens: number,
+  outputTokens: number,
+): SDKMessage {
+  return {
+    type: 'assistant',
+    uuid: `uuid-${messageId}`,
+    session_id: 'live-session',
+    parent_tool_use_id: null,
+    message: {
+      id: messageId,
+      model: 'claude-sonnet-4-20250514',
+      role: 'assistant',
+      content: [],
+      usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+    },
+  } as unknown as SDKMessage;
 }
 
 describe('SdkAgentAdapter', () => {
@@ -482,6 +635,59 @@ describe('SdkAgentAdapter', () => {
       expect(health.status).toBe('error');
       expect(health.errorMessage).toBe('missing api key');
     });
+
+    it.each(['configured', 'bundled'] as const)(
+      'resolves the %s CLI when main-chat Codex auth fails and no global CLI is installed',
+      async (source) => {
+        const extensionPath = '/fake/ext';
+        const configuredPath = '/custom/claude/cli.js';
+        const h = makeAdapter({
+          platformInfo: { extensionPath },
+          config:
+            source === 'configured' ? { claudeCliPath: configuredPath } : {},
+        });
+        h.authManager.configureAuthentication.mockResolvedValueOnce({
+          configured: false,
+          details: [],
+          errorMessage: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+        });
+        const listener = jest.fn();
+        h.events.onInitialized(listener);
+
+        const bundledCliPath = join(extensionPath, 'cli.js');
+        mockedExistsSync.mockImplementation((file) => file === bundledCliPath);
+        h.cliDetector.findExecutable.mockImplementation(async () => {
+          if (h.cliDetector.configure.mock.calls.length === 0) {
+            return null;
+          }
+          return {
+            path: configuredPath,
+            cliJsPath: configuredPath,
+            source: 'config',
+            useDirectExecution: false,
+          };
+        });
+
+        await expect(h.adapter.initialize()).resolves.toBe(false);
+        expect(h.adapter.getHealth()).toMatchObject({
+          status: 'error',
+          errorMessage: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+        });
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener).toHaveBeenCalledWith(
+          expect.objectContaining({ success: false }),
+        );
+        expect(h.modelService.getDefaultModel).not.toHaveBeenCalled();
+        expect(h.adapter.getCliJsPath()).toBe(
+          source === 'configured' ? configuredPath : bundledCliPath,
+        );
+        if (source === 'configured') {
+          expect(h.cliDetector.configure).toHaveBeenCalledWith({
+            configuredPath,
+          });
+        }
+      },
+    );
 
     it('falls back to bundled cli.js when detector returns null', async () => {
       const h = makeAdapter({
@@ -881,6 +1087,30 @@ describe('SdkAgentAdapter', () => {
       expect(h.modelService.clearCache).not.toHaveBeenCalled();
     });
 
+    // A configured `authMethod` at startup skips the credential default, so
+    // the synchronous reader can still say `'apiKey'` for a workspace with no
+    // `authMethod`. The switch must use the probe-based answer.
+    it('uses the credential-aware default on a switch to a folder without authMethod', async () => {
+      const h = makeAdapter({ workspaceRoot: '/ws/a' });
+      await h.adapter.initialize();
+
+      h.authManager.resolveActiveAuth.mockReturnValue({
+        authMethod: 'apiKey',
+        providerId: 'anthropic',
+      });
+      h.authManager.resolveActiveAuthWithDefault.mockResolvedValue({
+        authMethod: 'claudeCli',
+        providerId: 'anthropic',
+      });
+      h.workspaceProvider.__state.setFolders(['/ws/b']);
+      await flush();
+
+      expect(h.authManager.resolveActiveAuthWithDefault).toHaveBeenCalled();
+      expect(h.authManager.configureAuthentication).toHaveBeenLastCalledWith(
+        'claudeCli',
+      );
+    });
+
     // Pins decision note (a): FREEZING rather than tearing down keeps
     // `lastConfiguredAuth` an accurate record of what the auth env holds, so
     // re-adding a folder that resolves to the SAME provider is correctly a
@@ -919,6 +1149,352 @@ describe('SdkAgentAdapter', () => {
       await flush();
 
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+    });
+
+    // TASK_2026_719 D75 (a) — a set-up that failed for the previous workspace
+    // (API-key route, no key) left the adapter not initialized, and a switch
+    // to a workspace with a usable route never retried it.
+    describe('set-up retry while not initialized (TASK_2026_719 D75)', () => {
+      async function makeFailedAdapter(): Promise<AdapterHarness> {
+        const h = makeAdapter({ workspaceRoot: '/ws/a' });
+        h.authManager.configureAuthentication.mockResolvedValueOnce({
+          configured: false,
+          details: [],
+          errorMessage: 'No Anthropic API key configured',
+        });
+        await expect(h.adapter.initialize()).resolves.toBe(false);
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+        return h;
+      }
+
+      it('retries the set-up once when a folder is open after the switch', async () => {
+        const h = await makeFailedAdapter();
+        h.authManager.resolveActiveAuth.mockReturnValue({
+          authMethod: 'claudeCli',
+          providerId: 'anthropic',
+        });
+
+        h.workspaceProvider.__state.setFolders(['/ws/b']);
+        await flush();
+
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+        // Each set-up pass lets the auth manager resolve the active auth
+        // itself (credential-aware default), so it passes no method.
+        expect(
+          h.authManager.configureAuthentication,
+        ).toHaveBeenLastCalledWith();
+        expect(h.adapter.getHealth().status).toBe('available');
+      });
+
+      it('does not retry when the switch leaves zero folders open', async () => {
+        const h = await makeFailedAdapter();
+
+        h.workspaceProvider.__state.setFolders([]);
+        await flush();
+
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+        expect(h.adapter.getHealth().status).toBe('error');
+      });
+
+      it('a failed retry leaves the adapter not initialized with its error', async () => {
+        const h = await makeFailedAdapter();
+        h.authManager.configureAuthentication.mockResolvedValueOnce({
+          configured: false,
+          details: [],
+          errorMessage: 'still no key',
+        });
+
+        h.workspaceProvider.__state.setFolders(['/ws/b']);
+        await flush();
+
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+        const health = h.adapter.getHealth();
+        expect(health.status).toBe('error');
+        expect(health.errorMessage).toBe('still no key');
+      });
+
+      // D76 finding 1: the retry must not join a pass that captured A's route.
+      it('runs a fresh pass for B when a switch lands while A is still initializing and A fails', async () => {
+        const h = makeAdapter({ workspaceRoot: '/ws/a' });
+        let finishA: (result: {
+          configured: boolean;
+          details: string[];
+          errorMessage?: string;
+        }) => void = () => undefined;
+        h.authManager.configureAuthentication.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishA = resolve;
+            }),
+        );
+        const passA = h.adapter.initialize();
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+
+        h.authManager.resolveActiveAuth.mockReturnValue({
+          authMethod: 'claudeCli',
+          providerId: 'anthropic',
+        });
+        h.workspaceProvider.__state.setFolders(['/ws/b']);
+        await flush();
+        // Still waiting on A: the retry has not started a second pass.
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+
+        finishA({
+          configured: false,
+          details: [],
+          errorMessage: 'No Anthropic API key configured',
+        });
+        await expect(passA).resolves.toBe(false);
+        await flush();
+
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+        // Each set-up pass lets the auth manager resolve the active auth
+        // itself (credential-aware default), so it passes no method.
+        expect(
+          h.authManager.configureAuthentication,
+        ).toHaveBeenLastCalledWith();
+        expect(h.adapter.getHealth().status).toBe('available');
+      });
+
+      // D76 finding 2: the freeze rule is rechecked when the queued retry runs.
+      it('does not retry when the last folder closes before the queued retry runs', async () => {
+        const h = await makeFailedAdapter();
+
+        h.workspaceProvider.__state.setFolders(['/ws/b']);
+        h.workspaceProvider.__state.setFolders([]);
+        await flush();
+
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+        expect(h.adapter.getHealth().status).toBe('error');
+      });
+
+      it('an initialized adapter does not re-run the set-up on a same-provider switch', async () => {
+        const h = makeAdapter({ workspaceRoot: '/ws/a' });
+        await h.adapter.initialize();
+
+        h.workspaceProvider.__state.setFolders(['/ws/b']);
+        await flush();
+
+        expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe('workspace-scoped auth change (applyWorkspaceAuthChange)', () => {
+    it('ends only that workspace and re-configures auth, without disposing the adapter', async () => {
+      const h = makeAdapter({ workspaceRoot: '/ws/a' });
+      await h.adapter.initialize();
+      h.sessionLifecycle.getSessionIdsForWorkspace.mockReturnValue(['tab_a']);
+      h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a']);
+      const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
+      const disposed = jest.fn();
+      h.events.onDisposed(disposed);
+      const write = jest.fn().mockResolvedValue(undefined);
+
+      await h.adapter.applyWorkspaceAuthChange('/ws/a', write);
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(
+        h.sessionLifecycle.disposeSessionsForWorkspace,
+      ).toHaveBeenCalledWith('/ws/a', 'config-reinit');
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(disposed).not.toHaveBeenCalled();
+      expect(h.authManager.clearAuthentication).not.toHaveBeenCalled();
+      expect(h.sessionBudget.release).toHaveBeenCalledWith('tab_a');
+      expect(finalize).not.toHaveBeenCalled();
+      // A fresh pass picks up the new auth for the active workspace.
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+      expect(h.adapter.getHealth().status).toBe('available');
+    });
+
+    it('a config change fired while the write runs (a saved key) does not dispose every session', async () => {
+      const h = makeAdapter({ workspaceRoot: '/ws/a' });
+      await h.adapter.initialize();
+
+      await h.adapter.applyWorkspaceAuthChange('/ws/a', async () => {
+        // The secret watcher fires synchronously from inside the key write.
+        h.events.emitConfigChanged({
+          key: 'ptah.auth.provider.openrouter',
+          timestamp: Date.now(),
+        });
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+    });
+
+    it('a config change outside a workspace-scoped save still re-initializes everything', async () => {
+      const h = makeAdapter({ workspaceRoot: '/ws/a' });
+      await h.adapter.initialize();
+
+      h.events.emitConfigChanged({ key: 'authMethod', timestamp: Date.now() });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledWith(
+        'config-reinit',
+      );
+    });
+  });
+
+  describe('config change gate and coalescing', () => {
+    async function flush(): Promise<void> {
+      for (let i = 0; i < 5; i++) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+
+    it('keeps every session when the key of a provider not in use changes', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.authManager.resolveActiveAuth.mockReturnValue({
+        authMethod: 'thirdParty',
+        providerId: 'openrouter',
+      });
+      await h.adapter.initialize();
+
+      // e.g. a save in another VS Code window, or another provider's tile.
+      h.events.emitConfigChanged({
+        key: 'ptah.auth.provider.z-ai',
+        timestamp: Date.now(),
+      });
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+    });
+
+    it('re-initializes when the key of the active provider changes', async () => {
+      const h = makeAdapter();
+      const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
+      h.authManager.resolveActiveAuth.mockReturnValue({
+        authMethod: 'thirdParty',
+        providerId: 'openrouter',
+      });
+      await h.adapter.initialize();
+
+      h.events.emitConfigChanged({
+        key: 'ptah.auth.provider.openrouter',
+        timestamp: Date.now(),
+      });
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+      expect(finalize).not.toHaveBeenCalled();
+    });
+
+    it('re-initializes for the direct API key regardless of provider', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+
+      h.events.emitConfigChanged({
+        key: 'ptah.auth.anthropicApiKey',
+        timestamp: Date.now(),
+      });
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends only the sessions of a workspace that uses the changed provider', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize(); // active: apiKey / anthropic
+      h.sessionLifecycle.getLiveWorkspaceRoots.mockReturnValue([
+        '/ws/a',
+        '/ws/b',
+      ]);
+      h.authManager.resolveActiveAuthForPath.mockImplementation(
+        (root: string) =>
+          root === '/ws/b'
+            ? { authMethod: 'thirdParty', providerId: 'z-ai' }
+            : { authMethod: 'apiKey', providerId: 'anthropic' },
+      );
+
+      h.events.emitConfigChanged({
+        key: 'ptah.auth.provider.z-ai',
+        timestamp: Date.now(),
+      });
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(
+        h.sessionLifecycle.disposeSessionsForWorkspace,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        h.sessionLifecycle.disposeSessionsForWorkspace,
+      ).toHaveBeenCalledWith('/ws/b', 'config-reinit');
+    });
+
+    it('a burst during a queued pass joins it; one during a running pass adds one', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      let releaseDispose: () => void = () => undefined;
+      h.sessionLifecycle.disposeAllSessions.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseDispose = resolve;
+          }),
+      );
+
+      // A settings import writes several auth keys back to back: one pass.
+      for (let i = 0; i < 5; i++) {
+        h.events.emitConfigChanged({ key: 'authMethod', timestamp: i });
+      }
+      await flush();
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+
+      // More changes while that pass runs: exactly one more pass.
+      for (let i = 0; i < 4; i++) {
+        h.events.emitConfigChanged({ key: 'authMethod', timestamp: 10 + i });
+      }
+      releaseDispose();
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(2);
+    });
+
+    it('a reset waits for a running config re-initialization', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const order: string[] = [];
+      let releaseDispose: () => void = () => undefined;
+      h.sessionLifecycle.disposeAllSessions.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            order.push('config:dispose');
+            releaseDispose = resolve;
+          }),
+      );
+      h.authManager.configureAuthentication.mockImplementation(async () => {
+        order.push('configure');
+        return { configured: true, details: [], errorMessage: undefined };
+      });
+
+      h.events.emitConfigChanged({ key: 'authMethod', timestamp: 1 });
+      await flush();
+      const resetting = h.adapter.reset();
+      await flush();
+      // The reset has not run its dispose + initialize yet.
+      expect(order).toEqual(['config:dispose']);
+
+      releaseDispose();
+      await resetting;
+
+      // Config pass initializes first, then the reset's own pass.
+      expect(order).toEqual(['config:dispose', 'configure', 'configure']);
+    });
+
+    it('a failed reset rejects to its caller and does not block later passes', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      jest.spyOn(h.adapter, 'dispose').mockImplementationOnce(() => {
+        throw new Error('dispose failed');
+      });
+
+      await expect(h.adapter.reset()).rejects.toThrow('dispose failed');
+
+      h.authManager.configureAuthentication.mockClear();
+      await h.adapter.reset();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalled();
     });
   });
 
@@ -992,9 +1568,82 @@ describe('SdkAgentAdapter', () => {
           'resolved-session-id',
           '/fake/workspace',
           sessionConfig.sessionName,
+          'created',
+          undefined,
+          undefined,
         );
       },
     );
+
+    it('records the executed shared-auth route when a new session reports its real ID', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+        capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+      } as ExecuteQueryResult);
+      await h.adapter.startChatSession(makeSessionConfig());
+      const resolved =
+        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+      if (!resolved) throw new Error('Expected session ID callback');
+      await resolved('tab_1', 'resolved-session-id');
+      expect(h.metadataStore.create).toHaveBeenCalledWith(
+        'resolved-session-id',
+        '/fake/workspace',
+        expect.any(String),
+        'created',
+        undefined,
+        'openrouter',
+      );
+    });
+
+    it('rejects a new session when creating metadata fails', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const failure = new Error('storage unavailable');
+      h.metadataStore.create.mockRejectedValueOnce(failure);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+        capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+      } as ExecuteQueryResult);
+      const resolved = jest.fn();
+      h.adapter.setSessionIdResolvedCallback(resolved);
+      await h.adapter.startChatSession(makeSessionConfig());
+      const callback =
+        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+      await expect(callback?.('tab_1', 'resolved-session-id')).rejects.toBe(
+        failure,
+      );
+      expect(resolved).not.toHaveBeenCalled();
+    });
+
+    it('omits a blank provider ID when creating metadata', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+        capacityRoute: { kind: 'proxy', providerId: '  ' },
+      } as ExecuteQueryResult);
+      await h.adapter.startChatSession(makeSessionConfig());
+      const callback =
+        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+      if (!callback) throw new Error('Expected session ID callback');
+      await callback('tab_1', 'resolved-session-id');
+      expect(h.metadataStore.create).toHaveBeenCalledWith(
+        'resolved-session-id',
+        '/fake/workspace',
+        expect.any(String),
+        'created',
+        undefined,
+        undefined,
+      );
+    });
 
     it('preserves a supplied user name for query options and metadata', async () => {
       const h = makeAdapter();
@@ -1025,6 +1674,83 @@ describe('SdkAgentAdapter', () => {
         'resolved-session-id',
         '/fake/workspace',
         userName,
+        'created',
+        undefined,
+        undefined,
+      );
+    });
+
+    describe('metadata identity at creation (TASK_2026_584)', () => {
+      async function resolveSessionId(
+        h: ReturnType<typeof makeAdapter>,
+      ): Promise<void> {
+        const transformArg = h.streamTransformer.transform.mock.calls[0][0];
+        await (
+          transformArg.onSessionIdResolved as unknown as (
+            tabId: string | undefined,
+            realSessionId: string,
+          ) => Promise<void>
+        )('tab_1', 'resolved-session-id');
+      }
+
+      it('lists a worktree child under its workspace and records the worktree as cwd', async () => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude-sonnet-4-20250514',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+
+        await h.adapter.startChatSession(
+          makeSessionConfig({
+            name: 'Child',
+            workspaceId: '/root',
+            projectPath: '/root/.claude-worktrees/x',
+          }),
+        );
+        await resolveSessionId(h);
+
+        expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+        expect(h.metadataStore.create).toHaveBeenCalledWith(
+          'resolved-session-id',
+          '/root',
+          'Child',
+          'created',
+          '/root/.claude-worktrees/x',
+          undefined,
+        );
+      });
+
+      it.each([
+        ['omitted', undefined],
+        ['blank', '  '],
+        ['equal to projectPath', '/fake/workspace'],
+      ])(
+        'keeps the default working directory when workspaceId is %s',
+        async (_label, workspaceId) => {
+          const h = makeAdapter();
+          await h.adapter.initialize();
+          h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+            sdkQuery: createFakeQuery(),
+            initialModel: 'claude-sonnet-4-20250514',
+            abortController: new AbortController(),
+          } as ExecuteQueryResult);
+
+          await h.adapter.startChatSession(
+            makeSessionConfig({ name: 'Plain', workspaceId }),
+          );
+          await resolveSessionId(h);
+
+          expect(h.metadataStore.create).toHaveBeenCalledWith(
+            'resolved-session-id',
+            '/fake/workspace',
+            'Plain',
+            'created',
+            undefined,
+            undefined,
+          );
+        },
       );
     });
 
@@ -1078,11 +1804,18 @@ describe('SdkAgentAdapter', () => {
       const sdkQuery = createFakeQuery();
       const abortController = new AbortController();
       const activityWatchdog = new NoActivityWatchdog(100000, () => undefined);
+      const onMessage: ExecuteQueryResult['onMessage'] = jest.fn();
+      const onStreamEnd: ExecuteQueryResult['onStreamEnd'] = jest.fn();
+      const beforeLiveStatsDispose: ExecuteQueryResult['beforeLiveStatsDispose'] =
+        jest.fn();
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
         sdkQuery,
         initialModel: 'claude-sonnet-4-20250514',
         abortController,
         activityWatchdog,
+        onMessage,
+        onStreamEnd,
+        beforeLiveStatsDispose,
       } as ExecuteQueryResult);
 
       await h.adapter.startChatSession(makeSessionConfig());
@@ -1090,6 +1823,10 @@ describe('SdkAgentAdapter', () => {
       expect(h.streamTransformer.transform).toHaveBeenCalledTimes(1);
       const transformArg = h.streamTransformer.transform.mock.calls[0][0];
       expect(transformArg.activityWatchdog).toBe(activityWatchdog);
+      // The compaction tap's callbacks reach the stream (TASK_2026_614 D.11).
+      expect(typeof transformArg.onMessage).toBe('function');
+      expect(transformArg.onStreamEnd).toBe(onStreamEnd);
+      expect(transformArg.beforeLiveStatsDispose).toBe(beforeLiveStatsDispose);
       expect(transformArg.sdkQuery).toBe(sdkQuery);
       expect(transformArg.sessionId).toBe('tab_1');
       expect(transformArg.initialModel).toBe('claude-sonnet-4-20250514');
@@ -1132,6 +1869,182 @@ describe('SdkAgentAdapter', () => {
   });
 
   describe('SdkAgentAdapter.startChatSession (mcpServersOverride threading)', () => {
+    it('passes a phase to the SDK and records child usage as a session', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const queryResult = {
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult;
+      h.sessionLifecycle.executeQuery
+        .mockResolvedValueOnce(queryResult)
+        .mockResolvedValueOnce(queryResult)
+        .mockResolvedValueOnce(queryResult);
+      const toolProfile = {
+        disallowedTools: ['Bash'],
+        permission: 'allow' as const,
+      };
+      const phase: PhaseDispatchV1 = {
+        version: 1,
+        kind: 'implement',
+        text: '## Method\nDo.\n\n## Output contract\nWrite.\n\n## Return value\nReturn.\n\n## Refusals\nRefuse.\n\n## Escalation protocol\nAsk.',
+        definition: {
+          version: 1,
+          kind: 'implement',
+          input: ['plan'],
+          deliverable: ['change'],
+          verdict: ['done'],
+          acceptanceStep: ['check'],
+          requiredCapabilities: ['reasoning'],
+          machineCapabilities: [],
+          toolProfile,
+          discipline: {
+            method: 'Do.',
+            outputContract: 'Write.',
+            returnValue: 'Return.',
+            refusals: 'Refuse.',
+            escalationProtocol: 'Ask.',
+          },
+        },
+        toolProfile,
+      };
+      const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+      await h.adapter.startChatSession({ ...makeSessionConfig(), phase });
+      expect(h.sessionLifecycle.executeQuery.mock.calls[0][0].phase).toBe(
+        phase,
+      );
+      expect(beginRun.mock.calls[0][4]).toEqual({
+        phaseKind: 'implement',
+        executorType: 'session',
+      });
+      await h.adapter.resumeSession('tab_1' as SessionId, makeSessionConfig());
+      expect(h.sessionLifecycle.executeQuery.mock.calls[1][0].phase).toBe(
+        phase,
+      );
+      expect(beginRun.mock.calls[1][4]).toEqual({
+        phaseKind: 'implement',
+        executorType: 'session',
+      });
+      const startEvent = h.streamTransformer.transform.mock.calls[0][0];
+      await startEvent.onSessionIdResolved?.('tab_1', 'sess-phase');
+      expect(h.metadataStore.create.mock.calls[0][7]).toEqual(phase);
+      h.adapter.endSession('tab_1' as SessionId);
+      const resumed = makeAdapter();
+      await resumed.adapter.initialize();
+      resumed.metadataStore.get.mockResolvedValue({
+        sessionId: 'sess-phase',
+        name: 'Phase',
+        workspaceId: '/tmp',
+        phaseState: 'present',
+        phase,
+      } as never);
+      resumed.sessionLifecycle.executeQuery.mockResolvedValueOnce(queryResult);
+      await resumed.adapter.resumeSession(
+        'sess-phase' as SessionId,
+        makeSessionConfig(),
+      );
+      expect(
+        resumed.sessionLifecycle.executeQuery.mock.calls[0][0].phase,
+      ).toEqual(phase);
+    });
+
+    it('refuses a child resume when its required phase cannot be restored', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: 'missing-phase',
+        name: 'Child',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/child',
+        phaseState: 'present',
+      } as never);
+      await expect(
+        h.adapter.resumeSession('missing-phase' as SessionId),
+      ).rejects.toThrow('missing phase metadata');
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('resumes a legacy handoff in another cwd without child evidence', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: 'legacy-handoff',
+        name: 'Handoff',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/handoff',
+      } as never);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.resumeSession('legacy-handoff' as SessionId);
+      expect(
+        h.sessionLifecycle.executeQuery.mock.calls[0][0].phase,
+      ).toBeUndefined();
+    });
+
+    it('refuses a legacy child with no phase evidence', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: 'legacy-child',
+        name: 'Child',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/child',
+        isChildSession: true,
+      } as never);
+      await expect(
+        h.adapter.resumeSession('legacy-child' as SessionId),
+      ).rejects.toThrow('legacy child without phase evidence');
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('refuses a known child with missing metadata before an unphased run', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue(null);
+      await expect(
+        h.adapter.resumeSession('missing-child' as SessionId, {
+          knownSessionChild: true,
+        }),
+      ).rejects.toThrow('child without phase metadata');
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('refuses malformed child phase state before a resumed query', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: 'invalid-state',
+        name: 'Child',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/child',
+        phaseState: 'unknown',
+      } as never);
+      await expect(
+        h.adapter.resumeSession('invalid-state' as SessionId),
+      ).rejects.toThrow('malformed phase state');
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('records an ordinary session without a phase kind', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+      await h.adapter.startChatSession(makeSessionConfig());
+      expect(beginRun.mock.calls[0][4]).toEqual({
+        phaseKind: undefined,
+        executorType: 'session',
+      });
+    });
+
     it('forwards mcpServersOverride to sessionLifecycle.executeQuery', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -1201,12 +2114,19 @@ describe('SdkAgentAdapter', () => {
         config: {} as AISessionConfig,
         abortController: new AbortController(),
         messageQueue: [],
+        awaitingEcho: null,
+        currentTurnClientMessageId: null,
+        interruptRetirement: null,
+        interruptAwaitingResultYieldSequence: null,
         resolveNext: null,
         turnInFlight: false,
         activityHold: null,
         currentModel: 'claude-sonnet-4-20250514',
         permissionLevel: 'ask',
         lastActivityAt: 0,
+        usageCostSource: 'reported',
+        accountingAuthEnv: {} as AuthEnv,
+        capacityRoute: { kind: 'proxy', providerId: 'openai-codex' },
       });
 
       await h.adapter.resumeSession(
@@ -1223,6 +2143,59 @@ describe('SdkAgentAdapter', () => {
       expect(transformArg.tabId).toBe('tab-resume');
     });
 
+    it('the already-active path passes the run tap the starting stream passed (TASK_2026_614 G.8)', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+
+      h.sessionLifecycle.find.mockReturnValueOnce(undefined);
+      const sdkQuery = createFakeQuery();
+      const onMessage: ExecuteQueryResult['onMessage'] = jest.fn();
+      const onStreamEnd: ExecuteQueryResult['onStreamEnd'] = jest.fn();
+      const beforeLiveStatsDispose: ExecuteQueryResult['beforeLiveStatsDispose'] =
+        jest.fn();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery,
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+        activityWatchdog: new NoActivityWatchdog(100000, () => undefined),
+        onMessage,
+        onStreamEnd,
+        beforeLiveStatsDispose,
+      } as ExecuteQueryResult);
+      await h.adapter.resumeSession('sess-1' as SessionId);
+
+      h.sessionLifecycle.find.mockReturnValue({
+        token: 'record-token-1',
+        tabId: 'sess-1',
+        realSessionId: null,
+        query: sdkQuery,
+        config: {} as AISessionConfig,
+        abortController: new AbortController(),
+        messageQueue: [],
+        awaitingEcho: null,
+        currentTurnClientMessageId: null,
+        interruptRetirement: null,
+        interruptAwaitingResultYieldSequence: null,
+        resolveNext: null,
+        turnInFlight: false,
+        activityHold: null,
+        currentModel: 'claude-sonnet-4-20250514',
+        permissionLevel: 'ask',
+        lastActivityAt: 0,
+        usageCostSource: 'reported',
+        accountingAuthEnv: {} as AuthEnv,
+      });
+      await h.adapter.resumeSession('sess-1' as SessionId);
+
+      expect(h.sessionLifecycle.executeQuery).toHaveBeenCalledTimes(1);
+      expect(h.streamTransformer.transform).toHaveBeenCalledTimes(2);
+      const reused = h.streamTransformer.transform.mock.calls[1][0];
+      expect(reused.sdkQuery).toBe(sdkQuery);
+      expect(typeof reused.onMessage).toBe('function');
+      expect(reused.onStreamEnd).toBe(onStreamEnd);
+      expect(reused.beforeLiveStatsDispose).toBe(beforeLiveStatsDispose);
+    });
+
     it('dispatches a new executeQuery() when no active session exists, threading the watchdog through', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -1231,11 +2204,18 @@ describe('SdkAgentAdapter', () => {
       const sdkQuery = createFakeQuery();
       const abortController = new AbortController();
       const activityWatchdog = new NoActivityWatchdog(100000, () => undefined);
+      const onMessage: ExecuteQueryResult['onMessage'] = jest.fn();
+      const onStreamEnd: ExecuteQueryResult['onStreamEnd'] = jest.fn();
+      const beforeLiveStatsDispose: ExecuteQueryResult['beforeLiveStatsDispose'] =
+        jest.fn();
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
         sdkQuery,
         initialModel: 'claude-sonnet-4-20250514',
         abortController,
         activityWatchdog,
+        onMessage,
+        onStreamEnd,
+        beforeLiveStatsDispose,
       } as ExecuteQueryResult);
 
       await h.adapter.resumeSession('sess-1' as SessionId);
@@ -1248,16 +2228,755 @@ describe('SdkAgentAdapter', () => {
       );
       const transformArg = h.streamTransformer.transform.mock.calls[0][0];
       expect(transformArg.activityWatchdog).toBe(activityWatchdog);
+      // The compaction tap's callbacks reach the stream (TASK_2026_614 D.11).
+      expect(typeof transformArg.onMessage).toBe('function');
+      expect(transformArg.onStreamEnd).toBe(onStreamEnd);
+      expect(transformArg.beforeLiveStatsDispose).toBe(beforeLiveStatsDispose);
       expect(transformArg.sdkQuery).toBe(sdkQuery);
+    });
+
+    it('maps a resumed provider profile reasoning effort to the SDK effort option', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+
+      await h.adapter.resumeSession(
+        'sess-1' as SessionId,
+        {
+          providerProfile: {
+            providerId: 'anthropic',
+            model: 'claude-sonnet-4-20250514',
+            reasoningEffort: 'high',
+          },
+        } as AISessionConfig & { providerProfile: ProviderProfile },
+      );
+
+      expect(h.sessionLifecycle.executeQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionConfig: expect.objectContaining({ effort: 'high' }),
+        }),
+      );
+    });
+  });
+
+  describe('session stats ownership (TASK_2026_533)', () => {
+    const SESSION = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000533';
+
+    function historyPrefix(
+      cost: number,
+      savedCostState: SessionStatsPrefix['savedCostState'] = null,
+    ): SessionStatsPrefix {
+      return {
+        savedCostState,
+        stats: {
+          sessionId: SESSION,
+          model: 'claude-sonnet-4-20250514',
+          totalCost: cost,
+          knownCost: cost,
+          tokens: { input: 100, output: 0, cacheRead: 0, cacheCreation: 0 },
+          tokenCount: 100,
+          messageCount: 2,
+          status: 'ok',
+          coverage: 'complete',
+          pricingCoverage: 'full',
+          untimestampedCount: 0,
+          scope: 'session',
+        },
+        subagentIds: [],
+      };
+    }
+
+    function runResult(cost: number, input: number): RunUsageResult {
+      return {
+        totalCost: cost,
+        costSource: 'reported',
+        models: [
+          {
+            model: 'claude-sonnet-4-20250514',
+            inputTokens: input,
+            outputTokens: 1,
+            cacheRead: 0,
+            cacheCreation: 0,
+            costUSD: cost,
+          },
+        ],
+      };
+    }
+
+    function queryResult(token: string): ExecuteQueryResult {
+      return {
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+        activityWatchdog: new NoActivityWatchdog(100000, () => undefined),
+        onMessage: () => undefined,
+        onStreamEnd: () => undefined,
+        sessionToken: token,
+        usageCostSource: 'reported',
+        accountingAuthEnv: {} as AuthEnv,
+        capacityRoute: { kind: 'proxy', providerId: 'openai-codex' },
+      };
+    }
+
+    it('seeds cold history before launching a resumed query and never reseeds active reuse', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+
+      const history = deferred<SessionStatsPrefix | null>();
+      h.historyReader.readSessionUsagePrefix.mockReturnValueOnce(
+        history.promise,
+      );
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-1'),
+      );
+
+      const resuming = h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+      // Let every microtask before the history read settle.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // A delayed prefix blocks the launch: the run must not start counting
+      // before its fixed history prefix is known.
+      expect(h.historyReader.readSessionUsagePrefix).toHaveBeenCalledWith(
+        SESSION,
+        '/fake/workspace',
+      );
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+
+      const prefix = historyPrefix(10);
+      history.resolve({
+        ...prefix,
+        stats: {
+          ...prefix.stats,
+          tokens: { input: 1000, output: 0, cacheRead: 0, cacheCreation: 0 },
+          tokenCount: 1000,
+        },
+      });
+      await resuming;
+
+      expect(h.sessionLifecycle.executeQuery).toHaveBeenCalledTimes(1);
+      const launched = h.streamTransformer.transform.mock.calls[0][0];
+      expect(launched.runToken).toBe('run-token-1');
+      expect(launched.usageCostSource).toBe('reported');
+      expect(launched.capacityRoute).toEqual({
+        kind: 'proxy',
+        providerId: 'openai-codex',
+      });
+      expect(h.statsOwner.snapshot(SESSION)?.totalCost).toBe(10);
+
+      // Active reuse: same query, same record token, no second history read.
+      h.sessionLifecycle.find.mockReturnValueOnce({
+        token: 'run-token-1',
+        tabId: SESSION,
+        realSessionId: SESSION,
+        query: createFakeQuery(),
+        config: {} as AISessionConfig,
+        abortController: new AbortController(),
+        messageQueue: [],
+        awaitingEcho: null,
+        currentTurnClientMessageId: null,
+        interruptRetirement: null,
+        interruptAwaitingResultYieldSequence: null,
+        resolveNext: null,
+        turnInFlight: false,
+        activityHold: null,
+        currentModel: 'claude-sonnet-4-20250514',
+        permissionLevel: 'ask',
+        lastActivityAt: 0,
+        usageCostSource: 'reported',
+        accountingAuthEnv: {} as AuthEnv,
+        capacityRoute: { kind: 'proxy', providerId: 'openai-codex' },
+      });
+      await h.adapter.resumeSession(SESSION as SessionId);
+
+      expect(h.historyReader.readSessionUsagePrefix).toHaveBeenCalledTimes(1);
+      const reused = h.streamTransformer.transform.mock.calls[1][0];
+      expect(reused.runToken).toBe('run-token-1');
+      expect(reused.usageCostSource).toBe('reported');
+      expect(reused.capacityRoute).toEqual(launched.capacityRoute);
+      expect(h.statsOwner.snapshot(SESSION)?.totalCost).toBe(10);
+      const result = runResult(0, 50);
+      const contribution = {
+        ...result,
+        models: [{ ...result.models[0], outputTokens: 16, cacheRead: 42 }],
+      };
+      if (reused.statsGeneration === null)
+        throw new Error('Missing prepared stats owner');
+      h.statsOwner.replaceRun(
+        SESSION,
+        reused.statsGeneration,
+        reused.runToken,
+        contribution,
+      );
+      h.statsOwner.replaceRun(
+        SESSION,
+        reused.statsGeneration,
+        reused.runToken,
+        contribution,
+      );
+      expect(h.statsOwner.snapshot(SESSION)?.tokenCount).toBe(1108);
+    });
+
+    it("reads stats from the session's own project when the caller sends no folder (PTAH-37)", async () => {
+      // The active folder is /fake/workspace-root; the session is in /projects/b.
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: SESSION,
+        workspaceId: '/projects/b',
+        name: 'Session',
+      } as never);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-folder'),
+      );
+
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {} as AISessionConfig,
+      );
+
+      expect(h.historyReader.readSessionUsagePrefix).toHaveBeenCalledWith(
+        SESSION,
+        '/projects/b',
+      );
+    });
+
+    it('seeds a known-empty prefix for a new session and keeps it under the canonical id', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-new'),
+      );
+
+      await h.adapter.startChatSession(makeSessionConfig({ tabId: 'tab_new' }));
+      const transformArg = h.streamTransformer.transform.mock.calls[0][0];
+      expect(transformArg.runToken).toBe('run-token-new');
+      expect(h.historyReader.readSessionUsagePrefix).not.toHaveBeenCalled();
+
+      // The SDK init resolves the canonical id; the owner moves with it.
+      await transformArg.onSessionIdResolved?.('tab_new', SESSION);
+      expect(h.statsOwner.snapshot('tab_new')).toBeNull();
+      expect(h.statsOwner.snapshot(SESSION)).toMatchObject({
+        status: 'empty',
+        tokenCount: 0,
+      });
+    });
+
+    /**
+     * SDK boundary fixtures for a cold resume.
+     *
+     * `@anthropic-ai/claude-agent-sdk` documents on `total_cost_usd` and
+     * `modelUsage` (sdk.d.ts:5374, and :5366/:5452/:5460) that "a resumed or
+     * forked session continues from the totals its transcript saved, WHEN IT
+     * HAS THEM (so the first result already carries the earlier turns)", and
+     * that "a mid-session /clear resets the running total". Real transcripts
+     * show both outcomes: Claude sessions restore exactly from their last
+     * `cost-state` entry, proxied sessions sometimes start from zero. So the
+     * owner detects restore per run from the saved `cost-state` the adapter's
+     * prefix read supplies; these fixtures pin both outcomes through the
+     * adapter-seeded owner. The numbers a resumed run reports are fixtures —
+     * the SDK's restore itself is not observable from a unit spec.
+     */
+    it('SDK boundary (restored): prefix 10, saved 10, first result 13 -> 13; then 15 -> 15', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.historyReader.readSessionUsagePrefix.mockResolvedValueOnce(
+        historyPrefix(10, {
+          totalCostUSD: 10,
+          hasUnknownModelCost: false,
+          models: {
+            'claude-sonnet-4-20250514': {
+              input: 100,
+              output: 1,
+              cacheRead: 0,
+              cacheCreation: 0,
+              costUSD: 10,
+            },
+          },
+        }),
+      );
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-resumed'),
+      );
+
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+      const { runToken, statsGeneration } =
+        h.streamTransformer.transform.mock.calls[0][0];
+      const gen = statsGeneration ?? -1;
+
+      expect(
+        h.statsOwner.replaceRun(SESSION, gen, runToken, runResult(13, 130))
+          .snapshot?.totalCost,
+      ).toBe(13);
+      expect(
+        h.statsOwner.replaceRun(SESSION, gen, runToken, runResult(15, 150))
+          .snapshot?.totalCost,
+      ).toBe(15);
+    });
+
+    it('SDK boundary (reset or nothing saved): prefix 10, first result 3 -> 13; then 5 -> 15', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.historyReader.readSessionUsagePrefix.mockResolvedValueOnce(
+        historyPrefix(10),
+      );
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-resumed'),
+      );
+
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+      const { runToken, statsGeneration } =
+        h.streamTransformer.transform.mock.calls[0][0];
+      const gen = statsGeneration ?? -1;
+
+      expect(
+        h.statsOwner.replaceRun(SESSION, gen, runToken, runResult(3, 30))
+          .snapshot?.totalCost,
+      ).toBe(13);
+      expect(
+        h.statsOwner.replaceRun(SESSION, gen, runToken, runResult(5, 50))
+          .snapshot?.totalCost,
+      ).toBe(15);
+    });
+
+    // Review F1: a re-query's restore candidate is read AFTER the previous
+    // query ended and BEFORE the new one starts, and is bound to that run.
+    it('reads a slash-command run candidate between the old query ending and the new one starting', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const { generation } = h.statsOwner.startNew(SESSION);
+      const order: string[] = [];
+      const onDisk = {
+        totalCostUSD: 10,
+        hasUnknownModelCost: false,
+        models: {
+          'claude-sonnet-4-20250514': {
+            input: 100,
+            output: 1,
+            cacheRead: 0,
+            cacheCreation: 0,
+            costUSD: 10,
+          },
+        },
+      };
+      h.historyReader.readLastSavedCostState.mockImplementation(async () => {
+        order.push('read-cost-state');
+        return onDisk;
+      });
+      h.sessionLifecycle.executeSlashCommandQuery.mockImplementation(
+        async (_id, _command, slashConfig) => {
+          order.push('end-previous');
+          await slashConfig.beforeRelaunch?.();
+          order.push('launch');
+          return queryResult('run-token-slash');
+        },
+      );
+
+      await h.adapter.executeSlashCommand(SESSION as SessionId, '/compact', {
+        sessionConfig: { projectPath: '/fake/workspace' } as AISessionConfig,
+      });
+
+      expect(order).toEqual(['end-previous', 'read-cost-state', 'launch']);
+      const launched = h.streamTransformer.transform.mock.calls[0][0];
+      expect(launched.statsGeneration).toBe(generation);
+      // The candidate is bound to the new run: 13 restored over 10 → +3.
+      expect(
+        h.statsOwner.replaceRun(
+          SESSION,
+          generation,
+          launched.runToken,
+          runResult(13, 130),
+        ).snapshot?.totalCost,
+      ).toBe(3);
+    });
+
+    // Review F5: a teardown releases only the owner lease it captured.
+    it('an old teardown finishing after a replacement run leaves the replacement owner intact', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.historyReader.readSessionUsagePrefix.mockResolvedValue(
+        historyPrefix(10),
+      );
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-old'),
+      );
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+
+      const teardown = deferred<boolean>();
+      h.sessionLifecycle.endSessionIfTokenMatches.mockReturnValueOnce(
+        teardown.promise,
+      );
+      const ending = h.adapter.endSessionIfTokenMatches(
+        SESSION as SessionId,
+        'run-token-old',
+      );
+
+      // While the old query is still being torn down, a replacement run
+      // prepares on the same session.
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-new'),
+      );
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+
+      teardown.resolve(true);
+      await expect(ending).resolves.toBe(true);
+
+      expect(h.statsOwner.snapshot(SESSION)?.totalCost).toBe(10);
+      const replacement = h.streamTransformer.transform.mock.calls[1][0];
+      expect(
+        h.statsOwner.replaceRun(
+          SESSION,
+          replacement.statsGeneration ?? -1,
+          replacement.runToken,
+          runResult(3, 30),
+        ).outcome,
+      ).toBe('accepted');
+    });
+
+    // Revision 2: Ptah handles `/clear` natively — it interrupts the session
+    // (chat-slash-command-router.service.ts) and never sends it to the SDK. The
+    // next message is a NEW run whose base is detected from the cost-state.
+    it('a Ptah /clear then the next message is a new run with a restored base, never double-counted', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const savedAt = (cost: number, input: number) => ({
+        totalCostUSD: cost,
+        hasUnknownModelCost: false,
+        models: {
+          'claude-sonnet-4-20250514': {
+            input,
+            output: 1,
+            cacheRead: 0,
+            cacheCreation: 0,
+            costUSD: cost,
+          },
+        },
+      });
+
+      // Run 1: the transcript held $10 (saved 100 tokens); run 1 grows to $13.
+      h.historyReader.readSessionUsagePrefix.mockResolvedValueOnce(
+        historyPrefix(10, savedAt(10, 100)),
+      );
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-1'),
+      );
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+      const first = h.streamTransformer.transform.mock.calls[0][0];
+      h.statsOwner.replaceRun(
+        SESSION,
+        first.statsGeneration ?? -1,
+        first.runToken,
+        runResult(13, 130),
+      );
+      expect(h.statsOwner.snapshot(SESSION)?.totalCost).toBe(13);
+
+      // `/clear`: Ptah interrupts the session; the SDK saved $13.
+      await h.adapter.interruptSession(SESSION as SessionId);
+      expect(h.statsOwner.snapshot(SESSION)).toBeNull();
+
+      // Next message: the transcript now holds $13, and the new process
+      // restores the saved $13 before spending $2 more.
+      h.historyReader.readSessionUsagePrefix.mockResolvedValueOnce(
+        historyPrefix(13, savedAt(13, 130)),
+      );
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-2'),
+      );
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+      const second = h.streamTransformer.transform.mock.calls[1][0];
+      expect(second.runToken).not.toBe(first.runToken);
+
+      expect(
+        h.statsOwner.replaceRun(
+          SESSION,
+          second.statsGeneration ?? -1,
+          second.runToken,
+          runResult(15, 150),
+        ).snapshot?.totalCost,
+      ).toBe(15);
+    });
+
+    // Re-review residual F5: init can bind the canonical id while the
+    // interrupt is still awaiting; the release must follow the owner there.
+    it('releases the owner when init binds the canonical id while the interrupt awaits', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-early-close'),
+      );
+      await h.adapter.startChatSession(
+        makeSessionConfig({ tabId: 'tab_early' }),
+      );
+      const launched = h.streamTransformer.transform.mock.calls[0][0];
+
+      const interrupt = deferred<void>();
+      h.sessionLifecycle.endSession.mockReturnValueOnce(interrupt.promise);
+      const closing = h.adapter.interruptSession('tab_early' as SessionId);
+
+      await launched.onSessionIdResolved?.('tab_early', SESSION);
+      expect(h.statsOwner.snapshot(SESSION)).not.toBeNull();
+
+      interrupt.resolve();
+      await closing;
+
+      expect(h.statsOwner.snapshot(SESSION)).toBeNull();
+      expect(h.statsOwner.snapshot('tab_early')).toBeNull();
+    });
+
+    // TASK_2026_626: Stop releases the owner while the stream still holds an
+    // in-turn estimate. The release itself settles it, with no Stop-specific
+    // code: exactly one authoritative payload, nothing after the stream's
+    // late dispose, no new turn and no budget observation.
+    it('settles an open live estimate exactly once when Stop releases the owner', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const live: SessionStatsLivePayload[] = [];
+      const onLive = jest.fn((payload: SessionStatsLivePayload) => {
+        live.push(payload);
+      });
+      h.adapter.setLiveStatsCallback(onLive);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('run-token-stop'),
+      );
+      await h.adapter.startChatSession(
+        makeSessionConfig({ tabId: 'tab_stop' }),
+      );
+      const launched = h.streamTransformer.transform.mock.calls[0][0];
+      // The budget wrapper (TASK_2026_627) delivers to `onLive` below.
+      expect(typeof launched.onLiveStats).toBe('function');
+      await launched.onSessionIdResolved?.('tab_stop', SESSION);
+
+      // The stream's publisher, built from the config the adapter handed over.
+      const clock = new ManualClock();
+      const rate: ModelPricing = {
+        inputCostPerToken: 0.001,
+        outputCostPerToken: 0.002,
+      };
+      const modelResolver: Pick<IModelResolver, 'resolveForCost'> = {
+        resolveForCost: (model: string) => ({
+          modelId: model,
+          pricing: rate,
+          subscriptionCovered: false,
+        }),
+      };
+      const publisher = new LiveSessionStatsPublisher({
+        statsOwner: h.statsOwner,
+        modelResolver,
+        accountingAuthEnv: {} as AuthEnv,
+        statsGeneration: launched.statsGeneration,
+        runToken: launched.runToken,
+        onLiveStats: launched.onLiveStats,
+        logger: asLogger(h.logger),
+        readMainContext: () => ({
+          model: 'claude-sonnet-4-20250514',
+          contextTokens: 1234,
+        }),
+        clock,
+      });
+      publisher.setSessionKey(SESSION as SessionId);
+      publisher.observe(liveAssistantFrame('msg_stop_1', 40, 8));
+
+      expect(live).toHaveLength(1);
+      expect(live[0]?.sessionStats.provisional).toBe(true);
+      expect(h.sessionBudget.observeLive).toHaveBeenCalledWith(
+        live[0]?.sessionStats,
+      );
+      expect(live[0]?.context).toEqual({
+        model: 'claude-sonnet-4-20250514',
+        contextTokens: 1234,
+      });
+      const estimateRevision = live[0]?.sessionStats.revision ?? Infinity;
+
+      const interrupt = deferred<void>();
+      h.sessionLifecycle.endSession.mockReturnValueOnce(interrupt.promise);
+      const stopping = h.adapter.interruptSession(SESSION as SessionId);
+      await Promise.resolve();
+      // The owner is released only after the teardown await.
+      expect(live).toHaveLength(1);
+
+      interrupt.resolve();
+      await stopping;
+
+      expect(live).toHaveLength(2);
+      const settled = live[1];
+      expect(settled?.sessionId).toBe(SESSION);
+      expect(settled?.sessionStats.provisional).toBeUndefined();
+      expect(settled?.sessionStats.revision ?? -Infinity).toBeGreaterThan(
+        estimateRevision,
+      );
+      expect(settled).not.toHaveProperty('context');
+      expect(h.statsOwner.snapshot(SESSION)).toBeNull();
+      // Stop is not a new turn and not a resume.
+      expect(h.sessionLifecycle.executeQuery).toHaveBeenCalledTimes(1);
+      expect(h.historyReader.readSessionUsagePrefix).not.toHaveBeenCalled();
+      expect(h.streamTransformer.transform).toHaveBeenCalledTimes(1);
+
+      // The stream's late `finally`.
+      publisher.dispose();
+      expect(live).toHaveLength(2);
+      expect(clock.pending).toBe(0);
+      expect(h.sessionBudget.observe).not.toHaveBeenCalled();
+    });
+
+    it('releases the owner when the session is deliberately ended', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.statsOwner.startNew(SESSION);
+
+      await h.adapter.interruptSession(SESSION as SessionId);
+
+      expect(h.statsOwner.snapshot(SESSION)).toBeNull();
     });
   });
 
   describe('executeSlashCommand()', () => {
+    it('restores a saved phase on slash relaunch', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const phase = {
+        version: 1,
+        kind: 'implement',
+        text: '## Method\nDo.\n\n## Output contract\nWrite.\n\n## Return value\nReturn.\n\n## Refusals\nRefuse.\n\n## Escalation protocol\nAsk.',
+        definition: {
+          version: 1,
+          kind: 'implement',
+          input: ['plan'],
+          deliverable: ['change'],
+          verdict: ['done'],
+          acceptanceStep: ['check'],
+          requiredCapabilities: ['reasoning'],
+          machineCapabilities: [],
+          toolProfile: { disallowedTools: ['Bash'], permission: 'allow' },
+          discipline: {
+            method: 'Do.',
+            outputContract: 'Write.',
+            returnValue: 'Return.',
+            refusals: 'Refuse.',
+            escalationProtocol: 'Ask.',
+          },
+        },
+        toolProfile: { disallowedTools: ['Bash'], permission: 'allow' },
+      } as PhaseDispatchV1;
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: 'phase-slash',
+        name: 'Child',
+        workspaceId: '/workspace',
+        isChildSession: true,
+        phaseState: 'present',
+        phase,
+      } as never);
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.executeSlashCommand(
+        'phase-slash' as SessionId,
+        '/compact',
+        {},
+      );
+      expect(
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].phase,
+      ).toEqual(phase);
+    });
+
+    it('refuses a legacy child slash relaunch without phase evidence', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue({
+        sessionId: 'legacy-child',
+        name: 'Child',
+        workspaceId: '/workspace',
+        isChildSession: true,
+      } as never);
+      await expect(
+        h.adapter.executeSlashCommand(
+          'legacy-child' as SessionId,
+          '/compact',
+          {},
+        ),
+      ).rejects.toThrow('legacy child without phase evidence');
+      expect(
+        h.sessionLifecycle.executeSlashCommandQuery,
+      ).not.toHaveBeenCalled();
+    });
+
     it('throws SdkError before initialize()', async () => {
       const { adapter } = makeAdapter();
       await expect(
         adapter.executeSlashCommand('sess-1' as SessionId, '/help', {}),
       ).rejects.toBeInstanceOf(SdkError);
+    });
+
+    it('starts the relaunched run when the provider write fails', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const failure = new Error('storage unavailable');
+      h.metadataStore.updateProvider.mockRejectedValueOnce(failure);
+      const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+      h.sessionLifecycle.executeSlashCommandQuery.mockImplementationOnce(
+        async (_id, _command, options) => {
+          await options.beforeRelaunch?.();
+          return {
+            sdkQuery: createFakeQuery(),
+            initialModel: 'claude',
+            abortController: new AbortController(),
+          } as ExecuteQueryResult;
+        },
+      );
+
+      await expect(
+        h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+          sessionConfig: { projectPath: '/fake/workspace' } as AISessionConfig,
+          providerProfile: { providerId: 'openrouter' } as ProviderProfile,
+        }),
+      ).resolves.toBeDefined();
+      expect(beginRun).toHaveBeenCalled();
+      expect(h.streamTransformer.transform).toHaveBeenCalled();
+      expect(h.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to update slash-command session provider',
+        ),
+        failure,
+      );
     });
 
     it('delegates to executeSlashCommandQuery and threads the watchdog into the transformer', async () => {
@@ -1267,11 +2986,18 @@ describe('SdkAgentAdapter', () => {
       const sdkQuery = createFakeQuery();
       const abortController = new AbortController();
       const activityWatchdog = new NoActivityWatchdog(100000, () => undefined);
+      const onMessage: ExecuteQueryResult['onMessage'] = jest.fn();
+      const onStreamEnd: ExecuteQueryResult['onStreamEnd'] = jest.fn();
+      const beforeLiveStatsDispose: ExecuteQueryResult['beforeLiveStatsDispose'] =
+        jest.fn();
       h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
         sdkQuery,
         initialModel: 'claude-sonnet-4-20250514',
         abortController,
         activityWatchdog,
+        onMessage,
+        onStreamEnd,
+        beforeLiveStatsDispose,
       } as ExecuteQueryResult);
 
       await h.adapter.executeSlashCommand('sess-1' as SessionId, '/help', {
@@ -1285,12 +3011,93 @@ describe('SdkAgentAdapter', () => {
       );
       const transformArg = h.streamTransformer.transform.mock.calls[0][0];
       expect(transformArg.activityWatchdog).toBe(activityWatchdog);
+      // The compaction tap's callbacks reach the stream (TASK_2026_614 D.11).
+      expect(typeof transformArg.onMessage).toBe('function');
+      expect(transformArg.onStreamEnd).toBe(onStreamEnd);
+      expect(transformArg.beforeLiveStatsDispose).toBe(beforeLiveStatsDispose);
       expect(transformArg.sdkQuery).toBe(sdkQuery);
       expect(transformArg.tabId).toBe('tab-1');
+      expect(h.metadataStore.updateProvider).not.toHaveBeenCalled();
+    });
+
+    it('runs the relaunch on the provider profile: its auth env, model and cli.js', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'kimi-k2.5',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      const authEnv = {
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_API_KEY: 'z-ai-key',
+      };
+
+      await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+        sessionConfig: { model: 'default', projectPath: '/ws/b' },
+        providerProfile: {
+          providerId: 'z-ai',
+          authEnv,
+          model: 'kimi-k2.5',
+          cliJsPath: '/profile/cli.js',
+        },
+      });
+      expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(
+        'sess-1',
+        'z-ai',
+      );
+
+      const [, , slashConfig] =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0];
+      expect(slashConfig.authEnvOverride).toBe(authEnv);
+      expect(slashConfig.sessionConfig).toMatchObject({
+        model: 'kimi-k2.5',
+        projectPath: '/ws/b',
+      });
+      expect(slashConfig.pathToClaudeCodeExecutable).toBe('/profile/cli.js');
+    });
+
+    it('leaves the relaunch on the shared auth env without a profile', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'default',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+
+      await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+        sessionConfig: { model: 'default', projectPath: '/ws/b' },
+      });
+
+      const [, , slashConfig] =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0];
+      expect(slashConfig.authEnvOverride).toBeUndefined();
+      expect(slashConfig.sessionConfig).toMatchObject({ model: 'default' });
     });
   });
 
   describe('callback wiring', () => {
+    it('delivers agent notices to the latest callback only (TASK_2026_2310)', () => {
+      const h = makeAdapter();
+      const first = jest.fn();
+      const second = jest.fn();
+      h.adapter.setAgentNoticeCallback(first);
+      h.adapter.setAgentNoticeCallback(second);
+
+      const event = {
+        kind: 'session-overdue',
+        sessionId: 's1',
+        overdue: true,
+        operations: ['compaction'],
+        text: 'Waiting.',
+      } as const;
+      h.agentNoticeRegistry.notifyAll(event);
+
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledWith(event);
+    });
+
     it('passes registered callbacks through into executeQuery() options', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -1333,16 +3140,807 @@ describe('SdkAgentAdapter', () => {
       expect(typeof arg.onResultStats).toBe('function');
       const fakeStats = {
         sessionId: 'sess' as unknown as SessionId,
-        cost: 0,
+        turnCost: 0,
         tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
         duration: 0,
       };
       (arg.onResultStats as ResultStatsCallback)(fakeStats);
       expect(onStats).toHaveBeenCalledWith(fakeStats);
     });
+
+    // TASK_2026_627: the budget wrapper is installed with no host callback, so
+    // the publisher is never inert and every host feeds the live budget.
+    it('installs the budget live wrapper when no live-stats callback is registered', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+
+      await h.adapter.startChatSession(makeSessionConfig());
+
+      const onLiveStats =
+        h.streamTransformer.transform.mock.calls[0][0].onLiveStats;
+      expect(typeof onLiveStats).toBe('function');
+      const sessionStats = {
+        sessionId: 'tab_1',
+        provisional: true,
+        revision: 1,
+      } as SessionStatsEntry;
+      expect(() =>
+        onLiveStats?.({ sessionId: 'tab_1' as SessionId, sessionStats }),
+      ).not.toThrow();
+      expect(h.sessionBudget.observeLive).toHaveBeenCalledWith(sessionStats);
+    });
+
+    // TASK_2026_626/627: a live estimate is not a result. Every stream gets
+    // the budget wrapper around the registered callback: it feeds
+    // `observeLive`, never `observe`, and never notifies activity.
+    it('threads the registered live-stats callback, wrapped for the budget, into all four streams', async () => {
+      const LIVE_SESSION = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000626';
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const onLive = jest.fn();
+      h.adapter.setLiveStatsCallback(onLive);
+      const launch = () =>
+        ({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude-sonnet-4-20250514',
+          abortController: new AbortController(),
+        }) as ExecuteQueryResult;
+
+      // 1. New session.
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(launch());
+      await h.adapter.startChatSession(makeSessionConfig());
+      // 2. Cold resume.
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(launch());
+      await h.adapter.resumeSession(
+        LIVE_SESSION as SessionId,
+        {
+          projectPath: '/fake/workspace',
+        } as AISessionConfig,
+      );
+      // 3. Active reuse of a running query.
+      h.sessionLifecycle.find.mockReturnValueOnce({
+        token: 'run-token-live',
+        tabId: LIVE_SESSION,
+        realSessionId: LIVE_SESSION,
+        query: createFakeQuery(),
+        config: {} as AISessionConfig,
+        abortController: new AbortController(),
+        messageQueue: [],
+        awaitingEcho: null,
+        currentTurnClientMessageId: null,
+        interruptRetirement: null,
+        interruptAwaitingResultYieldSequence: null,
+        resolveNext: null,
+        turnInFlight: false,
+        activityHold: null,
+        currentModel: 'claude-sonnet-4-20250514',
+        permissionLevel: 'ask',
+        lastActivityAt: 0,
+        usageCostSource: 'reported',
+        accountingAuthEnv: {} as AuthEnv,
+        capacityRoute: { kind: 'proxy', providerId: 'openai-codex' },
+      });
+      await h.adapter.resumeSession(LIVE_SESSION as SessionId);
+      // 4. Slash command relaunch.
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce(
+        launch(),
+      );
+      await h.adapter.executeSlashCommand(
+        LIVE_SESSION as SessionId,
+        '/compact',
+        {},
+      );
+
+      const configs = h.streamTransformer.transform.mock.calls.map(
+        ([config]) => config,
+      );
+      expect(configs).toHaveLength(4);
+      const payload: SessionStatsLivePayload = {
+        sessionId: LIVE_SESSION as SessionId,
+        sessionStats: {
+          sessionId: LIVE_SESSION,
+          provisional: true,
+          revision: 1,
+        } as SessionStatsEntry,
+      };
+      for (const config of configs) {
+        expect(typeof config.onLiveStats).toBe('function');
+        expect(config.onLiveStats).not.toBe(onLive);
+        config.onLiveStats?.(payload);
+      }
+
+      expect(onLive).toHaveBeenCalledTimes(4);
+      expect(onLive).toHaveBeenCalledWith(payload);
+      expect(h.sessionBudget.observeLive).toHaveBeenCalledTimes(4);
+      expect(h.sessionBudget.observeLive).toHaveBeenCalledWith(
+        payload.sessionStats,
+      );
+      expect(h.sessionBudget.observe).not.toHaveBeenCalled();
+    });
+
+    it('still delivers the live payload when observeLive throws, and warns once', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const onLive = jest.fn();
+      h.adapter.setLiveStatsCallback(onLive);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.startChatSession(makeSessionConfig());
+      h.sessionBudget.observeLive.mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const onLiveStats =
+        h.streamTransformer.transform.mock.calls[0][0].onLiveStats;
+      const payload: SessionStatsLivePayload = {
+        sessionId: 'tab_1' as SessionId,
+        sessionStats: {
+          sessionId: 'tab_1',
+          provisional: true,
+          revision: 2,
+        } as SessionStatsEntry,
+      };
+
+      onLiveStats?.(payload);
+      onLiveStats?.(payload);
+
+      expect(onLive).toHaveBeenCalledTimes(2);
+      expect(onLive).toHaveBeenCalledWith(payload);
+      // S21: a throw omits the live stage (no change on the webview).
+      for (const [delivered] of onLive.mock.calls) {
+        expect(delivered).toBe(payload);
+        expect(delivered).not.toHaveProperty('liveBudgetStage');
+      }
+      const warnings = h.logger.warn.mock.calls.filter((call) =>
+        String(call[0]).includes('Session budget live observe failed'),
+      );
+      expect(warnings).toHaveLength(1);
+    });
+
+    // S21 / D25: `observeLive`'s display stage rides the live payload with the
+    // `budget` convention: absent = no change, `null` = clear, a value = set.
+    it('S21: sets liveBudgetStage for a stage or null and omits it for undefined; the payload always reaches the host', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const onLive = jest.fn();
+      h.adapter.setLiveStatsCallback(onLive);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.startChatSession(makeSessionConfig());
+      const onLiveStats =
+        h.streamTransformer.transform.mock.calls[0][0].onLiveStats;
+      const payload: SessionStatsLivePayload = {
+        sessionId: 'tab_1' as SessionId,
+        sessionStats: {
+          sessionId: 'tab_1',
+          provisional: true,
+          revision: 3,
+        } as SessionStatsEntry,
+        context: { model: 'claude-sonnet-4-20250514', contextTokens: 10 },
+      };
+
+      h.sessionBudget.observeLive.mockReturnValueOnce('handoff');
+      onLiveStats?.(payload);
+      h.sessionBudget.observeLive.mockReturnValueOnce('limit');
+      onLiveStats?.(payload);
+      h.sessionBudget.observeLive.mockReturnValueOnce(null);
+      onLiveStats?.(payload);
+      h.sessionBudget.observeLive.mockReturnValueOnce(undefined);
+      onLiveStats?.(payload);
+
+      expect(onLive).toHaveBeenCalledTimes(4);
+      expect(onLive.mock.calls[0][0]).toEqual({
+        ...payload,
+        liveBudgetStage: 'handoff',
+      });
+      expect(onLive.mock.calls[1][0]).toEqual({
+        ...payload,
+        liveBudgetStage: 'limit',
+      });
+      expect(onLive.mock.calls[2][0]).toEqual({
+        ...payload,
+        liveBudgetStage: null,
+      });
+      expect(onLive.mock.calls[2][0]).toHaveProperty('liveBudgetStage', null);
+      expect(onLive.mock.calls[3][0]).toBe(payload);
+      expect(onLive.mock.calls[3][0]).not.toHaveProperty('liveBudgetStage');
+      // The caller's payload is never mutated.
+      expect(payload).not.toHaveProperty('liveBudgetStage');
+    });
+  });
+
+  describe('session budget wiring (TASK_2026_597 N7)', () => {
+    const REAL_ID = '6f1c2a5e-4b7d-4c1e-9a3f-2d8e5b0c7a91';
+
+    function snapshotFor(sessionId: string): SessionStatsEntry {
+      return { sessionId, revision: 1 } as unknown as SessionStatsEntry;
+    }
+
+    function budgetFor(sessionId: string): SessionBudgetState {
+      return {
+        sessionId,
+        autoHandoff: false,
+        stage: 'tighten',
+        unit: 'tokens',
+        measure: 'tokens',
+        used: 30_000_000,
+        limit: 50_000_000,
+        percent: 60,
+        lowerBound: false,
+        revision: 1,
+        compactions: 0,
+      };
+    }
+
+    async function startNewSession(
+      h: AdapterHarness,
+      onStats?: jest.Mock,
+      nativeAnthropic = false,
+    ) {
+      await h.adapter.initialize();
+      if (onStats) h.adapter.setResultStatsCallback(onStats);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+        capacityRoute: nativeAnthropic
+          ? { kind: 'native', providerId: 'anthropic' }
+          : { kind: 'proxy', providerId: 'proxy' },
+      } as ExecuteQueryResult);
+      // Tracking id `tab_1` differs from the real SDK id (AS-1, F1).
+      await h.adapter.startChatSession(makeSessionConfig());
+      return h.streamTransformer.transform.mock.calls[0][0];
+    }
+
+    function resultStats(sessionStats?: SessionStatsEntry) {
+      return {
+        sessionId: 'tab_1' as unknown as SessionId,
+        turnCost: 0,
+        tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
+        duration: 0,
+        ...(sessionStats && { sessionStats }),
+      };
+    }
+
+    it('observes the snapshot and forwards it by IDENTICAL reference with the budget beside it', async () => {
+      const h = makeAdapter();
+      const onStats = jest.fn();
+      const arg = await startNewSession(h, onStats);
+      const snapshot = snapshotFor(REAL_ID);
+      const budget = budgetFor(REAL_ID);
+      h.sessionBudget.observe.mockReturnValueOnce(budget);
+
+      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshot));
+
+      // Keyed by the snapshot's real id, not the wrapper's tracking id.
+      expect(h.sessionBudget.observe).toHaveBeenCalledTimes(1);
+      expect(h.sessionBudget.observe.mock.calls[0][0]).toBe(snapshot);
+      const payload = onStats.mock.calls[0][0];
+      expect(payload.sessionStats).toBe(snapshot);
+      expect(payload.budget).toBe(budget);
+      expect(payload.budget.sessionId).toBe(REAL_ID);
+      expect(payload.sessionId).toBe('tab_1');
+    });
+
+    it('forwards the stats object untouched when the budget has no state', async () => {
+      const h = makeAdapter();
+      const onStats = jest.fn();
+      const arg = await startNewSession(h, onStats);
+      const stats = resultStats();
+
+      (arg.onResultStats as ResultStatsCallback)(stats);
+
+      expect(h.sessionBudget.observe).toHaveBeenCalledWith(undefined);
+      expect(onStats.mock.calls[0][0]).toBe(stats);
+      expect('budget' in onStats.mock.calls[0][0]).toBe(false);
+    });
+
+    it('still publishes the stats when observe throws, and warns once', async () => {
+      const h = makeAdapter();
+      const onStats = jest.fn();
+      const arg = await startNewSession(h, onStats);
+      h.sessionBudget.observe.mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const first = resultStats(snapshotFor(REAL_ID));
+      const second = resultStats(snapshotFor(REAL_ID));
+
+      (arg.onResultStats as ResultStatsCallback)(first);
+      (arg.onResultStats as ResultStatsCallback)(second);
+
+      expect(onStats.mock.calls[0][0]).toBe(first);
+      expect(onStats.mock.calls[1][0]).toBe(second);
+      const budgetWarnings = h.logger.warn.mock.calls.filter((call) =>
+        String(call[0]).includes('Session budget observe failed'),
+      );
+      expect(budgetWarnings).toHaveLength(1);
+    });
+
+    it('publishes an explicit no-budget marker but keeps it absent for a degraded observation', async () => {
+      const h = makeAdapter();
+      const onStats = jest.fn();
+      const arg = await startNewSession(h, onStats);
+      const snapshot = snapshotFor(REAL_ID);
+
+      h.sessionBudget.observe.mockReturnValueOnce(null);
+      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshot));
+      expect(onStats.mock.calls[0][0]).toMatchObject({
+        sessionStats: snapshot,
+        budget: null,
+      });
+
+      h.sessionBudget.observe.mockImplementationOnce(() => {
+        throw new Error('degraded');
+      });
+      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshot));
+      expect('budget' in onStats.mock.calls[1][0]).toBe(false);
+    });
+
+    it('observes even when no result-stats callback is registered', async () => {
+      const h = makeAdapter();
+      const arg = await startNewSession(h);
+      const snapshot = snapshotFor(REAL_ID);
+
+      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshot));
+
+      expect(h.sessionBudget.observe.mock.calls[0][0]).toBe(snapshot);
+    });
+
+    it('passes a compaction recorder to the transformer that never throws', async () => {
+      const h = makeAdapter();
+      const arg = await startNewSession(h);
+      expect(typeof arg.onCompactBoundary).toBe('function');
+
+      arg.onCompactBoundary?.(REAL_ID as unknown as SessionId);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
+        postCompactionContextTokens: null,
+        effectiveAutoCompactWindowTokens: null,
+      });
+
+      h.sessionBudget.recordCompaction.mockImplementationOnce(() => {
+        throw new Error('boom');
+      });
+      expect(() =>
+        arg.onCompactBoundary?.(REAL_ID as unknown as SessionId),
+      ).not.toThrow();
+      expect(h.logger.warn).toHaveBeenCalled();
+    });
+
+    it('passes this boundary post count and configured window exactly once', async () => {
+      const h = makeAdapter({ budgetWindow: 120_000 });
+      h.sessionLifecycle.getLastContextUsage.mockReturnValue({
+        totalTokens: 150_000,
+        maxTokens: 1_000_000,
+        autoCompactThreshold: 300_000,
+        source: 'sdk-getContextUsage',
+      });
+      const arg = await startNewSession(h);
+      await arg.onMessage?.({
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 168_173,
+          post_tokens: 33_450,
+        },
+      } as SDKMessage);
+      arg.onCompactBoundary?.(REAL_ID as SessionId);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledTimes(1);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
+        postCompactionContextTokens: 33_450,
+        effectiveAutoCompactWindowTokens: 120_000,
+      });
+    });
+
+    it('uses a compaction sample across SDK id rekey and clears it on session end', async () => {
+      const h = makeAdapter({ budgetWindow: 120_000 });
+      const arg = await startNewSession(h);
+      await arg.onMessage?.({
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 160_000,
+          post_tokens: 31_000,
+        },
+      } as SDKMessage);
+      arg.onCompactBoundary?.('tab_1' as SessionId);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+        'tab_1',
+        {
+          postCompactionContextTokens: 31_000,
+          effectiveAutoCompactWindowTokens: 120_000,
+        },
+      );
+      h.adapter.endSession('tab_1' as SessionId);
+      arg.onCompactBoundary?.(REAL_ID as SessionId);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+        REAL_ID,
+        {
+          postCompactionContextTokens: null,
+          effectiveAutoCompactWindowTokens: null,
+        },
+      );
+    });
+
+    it('passes null for a missing post count with a known window', async () => {
+      const h = makeAdapter({ budgetWindow: 120_000 });
+      const arg = await startNewSession(h);
+      await arg.onMessage?.({
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: { trigger: 'auto', pre_tokens: 168_173 },
+      } as SDKMessage);
+      arg.onCompactBoundary?.(REAL_ID as SessionId);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledTimes(1);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
+        postCompactionContextTokens: null,
+        effectiveAutoCompactWindowTokens: 120_000,
+      });
+    });
+
+    it.each([
+      { envWindow: 140_000, override: undefined, expected: 140_000 },
+      { envWindow: 140_000, override: 100_000, expected: 100_000 },
+    ])(
+      'prioritizes environment and session windows over runtime readings: %j',
+      async ({ envWindow, override, expected }) => {
+        const h = makeAdapter({ budgetEnvWindow: envWindow });
+        const arg = await startNewSession(h, undefined, true);
+        h.sessionLifecycle.find.mockReturnValue({
+          tabId: 'tab_1',
+          realSessionId: REAL_ID,
+          autoCompactOverride: override,
+        } as ReturnType<SessionLifecycleManager['find']>);
+        h.sessionLifecycle.getLastContextUsage.mockReturnValue({
+          totalTokens: 150_000,
+          maxTokens: 1_000_000,
+          autoCompactThreshold: 300_000,
+          source: 'sdk-getContextUsage',
+        });
+        await arg.onMessage?.({
+          type: 'system',
+          subtype: 'compact_boundary',
+          session_id: REAL_ID,
+          compact_metadata: {
+            trigger: 'auto',
+            pre_tokens: 290_000,
+            post_tokens: 150_000,
+          },
+        } as SDKMessage);
+        arg.onCompactBoundary?.(REAL_ID as SessionId);
+        expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
+          postCompactionContextTokens: 150_000,
+          effectiveAutoCompactWindowTokens: expected,
+        });
+      },
+    );
+
+    it.each([false, true])(
+      'uses fresh runtime thresholds for handoff after a model change: %s',
+      async (changeModel) => {
+        const h = makeAdapter();
+        const arg = await startNewSession(h, undefined, true);
+        const port = new ContextUsagePort(
+          asLogger(h.logger),
+          new SessionEndCallbackRegistry(asLogger(h.logger)),
+        );
+        const record = {
+          tabId: 'tab_1',
+          realSessionId: REAL_ID,
+          currentModel: 'model-a',
+        };
+        const lifecycle = Object.assign(
+          Object.create(SessionLifecycleManager.prototype),
+          {
+            _registry: { find: () => record },
+            _control: {
+              setSessionModel: async (_id: SessionId, model: string) => {
+                record.currentModel = model;
+              },
+            },
+            contextUsagePort: port,
+          },
+        ) as SessionLifecycleManager;
+        h.sessionLifecycle.getLastContextUsage.mockImplementation((id) =>
+          lifecycle.getLastContextUsage(id),
+        );
+        const read = async (threshold: number) => {
+          for (const id of ['tab_1', REAL_ID]) {
+            await port.readAtTurnEnd(id, 'turn-1', {
+              getContextUsage: async () => ({
+                totalTokens: 180_000,
+                maxTokens: 1_000_000,
+                autoCompactThreshold: threshold,
+                isAutoCompactEnabled: true,
+              }),
+            });
+          }
+        };
+        await read(changeModel ? 200_000 : 300_000);
+        const service = new SessionBudgetService(
+          asLogger(h.logger),
+          {
+            getConfig: () => ({
+              ...SESSION_BUDGET_DEFAULT_CONFIG,
+              tokenMeasure: 'raw',
+            }),
+          },
+          { leaseOf: () => null },
+          { applySessionAutoCompactWindow: jest.fn() },
+          { evaluate: jest.fn(), current: jest.fn(), release: jest.fn() },
+        );
+        const snapshot: SessionStatsEntry = {
+          sessionId: REAL_ID,
+          revision: 1,
+          model: 'claude-test',
+          totalCost: null,
+          tokenCount: 1_000,
+          messageCount: 1,
+          status: 'ok',
+          tokens: { input: 1_000, output: 0, cacheRead: 0, cacheCreation: 0 },
+        };
+        expect(service.observe(snapshot)?.stage).toBe('normal');
+        h.sessionBudget.recordCompaction.mockImplementation((id, sample) =>
+          service.recordCompaction(id, sample),
+        );
+        if (changeModel) {
+          await lifecycle.setSessionModel(REAL_ID as SessionId, 'model-b');
+          for (
+            let count = 0;
+            count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions;
+            count++
+          ) {
+            await arg.onMessage?.({
+              type: 'system',
+              subtype: 'compact_boundary',
+              session_id: REAL_ID,
+              compact_metadata: {
+                trigger: 'auto',
+                pre_tokens: 290_000,
+                post_tokens: 150_000,
+              },
+            } as SDKMessage);
+            arg.onCompactBoundary?.(REAL_ID as SessionId);
+            expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+              REAL_ID,
+              {
+                postCompactionContextTokens: 150_000,
+                effectiveAutoCompactWindowTokens: null,
+              },
+            );
+            expect(
+              service.observe({ ...snapshot, revision: count + 2 })?.stage,
+            ).toBe('normal');
+          }
+          await read(300_000);
+        }
+        for (
+          let count = 0;
+          count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions;
+          count++
+        ) {
+          await arg.onMessage?.({
+            type: 'system',
+            subtype: 'compact_boundary',
+            session_id: REAL_ID,
+            compact_metadata: {
+              trigger: 'auto',
+              pre_tokens: 290_000,
+              post_tokens: 150_000,
+            },
+          } as SDKMessage);
+          arg.onCompactBoundary?.(REAL_ID as SessionId);
+          if (
+            !changeModel &&
+            count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions - 1
+          ) {
+            expect(
+              service.observe({ ...snapshot, revision: count + 2 })?.stage,
+            ).toBe('normal');
+          }
+        }
+        expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+          REAL_ID,
+          {
+            postCompactionContextTokens: 150_000,
+            effectiveAutoCompactWindowTokens: 300_000,
+          },
+        );
+        expect(service.observe({ ...snapshot, revision: 10 })).toMatchObject({
+          stage: 'handoff',
+          compactions:
+            SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions *
+            (changeModel ? 2 : 1),
+        });
+      },
+    );
+
+    it('leaves native and proxy budget windows unknown without a runtime reading', async () => {
+      const native = makeAdapter();
+      const nativeArg = await startNewSession(native, undefined, true);
+      await nativeArg.onMessage?.({
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 168_173,
+          post_tokens: 33_450,
+        },
+      } as SDKMessage);
+      nativeArg.onCompactBoundary?.(REAL_ID as SessionId);
+      expect(native.sessionBudget.recordCompaction).toHaveBeenCalledWith(
+        REAL_ID,
+        {
+          postCompactionContextTokens: 33_450,
+          effectiveAutoCompactWindowTokens: null,
+        },
+      );
+
+      const h = makeAdapter();
+      const arg = await startNewSession(h);
+      await arg.onMessage?.({
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 168_173,
+          post_tokens: 33_450,
+        },
+      } as SDKMessage);
+      arg.onCompactBoundary?.(REAL_ID as SessionId);
+      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
+        postCompactionContextTokens: 33_450,
+        effectiveAutoCompactWindowTokens: null,
+      });
+    });
+
+    it('delegates the turn terminal before releasing the result turn', async () => {
+      const h = makeAdapter();
+      const arg = await startNewSession(h);
+      const callOrder: string[] = [];
+      h.sessionLifecycle.onTurnTerminal.mockImplementation((sessionId) => {
+        callOrder.push('terminal');
+        h.sessionLifecycle.markTurnEnded(sessionId);
+      });
+      h.sessionLifecycle.markTurnEnded.mockImplementation(() => {
+        callOrder.push('markTurnEnded');
+        return true;
+      });
+
+      (arg.onTurnEnd as () => void)();
+
+      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith('tab_1');
+      expect(callOrder).toEqual(['terminal', 'markTurnEnded']);
+    });
+
+    it('keeps the budget of an interrupted session (Stop is not a session end)', async () => {
+      const h = makeAdapter();
+      const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: 'tab_1',
+        realSessionId: REAL_ID,
+      } as unknown as ReturnType<SessionLifecycleManager['find']>);
+
+      await h.adapter.interruptSession('tab_1' as unknown as SessionId);
+
+      expect(h.sessionLifecycle.endSession).toHaveBeenCalled();
+      expect(finalize).not.toHaveBeenCalled();
+      expect(h.sessionBudget.release).not.toHaveBeenCalled();
+      expect(h.sessionBudget.clearAll).not.toHaveBeenCalled();
+    });
+
+    it('releases the budget under every key when endSession ends the session', async () => {
+      const h = makeAdapter();
+      const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: 'tab_1',
+        realSessionId: REAL_ID,
+      } as unknown as ReturnType<SessionLifecycleManager['find']>);
+
+      h.adapter.endSession('tab_1' as unknown as SessionId);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(h.sessionBudget.release).toHaveBeenCalledWith('tab_1');
+      expect(h.sessionBudget.release).toHaveBeenCalledWith(REAL_ID);
+      expect(finalize).toHaveBeenCalledWith('tab_1');
+    });
+
+    it('releases the budget when a token-matched end succeeds, not when it loses', async () => {
+      const h = makeAdapter();
+      h.sessionLifecycle.endSessionIfTokenMatches.mockResolvedValueOnce(false);
+      await h.adapter.endSessionIfTokenMatches(
+        REAL_ID as unknown as SessionId,
+        'tok',
+      );
+      expect(h.sessionBudget.release).not.toHaveBeenCalled();
+
+      await h.adapter.endSessionIfTokenMatches(
+        REAL_ID as unknown as SessionId,
+        'tok',
+      );
+      expect(h.sessionBudget.release).toHaveBeenCalledWith(REAL_ID);
+    });
+
+    it('releases the budget after endSession tears the session down', async () => {
+      const h = makeAdapter();
+
+      h.adapter.endSession(REAL_ID as unknown as SessionId);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(h.sessionBudget.release).toHaveBeenCalledWith(REAL_ID);
+    });
+
+    it('clears every budget state on dispose', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+
+      h.adapter.dispose();
+
+      expect(h.sessionBudget.clearAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases the budget of every key of an idle-evicted record, and unsubscribes on dispose', () => {
+      const h = makeAdapter();
+      expect(h.sessionLifecycle.onSessionEvicted).toHaveBeenCalledTimes(1);
+      const [listener] = h.sessionLifecycle.onSessionEvicted.mock.calls[0];
+      const unsubscribe =
+        h.sessionLifecycle.onSessionEvicted.mock.results[0].value;
+
+      listener(['tab_1', REAL_ID]);
+
+      expect(h.sessionBudget.release).toHaveBeenCalledWith('tab_1');
+      expect(h.sessionBudget.release).toHaveBeenCalledWith(REAL_ID);
+
+      h.adapter.dispose();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('dispose()', () => {
+    it('queues finalization before slow teardown and settles after it', async () => {
+      const LIVE_ID = '6f1c2a5e-4b7d-4c1e-9a3f-2d8e5b0c7a91';
+      const h = makeAdapter();
+      let finish!: () => void;
+      h.sessionLifecycle.getLiveSessionIds.mockReturnValue([LIVE_ID]);
+      h.sessionLifecycle.disposeAllSessions.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
+      let settled = false;
+
+      const disposal = h.adapter.dispose().then(() => {
+        settled = true;
+      });
+      // Requests are queued before the slow interrupt so quit cannot lose them.
+      expect(finalize).toHaveBeenCalledWith(LIVE_ID);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      finish();
+      await disposal;
+      expect(settled).toBe(true);
+      expect(h.sessionLifecycle.dispose).toHaveBeenCalled();
+    });
     it('emits disposed on the events bus, clears auth, and clears the model cache', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -1534,6 +4132,7 @@ describe('SdkAgentAdapter', () => {
     interface FakeRecord {
       tabId: string;
       realSessionId: string | null;
+      ownerToken: string;
       config: { projectPath?: string };
     }
 
@@ -1554,18 +4153,32 @@ describe('SdkAgentAdapter', () => {
       const byTabId = new Map<string, FakeRecord>();
       const bySessionId = new Map<string, FakeRecord>();
       const teardownIds: string[] = [];
+      let tokenSequence = 0;
 
       h.sessionLifecycle.find.mockImplementation((id: string) =>
         asFoundRecord(byTabId.get(id) ?? bySessionId.get(id)),
       );
       h.sessionLifecycle.bindRealSessionId.mockImplementation(
-        (tabId: string, realSessionId: string) => {
+        (tabId: string, realSessionId: string, ownerToken?: string) => {
           const rec = byTabId.get(tabId);
-          if (!rec || rec.realSessionId !== null) {
-            return;
+          if (!rec) {
+            return 'no-record';
+          }
+          if (rec.realSessionId === realSessionId) {
+            return 'already-bound';
+          }
+          if (rec.realSessionId !== null) {
+            if (ownerToken === rec.ownerToken) {
+              bySessionId.delete(rec.realSessionId);
+              rec.realSessionId = realSessionId;
+              bySessionId.set(realSessionId, rec);
+              return 'rebound';
+            }
+            return 'stale-mismatch';
           }
           rec.realSessionId = realSessionId;
           bySessionId.set(realSessionId, rec);
+          return 'bound';
         },
       );
       h.sessionLifecycle.endSession.mockImplementation(async (id) => {
@@ -1582,12 +4195,19 @@ describe('SdkAgentAdapter', () => {
 
       return {
         teardownIds,
-        register(tabId: string): void {
+        register(tabId: string): string {
+          const previous = byTabId.get(tabId);
+          if (previous?.realSessionId) {
+            bySessionId.delete(previous.realSessionId);
+          }
+          const ownerToken = `owner-${tokenSequence++}`;
           byTabId.set(tabId, {
             tabId,
             realSessionId: null,
+            ownerToken,
             config: { projectPath: PROJECT_PATH },
           });
+          return ownerToken;
         },
       };
     }
@@ -1621,11 +4241,12 @@ describe('SdkAgentAdapter', () => {
       options: { prompt?: string } = { prompt: 'first turn' },
     ): Promise<void> {
       h.sessionLifecycle.executeQuery.mockImplementationOnce(async () => {
-        registry.register(TAB_ID);
+        const sessionToken = registry.register(TAB_ID);
         return {
           sdkQuery: createFakeQuery(),
           initialModel: 'claude-sonnet-4-20250514',
           abortController: new AbortController(),
+          sessionToken,
         } as ExecuteQueryResult;
       });
 
@@ -1644,7 +4265,8 @@ describe('SdkAgentAdapter', () => {
       h: AdapterHarness,
       realSessionId: string,
     ): Promise<void> {
-      const transformArg = h.streamTransformer.transform.mock.calls[0][0];
+      const transformCalls = h.streamTransformer.transform.mock.calls;
+      const transformArg = transformCalls[transformCalls.length - 1][0];
       await (
         transformArg.onSessionIdResolved as unknown as (
           tabId: string | undefined,
@@ -1769,6 +4391,110 @@ describe('SdkAgentAdapter', () => {
       expect(typeof seen[0].timestamp).toBe('number');
     });
 
+    it('announces nothing when a displaced callback reports its own id against the replacement', async () => {
+      // Defect 2 of TASK_2026_466, the user-visible half. Tab `03497c14-…` ran
+      // session `7d2539d1-…`, was restarted into `16434295-…`, and the OLD SDK
+      // process stayed alive. Hours later it emitted its own init against the
+      // same tab. The registry refused the bind, correctly — but the adapter
+      // announced the refused id anyway, so the RPC layer, the webview and the
+      // agent-process-manager remap all moved the tab back to the dead session
+      // and every live CLI agent vanished from the strip.
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const registry = wireFakeRegistry(h);
+      const seen = captureResolved(h);
+      const singleSlot = jest.fn();
+      h.adapter.setSessionIdResolvedCallback(singleSlot);
+
+      await startSessionWithPrompt(h, registry);
+      const oldTransformArg = h.streamTransformer.transform.mock.calls[0][0];
+      const oldCallback = oldTransformArg.onSessionIdResolved as unknown as (
+        tabId: string | undefined,
+        realSessionId: string,
+      ) => Promise<void>;
+      await deliverInit(h, REAL_ID);
+      expect(singleSlot).toHaveBeenCalledTimes(1);
+      expect(seen).toHaveLength(1);
+
+      await startSessionWithPrompt(h, registry);
+      const replacementId = '16434295-0000-4000-8000-000000000000';
+      await deliverInit(h, replacementId);
+
+      // The displaced process, still streaming, reports the id it owns through
+      // the callback that captured its now-stale owner token.
+      const displacedId = '7d2539d1-0000-4000-8000-000000000000';
+      await oldCallback(TAB_ID, displacedId);
+
+      expect(singleSlot).toHaveBeenCalledTimes(2);
+      expect(singleSlot).not.toHaveBeenCalledWith(TAB_ID, displacedId);
+      expect(seen).toHaveLength(2);
+      expect(seen[1].realSessionId).toBe(replacementId);
+      expect(
+        h.metadataStore.create.mock.calls.map(([sessionId]) => sessionId),
+      ).not.toContain(displacedId);
+    });
+
+    // -----------------------------------------------------------------
+    // Review finding 3: `stale-mismatch` was the only refusal that stopped
+    // the announcement. `no-record` and `invalid` are refusals too — the
+    // registry holds no tab pointing at that session in either case — and
+    // announcing one tells RPC and webview consumers an identity that does
+    // not exist.
+    // -----------------------------------------------------------------
+
+    it('announces nothing when the tab owns NO record', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const registry = wireFakeRegistry(h);
+      const seen = captureResolved(h);
+      const singleSlot = jest.fn();
+      h.adapter.setSessionIdResolvedCallback(singleSlot);
+
+      await startSessionWithPrompt(h, registry);
+      // The session is ended, so nothing is registered under the tab. Its SDK
+      // process then emits init late.
+      await h.sessionLifecycle.endSession(TAB_ID as SessionId);
+      await deliverInit(h, REAL_ID);
+
+      expect(singleSlot).not.toHaveBeenCalled();
+      expect(seen).toEqual([]);
+      expect(h.metadataStore.create).not.toHaveBeenCalled();
+    });
+
+    it('announces nothing when the registry calls the reported id invalid', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const registry = wireFakeRegistry(h);
+      const seen = captureResolved(h);
+      const singleSlot = jest.fn();
+      h.adapter.setSessionIdResolvedCallback(singleSlot);
+      h.sessionLifecycle.bindRealSessionId.mockReturnValue('invalid');
+
+      await startSessionWithPrompt(h, registry);
+      await deliverInit(h, REAL_ID);
+
+      expect(singleSlot).not.toHaveBeenCalled();
+      expect(seen).toEqual([]);
+      expect(h.metadataStore.create).not.toHaveBeenCalled();
+    });
+
+    it('announces a legitimate FIRST bind exactly once', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const registry = wireFakeRegistry(h);
+      const seen = captureResolved(h);
+      const singleSlot = jest.fn();
+      h.adapter.setSessionIdResolvedCallback(singleSlot);
+
+      await startSessionWithPrompt(h, registry);
+      await deliverInit(h, REAL_ID);
+
+      expect(singleSlot).toHaveBeenCalledTimes(1);
+      expect(singleSlot).toHaveBeenCalledWith(TAB_ID, REAL_ID);
+      expect(seen).toHaveLength(1);
+      expect(seen[0].realSessionId).toBe(REAL_ID);
+    });
+
     it('notifies the SessionIdResolved registry ALONGSIDE the single-slot setter on the resume path', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -1795,6 +4521,33 @@ describe('SdkAgentAdapter', () => {
       );
     });
 
+    it('does not touch resume metadata when the registry refuses the identity', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.bindRealSessionId.mockReturnValue('stale-mismatch');
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+        sessionToken: 'stale-owner',
+      } as ExecuteQueryResult);
+
+      await h.adapter.resumeSession(
+        REAL_ID as SessionId,
+        makeSessionConfig({ tabId: TAB_ID }),
+      );
+      await deliverInit(h, REAL_ID);
+
+      // The refusal has to be the registry's answer to THIS session's token.
+      // Without this, the test still passes if `resumeSession` drops it.
+      expect(h.sessionLifecycle.bindRealSessionId).toHaveBeenCalledWith(
+        TAB_ID,
+        REAL_ID,
+        'stale-owner',
+      );
+      expect(h.metadataStore.touch).not.toHaveBeenCalled();
+    });
+
     // Paired-isolation sibling for the two above: the §0 init-callback blank
     // refusal returns before the notify, so a blank SDK id publishes no rekey
     // signal at all — the reconciliation must never be asked to migrate onto
@@ -1810,5 +4563,489 @@ describe('SdkAgentAdapter', () => {
 
       expect(seen).toEqual([]);
     });
+
+    // The resume path reaches the same blank id from the same place, and it
+    // can run with no tabId at all — so the binding check is not there to stop
+    // it. Without its own guard, a blank id touches metadata under '' and
+    // resolves the webview to ''.
+    it('does not touch metadata or resolve on a blank resume session id', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const seen = captureResolved(h);
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude-sonnet-4-20250514',
+        abortController: new AbortController(),
+        sessionToken: 'resume-owner',
+      } as ExecuteQueryResult);
+
+      await h.adapter.resumeSession(
+        REAL_ID as SessionId,
+        makeSessionConfig({ tabId: TAB_ID }),
+      );
+      await deliverInit(h, '   ');
+
+      expect(h.metadataStore.touch).not.toHaveBeenCalled();
+      expect(seen).toEqual([]);
+    });
+
+    // -----------------------------------------------------------------
+    // TASK_2026_580 component 13: the rotation signal. `'rebound'` on the
+    // new-chat path is the one place a record's id moves, and the fan-out
+    // payload names the id it moved FROM so keyed state can follow it.
+    // -----------------------------------------------------------------
+    describe('session id rotation signal (TASK_2026_580)', () => {
+      const ROTATED_ID = '33333333-3333-4333-8333-333333333333';
+
+      it('carries no previousSessionId on a first bind', async () => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        const registry = wireFakeRegistry(h);
+        const seen = captureResolved(h);
+
+        await startSessionWithPrompt(h, registry);
+        await deliverInit(h, REAL_ID);
+
+        expect(seen).toHaveLength(1);
+        expect(seen[0].realSessionId).toBe(REAL_ID);
+        expect(seen[0]).not.toHaveProperty('previousSessionId');
+        // A fresh query: nothing can be stored under the minted id yet.
+        expect(seen[0].isNewSession).toBe(true);
+      });
+
+      it('names the id the record moved from when its own query rebinds it', async () => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        const registry = wireFakeRegistry(h);
+        const seen = captureResolved(h);
+        const singleSlot = jest.fn();
+        h.adapter.setSessionIdResolvedCallback(singleSlot);
+
+        await startSessionWithPrompt(h, registry);
+        await deliverInit(h, REAL_ID);
+        // Same callback, same owner token, a new id: the registry rebinds.
+        await deliverInit(h, ROTATED_ID);
+
+        expect(h.sessionLifecycle.bindRealSessionId).toHaveLastReturnedWith(
+          'rebound',
+        );
+        expect(seen).toHaveLength(2);
+        expect(seen[1]).toEqual(
+          expect.objectContaining({
+            tabId: TAB_ID,
+            realSessionId: ROTATED_ID,
+            previousSessionId: REAL_ID,
+          }),
+        );
+        expect(singleSlot).toHaveBeenLastCalledWith(TAB_ID, ROTATED_ID);
+        expect(
+          h.metadataStore.create.mock.calls.map(([sessionId]) => sessionId),
+        ).toEqual([REAL_ID, ROTATED_ID]);
+      });
+
+      it('notifies nothing on a stale-mismatch, even though the record held a different id', async () => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        const registry = wireFakeRegistry(h);
+        const seen = captureResolved(h);
+
+        await startSessionWithPrompt(h, registry);
+        const staleCallback = h.streamTransformer.transform.mock.calls[0][0]
+          .onSessionIdResolved as unknown as (
+          tabId: string | undefined,
+          realSessionId: string,
+        ) => Promise<void>;
+        await deliverInit(h, REAL_ID);
+
+        await startSessionWithPrompt(h, registry);
+        await deliverInit(h, ROTATED_ID);
+        expect(seen).toHaveLength(2);
+
+        const displacedId = '44444444-4444-4444-8444-444444444444';
+        await staleCallback(TAB_ID, displacedId);
+
+        expect(h.sessionLifecycle.bindRealSessionId).toHaveLastReturnedWith(
+          'stale-mismatch',
+        );
+        expect(seen).toHaveLength(2);
+        expect(seen.map((payload) => payload.previousSessionId)).toEqual([
+          undefined,
+          undefined,
+        ]);
+      });
+
+      it('carries no previousSessionId on a resume that reports a new id', async () => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        const registry = wireFakeRegistry(h);
+        const seen = captureResolved(h);
+        h.sessionLifecycle.executeQuery.mockImplementationOnce(async () => {
+          // A resume registers under the id being resumed.
+          const sessionToken = registry.register(TAB_ID);
+          h.sessionLifecycle.bindRealSessionId(TAB_ID, REAL_ID, sessionToken);
+          return {
+            sdkQuery: createFakeQuery(),
+            initialModel: 'claude-sonnet-4-20250514',
+            abortController: new AbortController(),
+            sessionToken,
+          } as ExecuteQueryResult;
+        });
+
+        await h.adapter.resumeSession(
+          REAL_ID as SessionId,
+          makeSessionConfig({ tabId: TAB_ID }),
+        );
+        await deliverInit(h, ROTATED_ID);
+
+        expect(h.sessionLifecycle.bindRealSessionId).toHaveLastReturnedWith(
+          'rebound',
+        );
+        expect(seen).toHaveLength(1);
+        expect(seen[0].realSessionId).toBe(ROTATED_ID);
+        expect(seen[0]).not.toHaveProperty('previousSessionId');
+        expect(seen[0]).not.toHaveProperty('isNewSession');
+      });
+
+      // Revision 2 regression guard. `bindRefused` is a truthiness check at
+      // both call sites; if the resume guard ever became always-truthy, every
+      // resume with a tabId would silently skip the touch and both signals.
+      it.each(['bound', 'already-bound'] as const)(
+        'a resume with a tabId whose bind is %s touches metadata once and fires both signals',
+        async (outcome) => {
+          const h = makeAdapter();
+          await h.adapter.initialize();
+          const seen = captureResolved(h);
+          const singleSlot = jest.fn();
+          h.adapter.setSessionIdResolvedCallback(singleSlot);
+          h.sessionLifecycle.bindRealSessionId.mockReturnValue(outcome);
+          h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+            sdkQuery: createFakeQuery(),
+            initialModel: 'claude-sonnet-4-20250514',
+            abortController: new AbortController(),
+            sessionToken: 'resume-owner',
+            capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+          } as ExecuteQueryResult);
+
+          await h.adapter.resumeSession(
+            REAL_ID as SessionId,
+            makeSessionConfig({ tabId: TAB_ID }),
+          );
+          await deliverInit(h, REAL_ID);
+
+          expect(h.sessionLifecycle.bindRealSessionId).toHaveBeenCalledWith(
+            TAB_ID,
+            REAL_ID,
+            'resume-owner',
+          );
+          expect(h.metadataStore.touch).toHaveBeenCalledTimes(1);
+          expect(h.metadataStore.touch).toHaveBeenCalledWith(REAL_ID);
+          expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(
+            REAL_ID,
+            'openrouter',
+          );
+          expect(singleSlot).toHaveBeenCalledTimes(1);
+          expect(singleSlot).toHaveBeenCalledWith(TAB_ID, REAL_ID);
+          expect(seen).toHaveLength(1);
+          expect(seen[0]).toEqual(
+            expect.objectContaining({ tabId: TAB_ID, realSessionId: REAL_ID }),
+          );
+        },
+      );
+
+      it('emits the resumed session ID when the provider write fails', async () => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        const failure = new Error('storage unavailable');
+        h.metadataStore.updateProvider.mockRejectedValueOnce(failure);
+        h.sessionLifecycle.bindRealSessionId.mockReturnValue('bound');
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+          sessionToken: 'resume-owner',
+          capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+        } as ExecuteQueryResult);
+        const resolved = jest.fn();
+        h.adapter.setSessionIdResolvedCallback(resolved);
+
+        await h.adapter.resumeSession(
+          REAL_ID as SessionId,
+          makeSessionConfig({ tabId: TAB_ID }),
+        );
+        await expect(deliverInit(h, REAL_ID)).resolves.toBeUndefined();
+        expect(resolved).toHaveBeenCalledWith(TAB_ID, REAL_ID);
+        expect(h.logger.error).toHaveBeenCalledWith(
+          expect.stringContaining('Failed to update resumed session provider'),
+          failure,
+        );
+      });
+
+      describe('readReboundSource', () => {
+        type ReboundSourceReader = {
+          readReboundSource(
+            tabId: string,
+            realSessionId: string,
+          ): string | undefined;
+        };
+
+        it.each([
+          ['no record', undefined, undefined],
+          [
+            'an unbound record',
+            { tabId: TAB_ID, realSessionId: null },
+            undefined,
+          ],
+          [
+            'a record bound to the same id',
+            { tabId: TAB_ID, realSessionId: ROTATED_ID },
+            undefined,
+          ],
+          [
+            'a record bound to a different id',
+            { tabId: TAB_ID, realSessionId: REAL_ID },
+            REAL_ID,
+          ],
+        ])('answers for %s, and never binds', (_label, record, expected) => {
+          const h = makeAdapter();
+          h.sessionLifecycle.find.mockReturnValue(
+            record as unknown as ReturnType<SessionLifecycleManager['find']>,
+          );
+
+          const reader = h.adapter as unknown as ReboundSourceReader;
+
+          expect(reader.readReboundSource(TAB_ID, ROTATED_ID)).toBe(expected);
+          expect(h.sessionLifecycle.find).toHaveBeenCalledWith(TAB_ID);
+          expect(h.sessionLifecycle.bindRealSessionId).not.toHaveBeenCalled();
+        });
+      });
+    });
   });
+});
+
+describe('SdkAgentAdapter client message identity', () => {
+  it('forwards clientMessageId to the lifecycle queue options', async () => {
+    const h = makeAdapter();
+    await h.adapter.sendMessageToSession(
+      'identity-session' as SessionId,
+      'hello',
+      {
+        clientMessageId: 'client-id',
+        origin: { kind: 'human' },
+        admission: 'require-idle',
+      },
+    );
+    expect(h.sessionLifecycle.sendMessage).toHaveBeenCalledWith(
+      'identity-session',
+      'hello',
+      undefined,
+      undefined,
+      {
+        clientMessageId: 'client-id',
+        origin: { kind: 'human' },
+        admission: 'require-idle',
+      },
+    );
+  });
+});
+
+describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', () => {
+  const PROFILE_A = '11111111-1111-4111-8111-111111111111';
+  const PROFILE_B = '22222222-2222-4222-8222-222222222222';
+  const FINGERPRINT = 'f'.repeat(64);
+  const LIVE_BINDING = {
+    provider: 'claude' as const,
+    routeFingerprint: FINGERPRINT,
+    routeRevision: 0,
+    authEpoch: 0,
+  };
+  const STORED = {
+    version: 1,
+    provider: 'claude',
+    profileId: PROFILE_A,
+    routeRevision: 0,
+    routeFingerprint: FINGERPRINT,
+    authEpoch: 0,
+    runId: '33333333-3333-4333-8333-333333333333',
+    identity: { kind: 'known', ownerKey: 'b'.repeat(64) },
+  };
+
+  function liveRecord(
+    query: ReturnType<typeof createFakeQuery>,
+    accountBinding?: typeof LIVE_BINDING,
+  ) {
+    return {
+      token: 'record-token-live',
+      tabId: 'sess-live',
+      realSessionId: 'sess-live',
+      query,
+      config: {} as AISessionConfig,
+      abortController: new AbortController(),
+      messageQueue: [],
+      awaitingEcho: null,
+      currentTurnClientMessageId: null,
+      interruptRetirement: null,
+      interruptAwaitingResultYieldSequence: null,
+      resolveNext: null,
+      turnInFlight: false,
+      activityHold: null,
+      currentModel: 'claude-sonnet-4-20250514',
+      permissionLevel: 'ask' as const,
+      lastActivityAt: 0,
+      usageCostSource: 'reported' as const,
+      accountingAuthEnv: {} as AuthEnv,
+      capacityRoute: { kind: 'proxy' as const, providerId: 'anthropic' },
+      ...(accountBinding ? { accountBinding } : {}),
+    };
+  }
+
+  async function liveHarness(accountBinding?: typeof LIVE_BINDING) {
+    const h = makeAdapter();
+    await h.adapter.initialize();
+    const query = createFakeQuery();
+    h.sessionLifecycle.find.mockReturnValue(liveRecord(query, accountBinding));
+    h.metadataStore.get.mockResolvedValue({ accountBinding: STORED } as never);
+    return { h, query };
+  }
+
+  const resume = (
+    h: ReturnType<typeof makeAdapter>,
+    accountSelection?: ProviderAccountSelection,
+  ) =>
+    h.adapter.resumeSession(
+      'sess-live' as SessionId,
+      {
+        tabId: 'tab-live',
+        ...(accountSelection ? { accountSelection } : {}),
+      } as AISessionConfig & { tabId: string },
+    );
+
+  it.each<[string, ProviderAccountSelection | undefined]>([
+    ['absent', undefined],
+    ['omitted', { kind: 'omitted' }],
+    ['the same profile', { kind: 'named', profileId: PROFILE_A }],
+  ])(
+    'a live named session with %s selection continues on its owner without a new run',
+    async (_label, selection) => {
+      const { h, query } = await liveHarness(LIVE_BINDING);
+      await expect(resume(h, selection)).resolves.toBeDefined();
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+      expect(h.streamTransformer.transform).toHaveBeenCalledTimes(1);
+      expect(h.streamTransformer.transform.mock.calls[0][0].sdkQuery).toBe(
+        query,
+      );
+    },
+  );
+
+  it.each<[string, ProviderAccountSelection]>([
+    ['a different profile', { kind: 'named', profileId: PROFILE_B }],
+    ['ambient', { kind: 'ambient' }],
+  ])(
+    'a live named session refuses %s with conflict and keeps the run',
+    async (_label, selection) => {
+      const { h } = await liveHarness(LIVE_BINDING);
+      await expect(resume(h, selection)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+      expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
+      expect(h.streamTransformer.transform).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a live named session whose stored binding names another route refuses invalid-bound', async () => {
+    const { h } = await liveHarness(LIVE_BINDING);
+    h.metadataStore.get.mockResolvedValue({
+      accountBinding: { ...STORED, routeFingerprint: 'e'.repeat(64) },
+    } as never);
+    await expect(
+      resume(h, { kind: 'named', profileId: PROFILE_A }),
+    ).rejects.toMatchObject({ code: 'invalid-bound' });
+    expect(h.streamTransformer.transform).not.toHaveBeenCalled();
+  });
+
+  it('a live ambient session refuses an explicit named selection with conflict', async () => {
+    const { h } = await liveHarness();
+    await expect(
+      resume(h, { kind: 'named', profileId: PROFILE_A }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(h.streamTransformer.transform).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ProviderAccountSelection | undefined]>([
+    ['absent', undefined],
+    ['ambient', { kind: 'ambient' }],
+  ])(
+    'a live ambient session with %s selection keeps the existing path and reads no binding',
+    async (_label, selection) => {
+      const { h } = await liveHarness();
+      await expect(resume(h, selection)).resolves.toBeDefined();
+      expect(h.streamTransformer.transform).toHaveBeenCalledTimes(1);
+      expect(h.metadataStore.get).not.toHaveBeenCalled();
+    },
+  );
+
+  it('an inactive named resume hands the selection and resume id to one executor run', async () => {
+    const h = makeAdapter();
+    await h.adapter.initialize();
+    h.sessionLifecycle.find.mockReturnValue(undefined);
+    h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+      sdkQuery: createFakeQuery(),
+      initialModel: 'claude-sonnet-4-20250514',
+      abortController: new AbortController(),
+    } as ExecuteQueryResult);
+    const accountSelection = { kind: 'named' as const, profileId: PROFILE_A };
+    await resume(h, accountSelection);
+    expect(h.sessionLifecycle.executeQuery).toHaveBeenCalledTimes(1);
+    const input = h.sessionLifecycle.executeQuery.mock.calls[0][0];
+    expect(input.resumeSessionId).toBe('sess-live');
+    expect(input.sessionConfig).toMatchObject({ accountSelection });
+  });
+
+  function slashHarness() {
+    const h = makeAdapter();
+    h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValue({
+      sdkQuery: createFakeQuery(),
+      initialModel: 'claude',
+      abortController: new AbortController(),
+    } as ExecuteQueryResult);
+    return h;
+  }
+
+  it('a named slash relaunch runs the named lifecycle with the resolved selection', async () => {
+    const h = slashHarness();
+    await h.adapter.initialize();
+    const accountSelection = { kind: 'named' as const, profileId: PROFILE_A };
+    await expect(
+      h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+        sessionConfig: { projectPath: '/fake/workspace' } as AISessionConfig,
+        accountSelection,
+      }),
+    ).resolves.toBeDefined();
+    const options =
+      h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2];
+    expect(options.sessionConfig).toEqual({
+      projectPath: '/fake/workspace',
+      accountSelection,
+    });
+  });
+
+  it.each<[string, ProviderAccountSelection | undefined]>([
+    ['absent', undefined],
+    ['ambient', { kind: 'ambient' }],
+  ])(
+    'an ambient slash relaunch (%s) passes its session config unchanged',
+    async (_label, accountSelection) => {
+      const h = slashHarness();
+      await h.adapter.initialize();
+      const sessionConfig = {
+        projectPath: '/fake/workspace',
+      } as AISessionConfig;
+      await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+        sessionConfig,
+        ...(accountSelection ? { accountSelection } : {}),
+      });
+      const options =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2];
+      expect(options.sessionConfig).toBe(sessionConfig);
+    },
+  );
 });

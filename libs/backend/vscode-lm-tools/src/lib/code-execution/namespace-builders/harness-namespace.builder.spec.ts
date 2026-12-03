@@ -10,7 +10,7 @@
  *     assembly, allowedTools serialization, return value
  *   - searchMcpRegistry — delegation with default limit
  *   - listInstalledMcpServers — reads .vscode/mcp.json and .mcp.json with
- *     tolerance for IO errors
+ *     tolerance for IO errors, plus the installer's Ptah install intents
  *   - installMcpServer — target/key defaulting, zod config validation, missing
  *     installer degradation, per-target failure warnings
  *   - proposeConfig — zod validation before broadcast
@@ -43,12 +43,17 @@ const fsp = require('fs/promises') as {
 import * as path from 'path';
 import {
   buildHarnessNamespace,
+  resolveEffectivePluginPaths,
   type HarnessNamespaceDependencies,
   type HarnessSkillsDirectory,
   type HarnessMcpRegistrySource,
   type HarnessMcpInstaller,
 } from './harness-namespace.builder';
-import type { SkillShEntry } from '@ptah-extension/shared';
+import {
+  CAPABILITY_POLICY_UNKNOWN_ERROR_NAME,
+  type HarnessProposal,
+  type SkillShEntry,
+} from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -66,9 +71,17 @@ type DiscoveredSkill = {
 };
 
 interface PluginLoaderMock {
-  resolveCurrentPluginPaths: jest.Mock;
+  getEffectivePluginConfig: jest.Mock;
   discoverSkillsForPlugins: jest.Mock;
-  getDisabledSkillIds: jest.Mock;
+}
+
+/** The error agent-sdk's loader throws on an unreadable policy, by name. */
+function policyUnknownError(): Error {
+  const error = new Error(
+    "Ptah couldn't read the capability policy: ~/.ptah/capabilities.json (EACCES)",
+  );
+  error.name = CAPABILITY_POLICY_UNKNOWN_ERROR_NAME;
+  return error;
 }
 
 interface McpRegistryMock {
@@ -94,9 +107,14 @@ function makeDeps(
     disabled?: string[];
     servers?: { servers: Array<{ name: string }>; next_cursor?: string };
     workspaceRoot?: string;
+    /** Session root for the policy read; pass `undefined` explicitly for "none". */
+    policyWorkspaceRoot?: string;
     skillsDirectory?: SkillsDirectoryMock;
     smitheryRegistry?: SmitheryRegistryMock;
     mcpInstaller?: McpInstallerMock;
+    sessionId?: string;
+    saveProposal?: jest.Mock;
+    getProposingTurnStartedAt?: jest.Mock;
   } = {},
 ): {
   deps: HarnessNamespaceDependencies;
@@ -106,6 +124,8 @@ function makeDeps(
   smitheryRegistry?: SmitheryRegistryMock;
   mcpInstaller?: McpInstallerMock;
   broadcast: jest.Mock;
+  saveProposal: jest.Mock;
+  getProposingTurnStartedAt: jest.Mock;
   logger: { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
 } {
   const skills = overrides.skills ?? [];
@@ -113,14 +133,41 @@ function makeDeps(
   const servers = overrides.servers ?? { servers: [] };
 
   const pluginLoader: PluginLoaderMock = {
-    resolveCurrentPluginPaths: jest.fn().mockReturnValue(['/p/one']),
+    getEffectivePluginConfig: jest.fn().mockResolvedValue({
+      config: { enabledPluginIds: [], disabledSkillIds: disabled },
+      fingerprint: 'fp',
+      overlayPluginPaths: ['/p/one'],
+    }),
     discoverSkillsForPlugins: jest.fn().mockReturnValue(skills),
-    getDisabledSkillIds: jest.fn().mockReturnValue(disabled),
   };
   const mcpRegistry: McpRegistryMock = {
     listServers: jest.fn().mockResolvedValue(servers),
   };
   const broadcast = jest.fn();
+  const getProposingTurnStartedAt =
+    overrides.getProposingTurnStartedAt ??
+    jest.fn().mockReturnValue({ release: jest.fn() });
+  const saveProposal =
+    overrides.saveProposal ??
+    jest.fn(
+      async (sessionId: string, configUpdates, isConfigComplete) =>
+        ({
+          version: 1,
+          workspaceRoot: 'D:/ws',
+          sessionId: sessionId.trim(),
+          configUpdates,
+          isConfigComplete,
+          updatedAt: '2026-10-13T00:00:00Z',
+          revisions: [
+            {
+              id: 'revision-1',
+              configUpdates,
+              isConfigComplete,
+              updatedAt: '2026-10-13T00:00:00Z',
+            },
+          ],
+        }) satisfies HarnessProposal,
+    );
   const logger = {
     info: jest.fn(),
     warn: jest.fn(),
@@ -134,7 +181,14 @@ function makeDeps(
     mcpInstaller: overrides.mcpInstaller,
     getWorkspaceRoot: () =>
       overrides.workspaceRoot === undefined ? 'D:/ws' : overrides.workspaceRoot,
+    getPolicyWorkspaceRoot: () =>
+      'policyWorkspaceRoot' in overrides
+        ? overrides.policyWorkspaceRoot
+        : 'D:/ws',
     broadcast,
+    getCallerSdkSessionId: () => overrides.sessionId ?? 'sdk-1',
+    getProposingTurnStartedAt,
+    saveProposal,
     logger,
   };
   return {
@@ -145,6 +199,8 @@ function makeDeps(
     smitheryRegistry: overrides.smitheryRegistry,
     mcpInstaller: overrides.mcpInstaller,
     broadcast,
+    saveProposal,
+    getProposingTurnStartedAt,
     logger,
   };
 }
@@ -154,6 +210,8 @@ function makeInstaller(
     target: string;
     success: boolean;
     configPath: string;
+    deferred?: boolean;
+    code?: string;
     error?: string;
   }> = [
     { target: 'claude', success: true, configPath: 'D:/ws/.mcp.json' },
@@ -195,6 +253,16 @@ beforeEach(() => {
 // Shape
 // ---------------------------------------------------------------------------
 
+/**
+ * No folder open, as the real host reports it: `getWorkspaceRoot()` falls
+ * back to the home directory and only the policy root says "none". A scope
+ * decision that read the former would treat home as a workspace (#84).
+ */
+const NO_FOLDER_OPEN = {
+  workspaceRoot: 'D:/home',
+  policyWorkspaceRoot: undefined,
+} as const;
+
 describe('buildHarnessNamespace — shape', () => {
   it('exposes searchSkills/createSkill/searchMcpRegistry/listInstalledMcpServers/installMcpServer/proposeConfig', () => {
     const { deps } = makeDeps();
@@ -234,13 +302,13 @@ describe('buildHarnessNamespace — installMcpServer', () => {
       stdio,
       ['claude', 'vscode'],
       'D:/ws',
+      'workspace',
     );
+    expect(out.scope).toBe('workspace');
     expect(out.serverKey).toBe('server-name');
     expect(out.targets).toEqual(['claude', 'vscode']);
-    expect(out.installedPaths).toEqual([
-      'D:/ws/.mcp.json',
-      'D:/ws/.vscode/mcp.json',
-    ]);
+    expect(out.recordedTargets).toEqual(['claude', 'vscode']);
+    expect(out).not.toHaveProperty('installedPaths');
     expect(out.warnings).toEqual([]);
   });
 
@@ -263,6 +331,7 @@ describe('buildHarnessNamespace — installMcpServer', () => {
       { type: 'http', url: 'https://example.com/mcp' },
       ['cursor'],
       'D:/ws',
+      'workspace',
     );
     expect(out.targets).toEqual(['cursor']);
   });
@@ -284,13 +353,13 @@ describe('buildHarnessNamespace — installMcpServer', () => {
       stdio,
     );
 
-    expect(out.installedPaths).toEqual(['D:/ws/.mcp.json']);
+    expect(out.recordedTargets).toEqual(['claude']);
     expect(out.warnings).toEqual([
       'Failed to install "owner/srv" to vscode: permission denied',
     ]);
   });
 
-  it('dedupes repeated config paths', async () => {
+  it('names each recorded target once', async () => {
     const mcpInstaller = makeInstaller([
       { target: 'claude', success: true, configPath: 'D:/ws/.mcp.json' },
       { target: 'cursor', success: true, configPath: 'D:/ws/.mcp.json' },
@@ -304,7 +373,7 @@ describe('buildHarnessNamespace — installMcpServer', () => {
       ['claude', 'cursor'],
     );
 
-    expect(out.installedPaths).toEqual(['D:/ws/.mcp.json']);
+    expect(out.recordedTargets).toEqual(['claude', 'cursor']);
   });
 
   it('degrades with a clear error when no installer is wired', async () => {
@@ -359,12 +428,114 @@ describe('buildHarnessNamespace — installMcpServer', () => {
     expect(mcpInstaller.install).not.toHaveBeenCalled();
   });
 
-  it('refuses to install when no workspace folder is open', async () => {
+  it('refuses a default (workspace) install when no folder is open and names the user scope', async () => {
     const mcpInstaller = makeInstaller();
-    const { deps } = makeDeps({ mcpInstaller, workspaceRoot: '' });
+    const { deps } = makeDeps({ mcpInstaller, ...NO_FOLDER_OPEN });
+    const attempt = buildHarnessNamespace(deps).installMcpServer(
+      'owner/srv',
+      stdio,
+    );
+    await expect(attempt).rejects.toThrow(/No workspace folder is open/);
+    await expect(attempt).rejects.toThrow(
+      "or pass scope: 'user' to install for every workspace",
+    );
+    expect(mcpInstaller.install).not.toHaveBeenCalled();
+  });
+
+  it.each(['codex', 'copilot', 'antigravity'] as const)(
+    'refuses the home target %s in workspace scope before any write',
+    async (target) => {
+      const mcpInstaller = makeInstaller();
+      const { deps } = makeDeps({ mcpInstaller });
+      await expect(
+        buildHarnessNamespace(deps).installMcpServer(
+          'owner/srv',
+          stdio,
+          undefined,
+          ['claude', target],
+        ),
+      ).rejects.toThrow("Use scope 'user' to install for home-folder CLIs");
+      expect(mcpInstaller.install).not.toHaveBeenCalled();
+    },
+  );
+
+  it('maps explicit user scope to a global install, home targets allowed', async () => {
+    const mcpInstaller = makeInstaller([
+      {
+        target: 'codex',
+        success: true,
+        configPath: 'D:/home/.codex/config.toml',
+      },
+    ]);
+    const { deps } = makeDeps({ mcpInstaller });
+
+    const out = await buildHarnessNamespace(deps).installMcpServer(
+      'owner/srv',
+      stdio,
+      undefined,
+      ['codex'],
+      'user',
+    );
+
+    expect(mcpInstaller.install).toHaveBeenCalledWith(
+      'owner/srv',
+      'srv',
+      stdio,
+      ['codex'],
+      'D:/ws',
+      'global',
+    );
+    expect(out.scope).toBe('user');
+    expect(out.recordedTargets).toEqual(['codex']);
+  });
+
+  it('records an explicit user-scope install with no folder open', async () => {
+    const mcpInstaller = makeInstaller([
+      {
+        target: 'claude',
+        success: false,
+        configPath: '',
+        deferred: true,
+        code: 'deferred-no-workspace',
+        error: 'Saved for all workspaces.',
+      },
+    ]);
+    const { deps } = makeDeps({ mcpInstaller, ...NO_FOLDER_OPEN });
+
+    const out = await buildHarnessNamespace(deps).installMcpServer(
+      'owner/srv',
+      stdio,
+      undefined,
+      ['claude'],
+      'user',
+    );
+
+    expect(mcpInstaller.install).toHaveBeenCalledWith(
+      'owner/srv',
+      'srv',
+      stdio,
+      ['claude'],
+      undefined,
+      'global',
+    );
+    // Deferred, not failed: one note, no per-target failure warning.
+    expect(out.warnings).toEqual([
+      '"owner/srv" was saved for all workspaces. Ptah serves it in every workspace you open.',
+    ]);
+  });
+
+  it('rejects an unknown scope before any write', async () => {
+    const mcpInstaller = makeInstaller();
+    const { deps } = makeDeps({ mcpInstaller });
     await expect(
-      buildHarnessNamespace(deps).installMcpServer('owner/srv', stdio),
-    ).rejects.toThrow(/No workspace folder is open/);
+      buildHarnessNamespace(deps).installMcpServer(
+        'owner/srv',
+        stdio,
+        undefined,
+        undefined,
+        'global' as never,
+      ),
+    ).rejects.toThrow(/Invalid scope/);
     expect(mcpInstaller.install).not.toHaveBeenCalled();
   });
 });
@@ -376,11 +547,13 @@ describe('buildHarnessNamespace — installMcpServer', () => {
 describe('buildHarnessNamespace — proposeConfig', () => {
   it('rejects invalid configUpdates without broadcasting', async () => {
     const { deps, broadcast } = makeDeps();
-    await expect(
-      buildHarnessNamespace(deps).proposeConfig({
-        persona: { goals: 'not-an-array' },
-      } as never),
-    ).rejects.toThrow(/Invalid configUpdates/);
+    const proposal = buildHarnessNamespace(deps).proposeConfig({
+      persona: { goals: 'not-an-array' },
+    } as never);
+    await expect(proposal).rejects.toThrow(/Invalid configUpdates/);
+    await expect(proposal).rejects.toMatchObject({
+      name: 'HarnessConfigUpdatesError',
+    });
     expect(broadcast).not.toHaveBeenCalled();
   });
 
@@ -412,6 +585,193 @@ describe('buildHarnessNamespace — proposeConfig', () => {
       expect.objectContaining({ isConfigComplete: true }),
     );
     expect(result).toMatch(/complete/i);
+  });
+
+  it('rejects an unresolved session without saving or broadcasting', async () => {
+    const { deps, saveProposal, broadcast, getProposingTurnStartedAt } =
+      makeDeps();
+    deps.getCallerSdkSessionId = () => undefined;
+    const proposal = buildHarnessNamespace(deps).proposeConfig({ name: 'X' });
+    await expect(proposal).rejects.toThrow(/no SDK session/);
+    await expect(proposal).rejects.toMatchObject({
+      name: 'HarnessProposalNoSessionError',
+    });
+    expect(saveProposal).not.toHaveBeenCalled();
+    expect(getProposingTurnStartedAt).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('does not broadcast when persistence fails', async () => {
+    const saveProposal = jest.fn().mockRejectedValue(new Error('disk full'));
+    const release = jest.fn();
+    const getProposingTurnStartedAt = jest.fn().mockReturnValue({
+      turnStartedAt: '2026-10-13T00:00:00Z',
+      release,
+    });
+    const { deps, broadcast } = makeDeps({
+      saveProposal,
+      getProposingTurnStartedAt,
+    });
+    await expect(
+      buildHarnessNamespace(deps).proposeConfig({ name: 'X' }),
+    ).rejects.toThrow('disk full');
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('broadcasts only after saving and uses the stored session id', async () => {
+    const order: string[] = [];
+    const saveProposal = jest.fn(async (_id, update, complete) => {
+      order.push('save');
+      return {
+        version: 1,
+        workspaceRoot: 'D:/ws',
+        sessionId: 'sdk-1',
+        configUpdates: update,
+        isConfigComplete: complete,
+        updatedAt: 'now',
+        revisions: [
+          {
+            id: 'revision-1',
+            configUpdates: update,
+            isConfigComplete: complete,
+            updatedAt: 'now',
+          },
+        ],
+      } as HarnessProposal;
+    });
+    const { deps, broadcast } = makeDeps({
+      saveProposal,
+      sessionId: ' sdk-1 ',
+    });
+    broadcast.mockImplementation(() => order.push('broadcast'));
+    await buildHarnessNamespace(deps).proposeConfig({ name: 'X' });
+    expect(saveProposal).toHaveBeenCalledWith(
+      ' sdk-1 ',
+      { name: 'X' },
+      false,
+      undefined,
+      'D:/ws',
+    );
+    expect(order).toEqual(['save', 'broadcast']);
+    expect(broadcast).toHaveBeenCalledWith(
+      'harness:config-proposed',
+      expect.objectContaining({ sessionId: 'sdk-1' }),
+    );
+  });
+
+  it('freezes the invocation turn before an awaited save and broadcasts its saved revision', async () => {
+    const order: string[] = [];
+    const release = jest.fn(() => order.push('release'));
+    let latestTurn = 'T1';
+    const getProposingTurnStartedAt = jest.fn(() => {
+      order.push('capture');
+      return { turnStartedAt: latestTurn, release };
+    });
+    let finishSave: ((proposal: HarnessProposal) => void) | undefined;
+    const saveProposal = jest.fn(
+      () =>
+        new Promise<HarnessProposal>((resolve) => {
+          order.push('save');
+          finishSave = resolve;
+        }),
+    );
+    const { deps, broadcast } = makeDeps({
+      getProposingTurnStartedAt,
+      saveProposal,
+    });
+    const pending = buildHarnessNamespace(deps).proposeConfig({
+      name: 'inbound',
+    });
+    expect(getProposingTurnStartedAt).toHaveBeenCalledWith('sdk-1', 'D:/ws');
+    expect(saveProposal).toHaveBeenCalledWith(
+      'sdk-1',
+      { name: 'inbound' },
+      false,
+      'T1',
+      'D:/ws',
+    );
+    expect(order).toEqual(['capture', 'save']);
+    latestTurn = 'T3';
+    const savedRevision = {
+      id: 'saved-T1',
+      configUpdates: { name: 'saved' },
+      isConfigComplete: false,
+      updatedAt: 'write-T1',
+      turnStartedAt: 'T1',
+    };
+    finishSave?.({
+      version: 1,
+      workspaceRoot: 'D:/ws',
+      sessionId: 'sdk-1',
+      configUpdates: { name: 'newer-T3' },
+      isConfigComplete: true,
+      updatedAt: 'write-T1',
+      revisions: [
+        savedRevision,
+        {
+          id: 'newer-T3',
+          configUpdates: { name: 'newer-T3' },
+          isConfigComplete: true,
+          updatedAt: 'write-T3',
+          turnStartedAt: 'T3',
+        },
+      ],
+    });
+    await pending;
+    expect(broadcast).toHaveBeenCalledWith('harness:config-proposed', {
+      sessionId: 'sdk-1',
+      configUpdates: savedRevision.configUpdates,
+      isConfigComplete: false,
+      revision: savedRevision,
+    });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['capture', 'save', 'release']);
+  });
+
+  it('passes absent attribution through an ambiguous invocation', async () => {
+    const release = jest.fn();
+    const { deps, saveProposal } = makeDeps({
+      getProposingTurnStartedAt: jest.fn().mockReturnValue({ release }),
+    });
+    await buildHarnessNamespace(deps).proposeConfig({ name: 'X' });
+    expect(saveProposal).toHaveBeenCalledWith(
+      'sdk-1',
+      { name: 'X' },
+      false,
+      undefined,
+      'D:/ws',
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs once and uses the provider fallback when no caller root resolves', async () => {
+    const { deps, saveProposal, logger } = makeDeps({
+      policyWorkspaceRoot: undefined,
+    });
+    const namespace = buildHarnessNamespace(deps);
+    await namespace.proposeConfig({ name: 'First' });
+    await namespace.proposeConfig({ name: 'Second' });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('active workspace'),
+    );
+    expect(saveProposal).toHaveBeenNthCalledWith(
+      1,
+      'sdk-1',
+      { name: 'First' },
+      false,
+      undefined,
+      undefined,
+    );
+    expect(saveProposal).toHaveBeenNthCalledWith(
+      2,
+      'sdk-1',
+      { name: 'Second' },
+      false,
+      undefined,
+      undefined,
+    );
   });
 });
 
@@ -453,8 +813,13 @@ describe('buildHarnessNamespace — searchSkills', () => {
       descriptorId: 'core:lint',
       invocationName: 'lint',
       sourceId: 'core',
-      invocability: 'invocable',
+      // Disabled by the layered policy, so it is not offered as invocable
+      // even though the loader's workspace-only scan stamped it 'invocable'.
+      invocability: 'not-invocable',
     });
+    expect(out.find((s) => s.skillId === 'test')?.invocability).toBe(
+      'invocable',
+    );
   });
 
   it('filters results case-insensitively across id/name/description', async () => {
@@ -477,15 +842,16 @@ describe('buildHarnessNamespace — searchSkills', () => {
     expect(out.every((s) => s.source === 'local')).toBe(true);
   });
 
-  it('discovers skills from resolveCurrentPluginPaths without rescanning the plugins dir', async () => {
-    // resolveCurrentPluginPaths() already unions enabled bundled plugins with
-    // the harness-authored ptah-harness-* dirs, so the namespace must pass it
+  it('discovers skills from the effective overlay without rescanning the plugins dir', async () => {
+    // The effective overlay already unions enabled bundled plugins with the
+    // harness-authored ptah-harness-* dirs, so the namespace must pass it
     // through verbatim rather than re-deriving harness paths from the fs.
     const { deps, pluginLoader } = makeDeps({ skills: sample });
-    pluginLoader.resolveCurrentPluginPaths.mockReturnValue([
-      '/p/one',
-      '/home/.ptah/plugins/ptah-harness-foo',
-    ]);
+    pluginLoader.getEffectivePluginConfig.mockResolvedValue({
+      config: { enabledPluginIds: [], disabledSkillIds: [] },
+      fingerprint: 'fp',
+      overlayPluginPaths: ['/p/one', '/home/.ptah/plugins/ptah-harness-foo'],
+    });
 
     await buildHarnessNamespace(deps).searchSkills();
 
@@ -496,6 +862,207 @@ describe('buildHarnessNamespace — searchSkills', () => {
       '/home/.ptah/plugins/ptah-harness-foo',
     ]);
     expect(fsp.readdir).not.toHaveBeenCalled();
+  });
+
+  // ---------------------------------------------------------------------
+  // TASK_2026_560 P9 G3: the layered policy (workspace ?? global ?? default)
+  // governs the in-session skill list, read ONCE per call, and an unknown
+  // policy lists no local skill while the marketplace half is untouched.
+  // ---------------------------------------------------------------------
+
+  it('reads the layered policy once, for the session workspace root', async () => {
+    const { deps, pluginLoader } = makeDeps({
+      skills: sample,
+      workspaceRoot: 'D:/path-root',
+      policyWorkspaceRoot: 'D:/session-ws',
+    });
+
+    await buildHarnessNamespace(deps).searchSkills();
+
+    expect(pluginLoader.getEffectivePluginConfig).toHaveBeenCalledTimes(1);
+    expect(pluginLoader.getEffectivePluginConfig).toHaveBeenCalledWith(
+      'D:/session-ws',
+    );
+  });
+
+  it('reads the ACTIVE workspace policy (undefined root), never the home fallback, when no session workspace resolves', async () => {
+    // getWorkspaceRoot() falls back to the home directory, whose storage holds
+    // no policy; the policy read must get `undefined` instead, the same root
+    // source getPluginPaths uses.
+    const { deps, pluginLoader } = makeDeps({
+      skills: sample,
+      workspaceRoot: 'D:/home',
+      policyWorkspaceRoot: undefined,
+    });
+
+    await buildHarnessNamespace(deps).searchSkills();
+
+    expect(pluginLoader.getEffectivePluginConfig).toHaveBeenCalledTimes(1);
+    expect(pluginLoader.getEffectivePluginConfig).toHaveBeenCalledWith(
+      undefined,
+    );
+    expect(pluginLoader.getEffectivePluginConfig).not.toHaveBeenCalledWith(
+      'D:/home',
+    );
+  });
+
+  it('does not offer a globally-OFF skill as invocable', async () => {
+    // The workspace records nothing about 'lint'; the global OFF reaches only
+    // the layered config's disabledSkillIds. The loader's own workspace-only
+    // scan still stamps it 'invocable'.
+    const { deps, pluginLoader } = makeDeps({ skills: sample });
+    pluginLoader.getEffectivePluginConfig.mockResolvedValue({
+      config: { enabledPluginIds: [], disabledSkillIds: ['lint'] },
+      fingerprint: 'fp-global-off',
+      overlayPluginPaths: ['/p/one'],
+    });
+
+    const { skills: out } = await buildHarnessNamespace(deps).searchSkills();
+
+    expect(out.find((s) => s.skillId === 'lint')).toMatchObject({
+      isDisabled: true,
+      invocability: 'not-invocable',
+    });
+    expect(out.find((s) => s.skillId === 'test')).toMatchObject({
+      isDisabled: false,
+      invocability: 'invocable',
+    });
+  });
+
+  it('lists none of the skills of a globally-OFF opt-out plugin', async () => {
+    // A global OFF on an opt-out (harness-authored) plugin drops it from the
+    // effective overlay, so its directory is never scanned.
+    const harnessSkill: DiscoveredSkill = {
+      skillId: 'deploy',
+      descriptorId: 'ptah-harness-ops:deploy',
+      invocationName: 'deploy',
+      displayName: 'Deploy',
+      description: 'ships it',
+      pluginId: 'ptah-harness-ops',
+      sourceId: 'ptah-harness-ops',
+      invocability: 'invocable',
+    };
+    const { deps, pluginLoader } = makeDeps();
+    pluginLoader.getEffectivePluginConfig.mockResolvedValue({
+      config: {
+        enabledPluginIds: [],
+        disabledPluginIds: ['ptah-harness-ops'],
+        disabledSkillIds: [],
+      },
+      fingerprint: 'fp-plugin-off',
+      overlayPluginPaths: ['/p/one'],
+    });
+    pluginLoader.discoverSkillsForPlugins.mockImplementation(
+      (paths: string[]) => [
+        ...(paths.includes('/p/one') ? sample : []),
+        ...(paths.includes('/home/.ptah/plugins/ptah-harness-ops')
+          ? [harnessSkill]
+          : []),
+      ],
+    );
+
+    const { skills: out } = await buildHarnessNamespace(deps).searchSkills();
+
+    expect(pluginLoader.discoverSkillsForPlugins).toHaveBeenCalledWith([
+      '/p/one',
+    ]);
+    expect(out.some((s) => s.pluginId === 'ptah-harness-ops')).toBe(false);
+    expect(out.map((s) => s.skillId)).toEqual(['lint', 'test']);
+  });
+
+  it('lists no local skill on an unknown policy, logs why, and leaves the marketplace results unchanged', async () => {
+    const skillsDirectory: SkillsDirectoryMock = {
+      search: jest.fn(async () => [
+        makeSkillShEntry({
+          skillId: 'lint-pro',
+          name: 'Lint Pro',
+          source: 'acme/skills',
+          installs: 7,
+        }),
+      ]),
+    };
+    const { deps, pluginLoader, logger } = makeDeps({
+      skills: sample,
+      skillsDirectory,
+    });
+    pluginLoader.getEffectivePluginConfig.mockRejectedValue(
+      policyUnknownError(),
+    );
+
+    const result = await buildHarnessNamespace(deps).searchSkills('lint');
+
+    // No local skill, and no workspace-only fallback scan.
+    expect(result.skills.some((s) => s.source === 'local')).toBe(false);
+    expect(pluginLoader.discoverSkillsForPlugins).not.toHaveBeenCalled();
+    expect(result.sources).toContainEqual(
+      expect.objectContaining({
+        source: 'local',
+        status: 'failed',
+        count: 0,
+        error: expect.stringContaining('Capability policy is unknown'),
+      }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Capability policy is unknown'),
+    );
+    // The marketplace half is exactly what it would be with a readable policy.
+    expect(skillsDirectory.search).toHaveBeenCalledWith('lint', 50);
+    expect(result.skills).toEqual([
+      expect.objectContaining({
+        skillId: 'lint-pro',
+        source: 'skills.sh',
+        installSource: 'acme/skills',
+        installs: 7,
+      }),
+    ]);
+    expect(result.sources).toContainEqual(
+      expect.objectContaining({ source: 'skills.sh', status: 'ok', count: 1 }),
+    );
+    // Withheld local skills are a failure, never a clean empty answer.
+    expect(result.status).toBe('degraded');
+  });
+
+  it('marks the empty-query answer degraded when an unknown policy withholds local skills', async () => {
+    const { deps, pluginLoader } = makeDeps({ skills: sample });
+    pluginLoader.getEffectivePluginConfig.mockRejectedValue(
+      policyUnknownError(),
+    );
+
+    const result = await buildHarnessNamespace(deps).searchSkills();
+
+    expect(result.skills).toEqual([]);
+    expect(result.status).toBe('degraded');
+  });
+
+  it('treats any other policy read failure restrictively: no local skill, logged, marketplace untouched', async () => {
+    const skillsDirectory: SkillsDirectoryMock = {
+      search: jest.fn(async () => [makeSkillShEntry({ skillId: 'lint-pro' })]),
+    };
+    const { deps, pluginLoader, logger } = makeDeps({
+      skills: sample,
+      skillsDirectory,
+    });
+    pluginLoader.getEffectivePluginConfig.mockRejectedValue(
+      new Error('storage disposed'),
+    );
+
+    const result = await buildHarnessNamespace(deps).searchSkills('lint');
+
+    expect(result.skills.map((s) => `${s.source}:${s.skillId}`)).toEqual([
+      'skills.sh:lint-pro',
+    ]);
+    expect(pluginLoader.discoverSkillsForPlugins).not.toHaveBeenCalled();
+    expect(result.sources).toContainEqual(
+      expect.objectContaining({
+        source: 'local',
+        status: 'failed',
+        error: expect.stringContaining('storage disposed'),
+      }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Capability policy could not be read'),
+    );
+    expect(result.status).toBe('degraded');
   });
 
   it('merges skills.sh results tagged source="skills.sh" with install metadata', async () => {
@@ -726,6 +1293,97 @@ describe('buildHarnessNamespace — searchSkills', () => {
 });
 
 // ---------------------------------------------------------------------------
+// resolveEffectivePluginPaths — the body of PtahAPIBuilder's `getPluginPaths`,
+// the plugin paths handed to a spawned agent (TASK_2026_560 P9 G4)
+// ---------------------------------------------------------------------------
+
+describe('resolveEffectivePluginPaths (spawned-agent getPluginPaths)', () => {
+  function makeLoader(effective: {
+    enabledPluginIds: string[];
+    disabledPluginIds?: string[];
+  }) {
+    return {
+      getEffectivePluginConfig: jest.fn().mockResolvedValue({
+        config: { ...effective, disabledSkillIds: [] },
+        fingerprint: 'fp',
+        overlayPluginPaths: [],
+      }),
+      resolvePluginPaths: jest.fn((ids: string[]) =>
+        ids.map((id) => `/plugins/${id}`),
+      ),
+    };
+  }
+
+  it("passes a globally-ON opt-in plugin's path to the spawned agent", async () => {
+    // The workspace records nothing about 'ptah-angular'; only the global ON
+    // puts it in the layered enabledPluginIds.
+    const loader = makeLoader({ enabledPluginIds: ['ptah-angular'] });
+    const logger = { warn: jest.fn() };
+
+    const paths = await resolveEffectivePluginPaths(loader, 'D:/ws', logger);
+
+    expect(loader.getEffectivePluginConfig).toHaveBeenCalledWith('D:/ws');
+    expect(loader.resolvePluginPaths).toHaveBeenCalledWith(
+      ['ptah-angular'],
+      'D:/ws',
+    );
+    expect(paths).toEqual(['/plugins/ptah-angular']);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps a plugin the layered config also disables out of the agent', async () => {
+    const loader = makeLoader({
+      enabledPluginIds: ['ptah-angular', 'ptah-react'],
+      disabledPluginIds: ['ptah-react'],
+    });
+
+    const paths = await resolveEffectivePluginPaths(loader, 'D:/ws', {
+      warn: jest.fn(),
+    });
+
+    expect(paths).toEqual(['/plugins/ptah-angular']);
+  });
+
+  it('returns undefined when no plugin is enabled', async () => {
+    const loader = makeLoader({ enabledPluginIds: [] });
+
+    const paths = await resolveEffectivePluginPaths(loader, 'D:/ws', {
+      warn: jest.fn(),
+    });
+
+    expect(paths).toBeUndefined();
+    expect(loader.resolvePluginPaths).not.toHaveBeenCalled();
+  });
+
+  it('returns undefined (restrictive) and logs when the policy is unknown', async () => {
+    const loader = makeLoader({ enabledPluginIds: ['ptah-angular'] });
+    loader.getEffectivePluginConfig.mockRejectedValue(policyUnknownError());
+    const logger = { warn: jest.fn() };
+
+    const paths = await resolveEffectivePluginPaths(loader, 'D:/ws', logger);
+
+    expect(paths).toBeUndefined();
+    expect(loader.resolvePluginPaths).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Capability policy is unknown'),
+    );
+  });
+
+  it('returns undefined and logs when path resolution throws, never failing the spawn', async () => {
+    const loader = makeLoader({ enabledPluginIds: ['ptah-angular'] });
+    loader.resolvePluginPaths.mockImplementation(() => {
+      throw new Error('EPERM');
+    });
+    const logger = { warn: jest.fn() };
+
+    await expect(
+      resolveEffectivePluginPaths(loader, undefined, logger),
+    ).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
+  });
+});
+
+// ---------------------------------------------------------------------------
 // createSkill
 // ---------------------------------------------------------------------------
 
@@ -739,12 +1397,13 @@ describe('buildHarnessNamespace — createSkill', () => {
       'Reviews code',
       '# Body',
       ['mcp__ptah__execute_code'],
+      'user',
     );
 
     expect(result.skillId).toBe('code-review-helper');
     expect(result.skillPath).toMatch(/code-review-helper[\\/]SKILL.md$/);
-    // Default scope is user-global, and the result says so — the two scopes
-    // write to different roots and the caller cannot otherwise tell.
+    // Explicit user scope is echoed — the two scopes write to different roots
+    // and the caller cannot otherwise tell.
     expect(result.scope).toBe('user');
     expect(result.pluginId).toBe('ptah-harness-code-review-helper');
     expect(result.skillPath).toContain(
@@ -785,19 +1444,20 @@ describe('buildHarnessNamespace — createSkill', () => {
   // be written user-global with no alternative, so it loaded everywhere.
   // -----------------------------------------------------------------------
 
-  it('writes a workspace-scoped skill under {ws}/.ptah/plugins', async () => {
+  it('defaults to a workspace-scoped skill under {ws}/.ptah/plugins', async () => {
     existsSync.mockReturnValue(false);
-    const { deps } = makeDeps();
+    const { deps, logger } = makeDeps();
 
     const result = await buildHarnessNamespace(deps).createSkill(
       'House Style',
       'This repo only',
       '# Body',
-      undefined,
-      'workspace',
     );
 
     expect(result.scope).toBe('workspace');
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('Created workspace-scoped skill'),
+    );
     expect(result.pluginId).toBe('ptah-harness-house-style');
     expect(result.skillPath).toBe(
       path.join(
@@ -812,20 +1472,38 @@ describe('buildHarnessNamespace — createSkill', () => {
     );
   });
 
-  it('refuses a workspace-scoped skill when no folder is open', async () => {
+  it('refuses a default (workspace) skill when no folder is open and names the user scope', async () => {
     existsSync.mockReturnValue(false);
-    const { deps } = makeDeps({ workspaceRoot: '' });
+    const { deps } = makeDeps(NO_FOLDER_OPEN);
 
-    await expect(
-      buildHarnessNamespace(deps).createSkill(
-        'house-style',
-        'd',
-        'c',
-        undefined,
-        'workspace',
-      ),
-    ).rejects.toThrow(/no workspace folder is open/i);
+    const attempt = buildHarnessNamespace(deps).createSkill(
+      'house-style',
+      'd',
+      'c',
+    );
+    await expect(attempt).rejects.toThrow(/no workspace folder is open/i);
+    await expect(attempt).rejects.toThrow(
+      "or pass scope: 'user' to install for every workspace",
+    );
     expect(fsp.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('writes an explicit user-scoped skill with no folder open', async () => {
+    existsSync.mockReturnValue(false);
+    const { deps } = makeDeps(NO_FOLDER_OPEN);
+
+    const result = await buildHarnessNamespace(deps).createSkill(
+      'house-style',
+      'd',
+      'c',
+      undefined,
+      'user',
+    );
+
+    expect(result.scope).toBe('user');
+    expect(result.skillPath).toContain(
+      path.join('D:/home', '.ptah', 'plugins'),
+    );
   });
 
   it('refuses a slug already taken in the other scope rather than shadowing it', async () => {
@@ -1122,5 +1800,95 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
     const { deps } = makeDeps();
     const out = await buildHarnessNamespace(deps).listInstalledMcpServers();
     expect(out).toEqual([]);
+  });
+
+  // B24: an install through `ptah_harness_install_mcp_server` is recorded as
+  // an intent the gateway serves; no file carries it, so the list reads the
+  // installer's rows too and says where each came from.
+  describe('Ptah install intents', () => {
+    const stdio = { type: 'stdio' as const, command: 'node' };
+    const intentRow = (
+      serverKey: string,
+      target: string,
+      scope: 'global' | 'workspace',
+      removal: 'ptah-managed' | 'none' = 'ptah-managed',
+    ) => ({
+      serverKey,
+      target,
+      configPath: 'D:/home/.ptah/mcp-installed.json',
+      config: stdio,
+      managedByPtah: true,
+      origin: 'ptah-intent',
+      originLabel: 'Ptah',
+      removal,
+      scope,
+    });
+    const withRows = (rows: unknown[] | Error): McpInstallerMock & {
+      listInstalled: jest.Mock;
+    } => ({
+      install: jest.fn(),
+      listInstalled:
+        rows instanceof Error
+          ? jest.fn().mockRejectedValue(rows)
+          : jest.fn().mockResolvedValue(rows),
+    });
+
+    it('lists each recorded server once per scope with its targets, after the files', async () => {
+      existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
+      fsp.readFile.mockResolvedValueOnce(
+        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+      );
+      const mcpInstaller = withRows([
+        intentRow('g', 'codex', 'global'),
+        intentRow('k', 'claude', 'workspace'),
+        intentRow('k', 'cursor', 'workspace'),
+        intentRow('m', 'claude', 'workspace', 'none'),
+        // A file row is already listed from the file itself.
+        { ...intentRow('github', 'claude', 'workspace'), origin: 'harness-config' },
+      ]);
+      const { deps } = makeDeps({ mcpInstaller });
+
+      const out = await buildHarnessNamespace(deps).listInstalledMcpServers();
+
+      expect(mcpInstaller.listInstalled).toHaveBeenCalledWith('D:/ws');
+      expect(out).toEqual([
+        { name: 'github', config: { url: 'x' }, source: '.mcp.json' },
+        {
+          name: 'g',
+          config: stdio,
+          source: 'ptah-intent (global)',
+          targets: ['codex'],
+        },
+        {
+          name: 'k',
+          config: stdio,
+          source: 'ptah-intent (workspace)',
+          targets: ['claude', 'cursor'],
+        },
+        {
+          name: 'm',
+          config: stdio,
+          source: 'ptah-intent (main checkout)',
+          targets: ['claude'],
+        },
+      ]);
+    });
+
+    it('still lists the files, and logs, when the installer cannot list', async () => {
+      existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
+      fsp.readFile.mockResolvedValueOnce(
+        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+      );
+      const { deps, logger } = makeDeps({
+        mcpInstaller: withRows(new Error('store unreadable')),
+      });
+
+      const out = await buildHarnessNamespace(deps).listInstalledMcpServers();
+
+      expect(out.map((s) => s.source)).toEqual(['.mcp.json']);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('store unreadable'),
+      );
+    });
   });
 });

@@ -106,12 +106,14 @@ export interface TurnStopSnapshot {
   readonly backgroundTasks: readonly SdkBackgroundTaskSummary[];
   readonly sessionCrons: readonly SdkSessionCronSummary[];
   readonly terminalReason: SdkTerminalReason | null;
+  readonly lastAssistantMessage?: string | null;
 }
 
 /** What the `StopFailure` hook reports; consumed at `settleTurn`. */
 export interface TurnFailureSnapshot {
   readonly error: SdkAssistantMessageError;
   readonly terminalReason: SdkTerminalReason | null;
+  readonly lastAssistantMessage?: string | null;
 }
 
 interface TurnRecord {
@@ -120,6 +122,27 @@ interface TurnRecord {
   failure: TurnFailureSnapshot | null;
   /** Dedupe: one 'generating' per turn, however many assistant messages. */
   generatingEmitted: boolean;
+  /**
+   * True while the current turn has been observed by at least one of
+   * {`markGenerating`, a hook handler, the result transformer} and has not
+   * yet settled. `openTurn()` allocates `openTurnId` the first time any of
+   * those sources asks, whichever that is, and `settleTurn` / `forceIdle`
+   * close it so the NEXT `openTurn()` call allocates fresh (TASK_2026_2378
+   * D11 — replaces D9's `openTurnRevision`, which was written only by
+   * `markGenerating` and so could still disagree with a hook that read it
+   * before the stream consumer caught up to the turn's first chunk).
+   */
+  turnOpen: boolean;
+  /**
+   * The current (or, once closed, the last) turn's stable correlation id.
+   * Opaque: never compared against `state.revision`. `0` until the first
+   * turn is opened (and again after an eviction re-seed — the same
+   * accepted, self-healing limitation as the snapshots, see
+   * `TURN_RECORD_MAP_LIMIT`).
+   */
+  openTurnId: number;
+  /** Next id `openTurn()` allocates. Monotonic per session id, never reset. */
+  nextTurnSeq: number;
 }
 
 type TurnStateDraft = Omit<SessionTurnState, 'revision' | 'timestamp'>;
@@ -235,6 +258,7 @@ export function toTurnStateEvent(
     backgroundTasks: state.backgroundTasks,
     sessionCrons: state.sessionCrons,
     terminalReason: state.terminalReason,
+    lastAssistantMessage: state.lastAssistantMessage ?? null,
     ...(state.error !== undefined ? { error: state.error } : {}),
   };
 }
@@ -264,6 +288,16 @@ function mergeRecords(from: TurnRecord, to: TurnRecord): TurnRecord {
     failure: to.failure ?? from.failure,
     generatingEmitted:
       generating !== null || to.generatingEmitted || from.generatingEmitted,
+    // The side with an OPEN turn holds the freshest turn id (a turn can be
+    // open before the phase flips to `generating`, e.g. a hook fired first);
+    // otherwise the larger of the two, so the id never goes backwards.
+    turnOpen: to.turnOpen || from.turnOpen,
+    openTurnId: to.turnOpen
+      ? to.openTurnId
+      : from.turnOpen
+        ? from.openTurnId
+        : Math.max(from.openTurnId, to.openTurnId),
+    nextTurnSeq: Math.max(from.nextTurnSeq, to.nextTurnSeq),
   };
 }
 
@@ -328,6 +362,8 @@ export class SessionTurnStateRegistry {
       sessionCrons: [],
       terminalReason: null,
     });
+    // Idempotent: if a hook already opened this turn, keep its id.
+    this.openTurn(sessionId);
     this.notifyGeneratingChange();
     return state;
   }
@@ -346,7 +382,10 @@ export class SessionTurnStateRegistry {
    * `result` message — the turn boundary on the stream. Derives the terminal
    * phase from the snapshots, consumes them, and re-arms the generating dedupe.
    */
-  settleTurn(sessionId: string): SessionTurnState {
+  settleTurn(
+    sessionId: string,
+    terminalReason?: SdkTerminalReason | null,
+  ): SessionTurnState {
     const record = this.ensure(sessionId);
     const stop = record.stopSnapshot;
     const failure = record.failure;
@@ -364,12 +403,21 @@ export class SessionTurnStateRegistry {
     record.stopSnapshot = null;
     record.failure = null;
     record.generatingEmitted = false;
+    record.turnOpen = false;
 
     const state = this.commit(sessionId, record, {
       phase,
       backgroundTasks,
       sessionCrons,
-      terminalReason: failure?.terminalReason ?? stop?.terminalReason ?? null,
+      // The SDK reports the outcome on `result`, not on either Stop hook.
+      // Keep snapshot fallbacks for callers that settle without a result.
+      terminalReason:
+        terminalReason ??
+        failure?.terminalReason ??
+        stop?.terminalReason ??
+        null,
+      lastAssistantMessage:
+        failure?.lastAssistantMessage ?? stop?.lastAssistantMessage ?? null,
       ...(failure ? { error: failure.error } : {}),
     });
     this.notifyGeneratingChange();
@@ -407,6 +455,7 @@ export class SessionTurnStateRegistry {
       backgroundTasks: [...backgroundTasks],
       sessionCrons: current.sessionCrons,
       terminalReason: current.terminalReason,
+      lastAssistantMessage: current.lastAssistantMessage ?? null,
       ...(current.error !== undefined ? { error: current.error } : {}),
     });
   }
@@ -420,6 +469,7 @@ export class SessionTurnStateRegistry {
     record.stopSnapshot = null;
     record.failure = null;
     record.generatingEmitted = false;
+    record.turnOpen = false;
     const state = this.commit(sessionId, record, {
       phase: 'idle',
       backgroundTasks: [],
@@ -432,6 +482,52 @@ export class SessionTurnStateRegistry {
 
   get(sessionId: string): SessionTurnState | undefined {
     return this.records.get(sessionId)?.state;
+  }
+
+  /**
+   * True when a Stop or StopFailure hook already left a snapshot for the
+   * session's open turn. Read-only: it never creates a record.
+   */
+  hasHookSnapshot(sessionId: string): boolean {
+    const record = this.records.get(sessionId);
+    return Boolean(record && (record.stopSnapshot || record.failure));
+  }
+
+  /**
+   * The current turn's stable correlation id: get-or-open, NOT read-only.
+   * Whichever of {`markGenerating`, a hook handler, `ResultMessageTransformer`}
+   * asks first for a given turn allocates its id; every later asker for the
+   * SAME (still-open) turn gets that same id back, regardless of which
+   * source got there first (TASK_2026_2378 D11 — replaces D9's
+   * `openTurnRevision`, which only `markGenerating` could write, so a hook
+   * that ran before the stream consumer reached the turn's first chunk read a
+   * stale id while the later `result` read a fresh one — two ids for one
+   * turn). `settleTurn` / `forceIdle` close the turn, so the next call after
+   * either allocates a fresh id. Callers that need the dedupe key
+   * (TASK_2026_2378 review finding 1) must still call this AT THE POINT they
+   * learn the turn ended — a hook handler right before it emits, or
+   * `ResultMessageTransformer` right before it calls `settleTurn`. Always a
+   * number: `0` before this session id has ever had a first turn.
+   */
+  openTurn(sessionId: string): number {
+    const record = this.ensure(sessionId);
+    if (!record.turnOpen) {
+      record.turnOpen = true;
+      record.openTurnId = record.nextTurnSeq++;
+    }
+    return record.openTurnId;
+  }
+
+  /**
+   * `openTurn`'s id for this session, only if a turn is already open.
+   * Read-only: never creates a record, never allocates. For a caller that
+   * must try more than one session-id alias (TASK_2026_2378 D11) and only
+   * open a turn as a last resort, so trying an alias that turns out to be
+   * the wrong one cannot itself allocate a spurious id under that alias.
+   */
+  peekOpenTurn(sessionId: string): number | undefined {
+    const record = this.records.get(sessionId);
+    return record?.turnOpen ? record.openTurnId : undefined;
   }
 
   /**
@@ -510,6 +606,9 @@ export class SessionTurnStateRegistry {
       stopSnapshot: null,
       failure: null,
       generatingEmitted: false,
+      turnOpen: false,
+      openTurnId: 0,
+      nextTurnSeq: 1,
     };
     // Mutating paths that create records or accept every phase reach them
     // through here. `applySnapshot` preserves its do-not-create/phase guards
@@ -576,6 +675,8 @@ export class SessionTurnStateRegistry {
     draft: TurnStateDraft,
   ): SessionTurnState {
     const next: SessionTurnState = {
+      // A new turn or forced idle must never retain the previous turn's recap.
+      lastAssistantMessage: null,
       ...draft,
       revision: record.state.revision + 1,
       timestamp: Date.now(),

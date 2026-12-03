@@ -65,6 +65,8 @@ function parseStringArray(raw: string | null | undefined): readonly string[] {
       return parsed.filter((x): x is string => typeof x === 'string');
     }
   } catch {
+    // degradation-audit: optional-capability - pure row parser; a malformed
+    // JSON column reads as an empty list, the same as an absent one.
     return [];
   }
   return [];
@@ -311,6 +313,7 @@ export class CorpusStore {
            FROM corpus_memories cm
            JOIN memories m ON m.id = cm.memory_id
           WHERE cm.corpus_id = ?
+            AND m.quarantined_at IS NULL
           ORDER BY cm.ord ASC`,
       )
       .all(corpus.id) as Array<{

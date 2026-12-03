@@ -1,3 +1,4 @@
+import { AgentMonitorStore } from './agent-monitor.store';
 /**
  * `finalizeSessionHistory` — O(E + M) indexing (TASK_2026_437 C16, AC-11).
  *
@@ -140,8 +141,6 @@ class HistoryBuilder {
         toolCallMap: new Map(),
         textAccumulators: new Map(this.textAccumulators),
         toolInputAccumulators: new Map(),
-        agentSummaryAccumulators: new Map(),
-        agentContentBlocksMap: new Map(),
         currentMessageId: null,
         currentTokenUsage: null,
         eventsByMessage: new Map(),
@@ -335,7 +334,7 @@ function legacyHistoryMessages(
       (e) => e.eventType === 'message_complete' && e.messageId === messageId,
     ) as MessageCompleteEvent | undefined;
     let tokens: { input: number; output: number } | undefined;
-    let cost: number | undefined;
+    let cost: number | null | undefined;
     let duration: number | undefined;
 
     if (completeEvent?.tokenUsage) {
@@ -501,6 +500,15 @@ describe('MessageFinalizationService.finalizeSessionHistory — O(E + M) indexin
       (state, messageId) => service.extractTextForMessage(state, messageId),
     );
   }
+
+  it('registers history candidates through the shared builder at finalization', () => {
+    const fixture = representativeFixture();
+    const monitor = TestBed.inject(AgentMonitorStore);
+    const register = jest.spyOn(monitor, 'registerHistoryCandidates');
+    load(fixture);
+    service.finalizeSessionHistory('tab-1');
+    expect(register).toHaveBeenCalledWith('sess-1', expect.any(Array));
+  });
 
   describe('equivalence with the pre-change algorithm', () => {
     const cases: ReadonlyArray<[string, () => HistoryFixture]> = [

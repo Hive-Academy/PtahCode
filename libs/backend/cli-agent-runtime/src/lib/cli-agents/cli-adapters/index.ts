@@ -15,13 +15,14 @@ export {
   spawnCli,
   assertCommandLineWithinLimit,
   CliCommandLineTooLongError,
+  PTAH_LANE_POLICY,
 } from './cli-adapter.utils';
-export { fixPath } from './fix-path';
+export { fixPath, fixPathReady } from './fix-path';
 export { ptahMcpServerUrl } from './ptah-mcp-url';
-export { CodexCliAdapter } from './codex-cli.adapter';
-export { CopilotSdkAdapter } from './copilot-sdk.adapter';
-export { CopilotPermissionBridge } from './copilot-permission-bridge';
+export { CopilotCliAdapter } from './copilot-cli.adapter';
 export { CursorCliAdapter } from './cursor-cli.adapter';
 export { AntigravityCliAdapter } from './antigravity-cli.adapter';
 export { OpencodeCliAdapter } from './opencode-cli.adapter';
 export { PiCliAdapter } from './pi-cli.adapter';
+export { GrokCliAdapter } from './grok-cli.adapter';
+export { KimiCliAdapter } from './kimi-cli.adapter';

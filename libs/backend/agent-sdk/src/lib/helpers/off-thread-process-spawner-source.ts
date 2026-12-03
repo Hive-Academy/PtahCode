@@ -35,13 +35,14 @@
  *
  * Protocol (see `off-thread-process-spawner.ts` for the typed mirror). Every
  * message in both directions carries the `id` of the lease it belongs to:
- *   host -> worker: { type: 'spawn', id, command, args, cwd, env, stderrMode,
- *                     detached, windowsHide, windowsVerbatimArguments }
+ *   host -> worker: { type: 'spawn', id, command, args, cwd, env, stdioMode,
+ *                     stderrMode, detached, windowsHide,
+ *                     windowsVerbatimArguments, launchGuard? }
  *                 | { type: 'stdin', id, chunk: Uint8Array }
  *                 | { type: 'stdin-end', id }
  *                 | { type: 'kill', id, signal }
  *                 | { type: 'pause', id } | { type: 'resume', id }
- *   worker -> host: { type: 'spawned', id, pid }
+ *   worker -> host: { type: 'spawned', id, pid, startedAt }
  *                 | { type: 'stdout', id, chunk: Uint8Array }
  *                 | { type: 'stderr', id, text }
  *                 | { type: 'stderr-chunk', id, chunk: Uint8Array }
@@ -68,6 +69,11 @@
  * on it, and decoding in the worker instead would split a multi-byte character
  * across two chunks. `'ignore'` never pipes stderr at all.
  *
+ * **`stdioMode: 'ignore'` pipes nothing (user-console children).** The child
+ * gets three `ignore` slots, so it has no stdout to read: `stdout-end` is
+ * posted right after `spawned`, and `stdin`/`pause`/`resume` find no stream.
+ * Any other value (or none, from an older host) keeps the piped shape.
+ *
  * **The Windows command is already resolved when it arrives.** `cross-spawn`'s
  * parser runs on the HOST and sends the resolved `command`, `args` and
  * `windowsVerbatimArguments`, so a `.cmd` wrapper works here with a plain
@@ -82,6 +88,15 @@
  * own enumerable extras reliably, so the error is flattened into a plain object
  * here and rebuilt on the host.
  *
+ * **`launchGuard` is checked HERE, immediately before `spawn`** (TASK_2026_559
+ * Lane K, closing review r2 finding 1). The host decided to launch on another
+ * thread, possibly long before this message is consumed; a caller whose
+ * authorization rests on files (a consent record, the approved binary's
+ * identity) sends those facts, and this thread re-reads them synchronously and
+ * spawns in the same turn, or refuses with an `error` whose `code` is
+ * `ELAUNCHGUARD` and creates no child. `launchGuardRefusal` below is a twin of
+ * `platform-core/src/utils/launch-guard.ts`; the spec drives both.
+ *
  * **`stdout-end` is posted exactly once per child, from either source.** A
  * successful run ends it when the pipe closes; a failed spawn (ENOENT) never
  * emits `exit` at all and its stdio stream is destroyed rather than ended, so
@@ -92,6 +107,8 @@
 export const OFF_THREAD_SPAWNER_WORKER_SOURCE = String.raw`
 const { parentPort } = require('node:worker_threads');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
 
 if (!parentPort) {
   throw new Error('off-thread spawner worker started without a parentPort');
@@ -100,11 +117,15 @@ if (!parentPort) {
 // The child this worker serves now. Replaced wholesale by every 'spawn'
 // message, so a reused worker carries nothing over from the previous child.
 let current = null;
+if (typeof process.on === 'function') process.on('exit', function () { if (current) closeJob(current); });
 
 function createState(message) {
   return {
     id: message.id,
     child: null,
+    job: null,
+    jobBinding: null,
+    exited: false,
     stdoutEnded: false,
     stderrEnded: false,
     streamStderr: message.stderrMode === 'stream',
@@ -112,6 +133,15 @@ function createState(message) {
     pendingEnd: false,
     pendingKill: null,
   };
+}
+
+function closeJob(state) {
+  if (!state.job) return;
+  const handle = state.job;
+  state.job = null;
+  try { state.jobBinding.closeJob(handle); } catch (err) {
+    send(state, { type: 'job-close-error', message: String(err) });
+  }
 }
 
 function send(state, message, transfer) {
@@ -166,22 +196,122 @@ function endStdin(state) {
 }
 
 function killChild(state, signal) {
-  if (!state.child) return;
+  if (!state.child || state.exited) return;
+  if (process.platform === 'win32' && state.child.pid) {
+    const systemRoot = process.env.SystemRoot || process.env.windir;
+    const taskkill = systemRoot ? systemRoot + '\\System32\\taskkill.exe' : 'taskkill';
+    try {
+      require('node:child_process').execFile(taskkill,
+        ['/PID', String(state.child.pid), '/T', '/F'],
+        { windowsHide: true, timeout: 3000 }, function (err, stdout, stderr) {
+          try {
+            if (!err) return;
+            if (err.code === 128 || /not found|no running instance of the task/i.test(String(stdout) + String(stderr))) return;
+            if (!state.exited) {
+              try { state.child.kill(signal || 'SIGTERM'); }
+              catch (killErr) {
+                if (!killErr || killErr.code !== 'ESRCH') send(state, { ...flattenError(killErr), code: 'TREE_KILL_FAILED' });
+              }
+            }
+            send(state, { type: 'error', code: 'TREE_KILL_FAILED',
+              message: 'taskkill failed: ' + (String(stderr).trim() || err.message) });
+          } finally {
+            closeJob(state);
+          }
+        });
+    } catch (err) {
+      closeJob(state);
+      if (!state.exited) {
+        try { state.child.kill(signal || 'SIGTERM'); }
+        catch (killErr) {
+          if (!killErr || killErr.code !== 'ESRCH') send(state, { ...flattenError(killErr), code: 'TREE_KILL_FAILED' });
+        }
+      }
+      send(state, { type: 'error', code: 'TREE_KILL_FAILED',
+        message: 'taskkill failed: ' + String(err) });
+    }
+    return;
+  }
+  closeJob(state);
   try {
     state.child.kill(signal || 'SIGTERM');
   } catch (err) {
-    // ESRCH: the host's direct process.kill already reaped it.
+    if (!err || err.code !== 'ESRCH') send(state, { ...flattenError(err), code: 'TREE_KILL_FAILED' });
+  }
+}
+
+function samePath(a, b) {
+  return process.platform === 'win32'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
+
+// Twin of platform-core's launchGuardRefusal: null when every fact holds.
+function launchGuardRefusal(guard) {
+  if (!guard) return null;
+  try {
+    const contents = guard.fileContents || [];
+    for (let i = 0; i < contents.length; i++) {
+      const digest = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(contents[i].path))
+        .digest('hex');
+      if (digest !== contents[i].sha256) return 'content';
+    }
+    const identities = guard.fileIdentities || [];
+    for (let i = 0; i < identities.length; i++) {
+      const expected = identities[i];
+      if (!samePath(fs.realpathSync.native(expected.path), expected.realpath)) {
+        return 'identity';
+      }
+      const stats = fs.statSync(expected.path);
+      if (expected.size !== undefined && stats.size !== expected.size) {
+        return 'identity';
+      }
+      if (expected.mtimeMs !== undefined && stats.mtimeMs !== expected.mtimeMs) {
+        return 'identity';
+      }
+      if (expected.devIno !== undefined && expected.devIno !== null) {
+        const big = fs.statSync(expected.path, { bigint: true });
+        if (
+          big.ino !== BigInt(0) &&
+          String(big.dev) + ':' + String(big.ino) !== expected.devIno
+        ) {
+          return 'identity';
+        }
+      }
+    }
+    return null;
+  } catch (err) {
+    return 'unreadable';
   }
 }
 
 function startChild(state, message) {
   const stderrMode = message.stderrMode || 'ignore';
+  const stdio =
+    message.stdioMode === 'ignore'
+      ? ['ignore', 'ignore', 'ignore']
+      : ['pipe', 'pipe', stderrMode === 'ignore' ? 'ignore' : 'pipe'];
+  const refusal = launchGuardRefusal(message.launchGuard);
+  if (refusal !== null) {
+    send(state, {
+      type: 'error',
+      message: 'launch guard refused the spawn (' + refusal + ')',
+      code: 'ELAUNCHGUARD',
+    });
+    endStdoutOnce(state);
+    endStderrOnce(state);
+    return;
+  }
   let child;
+  let startedAt;
   try {
+    startedAt = Date.now();
     child = spawn(message.command, message.args, {
       cwd: message.cwd,
       env: message.env,
-      stdio: ['pipe', 'pipe', stderrMode === 'ignore' ? 'ignore' : 'pipe'],
+      stdio: stdio,
       windowsHide: message.windowsHide !== false,
       detached: message.detached === true,
       windowsVerbatimArguments: message.windowsVerbatimArguments === true,
@@ -193,10 +323,24 @@ function startChild(state, message) {
     return;
   }
   state.child = child;
+  let job;
+  if (message.windowsJobPolicy === 'job' && message.windowsJobBinaryPath && child.pid) {
+    try {
+      const binding = require(message.windowsJobBinaryPath);
+      if (!binding || typeof binding.createJobForPid !== 'function' || typeof binding.closeJob !== 'function') throw new Error('Windows job native binary has an invalid binding shape');
+      state.jobBinding = binding;
+      state.job = binding.createJobForPid(child.pid);
+      job = { ok: true };
+    } catch (err) {
+      job = { ok: false, message: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined };
+    }
+  }
 
   send(state, {
     type: 'spawned',
     pid: child.pid === undefined ? null : child.pid,
+    startedAt: startedAt,
+    job: job,
   });
 
   child.on('error', function (err) {
@@ -206,19 +350,26 @@ function startChild(state, message) {
   });
 
   child.on('exit', function (code, signal) {
+    state.exited = true;
+    closeJob(state);
     send(state, { type: 'exit', code: code, signal: signal });
   });
 
-  const onStdoutEnd = function () {
+  if (child.stdout) {
+    const onStdoutEnd = function () {
+      endStdoutOnce(state);
+    };
+    child.stdout.on('data', function (chunk) {
+      const view = new Uint8Array(chunk);
+      send(state, { type: 'stdout', chunk: view }, [view.buffer]);
+    });
+    child.stdout.on('end', onStdoutEnd);
+    child.stdout.on('close', onStdoutEnd);
+    child.stdout.on('error', onStdoutEnd);
+  } else {
+    // An ignore-stdio child has no stdout: there is nothing left to drain.
     endStdoutOnce(state);
-  };
-  child.stdout.on('data', function (chunk) {
-    const view = new Uint8Array(chunk);
-    send(state, { type: 'stdout', chunk: view }, [view.buffer]);
-  });
-  child.stdout.on('end', onStdoutEnd);
-  child.stdout.on('close', onStdoutEnd);
-  child.stdout.on('error', onStdoutEnd);
+  }
 
   if (child.stderr) {
     if (state.streamStderr) {
@@ -267,6 +418,7 @@ function startChild(state, message) {
 parentPort.on('message', function (message) {
   if (!message || typeof message !== 'object') return;
   if (message.type === 'spawn') {
+    if (current) closeJob(current);
     current = createState(message);
     startChild(current, message);
     return;

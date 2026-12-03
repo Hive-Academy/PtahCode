@@ -71,10 +71,10 @@ describe('EventFeedComponent', () => {
     fixture.detectChanges();
 
     const root = fixture.nativeElement as HTMLElement;
-    const badge = root.querySelector('.badge');
+    const badge = root.querySelector('[data-ptah-badge]');
     expect(badge).not.toBeNull();
-    expect(badge?.classList.contains('badge-error')).toBe(true);
-    expect(badge?.classList.contains('badge-warning')).toBe(false);
+    expect(badge?.getAttribute('data-tone')).toBe('err');
+    expect(badge?.getAttribute('data-tone')).not.toBe('warn');
     expect(badge?.textContent ?? '').toContain('curator-error');
     expect(root.textContent ?? '').toContain('curator llm query failed');
   });
@@ -94,6 +94,63 @@ describe('EventFeedComponent', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('promoted=3');
     expect(text).toContain('1m ago');
+  });
+
+  // TASK_2026_621: the stats summary used to keep only the first three
+  // entries, which hid a boot scan's stalled and failed counts.
+  it('shows boot-scan failed, given-up and stalled counts with the warning tone', () => {
+    const fixture = TestBed.createComponent(EventFeedComponent);
+    fixture.componentRef.setInput('events', [
+      {
+        kind: 'boot-scan',
+        timestamp: 1,
+        stats: {
+          scanned: 5,
+          succeeded: 3,
+          skipped: 0,
+          stalled: 1,
+          failed: 1,
+          retried: 2,
+          recovered: 1,
+          givenUp: 1,
+        },
+      } satisfies MemoryCuratorEventWire,
+    ]);
+    fixture.componentRef.setInput('now', 1_000);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const text = root.textContent ?? '';
+    expect(text).toContain('scanned=5');
+    expect(text).toContain('succeeded=3');
+    expect(text).toContain('failed (queued for retry)=1');
+    expect(text).toContain('retried=2');
+    expect(text).toContain('recovered=1');
+    expect(text).toContain('given up=1');
+    expect(text).toContain('stopped early by a gate');
+    expect(text).not.toContain('skipped=');
+    expect(
+      root.querySelector('[data-ptah-badge]')?.getAttribute('data-tone'),
+    ).toBe('warn');
+  });
+
+  it('keeps a clean boot scan at the info tone', () => {
+    const fixture = TestBed.createComponent(EventFeedComponent);
+    fixture.componentRef.setInput('events', [
+      {
+        kind: 'boot-scan',
+        timestamp: 1,
+        stats: { scanned: 2, succeeded: 2, skipped: 0, stalled: 0, failed: 0 },
+      } satisfies MemoryCuratorEventWire,
+    ]);
+    fixture.componentRef.setInput('now', 1_000);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent ?? '').toContain('scanned=2, succeeded=2');
+    expect(
+      root.querySelector('[data-ptah-badge]')?.getAttribute('data-tone'),
+    ).toBe('info');
   });
 
   it('renders user-cue-trigger with cue text', () => {
@@ -167,5 +224,76 @@ describe('EventFeedComponent', () => {
     expect(text).toContain('rate-limited');
     expect(text).toContain('Limit 60/hour reached');
     expect(text).toMatch(/resets at \d{1,2}:\d{2}/);
+  });
+
+  function renderOne(ev: MemoryCuratorEventWire): HTMLElement {
+    const fixture = TestBed.createComponent(EventFeedComponent);
+    fixture.componentRef.setInput('events', [ev]);
+    fixture.componentRef.setInput('now', ev.timestamp + 1000);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it.each([
+    ['failed', 'err'],
+    ['stalled', 'warn'],
+    ['ran', 'ok'],
+  ])('gives a %s manual run the %s tone', (outcome, badgeTone) => {
+    const root = renderOne({
+      kind: 'manual-run',
+      timestamp: 5_000,
+      stats: { outcome, extracted: 0, merged: 0, created: 0, skipped: 0 },
+    });
+    expect(
+      root.querySelector('[data-ptah-badge]')?.getAttribute('data-tone'),
+    ).toBe(badgeTone);
+  });
+
+  it('renders reason-based gate text for a curator stall without a limit', () => {
+    const root = renderOne({
+      kind: 'rate-limited',
+      timestamp: 5_000,
+      stats: {
+        source: 'curator-llm',
+        reason: 'provider-cooling-down',
+        providerId: 'p',
+      },
+    });
+    const text = root.querySelector('li')?.textContent ?? '';
+    expect(text).toContain('Skipped: the provider is rate-limited');
+    expect(text).not.toContain('Rate limit reached');
+  });
+
+  it('renders no-output stalls as finished without a result', () => {
+    const root = renderOne({
+      kind: 'rate-limited',
+      timestamp: 5_000,
+      stats: { source: 'curator-llm', reason: 'no-output' },
+    });
+    expect(root.querySelector('li')?.textContent ?? '').toContain(
+      'Finished without a result',
+    );
+  });
+
+  it('falls back to generic gate text for an unknown reason', () => {
+    const root = renderOne({
+      kind: 'rate-limited',
+      timestamp: 5_000,
+      stats: { source: 'x', reason: 'something-new' },
+    });
+    expect(root.querySelector('li')?.textContent ?? '').toContain(
+      'Skipped by a gate',
+    );
+  });
+
+  it('keeps the hourly-limit wording when a limit is present', () => {
+    const root = renderOne({
+      kind: 'rate-limited',
+      timestamp: 5_000,
+      stats: { source: 'boot', limit: 6, usedThisWindow: 6 },
+    });
+    expect(root.querySelector('li')?.textContent ?? '').toContain(
+      'Limit 6/hour reached',
+    );
   });
 });

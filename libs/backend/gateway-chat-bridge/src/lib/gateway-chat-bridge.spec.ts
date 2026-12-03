@@ -70,10 +70,18 @@ import {
 
 const accessMock = access as jest.MockedFunction<typeof access>;
 import type {
+  ExecutionProfileRequest,
+  ResolvedExecutionProfile,
+} from '@ptah-extension/auth-providers';
+import type {
   FlatStreamEventUnion,
   IAgentAdapter,
+  ProviderProfile,
 } from '@ptah-extension/shared';
-import type { PermissionPromptLifecycleEvent } from '@ptah-extension/agent-sdk';
+import {
+  AuthRequiredError,
+  type PermissionPromptLifecycleEvent,
+} from '@ptah-extension/agent-sdk';
 
 function createLogger(): Logger {
   return {
@@ -250,15 +258,26 @@ function makeEvent(
 const SDK_UUID = '11111111-2222-4333-8444-555555555555';
 const SDK_UUID_B = '99999999-8888-4777-8666-555555555555';
 
-function textDelta(sessionId: string, delta: string): FlatStreamEventUnion {
+function textDelta(
+  sessionId: string,
+  delta: string,
+  extra: {
+    source?: 'stream' | 'complete' | 'history';
+    messageId?: string;
+    blockIndex?: number;
+  } = {},
+): FlatStreamEventUnion {
+  const messageId = extra.messageId ?? 'msg-1';
+  const blockIndex = extra.blockIndex ?? 0;
   return {
-    id: `t-${delta}`,
+    id: `t-${messageId}-${blockIndex}-${delta}`,
     eventType: 'text_delta',
     timestamp: 1,
     sessionId,
-    messageId: 'msg-1',
+    ...(extra.source !== undefined ? { source: extra.source } : {}),
+    messageId,
     delta,
-    blockIndex: 0,
+    blockIndex,
   } as FlatStreamEventUnion;
 }
 
@@ -337,6 +356,17 @@ interface Harness {
   };
   enhancedPromptsService: { getEnhancedPromptContent: jest.Mock };
   permissionHandler: FakePermissionHandler;
+  providerProfileResolver: {
+    resolveStoredModel: jest.Mock<string, [string, string]>;
+    resolveProviderProfileForWorkspace: jest.Mock<
+      Promise<ProviderProfile | undefined>,
+      [string, string]
+    >;
+    resolveExecutionProfile: jest.Mock<
+      Promise<ResolvedExecutionProfile>,
+      [ExecutionProfileRequest]
+    >;
+  };
 }
 
 function setup(options?: {
@@ -358,6 +388,11 @@ function setup(options?: {
    * {@link DeliveringGateway}) instead of the default no-op mocks.
    */
   gateway?: FakeGateway;
+  /**
+   * What the per-workspace provider resolver returns. `undefined` (the
+   * default) means the shared AuthEnv serves the workspace's provider.
+   */
+  providerProfile?: ProviderProfile;
 }): Harness {
   const gateway = options?.gateway ?? new FakeGateway();
   const conversations = {
@@ -414,6 +449,29 @@ function setup(options?: {
       .mockResolvedValue(options?.enhancedPromptsContent ?? null),
   };
   const permissionHandler = new FakePermissionHandler();
+  const resolveProviderProfileForWorkspace = jest
+    .fn<Promise<ProviderProfile | undefined>, [string, string]>()
+    .mockResolvedValue(options?.providerProfile);
+  const providerProfileResolver: Harness['providerProfileResolver'] = {
+    resolveStoredModel: jest.fn<string, [string, string]>(
+      (_path, model) => model || 'default',
+    ),
+    resolveProviderProfileForWorkspace,
+    resolveExecutionProfile: jest.fn<
+      Promise<ResolvedExecutionProfile>,
+      [ExecutionProfileRequest]
+    >(async (input) => {
+      const providerProfile = await resolveProviderProfileForWorkspace(
+        input.workspacePath,
+        input.requestedModel,
+      );
+      return {
+        runtime: 'claude-sdk',
+        model: input.requestedModel,
+        providerProfile,
+      };
+    }),
+  };
 
   const ctorArgs = [
     createLogger(),
@@ -426,6 +484,7 @@ function setup(options?: {
     enhancedPromptsService,
     turnTracker,
     permissionHandler,
+    providerProfileResolver,
   ] as unknown as ConstructorParameters<typeof GatewayChatBridge>;
   const bridge = new GatewayChatBridge(...ctorArgs);
   return {
@@ -439,6 +498,7 @@ function setup(options?: {
     codeExecutionMcp,
     enhancedPromptsService,
     permissionHandler,
+    providerProfileResolver,
   };
 }
 
@@ -471,12 +531,12 @@ describe('GatewayChatBridge', () => {
     expect(config.workspaceId).toBe('/ws/proj');
   });
 
-  it('appends a route-bearing chunk per text_delta and flushes once at end of turn', async () => {
+  it('appends one joined chunk for the turn text and flushes once at end of turn', async () => {
     const h = setup();
     const binding = makeBinding({ workspaceRoot: '/ws/proj' });
     h.adapter.startChatSession.mockResolvedValue(
       await scriptedStream([
-        textDelta(SDK_UUID, 'foo'),
+        textDelta(SDK_UUID, 'foo', { source: 'stream' }),
         textDelta(SDK_UUID, 'bar'),
         messageComplete(SDK_UUID),
       ]),
@@ -496,13 +556,9 @@ describe('GatewayChatBridge', () => {
     };
     expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
       expectedRoute,
-      'foo',
+      'foobar',
     );
-    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
-      expectedRoute,
-      'bar',
-    );
-    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledTimes(2);
+    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledTimes(1);
     // No mid-turn drain on the agent-reply path — the single flush is the
     // end-of-turn seal via completeOutboundTurn.
     expect(h.gateway.drainOutbound).not.toHaveBeenCalled();
@@ -712,7 +768,7 @@ describe('GatewayChatBridge', () => {
     );
     await flushUntil(() => h.adapter.endSession.mock.calls.length > 0);
 
-    expect(h.adapter.endSession).toHaveBeenCalledWith(SDK_UUID);
+    expect(h.adapter.endSession).toHaveBeenCalledWith(SDK_UUID, 'stream-exit');
   });
 
   it('seeds the safe default permission level (ask) at start, not a post-hoc bypass flip (TASK_2026_192)', async () => {
@@ -1083,11 +1139,13 @@ describe('GatewayChatBridge', () => {
     ).resolves.toBeUndefined();
 
     expect(h.gateway.drainOutbound).toHaveBeenCalledWith(key);
-    expect(
-      h.gateway.appendOutboundChunk.mock.calls.some(
-        ([, msg]) => typeof msg === 'string' && msg.length > 0,
-      ),
-    ).toBe(true);
+    const chunks = h.gateway.appendOutboundChunk.mock.calls.map(
+      ([, msg]) => msg,
+    );
+    expect(chunks.filter((msg) => msg === 'partial')).toEqual(['partial']);
+    expect(chunks).toContain(
+      'Ptah could not complete this request. Please try again.',
+    );
   });
 
   it('discards a stranded partial reply before retrying a failed resume on a fresh session (TASK_2026_271 #6)', async () => {
@@ -1181,13 +1239,173 @@ describe('GatewayChatBridge', () => {
       () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
     );
 
-    // All three deltas were appended (accumulated), none triggered a send.
-    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledTimes(3);
+    // All three deltas were joined into one append. None triggered a send.
+    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledTimes(1);
+    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationKey: key }),
+      'abc',
+    );
     // NO mid-turn drain on the agent-reply path.
     expect(h.gateway.drainOutbound).not.toHaveBeenCalled();
     // The single flush is the end-of-turn seal, fired exactly once.
     expect(h.gateway.completeOutboundTurn).toHaveBeenCalledTimes(1);
     expect(h.gateway.completeOutboundTurn).toHaveBeenCalledWith(key);
+  });
+
+  it('keeps only the complete-source text when it follows streamed deltas for the same block', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'old', { source: 'stream' }),
+        textDelta(SDK_UUID, 'corrected answer', { source: 'complete' }),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
+      'corrected answer',
+    ]);
+  });
+
+  it('replaces a streamed block with a shorter complete final', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'hello', { source: 'stream' }),
+        textDelta(SDK_UUID, ' world', { source: 'stream' }),
+        textDelta(SDK_UUID, 'hi', { source: 'complete' }),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
+      'hi',
+    ]);
+  });
+
+  it('drops a block when a complete-source delta replaces it with empty text', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'hello', { source: 'stream' }),
+        textDelta(SDK_UUID, '', { source: 'complete' }),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.gateway.appendOutboundChunk).not.toHaveBeenCalled();
+    expect(h.gateway.completeOutboundTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces a block from history the same way as a complete final', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'draft', { source: 'stream' }),
+        textDelta(SDK_UUID, 'from history', { source: 'history' }),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
+      'from history',
+    ]);
+  });
+
+  it('joins messages in arrival order and blocks by blockIndex', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'B', {
+          source: 'stream',
+          messageId: 'm1',
+          blockIndex: 1,
+        }),
+        textDelta(SDK_UUID, 'C', {
+          source: 'stream',
+          messageId: 'm2',
+          blockIndex: 0,
+        }),
+        textDelta(SDK_UUID, 'A', {
+          source: 'stream',
+          messageId: 'm1',
+          blockIndex: 0,
+        }),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
+      'ABC',
+    ]);
+  });
+
+  it('orders messages by message_start, like the webview, not by first text', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    const messageStart = (messageId: string): FlatStreamEventUnion =>
+      ({
+        id: `s-${messageId}`,
+        eventType: 'message_start',
+        timestamp: 1,
+        sessionId: SDK_UUID,
+        messageId,
+        role: 'assistant',
+      }) as FlatStreamEventUnion;
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        messageStart('m1'),
+        messageStart('m2'),
+        textDelta(SDK_UUID, 'second', { messageId: 'm2' }),
+        textDelta(SDK_UUID, 'first', { messageId: 'm1' }),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
+      'firstsecond',
+    ]);
   });
 
   it('still seals the turn when the stream errors mid-flight (finally path)', async () => {
@@ -1662,14 +1880,41 @@ describe('GatewayChatBridge — turn watchdog (Task 2.3/3.3)', () => {
     ).toBe(false);
     expect(jest.getTimerCount()).toBe(0);
   });
+
+  it('does not append streamed text after the watchdog cancels the turn', async () => {
+    jest.useFakeTimers();
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue({
+      async *[Symbol.asyncIterator]() {
+        yield textDelta(SDK_UUID, 'stale prefix', { source: 'stream' });
+        await new Promise<void>(() => {
+          /* never resolves */
+        });
+      },
+    } as AsyncIterable<FlatStreamEventUnion>);
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'hangs after text'));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(TURN_WATCHDOG_MS);
+
+    const chunks = h.gateway.appendOutboundChunk.mock.calls.map(([, msg]) => msg);
+    expect(chunks).not.toContain('stale prefix');
+    expect(chunks).toContain(
+      'This request took too long and was stopped. Please try again.',
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
 // F4 — SDK context wiring: MCP + prompts/plugins (TASK_2026_155, Task 2.4/3.3)
 // ---------------------------------------------------------------------------
 //
-// Ptah is now fully open source: there is no premium/free tier and no
-// `isPremium` on the SDK config. The formerly premium-gated capabilities
+// Ptah is fully open source: there is no premium/free tier on the SDK
+// config. The formerly gated capabilities
 // (code-exec MCP, enhanced prompts) are unconditional — the ONLY governor is
 // the live MCP port + the resolved prompt wiring. These specs prove that
 // wiring drives the SDK config correctly.
@@ -1746,13 +1991,14 @@ describe('GatewayChatBridge — SDK context wiring (MCP + prompts) (Task 2.4/3.3
    * two layers down. The `catch` below this line in `resolveSdkContext` was
    * written specifically to degrade the flag and could never fire.
    *
-   * A live port plus an absent `.mcp.json` entry means the session is told it
-   * has Ptah tools and its subagents find none. `false` is the honest answer.
+   * A live port while the server reports not ready (being torn down) means
+   * the session would be told it has Ptah tools it cannot reach. `false` is
+   * the honest answer (TASK_2026_979 B19: a readiness answer, no file).
    */
-  it('live MCP port but the .mcp.json entry was NOT written: startChatSession receives mcpServerRunning false', async () => {
+  it('live MCP port but the server is not ready: startChatSession receives mcpServerRunning false', async () => {
     const h = setup({
       mcpPort: 4319,
-      mcpRegistration: { registered: false, reason: 'lock-timeout' },
+      mcpRegistration: { registered: false, reason: 'not-started' },
     });
     const binding = makeBinding({ workspaceRoot: '/ws/proj' });
     h.adapter.startChatSession.mockResolvedValue(
@@ -1771,8 +2017,8 @@ describe('GatewayChatBridge — SDK context wiring (MCP + prompts) (Task 2.4/3.3
     expect(h.codeExecutionMcp.ensureRegisteredForSubagents).toHaveBeenCalled();
     const config = h.adapter.startChatSession.mock.calls[0][0];
     expect(config.mcpServerRunning).toBe(false);
-    // The turn still runs — a contended config file must not cost the user
-    // their message.
+    // The turn still runs — an unready server must not cost the user their
+    // message.
     expect(h.gateway.completeOutboundTurn).toHaveBeenCalledTimes(1);
   });
 
@@ -2479,5 +2725,361 @@ describe('GatewayChatBridge — a failed turn never pollutes the next reply', ()
     expect(gateway.delivered).toHaveLength(2);
     expect(gateway.delivered[1]).toBe('second reply');
     expect(gateway.delivered[1]).not.toContain('could not deliver');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Per-workspace provider snapshot
+// ---------------------------------------------------------------------------
+//
+// Gateway sessions get the same per-workspace provider profile as the webview
+// chat path instead of riding the process-wide AuthEnv. The profile is
+// resolved once per turn for the turn's workspace and threaded into every
+// start/resume; a workspace whose provider cannot be served fails closed.
+describe('GatewayChatBridge — per-workspace provider profile', () => {
+  const PROFILE: ProviderProfile = {
+    providerId: 'openrouter',
+    authEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000' },
+    model: 'claude-sonnet-4',
+  };
+
+  it('resolves the profile once for the turn workspace and model, and passes it to startChatSession', async () => {
+    const h = setup({ providerProfile: PROFILE, selectedModel: 'opus' });
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'hi'),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(
+      h.providerProfileResolver.resolveProviderProfileForWorkspace.mock.calls,
+    ).toEqual([['/ws/proj', 'opus']]);
+    const config = h.adapter.startChatSession.mock.calls[0][0];
+    expect(config.providerProfile).toBe(PROFILE);
+    expect(config.model).toBe('opus');
+  });
+
+  it('runs on the stored model as checked for the turn workspace provider', async () => {
+    // A stored id of the previously active provider (Codex) must not reach the
+    // workspace's provider (Anthropic): the checked model is what runs.
+    const h = setup({ providerProfile: PROFILE, selectedModel: 'gpt-6-luna' });
+    h.providerProfileResolver.resolveStoredModel.mockReturnValue('default');
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'hi'),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.providerProfileResolver.resolveStoredModel.mock.calls).toEqual([
+      ['/ws/proj', 'gpt-6-luna'],
+    ]);
+    expect(
+      h.providerProfileResolver.resolveProviderProfileForWorkspace.mock.calls,
+    ).toEqual([['/ws/proj', 'default']]);
+    expect(h.adapter.startChatSession.mock.calls[0][0].model).toBe('default');
+  });
+
+  it('passes the profile to resumeSession', async () => {
+    const h = setup({ providerProfile: PROFILE });
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    h.adapter.isSessionActive.mockReturnValue(true);
+    h.adapter.resumeSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'r'),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'again', { conversation }));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    expect(h.adapter.resumeSession.mock.calls[0][1]?.providerProfile).toBe(
+      PROFILE,
+    );
+  });
+
+  it('passes the model and profile to resumeSession for a persisted session that is no longer active', async () => {
+    const h = setup({ providerProfile: PROFILE, selectedModel: 'opus' });
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    // Not active: skips the fast path and takes openStream's second resume.
+    h.adapter.isSessionActive.mockReturnValue(false);
+    h.adapter.resumeSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'restored'),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'again', { conversation }));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    expect(h.adapter.startChatSession).not.toHaveBeenCalled();
+    const config = h.adapter.resumeSession.mock.calls[0][1];
+    expect(config?.model).toBe('opus');
+    expect(config?.providerProfile).toBe(PROFILE);
+  });
+
+  it('passes the same profile to the fallback new session after a failed resume', async () => {
+    const h = setup({ providerProfile: PROFILE });
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    h.adapter.isSessionActive.mockReturnValue(true);
+    // A zero-event resume throws the bridge's sentinel, driving tryFallbackStart.
+    h.adapter.resumeSession.mockResolvedValue(await scriptedStream([]));
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID_B, 'fresh'),
+        messageComplete(SDK_UUID_B),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'again', { conversation }));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
+    expect(h.adapter.startChatSession.mock.calls[0][0].providerProfile).toBe(
+      PROFILE,
+    );
+    expect(
+      h.providerProfileResolver.resolveProviderProfileForWorkspace,
+    ).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes an undefined profile through when the shared AuthEnv serves the same provider', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([
+        textDelta(SDK_UUID, 'hi'),
+        messageComplete(SDK_UUID),
+      ]),
+    );
+
+    h.bridge.start();
+    h.gateway.emit('inbound', makeEvent(binding, 'go'));
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+    );
+
+    const config = h.adapter.startChatSession.mock.calls[0][0];
+    expect('providerProfile' in config).toBe(true);
+    expect(config.providerProfile).toBeUndefined();
+    expect(h.gateway.recordTurnOutcome).toHaveBeenCalledWith(binding.platform, {
+      ok: true,
+    });
+  });
+
+  it('fails the turn closed on AuthRequiredError: no session, a provider reply, turn marked failed', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    h.adapter.isSessionActive.mockReturnValue(true);
+    const message =
+      'Cannot start this session: OpenRouter is not ready for this workspace, and the active connection uses a different provider. Check OpenRouter in Settings and retry.';
+    h.providerProfileResolver.resolveProviderProfileForWorkspace.mockRejectedValue(
+      new AuthRequiredError(message, {
+        providerId: 'openrouter',
+        recoveryHint: 'Check OpenRouter in Settings and retry.',
+      }),
+    );
+
+    h.bridge.start();
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'go', { conversation, messageId: 'gwmsg-auth' }),
+    );
+    await flushUntil(
+      () => h.gateway.markInboundTurnState.mock.calls.length > 1,
+    );
+
+    expect(h.adapter.startChatSession).not.toHaveBeenCalled();
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: binding.platform }),
+      message,
+    );
+    expect(h.gateway.discardOutbound).toHaveBeenCalled();
+    expect(h.gateway.recordTurnOutcome).toHaveBeenCalledWith(binding.platform, {
+      ok: false,
+      reason: 'auth-required (openrouter)',
+    });
+    expect(h.gateway.markInboundTurnState.mock.calls).toEqual([
+      ['gwmsg-auth', 'running'],
+      ['gwmsg-auth', 'failed'],
+    ]);
+    // Never sealed: the early exit owns its own outbound cleanup.
+    expect(h.gateway.completeOutboundTurn).not.toHaveBeenCalled();
+  });
+
+  it('treats any other resolver failure like a session-context failure', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    h.providerProfileResolver.resolveProviderProfileForWorkspace.mockRejectedValue(
+      new Error('resolver exploded'),
+    );
+
+    h.bridge.start();
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'go', { messageId: 'gwmsg-err' }),
+    );
+    await flushUntil(
+      () => h.gateway.markInboundTurnState.mock.calls.length > 1,
+    );
+
+    expect(h.adapter.startChatSession).not.toHaveBeenCalled();
+    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: binding.platform }),
+      'Ptah could not complete this request. Please try again.',
+    );
+    expect(h.gateway.recordTurnOutcome).toHaveBeenCalledWith(binding.platform, {
+      ok: false,
+      reason: 'session context failed (resolver exploded)',
+    });
+    expect(h.gateway.markInboundTurnState).toHaveBeenLastCalledWith(
+      'gwmsg-err',
+      'failed',
+    );
+  });
+
+  describe('preparation deadline', () => {
+    const PREPARATION_DEADLINE_MS = 60_000;
+    const TYPING_REARM_MS = 8_000;
+
+    async function settle(predicate: () => boolean, ticks = 10): Promise<void> {
+      for (let i = 0; i < ticks && !predicate(); i++) {
+        await jest.advanceTimersByTimeAsync(0);
+      }
+    }
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('fails a turn whose provider resolve never settles, releases the queue, and ignores the late result', async () => {
+      jest.useFakeTimers();
+      const h = setup();
+      const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+      const conversation = makeConversation(binding, { id: 'conv-slow' });
+      const key = ConversationKey.for(binding.platform, binding.externalChatId);
+      let settleLate!: (profile: ProviderProfile | undefined) => void;
+      h.providerProfileResolver.resolveProviderProfileForWorkspace
+        .mockImplementationOnce(
+          () =>
+            new Promise<ProviderProfile | undefined>((resolve) => {
+              settleLate = resolve;
+            }),
+        )
+        .mockResolvedValue(undefined);
+      h.adapter.startChatSession.mockResolvedValue(
+        await scriptedStream([
+          textDelta(SDK_UUID, 'next reply'),
+          messageComplete(SDK_UUID),
+        ]),
+      );
+
+      h.bridge.start();
+      h.gateway.emit(
+        'inbound',
+        makeEvent(binding, 'stalls', { conversation, messageId: 'gwmsg-slow' }),
+      );
+      await settle(
+        () =>
+          h.providerProfileResolver.resolveProviderProfileForWorkspace.mock
+            .calls.length > 0,
+      );
+      expect(h.turnTracker.isBusy(key)).toBe(true);
+
+      await jest.advanceTimersByTimeAsync(PREPARATION_DEADLINE_MS);
+      await settle(() => !h.turnTracker.isBusy(key));
+
+      expect(h.adapter.startChatSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationKey: key }),
+        'Ptah could not complete this request. Please try again.',
+      );
+      expect(h.gateway.recordTurnOutcome).toHaveBeenCalledWith(
+        binding.platform,
+        { ok: false, reason: 'provider resolution timed out' },
+      );
+      expect(h.gateway.markInboundTurnState.mock.calls).toEqual([
+        ['gwmsg-slow', 'running'],
+        ['gwmsg-slow', 'failed'],
+      ]);
+      expect(h.turnTracker.isBusy(key)).toBe(false);
+
+      // Typing stopped: no further pings across several re-arm windows.
+      const typed = h.gateway.sendTyping.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(TYPING_REARM_MS * 3);
+      expect(h.gateway.sendTyping).toHaveBeenCalledTimes(typed);
+
+      // Route removed: a prompt for the tab reaches no chat user.
+      h.permissionHandler.fire({
+        phase: 'requested',
+        requestId: 'r-slow',
+        routingHint: 'gw-conv-slow',
+        toolName: 'Write',
+        description: 'Write /ws/proj/a.ts',
+        routable: false,
+        timeoutMs: 60_000,
+      });
+      expect(h.gateway.sendNotice).not.toHaveBeenCalled();
+
+      // The next message for the same conversation runs normally.
+      h.gateway.emit(
+        'inbound',
+        makeEvent(binding, 'next', { conversation, messageId: 'gwmsg-next' }),
+      );
+      await settle(
+        () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
+        50,
+      );
+      expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.startChatSession.mock.calls[0][0].prompt).toBe('next');
+      expect(h.gateway.markInboundTurnState).toHaveBeenLastCalledWith(
+        'gwmsg-next',
+        'done',
+      );
+
+      // The stalled resolve finally settles: nothing else happens.
+      const outcomes = h.gateway.recordTurnOutcome.mock.calls.length;
+      const states = h.gateway.markInboundTurnState.mock.calls.length;
+      settleLate(PROFILE);
+      await settle(() => false);
+      expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(h.gateway.recordTurnOutcome).toHaveBeenCalledTimes(outcomes);
+      expect(h.gateway.markInboundTurnState).toHaveBeenCalledTimes(states);
+    });
   });
 });

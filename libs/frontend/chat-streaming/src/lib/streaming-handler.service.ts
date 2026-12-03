@@ -14,14 +14,18 @@
 
 import { Injectable, inject } from '@angular/core';
 import {
+  type CompactionMeasurement,
+  type IdleCompactionNotice,
   ExecutionNode,
   FlatStreamEventUnion,
   ExecutionChatMessage,
   MessageStartEvent,
+  type ResultStatsPayload,
   SessionId,
   isTurnStateEvent,
 } from '@ptah-extension/shared';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import { findMessageStartEvent } from '@ptah-extension/chat-execution-tree';
 import { SessionManager } from './session-manager.service';
 import {
   TabState,
@@ -38,6 +42,20 @@ import {
   type AccumulatorContext,
 } from './accumulator-core.service';
 import { TurnStateApplier } from './turn-state-applier.service';
+import { SubagentExecutionStore } from './subagent-execution.store';
+import { buildUserMessageFromStart } from './history-message-builder.service';
+import { insertInboundPeerMessage } from './inbound-peer-message';
+import { QueuedPromptRecord } from './queued-prompt-record.service';
+
+/**
+ * The per-turn footer fields of one `session:stats` result, taken from the
+ * shared wire type so a rename there fails typecheck here. `sessionId` is the
+ * raw wire string; it is parsed before any lookup.
+ */
+type SessionStatsFooter = Pick<
+  ResultStatsPayload,
+  'turnCost' | 'tokens' | 'duration'
+> & { readonly sessionId: string };
 
 @Injectable({ providedIn: 'root' })
 export class StreamingHandlerService {
@@ -57,6 +75,7 @@ export class StreamingHandlerService {
       'background_agent_started',
       'background_agent_completed',
       'background_agent_stopped',
+      'background_tasks_snapshot',
     ],
   );
 
@@ -80,6 +99,8 @@ export class StreamingHandlerService {
   private readonly agentMonitorStore = inject(AgentMonitorStore);
   private readonly accumulatorCore = inject(StreamingAccumulatorCore);
   private readonly turnStateApplier = inject(TurnStateApplier);
+  private readonly subagentExecution = inject(SubagentExecutionStore);
+  private readonly queuedPrompts = inject(QueuedPromptRecord);
 
   /**
    * Clean up deduplication state for a session.
@@ -97,7 +118,7 @@ export class StreamingHandlerService {
   }
 
   /**
-   * Split the live bubble at a user prompt sent while a turn is streaming.
+   * Record every sent continue prompt; split the live bubble when a turn streams.
    *
    * `buildTree` merges consecutive root assistant messages into one bubble,
    * and only a user `message_start` stops the merge. The optimistic user
@@ -110,12 +131,20 @@ export class StreamingHandlerService {
    * own. It carries the bubble's own id, which is how
    * `finalizeCurrentMessage` places the settled turn around the prompt. A tab
    * with no live tree needs no boundary: the next turn starts its own state.
+   * Pending membership is independent of this boundary and lasts until echo,
+   * the consuming terminal turn_state, or a non-enqueued RPC result.
    *
    * Known limit: a `compaction_complete` replacement state and the
    * `STREAMING_EVENT_CAP` eviction can both drop the boundary. The turn then
    * renders and finalizes as it did before the boundary existed.
    */
   recordUserPromptBoundary(tabId: string, message: ExecutionChatMessage): void {
+    this.queuedPrompts.add(
+      tabId,
+      message.id,
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [],
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? undefined,
+    );
     const state = this.findTabStreamingState(tabId);
     if (!state || state.currentMessageId == null) return;
     this.accumulatorCore.recordUserPromptBoundary(state, {
@@ -129,12 +158,37 @@ export class StreamingHandlerService {
     this.publishBoundaryChange(tabId, state);
   }
 
+  /** Retire a successfully handled continue that the backend did not enqueue. */
+  retirePendingPrompt(tabId: string, messageId: string): void {
+    this.queuedPrompts.remove(tabId, messageId);
+  }
+
+  private acknowledgeUserEcho(tabId: string, start: MessageStartEvent): void {
+    if (start.clientMessageId) {
+      this.tabManager.acknowledgeUserPrompt(
+        tabId,
+        start.clientMessageId,
+        start.messageId,
+      );
+      this.queuedPrompts.remove(tabId, start.clientMessageId);
+      return;
+    }
+    const messages =
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [];
+    this.tabManager.reconcileUserMessageNativeUuid(
+      tabId,
+      start.messageId,
+      this.queuedPrompts.queuedAtTail(tabId, messages),
+    );
+  }
+
   /**
    * Undo {@link recordUserPromptBoundary} for a prompt that never reached the
    * backend (`chat:continue` rejected or threw). Left in place, the live turn
    * stays split — and later settles — around a prompt the agent never saw.
    */
   removeUserPromptBoundary(tabId: string, messageId: string): void {
+    this.queuedPrompts.remove(tabId, messageId);
     const state = this.findTabStreamingState(tabId);
     if (!state) return;
     if (!this.accumulatorCore.removeUserPromptBoundary(state, messageId)) {
@@ -180,18 +234,23 @@ export class StreamingHandlerService {
     options?: { isReplay?: boolean; fanOut?: boolean },
   ): {
     tabId: string;
-    queuedContent?: string;
     compactionSessionId?: string;
     compactionComplete?: boolean;
+    boundaryId?: string;
+    measurement?: CompactionMeasurement;
+    idleCompaction?: IdleCompactionNotice;
     preTokens?: number;
     postTokens?: number;
     durationMs?: number;
   } | null {
-    const isReplay = options?.isReplay ?? false;
     try {
+      if (this.subagentExecution.claim(event)) return null;
+      const isReplay = options?.isReplay ?? false;
       // The backend turn state is intercepted BEFORE dedup and before the
       // accumulator: it drives status / spinner / liveness and is never stored
       // in `StreamingState` (TASK_2026_360).
+      // Follow-ups are owned by the backend queue (TASK_2026_884): a
+      // terminal turn_state releases nothing here.
       if (isTurnStateEvent(event)) {
         this.turnStateApplier.apply(event, tabId);
         return null;
@@ -200,7 +259,7 @@ export class StreamingHandlerService {
       // session at all while the SDK session is still resolving. The fan-out
       // lookup below runs unconditionally — AFTER `processEventForTab` has
       // already mutated state — so a throw there was swallowed by the catch and
-      // turned into `null`, silently dropping the compaction / queued-content
+      // turned into `null`, silently dropping the compaction
       // dispatch that `chat.store.processStreamEvent` reads from the return
       // value. Never reach for `from` here. `safeParse` takes the absent case
       // itself (`undefined` → `null`), so every session lookup below is already
@@ -253,7 +312,7 @@ export class StreamingHandlerService {
       }
 
       if (!primaryTab) {
-        if (this.routeBackgroundEvent(event)) {
+        if (this.routeBackgroundEvent(event, isReplay)) {
           return null;
         }
         if (!this.warnedNoTargetSessions.has(event.sessionId)) {
@@ -324,9 +383,11 @@ export class StreamingHandlerService {
     isReplay = false,
   ): {
     tabId: string;
-    queuedContent?: string;
     compactionSessionId?: string;
     compactionComplete?: boolean;
+    boundaryId?: string;
+    measurement?: CompactionMeasurement;
+    idleCompaction?: IdleCompactionNotice;
     preTokens?: number;
     postTokens?: number;
     durationMs?: number;
@@ -368,15 +429,15 @@ export class StreamingHandlerService {
     // on the user `message_start` because `replay-user-messages` is enabled —
     // and stamp it onto the optimistic bubble so fork/rewind anchor on the real
     // id. Live turns only; history replay already carries real uuids as ids.
+    // An inbound peer turn (lane report / completion) is not the user's prompt:
+    // its uuid would land on an unrelated, still-queued bubble.
     if (
       !isReplay &&
       event.eventType === 'message_start' &&
-      (event as MessageStartEvent).role === 'user'
+      (event as MessageStartEvent).role === 'user' &&
+      !(event as MessageStartEvent).inboundPeer
     ) {
-      this.tabManager.reconcileUserMessageNativeUuid(
-        targetTab.id,
-        event.messageId,
-      );
+      this.acknowledgeUserEcho(targetTab.id, event as MessageStartEvent);
     }
 
     const ctx: AccumulatorContext = {
@@ -397,28 +458,32 @@ export class StreamingHandlerService {
       return { tabId: targetTab.id, compactionSessionId: event.sessionId };
     }
     if (result.compactionComplete && result.replacementState) {
+      // The queued state is the pre-compaction one; drop it so no frame can
+      // publish it over the replacement (the flush guard is the backstop).
+      this.batchedUpdate.clearPendingUpdates(targetTab.id);
       this.tabManager.setStreamingState(targetTab.id, result.replacementState);
       return {
         tabId: targetTab.id,
         compactionComplete: true,
         compactionSessionId: event.sessionId,
+        boundaryId: result.boundaryId,
+        measurement: result.measurement,
+        idleCompaction: result.idleCompaction,
         preTokens: result.preTokens,
         postTokens: result.postTokens,
         durationMs: result.durationMs,
       };
     }
-    if (
-      result.eventType === 'message_complete' &&
-      !(event as FlatStreamEventUnion & { eventType: 'message_complete' })
-        .parentToolUseId &&
-      (event as FlatStreamEventUnion & { eventType: 'message_complete' })
-        .stopReason !== 'tool_use'
-    ) {
-      const queuedContent = targetTab.queuedContent;
-      if (queuedContent && queuedContent.trim()) {
-        this.batchedUpdate.scheduleUpdate(targetTab.id, state);
-        return { tabId: targetTab.id, queuedContent };
-      }
+    const rootComplete =
+      event.eventType === 'message_complete' && !event.parentToolUseId
+        ? event
+        : null;
+    if (rootComplete && !isReplay && !ephemeralState) {
+      this.recordInboundPeerMessage(
+        targetTab.id,
+        state,
+        rootComplete.messageId,
+      );
     }
     if (result.stateMutated && !ephemeralState) {
       // Content only. The spinner / `status` are NOT re-asserted from content
@@ -439,7 +504,40 @@ export class StreamingHandlerService {
     return null;
   }
 
-  private routeBackgroundEvent(event: FlatStreamEventUnion): boolean {
+  /**
+   * Add a live inbound peer turn (a lane report or lane completion the backend
+   * pushed into this session) to the transcript once its echo is complete.
+   *
+   * Without it the peer turn existed only in history: every reply joined the
+   * previous prompt's turn live and a reload showed a different transcript.
+   * The message is minted by the history builder's own helper, and the
+   * finalized reply then anchors on it (`placeFinalizedTrees`). Workspace-
+   * aware, idempotent by id.
+   */
+  private recordInboundPeerMessage(
+    tabId: string,
+    state: StreamingState,
+    messageId: string,
+  ): void {
+    const start = findMessageStartEvent(state, messageId);
+    if (start?.role !== 'user' || !start.inboundPeer || start.parentToolUseId) {
+      return;
+    }
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab) return;
+    const messages = insertInboundPeerMessage(
+      tab.messages,
+      buildUserMessageFromStart(state, start, tab.claudeSessionId ?? undefined),
+      this.queuedPrompts.queuedAtTail(tabId, tab.messages),
+      start.inboundPeer.beforeClientMessageId,
+    );
+    if (messages) this.tabManager.setMessages(tabId, messages);
+  }
+
+  private routeBackgroundEvent(
+    event: FlatStreamEventUnion,
+    isReplay: boolean,
+  ): boolean {
     // A background tab is found BY its session id. With no session on the event
     // there is nothing to look up — report "not routed" and let the caller warn
     // and drop, rather than picking some tab that merely happens to be handy.
@@ -450,13 +548,26 @@ export class StreamingHandlerService {
     if (!lookup) return false;
 
     const { tab } = lookup;
+    if (
+      !isReplay &&
+      event.eventType === 'message_start' &&
+      event.role === 'user' &&
+      !event.inboundPeer
+    ) {
+      this.acknowledgeUserEcho(tab.id, event);
+    }
+    // A state queued before the tab left the active workspace may hold
+    // changes the partition copy lacks, and shares its event Maps, so the
+    // flush guard would not drop it. Accumulate onto it, then empty the queue
+    // below before the direct write: the queued object's old scalars must
+    // never drain over this write later.
+    const base = this.batchedUpdate.queuedState(tab.id) ?? tab.streamingState;
     // This is the background half of the `processEventForTab` ephemeral-state
     // rule: store-only events still run, but their scratch state is not saved.
     const ephemeralState =
-      !tab.streamingState &&
+      !base &&
       StreamingHandlerService.STORE_ONLY_EVENT_TYPES.has(event.eventType);
-    let state: StreamingState =
-      tab.streamingState ?? createEmptyStreamingState();
+    let state: StreamingState = base ?? createEmptyStreamingState();
 
     const ctx: AccumulatorContext = {
       sessionManager: this.sessionManager,
@@ -471,6 +582,19 @@ export class StreamingHandlerService {
       state = result.replacementState;
     }
     if (ephemeralState) return true;
+
+    // Anything queued is merged into `state` (or replaced by compaction):
+    // drop it so a later drain cannot republish it over this write.
+    this.batchedUpdate.clearPendingUpdates(tab.id);
+
+    // Lane reports reach backgrounded tabs too.
+    if (
+      !isReplay &&
+      event.eventType === 'message_complete' &&
+      !event.parentToolUseId
+    ) {
+      this.recordInboundPeerMessage(tab.id, state, event.messageId);
+    }
 
     // Streaming state only. A cron- or gateway-triggered turn that starts on a
     // backgrounded tab gets its spinner and `status` from the backend
@@ -512,14 +636,15 @@ export class StreamingHandlerService {
    *   - the tab is still streaming (`streamingState` present) → stash them as
    *     `pendingStats`; finalization consumes them onto the final message;
    *   - the tab is already finalized → merge them onto the last assistant
-   *     message and report the queued content for dispatch.
+   *     message. Nothing is released here (TASK_2026_884).
+   *
+   * `turnCost` is that turn's own spend (TASK_2026_575) and becomes the
+   * message's `cost`. The backend publishes one payload per new turn, so it
+   * always belongs to the latest assistant message. `null` means unknown and
+   * is stored as `null` (the footer renders "cost unavailable"), never 0 and
+   * never a previous or session figure.
    */
-  handleSessionStats(stats: {
-    sessionId: string;
-    cost: number;
-    tokens: { input: number; output: number };
-    duration: number;
-  }): { tabId: string; queuedContent: string | null } | null {
+  handleSessionStats(stats: SessionStatsFooter): void {
     // Same non-throwing parse as `processStreamEvent`: this method has no
     // try/catch, so a `''` session id used to throw straight out of the
     // handler and abandon the whole turn-end stats merge.
@@ -541,17 +666,17 @@ export class StreamingHandlerService {
         const bgState = bgTab.streamingState;
         if (bgState) {
           bgState.pendingStats = {
-            cost: stats.cost,
+            cost: stats.turnCost,
             tokens: stats.tokens,
             duration: stats.duration,
           };
           this.tabManager.updateBackgroundTab(bgTab.id, {
             streamingState: { ...bgState },
           });
-          return null;
+          return;
         }
         this.mergeStatsOntoLastAssistant(bgTab, stats);
-        return null;
+        return;
       }
 
       const activeTab = this.tabManager.activeTab();
@@ -578,11 +703,10 @@ export class StreamingHandlerService {
         console.warn(
           '[StreamingHandlerService] No target tab found for session stats',
         );
-        return null;
+        return;
       }
     }
 
-    const targetTabId = primaryTab.id;
     if (primaryTab.streamingState) {
       // Still streaming (the `turn_state` that ends the turn is ordered after
       // the last chunk and usually lands after this push): stash for every
@@ -595,23 +719,20 @@ export class StreamingHandlerService {
         const state = t.streamingState;
         if (!state) continue;
         state.pendingStats = {
-          cost: stats.cost,
+          cost: stats.turnCost,
           tokens: stats.tokens,
           duration: stats.duration,
         };
         this.batchedUpdate.scheduleUpdate(t.id, state);
       }
-      return null;
+      return;
     }
 
-    // Already finalized: patch the last assistant message and hand the queued
-    // follow-up to the dispatcher (the turn is over, so it can go now).
+    // A late stats result can belong to an earlier turn after a new turn has
+    // started: it patches that turn's footer only.
     this.mergeStatsOntoLastAssistant(primaryTab, stats);
-    return {
-      tabId: targetTabId,
-      queuedContent: primaryTab.queuedContent ?? null,
-    };
   }
+
 
   /**
    * Write a turn's stats onto the tab's last assistant message. Workspace-aware
@@ -619,11 +740,7 @@ export class StreamingHandlerService {
    */
   private mergeStatsOntoLastAssistant(
     tab: TabState,
-    stats: {
-      cost: number;
-      tokens: { input: number; output: number };
-      duration: number;
-    },
+    stats: SessionStatsFooter,
   ): void {
     const messages = tab.messages;
     let lastAssistantIndex = -1;
@@ -639,7 +756,7 @@ export class StreamingHandlerService {
     updatedMessages[lastAssistantIndex] = {
       ...messages[lastAssistantIndex],
       tokens: stats.tokens,
-      cost: stats.cost,
+      cost: stats.turnCost,
       duration: stats.duration,
     };
     this.tabManager.setMessages(tab.id, updatedMessages);

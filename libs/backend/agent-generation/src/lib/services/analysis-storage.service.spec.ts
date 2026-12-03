@@ -10,6 +10,7 @@
  * - generation checkpoint create / load / update, including the root fallback
  * - resumable-run discovery
  * - enhanced-prompt trace writes with a slug and with the fallback root
+ * - skill-review round-trip, schema rejection and unknown run IDs
  */
 
 import 'reflect-metadata';
@@ -25,16 +26,27 @@ import {
   createMockFileSystemProvider,
   type MockFileSystemProvider,
 } from '@ptah-extension/platform-core/testing';
-import { AnalysisStorageService } from './analysis-storage.service';
-import type { MultiPhaseManifest } from '../types/multi-phase.types';
+import {
+  AnalysisStorageService,
+  LEGACY_ARCHIVE_MARKER,
+  LEGACY_FALLBACK_SUFFIX,
+  LegacyRunArchiveError,
+  isLegacyArchiveDirName,
+} from './analysis-storage.service';
+import {
+  MultiPhaseManifestV4Schema,
+  type MultiPhaseManifestV3,
+  type MultiPhaseManifestV4,
+} from '../types/multi-phase.types';
 import type { GenerationCheckpointManifest } from '../types/generation-checkpoint.types';
+import type { WizardRecommendAnalysisSkillsResult } from '@ptah-extension/shared';
 
 const WORKSPACE = resolve('/ws/demo');
 const ANALYSIS_ROOT = join(WORKSPACE, '.ptah', 'analysis');
 
 function manifestV3(
-  overrides: Partial<MultiPhaseManifest> = {},
-): MultiPhaseManifest {
+  overrides: Partial<MultiPhaseManifestV3> = {},
+): MultiPhaseManifestV3 {
   return {
     version: 3,
     runId: 'RUN-1',
@@ -70,6 +82,44 @@ function manifestV3(
   };
 }
 
+function manifestV4(
+  overrides: Partial<MultiPhaseManifestV4> = {},
+): MultiPhaseManifestV4 {
+  const hash = 'a'.repeat(64);
+  const phases = Object.fromEntries(
+    Object.entries(manifestV3().phases).map(([id, phase]) => [
+      id,
+      {
+        ...phase,
+        attempt: 1,
+        sessionId: 'sdk-session',
+        input: {
+          workspaceSha256: hash,
+          promptSha256: hash,
+          priorPhaseSha256: null,
+          model: 'test-model',
+        },
+        verification: {
+          status: 'verified' as const,
+          outputSha256: hash,
+          checkedAt: '2026-08-30T10:05:00.000Z',
+        },
+      },
+    ]),
+  ) as MultiPhaseManifestV4['phases'];
+  return {
+    ...manifestV3(),
+    version: 4,
+    workspaceFingerprint: {
+      algorithm: 'sha256-v1',
+      digest: hash,
+      capturedAt: '2026-08-30T10:00:00.000Z',
+    },
+    phases,
+    ...overrides,
+  };
+}
+
 function generationManifest(
   overrides: Partial<GenerationCheckpointManifest> = {},
 ): GenerationCheckpointManifest {
@@ -95,6 +145,48 @@ function generationManifest(
   };
 }
 
+function skillReview(): WizardRecommendAnalysisSkillsResult {
+  return {
+    skills: [
+      {
+        skill: {
+          source: 'acme/skills',
+          skillId: 'nestjs',
+          name: 'NestJS',
+          description: 'NestJS patterns',
+          installs: 10,
+          isInstalled: false,
+        },
+        evidence: 'package.json lists @nestjs/core',
+        score: 0.9,
+        rankedBy: 'decision-model',
+        rank: 1,
+      },
+    ],
+    judge: {
+      method: 'decision',
+      counts: { decision: 1, normal: 0, notJudged: 0 },
+      items: [],
+      candidates: [],
+      proposals: [],
+      stages: [],
+    },
+    analysisPair: { provider: 'anthropic', model: 'test-model' },
+    rankedBy: 'decision-model',
+    detectedItems: [
+      {
+        kind: 'framework',
+        name: 'NestJS',
+        evidence: 'package.json',
+        sourcePhase: 'project-profile',
+      },
+    ],
+    unmatchedItems: [],
+    searchFailures: [],
+    summarySource: 'structured',
+  };
+}
+
 describe('AnalysisStorageService', () => {
   let fs: MockFileSystemProvider;
   let service: AnalysisStorageService;
@@ -109,6 +201,50 @@ describe('AnalysisStorageService', () => {
     jest.clearAllMocks();
     fs = createMockFileSystemProvider();
     service = new AnalysisStorageService(logger as never, fs);
+  });
+
+  it('normalizes phase files to LF and creates sharing rules only when absent', async () => {
+    const slug = join(ANALYSIS_ROOT, 'demo');
+    await service.writePhaseFile(
+      slug,
+      '01-project-profile.md',
+      'one\r\ntwo\r\n',
+    );
+    expect(await fs.readFile(join(slug, '01-project-profile.md'))).toBe(
+      'one\ntwo\n',
+    );
+    await service.ensureSharingFiles(WORKSPACE);
+    expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitignore'))).toContain(
+      '*/generation-manifest.json',
+    );
+    expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitignore'))).toContain(
+      '*/skill-review.json\n',
+    );
+    expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitattributes'))).toBe(
+      'manifest.json text eol=lf\n*.md text eol=lf\n',
+    );
+    await fs.writeFile(join(ANALYSIS_ROOT, '.gitignore'), '# user rules\n');
+    await fs.writeFile(join(ANALYSIS_ROOT, '.gitattributes'), '# user attrs\n');
+    await service.ensureSharingFiles(WORKSPACE);
+    expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitignore'))).toBe(
+      '# user rules\n',
+    );
+    expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitattributes'))).toBe(
+      '# user attrs\n',
+    );
+  });
+
+  it('logs a sharing-file write failure and continues with the other file', async () => {
+    jest.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('denied'));
+
+    await expect(
+      service.ensureSharingFiles(WORKSPACE),
+    ).resolves.toBeUndefined();
+
+    expect(logger.warn).toHaveBeenCalled();
+    expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitattributes'))).toBe(
+      'manifest.json text eol=lf\n*.md text eol=lf\n',
+    );
   });
 
   describe('resolveAuthorizedAnalysisDir', () => {
@@ -151,6 +287,62 @@ describe('AnalysisStorageService', () => {
   });
 
   describe('slug directories', () => {
+    it('uses a distinct fallback directory while keeping legacy bytes intact', async () => {
+      const primary = service.getRunDir(WORKSPACE, 'Demo');
+      const fallback = service.getRunDir(WORKSPACE, 'Demo', 'legacy-fallback');
+      expect(primary).toEqual({
+        slugDir: join(ANALYSIS_ROOT, 'demo'),
+        slug: 'demo',
+      });
+      expect(fallback).toEqual({
+        slugDir: join(ANALYSIS_ROOT, `demo${LEGACY_FALLBACK_SUFFIX}`),
+        slug: `demo${LEGACY_FALLBACK_SUFFIX}`,
+      });
+      expect(fs.exists).not.toHaveBeenCalled();
+
+      await service.writeManifest(primary.slugDir, manifestV3());
+      await fs.writeFileBytes(
+        join(primary.slugDir, 'phase.md'),
+        Uint8Array.from([0, 255, 42]),
+      );
+      const legacyManifest = await fs.readFileBytes(
+        join(primary.slugDir, 'manifest.json'),
+      );
+      const legacyPhase = await fs.readFileBytes(
+        join(primary.slugDir, 'phase.md'),
+      );
+      expect(
+        await service.createSlugDir(WORKSPACE, 'Demo', 'legacy-fallback'),
+      ).toEqual(fallback);
+      await service.writeManifest(
+        fallback.slugDir,
+        manifestV4({
+          slug: fallback.slug,
+          lifecycle: 'paused',
+          analyzedAt: '2026-09-01T00:00:00.000Z',
+        }),
+      );
+
+      expect(
+        (await service.list(WORKSPACE)).map((run) => run.filename),
+      ).toContain(fallback.slug);
+      expect(
+        (await service.findLatestMultiPhaseAnalysis(WORKSPACE))?.slugDir,
+      ).toBe(fallback.slugDir);
+      expect((await service.findLatestResumableRun(WORKSPACE))?.slugDir).toBe(
+        fallback.slugDir,
+      );
+      expect(
+        await fs.readFileBytes(join(primary.slugDir, 'manifest.json')),
+      ).toEqual(legacyManifest);
+      expect(await fs.readFileBytes(join(primary.slugDir, 'phase.md'))).toEqual(
+        legacyPhase,
+      );
+      expect(fs.delete).not.toHaveBeenCalledWith(primary.slugDir, {
+        recursive: true,
+      });
+    });
+
     it('createSlugDir removes previous content', async () => {
       const slugDir = join(ANALYSIS_ROOT, 'demo');
       await fs.writeFile(join(slugDir, 'stale.md'), 'stale');
@@ -199,6 +391,10 @@ describe('AnalysisStorageService', () => {
       const loaded = await service.loadManifest(slugDir);
 
       expect(loaded).toEqual(manifest);
+      expect(await service.readManifest(slugDir)).toEqual({
+        kind: 'legacy-v3',
+        manifest,
+      });
       expect(fs.createDirectory).toHaveBeenCalledWith(slugDir);
     });
 
@@ -214,6 +410,7 @@ describe('AnalysisStorageService', () => {
       await fs.writeFile(join(slugDir, 'manifest.json'), v2);
 
       expect(await service.loadManifest(slugDir)).toBeNull();
+      expect(await service.readManifest(slugDir)).toBeNull();
       expect(fs.delete).not.toHaveBeenCalled();
       expect(fs.writeFile).toHaveBeenCalledTimes(1);
       expect(await fs.readFile(join(slugDir, 'manifest.json'))).toBe(v2);
@@ -223,6 +420,7 @@ describe('AnalysisStorageService', () => {
       await fs.writeFile(join(slugDir, 'manifest.json'), '{ not json');
 
       expect(await service.loadManifest(slugDir)).toBeNull();
+      expect(await service.readManifest(slugDir)).toBeNull();
       expect(fs.delete).not.toHaveBeenCalled();
       expect(await fs.readFile(join(slugDir, 'manifest.json'))).toBe(
         '{ not json',
@@ -246,6 +444,245 @@ describe('AnalysisStorageService', () => {
 
     it('returns null when there is no manifest', async () => {
       expect(await service.loadManifest(slugDir)).toBeNull();
+    });
+
+    it('rejects an unknown version without changing the file', async () => {
+      const bytes = JSON.stringify({ ...manifestV3(), version: 5 });
+      await fs.writeFile(join(slugDir, 'manifest.json'), bytes);
+      expect(await service.readManifest(slugDir)).toBeNull();
+      expect(await fs.readFile(join(slugDir, 'manifest.json'))).toBe(bytes);
+    });
+  });
+
+  describe('analysis manifest (v4)', () => {
+    const slugDir = join(ANALYSIS_ROOT, 'current');
+
+    it('round-trips and exposes the run ID through both read APIs', async () => {
+      const manifest = manifestV4();
+      await service.writeManifest(slugDir, manifest);
+      expect(await service.readManifest(slugDir)).toEqual({
+        kind: 'current',
+        manifest,
+      });
+      expect((await service.loadManifest(slugDir))?.runId).toBe(manifest.runId);
+    });
+
+    it('requires completed phase identity and verified hashes', () => {
+      const manifest = manifestV4();
+      expect(MultiPhaseManifestV4Schema.safeParse(manifest).success).toBe(true);
+      manifest.phases['quality-audit'].sessionId = null;
+      expect(MultiPhaseManifestV4Schema.safeParse(manifest).success).toBe(
+        false,
+      );
+      manifest.phases['quality-audit'].sessionId = 'sdk-session';
+      manifest.phases['quality-audit'].input = null;
+      expect(MultiPhaseManifestV4Schema.safeParse(manifest).success).toBe(
+        false,
+      );
+      manifest.phases['quality-audit'].input =
+        manifestV4().phases['quality-audit'].input;
+      manifest.phases['quality-audit'].verification.status = 'pending';
+      expect(MultiPhaseManifestV4Schema.safeParse(manifest).success).toBe(
+        false,
+      );
+      manifest.phases['quality-audit'].verification.status = 'verified';
+      manifest.workspaceFingerprint.digest = 'A'.repeat(64);
+      expect(MultiPhaseManifestV4Schema.safeParse(manifest).success).toBe(
+        false,
+      );
+    });
+
+    it('requires a non-empty error for failed phases', () => {
+      const manifest = manifestV4();
+      manifest.phases['quality-audit'].status = 'failed';
+      manifest.phases['quality-audit'].error = '   ';
+      expect(MultiPhaseManifestV4Schema.safeParse(manifest).success).toBe(
+        false,
+      );
+    });
+
+    it('round-trips analysisPair and phase.input.provider and rejects secret/extra fields', async () => {
+      const manifest = manifestV4({
+        model: 'kimi-k2',
+        analysisPair: { provider: 'z-ai', model: 'kimi-k2' },
+      });
+      for (const phase of Object.values(manifest.phases)) {
+        if (phase.input) {
+          phase.input = {
+            ...phase.input,
+            model: 'kimi-k2',
+            provider: 'z-ai',
+          };
+        }
+      }
+
+      await service.writeManifest(slugDir, manifest);
+      const read = await service.readManifest(slugDir);
+      expect(read).toEqual({ kind: 'current', manifest });
+      expect(
+        read?.kind === 'current' ? read.manifest.analysisPair : undefined,
+      ).toEqual({ provider: 'z-ai', model: 'kimi-k2' });
+
+      expect(
+        MultiPhaseManifestV4Schema.safeParse({
+          ...manifest,
+          auth: { env: { ANTHROPIC_API_KEY: 'secret' } },
+        }).success,
+      ).toBe(false);
+      expect(
+        MultiPhaseManifestV4Schema.safeParse({
+          ...manifest,
+          setupSnapshot: { providerId: 'z-ai', model: 'kimi-k2' },
+        }).success,
+      ).toBe(false);
+      expect(
+        MultiPhaseManifestV4Schema.safeParse({
+          ...manifest,
+          analysisPair: { provider: '   ', model: 'kimi-k2' },
+        }).success,
+      ).toBe(false);
+    });
+
+    it('accepts legacy pair-less v4 manifests without mutating disk bytes', async () => {
+      const legacyV4 = manifestV4();
+      expect(legacyV4.analysisPair).toBeUndefined();
+      expect(
+        legacyV4.phases['project-profile'].input?.provider,
+      ).toBeUndefined();
+      const raw = JSON.stringify(legacyV4, null, 2);
+      await fs.writeFile(join(slugDir, 'manifest.json'), raw);
+
+      const read = await service.readManifest(slugDir);
+      expect(read).toEqual({ kind: 'current', manifest: legacyV4 });
+      expect(await fs.readFile(join(slugDir, 'manifest.json'))).toBe(raw);
+    });
+  });
+
+  describe('legacy archive', () => {
+    const slugDir = join(ANALYSIS_ROOT, 'demo');
+
+    it('copies all files before deleting the source and keeps the archive listed', async () => {
+      await service.writeManifest(slugDir, manifestV3());
+      await fs.writeFile(join(slugDir, '01-project-profile.md'), 'phase');
+      await fs.createDirectory(join(slugDir, 'nested'));
+      await fs.writeFile(join(slugDir, 'nested', 'note.txt'), 'nested');
+      const original = await fs.readFile(join(slugDir, 'manifest.json'));
+
+      const archive = await service.archiveLegacyRun(WORKSPACE, slugDir);
+
+      expect(archive).toContain('demo-v3-archive-');
+      expect(await fs.exists(slugDir)).toBe(false);
+      expect(await fs.readFile(join(archive, 'manifest.json'))).toBe(original);
+      expect(await fs.readFile(join(archive, '01-project-profile.md'))).toBe(
+        'phase',
+      );
+      expect(await fs.readFile(join(archive, 'nested', 'note.txt'))).toBe(
+        'nested',
+      );
+      expect(
+        (await service.list(WORKSPACE)).map((item) => item.filename),
+      ).toContain(archive.split(/[\\/]/).at(-1));
+    });
+
+    it('leaves v3 intact when a file copy fails', async () => {
+      await service.writeManifest(slugDir, manifestV3());
+      await fs.writeFile(join(slugDir, '01-project-profile.md'), 'phase');
+      const copy = fs.copy;
+      copy.mockRejectedValueOnce(new Error('copy failed'));
+
+      await expect(
+        service.archiveLegacyRun(WORKSPACE, slugDir),
+      ).rejects.toMatchObject({
+        archiveDir: null,
+      });
+      expect(await fs.readFile(join(slugDir, '01-project-profile.md'))).toBe(
+        'phase',
+      );
+      expect((await service.readManifest(slugDir))?.kind).toBe('legacy-v3');
+      expect(fs.delete).not.toHaveBeenCalledWith(slugDir, { recursive: true });
+      expect(
+        (await fs.readDirectory(ANALYSIS_ROOT)).map((entry) => entry.name),
+      ).toEqual(['demo']);
+    });
+
+    it('keeps the source when removing it fails after a verified copy', async () => {
+      await service.writeManifest(slugDir, manifestV3());
+      await fs.writeFile(join(slugDir, 'phase.md'), 'phase');
+      fs.delete.mockRejectedValueOnce(new Error('delete failed'));
+
+      const error = await service.archiveLegacyRun(WORKSPACE, slugDir).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      expect(error).toBeInstanceOf(LegacyRunArchiveError);
+      if (
+        !(error instanceof LegacyRunArchiveError) ||
+        error.archiveDir === null
+      ) {
+        throw new Error('Expected a retained archive path');
+      }
+      expect(error.message).toContain(error.archiveDir);
+      expect(await fs.exists(error.archiveDir)).toBe(true);
+      expect(await fs.readFile(join(slugDir, 'phase.md'))).toBe('phase');
+      expect((await service.readManifest(slugDir))?.kind).toBe('legacy-v3');
+    });
+
+    it('keeps every verified archive byte when delete and restore both fail', async () => {
+      await service.writeManifest(slugDir, manifestV3());
+      await fs.writeFileBytes(
+        join(slugDir, '01-project-profile.md'),
+        Uint8Array.from([0, 255, 42]),
+      );
+      await fs.writeFile(join(slugDir, 'second.md'), 'second phase');
+      const originalFiles = [
+        'manifest.json',
+        '01-project-profile.md',
+        'second.md',
+      ];
+      const originalBytes = await Promise.all(
+        originalFiles.map((name) => fs.readFileBytes(join(slugDir, name))),
+      );
+      fs.delete.mockImplementationOnce(async (path) => {
+        fs.__state.files.delete(join(path, '01-project-profile.md'));
+        throw new Error('partial delete failed');
+      });
+      fs.copy.mockImplementation(async (from, to) => {
+        if (from.includes(LEGACY_ARCHIVE_MARKER))
+          throw new Error('restore failed');
+        await fs.writeFileBytes(to, await fs.readFileBytes(from));
+      });
+
+      const error = await service.archiveLegacyRun(WORKSPACE, slugDir).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      expect(error).toBeInstanceOf(LegacyRunArchiveError);
+      if (
+        !(error instanceof LegacyRunArchiveError) ||
+        error.archiveDir === null
+      ) {
+        throw new Error('Expected a retained archive path');
+      }
+      expect(error.message).toContain(error.archiveDir);
+      expect(await fs.exists(error.archiveDir)).toBe(true);
+      for (const [index, name] of originalFiles.entries()) {
+        expect(await fs.readFileBytes(join(error.archiveDir, name))).toEqual(
+          originalBytes[index],
+        );
+      }
+      expect(await fs.exists(join(slugDir, '01-project-profile.md'))).toBe(
+        false,
+      );
+    });
+
+    it('uses the source directory name when a legacy slug contains path syntax', async () => {
+      await service.writeManifest(
+        slugDir,
+        manifestV3({ slug: '../elsewhere' }),
+      );
+      const archive = await service.archiveLegacyRun(WORKSPACE, slugDir);
+      expect(archive).toContain('demo-v3-archive-');
+      expect(resolve(archive).startsWith(resolve(ANALYSIS_ROOT))).toBe(true);
     });
   });
 
@@ -330,12 +767,51 @@ describe('AnalysisStorageService', () => {
   });
 
   describe('findLatestResumableRun', () => {
+    it('skips a newer bound generation when filtering for unbound checkpoints', async () => {
+      const olderDir = join(ANALYSIS_ROOT, 'older');
+      const newerDir = join(ANALYSIS_ROOT, 'newer');
+      await service.writeManifest(
+        olderDir,
+        manifestV4({ slug: 'older', updatedAt: '2026-08-29T00:00:00.000Z' }),
+      );
+      await service.writeManifest(
+        newerDir,
+        manifestV4({ slug: 'newer', updatedAt: '2026-08-31T00:00:00.000Z' }),
+      );
+      await service.writeGenerationManifest(
+        WORKSPACE,
+        olderDir,
+        generationManifest({ lifecycle: 'paused' }),
+      );
+      await service.writeGenerationManifest(
+        WORKSPACE,
+        newerDir,
+        generationManifest({
+          lifecycle: 'paused',
+          tabBinding: {
+            tabId: 'tab-one',
+            workflow: 'setup-agent-generation',
+            workspacePath: WORKSPACE,
+          },
+        }),
+      );
+
+      const run = await service.findLatestResumableRun(
+        WORKSPACE,
+        (candidate) =>
+          !!candidate.generation && !candidate.generation.tabBinding,
+      );
+
+      expect(run?.slugDir).toBe(olderDir);
+      expect(run?.generation?.tabBinding).toBeUndefined();
+    });
+
     it('returns the latest unfinished analysis with its generation checkpoint', async () => {
       const olderDir = join(ANALYSIS_ROOT, 'older');
       const newerDir = join(ANALYSIS_ROOT, 'newer');
       await service.writeManifest(
         olderDir,
-        manifestV3({
+        manifestV4({
           slug: 'older',
           lifecycle: 'paused',
           updatedAt: '2026-08-29T00:00:00.000Z',
@@ -343,7 +819,7 @@ describe('AnalysisStorageService', () => {
       );
       await service.writeManifest(
         newerDir,
-        manifestV3({
+        manifestV4({
           slug: 'newer',
           lifecycle: 'paused',
           updatedAt: '2026-08-31T00:00:00.000Z',
@@ -364,7 +840,7 @@ describe('AnalysisStorageService', () => {
 
     it('offers a completed analysis when its generation is unfinished', async () => {
       const slugDir = join(ANALYSIS_ROOT, 'demo');
-      await service.writeManifest(slugDir, manifestV3());
+      await service.writeManifest(slugDir, manifestV4());
       await service.writeGenerationManifest(
         WORKSPACE,
         slugDir,
@@ -387,6 +863,23 @@ describe('AnalysisStorageService', () => {
       );
 
       expect(await service.findLatestResumableRun(WORKSPACE)).toBeNull();
+    });
+
+    it('excludes paused v3 while retaining it in saved analyses', async () => {
+      const slugDir = join(ANALYSIS_ROOT, 'legacy-paused');
+      await service.writeManifest(
+        slugDir,
+        manifestV3({ slug: 'legacy-paused', lifecycle: 'paused' }),
+      );
+      await service.writeGenerationManifest(
+        WORKSPACE,
+        slugDir,
+        generationManifest({ lifecycle: 'paused' }),
+      );
+      expect(await service.findLatestResumableRun(WORKSPACE)).toBeNull();
+      expect(
+        (await service.list(WORKSPACE)).map((item) => item.filename),
+      ).toContain('legacy-paused');
     });
 
     it('ignores version-2 manifests and never deletes them', async () => {
@@ -424,6 +917,50 @@ describe('AnalysisStorageService', () => {
   });
 
   describe('findLatestMultiPhaseAnalysis', () => {
+    it('ignores archive directories for latest and resume while listing them', async () => {
+      const activeDir = join(ANALYSIS_ROOT, 'active');
+      const archiveName = `demo${LEGACY_ARCHIVE_MARKER}newer`;
+      const archiveDir = join(ANALYSIS_ROOT, archiveName);
+      expect(isLegacyArchiveDirName(archiveName)).toBe(true);
+      expect(isLegacyArchiveDirName('active')).toBe(false);
+      await service.writeManifest(
+        activeDir,
+        manifestV4({
+          slug: 'active',
+          lifecycle: 'paused',
+          analyzedAt: '2026-08-01T00:00:00.000Z',
+          updatedAt: '2026-08-01T00:00:00.000Z',
+        }),
+      );
+      await service.writeManifest(
+        archiveDir,
+        manifestV4({
+          slug: archiveName,
+          lifecycle: 'paused',
+          analyzedAt: '2026-09-01T00:00:00.000Z',
+          updatedAt: '2026-09-01T00:00:00.000Z',
+        }),
+      );
+      await service.writeGenerationManifest(
+        WORKSPACE,
+        archiveDir,
+        generationManifest({ lifecycle: 'paused' }),
+      );
+
+      expect(
+        (await service.findLatestMultiPhaseAnalysis(WORKSPACE))?.slugDir,
+      ).toBe(activeDir);
+      expect((await service.findLatestResumableRun(WORKSPACE))?.slugDir).toBe(
+        activeDir,
+      );
+      expect(
+        (await service.list(WORKSPACE)).map((run) => run.filename),
+      ).toContain(archiveName);
+      expect(
+        (await service.loadMultiPhase(WORKSPACE, archiveName)).manifest.version,
+      ).toBe(4);
+    });
+
     it('picks the newest analyzedAt among valid manifests', async () => {
       await service.writeManifest(
         join(ANALYSIS_ROOT, 'a'),
@@ -506,7 +1043,161 @@ describe('AnalysisStorageService', () => {
     });
   });
 
+  describe('skill review', () => {
+    const reviewPath = join(ANALYSIS_ROOT, 'target', 'skill-review.json');
+
+    beforeEach(async () => {
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'other'),
+        manifestV3({ slug: 'other', runId: 'RUN-OTHER' }),
+      );
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'target'),
+        manifestV3({ slug: 'target' }),
+      );
+    });
+
+    it('writes the review into the run slug directory and reads it back', async () => {
+      const review = skillReview();
+
+      const written = await service.writeSkillReview(
+        WORKSPACE,
+        'RUN-1',
+        review,
+      );
+
+      expect(written).toBe(reviewPath);
+      const file = JSON.parse(await fs.readFile(reviewPath)) as {
+        version: number;
+        analysisRunId: string;
+        reviewedAt: string;
+      };
+      expect(file.version).toBe(1);
+      expect(file.analysisRunId).toBe('RUN-1');
+      const stored = await service.readSkillReview(WORKSPACE, 'RUN-1');
+      expect(stored?.review).toEqual(review);
+      expect(stored?.reviewedAt).toBe(file.reviewedAt);
+      expect(Number.isNaN(Date.parse(stored?.reviewedAt ?? ''))).toBe(false);
+      expect(await service.readSkillReview(WORKSPACE, 'RUN-OTHER')).toBeNull();
+    });
+
+    it('returns null for an unknown run ID and writes nothing', async () => {
+      expect(
+        await service.writeSkillReview(WORKSPACE, 'RUN-MISSING', skillReview()),
+      ).toBeNull();
+      expect(
+        await service.readSkillReview(WORKSPACE, 'RUN-MISSING'),
+      ).toBeNull();
+      expect(
+        await service.writeSkillReview(WORKSPACE, '../target', skillReview()),
+      ).toBeNull();
+      expect(fs.writeFile).not.toHaveBeenCalledWith(
+        expect.stringContaining('skill-review.json'),
+        expect.anything(),
+      );
+    });
+
+    it('returns null when no review has been stored for the run', async () => {
+      expect(await service.readSkillReview(WORKSPACE, 'RUN-1')).toBeNull();
+    });
+
+    it('returns null and keeps the file for invalid JSON', async () => {
+      await fs.writeFile(reviewPath, '{not json');
+
+      expect(await service.readSkillReview(WORKSPACE, 'RUN-1')).toBeNull();
+      expect(await fs.readFile(reviewPath)).toBe('{not json');
+    });
+
+    it('returns null for a file that fails the schema', async () => {
+      await fs.writeFile(
+        reviewPath,
+        JSON.stringify({
+          version: 2,
+          reviewedAt: '2026-08-30T10:00:00.000Z',
+          analysisRunId: 'RUN-1',
+          review: skillReview(),
+        }),
+      );
+      expect(await service.readSkillReview(WORKSPACE, 'RUN-1')).toBeNull();
+
+      await fs.writeFile(
+        reviewPath,
+        JSON.stringify({
+          version: 1,
+          reviewedAt: '2026-08-30T10:00:00.000Z',
+          analysisRunId: 'RUN-1',
+          review: { ...skillReview(), skills: 'none' },
+        }),
+      );
+      expect(await service.readSkillReview(WORKSPACE, 'RUN-1')).toBeNull();
+    });
+
+    it('returns null for a review recorded under another run ID', async () => {
+      await fs.writeFile(
+        reviewPath,
+        JSON.stringify({
+          version: 1,
+          reviewedAt: '2026-08-30T10:00:00.000Z',
+          analysisRunId: 'RUN-OTHER',
+          review: skillReview(),
+        }),
+      );
+
+      expect(await service.readSkillReview(WORKSPACE, 'RUN-1')).toBeNull();
+    });
+  });
+
   describe('list / loadMultiPhase', () => {
+    it('loads the run matching its manifest run ID', async () => {
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'other'),
+        manifestV3({ slug: 'other', runId: 'RUN-OTHER' }),
+      );
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'target'),
+        manifestV3({ slug: 'target' }),
+      );
+      await service.writePhaseFile(
+        join(ANALYSIS_ROOT, 'target'),
+        '01-project-profile.md',
+        'TARGET',
+      );
+
+      const loaded = await service.loadByRunId(WORKSPACE, 'RUN-1');
+
+      expect(loaded?.manifest.runId).toBe('RUN-1');
+      expect(loaded?.phaseContents['project-profile']).toBe('TARGET');
+      expect(loaded?.analysisDir).toBe(join(ANALYSIS_ROOT, 'target'));
+    });
+
+    it('returns null when no manifest has the run ID', async () => {
+      await service.writeManifest(join(ANALYSIS_ROOT, 'other'), manifestV3());
+      expect(await service.loadByRunId(WORKSPACE, 'RUN-MISSING')).toBeNull();
+    });
+
+    it('skips an unreadable other run while loading the target', async () => {
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'broken'),
+        manifestV3({ slug: 'broken', runId: 'RUN-BROKEN' }),
+      );
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'target'),
+        manifestV3({ slug: 'target' }),
+      );
+      const readFile = fs.readFile.getMockImplementation();
+      fs.readFile.mockImplementation(async (filePath: string) => {
+        if (filePath === join(ANALYSIS_ROOT, 'broken', 'manifest.json')) {
+          throw new Error('unreadable other run');
+        }
+        if (!readFile) throw new Error('Missing file reader');
+        return readFile(filePath);
+      });
+
+      const loaded = await service.loadByRunId(WORKSPACE, 'RUN-1');
+
+      expect(loaded?.manifest.runId).toBe('RUN-1');
+    });
+
     it('lists valid runs newest first with completed-phase counts', async () => {
       const partial = manifestV3({
         slug: 'partial',
@@ -528,7 +1219,59 @@ describe('AnalysisStorageService', () => {
       const items = await service.list(WORKSPACE);
 
       expect(items.map((i) => i.filename)).toEqual(['full', 'partial']);
-      expect(items[1].phaseCount).toBe(3);
+      expect(items[0].lifecycle).toBe('completed');
+      expect(items[1]).toMatchObject({
+        phaseCount: 3,
+        runId: partial.runId,
+        updatedAt: partial.updatedAt,
+      });
+      expect(items[1].lifecycle).toBe('failed');
+    });
+
+    it('populates lifecycle on listed v4 runs for running, paused, completed, and failed states', async () => {
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'run-running'),
+        manifestV4({
+          slug: 'run-running',
+          analyzedAt: '2026-08-29T00:00:00.000Z',
+          lifecycle: 'running',
+        }),
+      );
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'run-paused'),
+        manifestV4({
+          slug: 'run-paused',
+          analyzedAt: '2026-08-28T00:00:00.000Z',
+          lifecycle: 'paused',
+        }),
+      );
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'run-completed'),
+        manifestV4({
+          slug: 'run-completed',
+          analyzedAt: '2026-08-27T00:00:00.000Z',
+          lifecycle: 'completed',
+        }),
+      );
+      await service.writeManifest(
+        join(ANALYSIS_ROOT, 'run-failed'),
+        manifestV4({
+          slug: 'run-failed',
+          analyzedAt: '2026-08-26T00:00:00.000Z',
+          lifecycle: 'failed',
+        }),
+      );
+
+      const items = await service.list(WORKSPACE);
+
+      expect(
+        items.map((i) => ({ filename: i.filename, lifecycle: i.lifecycle })),
+      ).toEqual([
+        { filename: 'run-running', lifecycle: 'running' },
+        { filename: 'run-paused', lifecycle: 'paused' },
+        { filename: 'run-completed', lifecycle: 'completed' },
+        { filename: 'run-failed', lifecycle: 'failed' },
+      ]);
     });
 
     it('loads only completed phase contents and exposes v3 manifest fields', async () => {
@@ -557,6 +1300,84 @@ describe('AnalysisStorageService', () => {
     it('throws for a missing manifest', async () => {
       await expect(service.loadMultiPhase(WORKSPACE, 'nope')).rejects.toThrow(
         'Invalid or missing analysis manifest',
+      );
+    });
+
+    it('exposes analysisPair on toResponse, loadMultiPhase, and loadByRunId for v4 manifests with a recorded pair', async () => {
+      const slugDir = join(ANALYSIS_ROOT, 'with-pair');
+      const manifest = manifestV4({
+        runId: 'RUN-PAIR',
+        slug: 'with-pair',
+        model: 'claude-sonnet-4-5',
+        analysisPair: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+      });
+      await service.writeManifest(slugDir, manifest);
+      await service.writePhaseFile(slugDir, '01-project-profile.md', 'P1');
+
+      const loadedBySlug = await service.loadMultiPhase(WORKSPACE, 'with-pair');
+      const loadedById = await service.loadByRunId(WORKSPACE, 'RUN-PAIR');
+      const direct = service.toResponse(slugDir, manifest, {
+        'project-profile': 'P1',
+      });
+
+      expect(loadedBySlug.analysisPair).toEqual({
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
+      expect(loadedById?.analysisPair).toEqual({
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
+      expect(direct.analysisPair).toEqual({
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
+      // Returned pair is an isolated copy, not a mutable reference to manifest.
+      expect(direct.analysisPair).not.toBe(manifest.analysisPair);
+    });
+
+    it('exposes analysisPair: null for legacy pair-less v4 and v3 manifests without mutating completed records', async () => {
+      const legacyV4Dir = join(ANALYSIS_ROOT, 'legacy-v4');
+      const legacyV3Dir = join(ANALYSIS_ROOT, 'legacy-v3');
+      const v4 = manifestV4({
+        runId: 'RUN-LEGACY-V4',
+        slug: 'legacy-v4',
+        lifecycle: 'completed',
+      });
+      const v3 = manifestV3({
+        runId: 'RUN-LEGACY-V3',
+        slug: 'legacy-v3',
+        lifecycle: 'completed',
+      });
+      await service.writeManifest(legacyV4Dir, v4);
+      await service.writeManifest(legacyV3Dir, v3);
+      const v4BytesBefore = await fs.readFile(
+        join(legacyV4Dir, 'manifest.json'),
+      );
+      const v3BytesBefore = await fs.readFile(
+        join(legacyV3Dir, 'manifest.json'),
+      );
+
+      const loadedV4 = await service.loadMultiPhase(WORKSPACE, 'legacy-v4');
+      const loadedV4ById = await service.loadByRunId(
+        WORKSPACE,
+        'RUN-LEGACY-V4',
+      );
+      const loadedV3 = await service.loadMultiPhase(WORKSPACE, 'legacy-v3');
+      const loadedV3ById = await service.loadByRunId(
+        WORKSPACE,
+        'RUN-LEGACY-V3',
+      );
+
+      expect(loadedV4.analysisPair).toBeNull();
+      expect(loadedV4ById?.analysisPair).toBeNull();
+      expect(loadedV3.analysisPair).toBeNull();
+      expect(loadedV3ById?.analysisPair).toBeNull();
+      expect(await fs.readFile(join(legacyV4Dir, 'manifest.json'))).toBe(
+        v4BytesBefore,
+      );
+      expect(await fs.readFile(join(legacyV3Dir, 'manifest.json'))).toBe(
+        v3BytesBefore,
       );
     });
   });

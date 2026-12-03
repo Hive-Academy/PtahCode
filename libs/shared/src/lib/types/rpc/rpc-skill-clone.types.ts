@@ -6,7 +6,57 @@
  * literals are mirrored here rather than imported from skill-synthesis.
  */
 
+import type {
+  AgentModelClass,
+  AgentModelEntry,
+  AgentModelProvider,
+  AgentModelSettingsValue,
+} from '../agent-models.types';
+import type {
+  DivergedReason,
+  LibraryProvenance,
+} from '../library-provenance';
+import { PHASE_KINDS, type PhaseKind } from '../phase-contract.types';
+
 export type SkillCloneKind = 'skill' | 'agent' | 'command';
+
+/**
+ * A file inside a skill clone folder that the learning actions (enhance,
+ * snapshot body, revert) can address. `SKILL.md` is the default. A phase
+ * definition of the `orchestration` skill is `phases/<kind>.md`, with `<kind>`
+ * in {@link PHASE_KINDS}. No other value is accepted (U-D13 (1)).
+ */
+export const SKILL_CLONE_MAIN_FILE = 'SKILL.md' as const;
+export type SkillClonePhaseFile = `phases/${PhaseKind}.md`;
+export type SkillCloneFile = typeof SKILL_CLONE_MAIN_FILE | SkillClonePhaseFile;
+
+/** The phase file path of one phase kind. */
+export function skillClonePhaseFile(kind: PhaseKind): SkillClonePhaseFile {
+  return `phases/${kind}.md`;
+}
+
+/** Every accepted {@link SkillCloneFile} value, `SKILL.md` first. */
+export const SKILL_CLONE_FILES: readonly SkillCloneFile[] = [
+  SKILL_CLONE_MAIN_FILE,
+  ...PHASE_KINDS.map(skillClonePhaseFile),
+];
+
+/** Exact match against {@link SKILL_CLONE_FILES}. No normalization. */
+export function isSkillCloneFile(value: unknown): value is SkillCloneFile {
+  return (
+    typeof value === 'string' &&
+    (SKILL_CLONE_FILES as readonly string[]).includes(value)
+  );
+}
+
+/** The phase kind of a phase file, or `null` for `SKILL.md`. */
+export function phaseKindOfSkillCloneFile(
+  file: SkillCloneFile,
+): PhaseKind | null {
+  if (file === SKILL_CLONE_MAIN_FILE) return null;
+  const kind = file.slice('phases/'.length, -'.md'.length);
+  return PHASE_KINDS.find((k) => k === kind) ?? null;
+}
 export type SkillCloneStatus = 'clone' | 'authored' | 'synth' | 'diverged';
 
 export interface CloneSummary {
@@ -15,7 +65,7 @@ export interface CloneSummary {
   cloneStatus: SkillCloneStatus;
   diverged: boolean;
   invocationCount: number;
-  successRate: number;
+  successRate: number | null;
   lastEnhancedAt: number | null;
   historyCount: number;
   pendingSourceHash: string | null;
@@ -46,6 +96,22 @@ export interface CloneSummary {
    * consumers — use `=== true`, never a bare truthiness flip.
    */
   orphaned?: boolean;
+  /**
+   * Recorded origin, for the provenance badge (`provenanceLabel`). Absent when
+   * the producer did not resolve it; consumers render "Workspace file".
+   */
+  provenance?: LibraryProvenance;
+  /**
+   * Set only for a `setup-wizard` agent: `true` while the file still matches the
+   * hash the wizard recorded, `false` after a hand edit. Absent from an older
+   * host; consumers must use `=== true`. A retired role is read-only history
+   * only when this is `true` (the same rule as `AgentRoleResolver`).
+   */
+  wizardOriginUnchanged?: boolean;
+  /** Why a `diverged` clone diverged. Absent when not diverged or unknown. */
+  divergedReason?: DivergedReason;
+  /** Slug of the source this clone collides with, from the sidecar. */
+  conflictsWith?: string;
 }
 
 export interface SkillCloneHistoryEntry {
@@ -58,11 +124,16 @@ export interface SkillCloneInvocationStats {
   succeeded: number;
   failed: number;
   distinctContexts: number;
+  graded: number;
+  passed: number;
+  successRate: number | null;
 }
 
 export type SkillSynthesisListClonesParams = Record<string, never>;
 export interface SkillSynthesisListClonesResult {
   clones: CloneSummary[];
+  /** Harness root the agent list was scoped to. Absent on older hosts. */
+  scopeRoot?: string;
 }
 
 export interface SkillSynthesisGetCloneParams {
@@ -73,6 +144,12 @@ export interface SkillSynthesisGetCloneResult {
   clone: CloneSummary | null;
   body: string | null;
   history: SkillCloneHistoryEntry[];
+  /**
+   * Phase files present in the `phases/` folder of a skill clone, in
+   * {@link PHASE_KINDS} order. Empty for a skill with no `phases/` folder and
+   * for agents and commands. Absent on older hosts: treat as empty.
+   */
+  phaseFiles?: SkillClonePhaseFile[];
 }
 
 export interface SkillSynthesisEnhanceNowParams {
@@ -105,6 +182,8 @@ export interface SkillSynthesisEnhanceNowResult {
 export interface SkillSynthesisPreviewEnhancementParams {
   kind: SkillCloneKind;
   slug: string;
+  /** Kind `skill` only. Absent means `SKILL.md`. */
+  file?: SkillCloneFile;
 }
 export interface SkillSynthesisPreviewEnhancementResult {
   proposed: boolean;
@@ -114,6 +193,15 @@ export interface SkillSynthesisPreviewEnhancementResult {
   judgeScore: number | null;
   judgeReason: string | null;
   proposalId: string | null;
+  /** In-memory review data. Null when generation produced no candidate. */
+  draft?: {
+    before: string;
+    after: string;
+    diff: string;
+    evidence: { trajectory: string; findings: string; scorecard: string };
+    model: string;
+    sourceHash: string;
+  } | null;
 }
 
 export interface SkillSynthesisApplyProposalParams {
@@ -124,6 +212,7 @@ export interface SkillSynthesisApplyProposalParams {
 export interface SkillSynthesisApplyProposalResult {
   applied: boolean;
   historyTs: string | null;
+  skipReason: string | null;
 }
 
 /**
@@ -135,6 +224,8 @@ export interface SkillSynthesisGetHistoryBodyParams {
   kind: SkillCloneKind;
   slug: string;
   ts: string;
+  /** Kind `skill` only. Absent means `SKILL.md`. */
+  file?: SkillCloneFile;
 }
 export interface SkillSynthesisGetHistoryBodyResult {
   body: string | null;
@@ -145,6 +236,12 @@ export interface SkillSynthesisRevertEnhancementParams {
   kind: SkillCloneKind;
   slug: string;
   historyTs: string;
+  /**
+   * Kind `skill` only. Absent or `SKILL.md` restores the whole folder (the
+   * old behavior). A phase file restores only that file from the folder
+   * snapshot.
+   */
+  file?: SkillCloneFile;
 }
 export interface SkillSynthesisRevertEnhancementResult {
   reverted: boolean;
@@ -156,6 +253,11 @@ export interface SkillSynthesisRevertEnhancementResult {
 export interface SkillSynthesisRebaseCloneParams {
   kind: SkillCloneKind;
   slug: string;
+  /**
+   * `bulk` marks a call from "Rebase all diverged". The backend refuses a
+   * bulk rebase of a role agent. Absent means `single`.
+   */
+  origin?: 'single' | 'bulk';
 }
 export interface SkillSynthesisRebaseCloneResult {
   kind: SkillCloneKind;
@@ -181,6 +283,10 @@ export interface SkillSynthesisSaveCloneBodyParams {
   slug: string;
   /** Full replacement body. Not a patch — the file is overwritten. */
   body: string;
+  /** Optional Phase A revision guard over the current user-layer body. */
+  expectedSourceHash?: string;
+  /** Marks an explicit enhancement save for registry and harness refresh. */
+  origin?: 'enhancement';
 }
 export interface SkillSynthesisSaveCloneBodyResult {
   kind: SkillCloneKind;
@@ -213,10 +319,33 @@ export interface SkillSynthesisSaveCloneBodyResult {
 
 export interface SkillSynthesisInvocationStatsParams {
   slug: string;
+  kind?: SkillCloneKind;
 }
 export interface SkillSynthesisInvocationStatsResult {
   slug: string;
   stats: SkillCloneInvocationStats;
+}
+
+/**
+ * Phase scorecard row (TASK_2026_1175_2690, migration 0075). Grades key on the
+ * phase kind of the lane row, for every executor kind.
+ *
+ * `source: 'phase'` rows count grades with subject kind `phase`.
+ * `source: 'role-alias'` rows (`legacy: true`) count old role grades whose
+ * role slug maps to this phase in `ROLE_PHASE_ALIASES`. A role grade whose run
+ * also has a phase grade is not in the legacy row. Show the two rows apart; do
+ * not add them into one total. Stored grade rows are never rewritten.
+ */
+export interface PhaseScorecard {
+  phaseKind: PhaseKind;
+  source: 'phase' | 'role-alias';
+  legacy: boolean;
+  /** Role slugs read through the alias table. Empty for `source: 'phase'`. */
+  aliasedRoles: string[];
+  gradedCount: number;
+  passedCount: number;
+  /** `null` when nothing is graded. Never a fake 0. */
+  gradedSuccessRate: number | null;
 }
 
 /**
@@ -286,6 +415,11 @@ export interface SkillSynthesisGetScorecardsParams {
 }
 export interface SkillSynthesisGetScorecardsResult {
   scorecards: Record<string, AgentScorecard>;
+  /**
+   * Phase scorecards (migration 0075). Optional: an older host omits it.
+   * Phase rows and legacy role-alias rows are separate entries.
+   */
+  phaseScorecards?: PhaseScorecard[];
 }
 
 export interface SkillSynthesisGetScorecardDetailParams {
@@ -297,4 +431,142 @@ export interface SkillSynthesisGetScorecardDetailResult {
   rows: ScorecardInvocationRow[];
   /** MAX_FINDINGS_CHARS-bounded review excerpt, detail-only; null when absent. */
   findingsExcerpt: string | null;
+}
+
+/**
+ * Whether the workspace's agent-sync consent is on, as read by the RPC
+ * handler from the harness agent-sync gate. `'unknown'` when the gate is not
+ * registered on this host or could not be read — never guessed as `'enabled'`.
+ */
+export type QuarantineAgentSyncState = 'enabled' | 'disabled' | 'unknown';
+
+/**
+ * `quarantined`: the workspace source `.claude/agents/<slug>.md` is absent.
+ * `source-restored`: the source is back but the scoped clone has not been
+ * re-created yet (propagation pending, failed, or agent sync off).
+ */
+export type QuarantinedAgentEntryState = 'quarantined' | 'source-restored';
+
+export interface QuarantinedAgentEntry {
+  slug: string;
+  state: QuarantinedAgentEntryState;
+  /** The selected snapshot's time as ISO; `null` means "date unknown". */
+  quarantinedAt: string | null;
+  hasSnapshot: boolean;
+  /** `{ws}/.claude/agents/<slug>.md` — where Restore writes. */
+  sourcePath: string;
+}
+
+export type SkillSynthesisListQuarantinedAgentsParams = Record<string, never>;
+export interface SkillSynthesisListQuarantinedAgentsResult {
+  /** The harness-resolved workspace root, `null` when no folder is open. */
+  workspaceRoot: string | null;
+  agentSync: QuarantineAgentSyncState;
+  /** Present only when the quarantine record exists but failed validation. */
+  recordUnreadable?: true;
+  quarantined: QuarantinedAgentEntry[];
+  /** Kept foreign clones (local work / unprovable) still in the scoped root. */
+  notOwned: string[];
+}
+
+export type QuarantinedAgentRestoreOutcome =
+  | 'restored'
+  | 'already-restored'
+  | 'conflict'
+  | 'not-quarantined'
+  | 'no-snapshot'
+  | 'copy-failed';
+
+export interface SkillSynthesisRestoreQuarantinedAgentParams {
+  slug: string;
+}
+export interface SkillSynthesisRestoreQuarantinedAgentResult {
+  outcome: QuarantinedAgentRestoreOutcome;
+  /** The file the outcome is about (the source, or a conflicting clone). */
+  path: string;
+  reason?: string;
+  /**
+   * Agent-sync consent at the time of the restore. Restore never changes it:
+   * with `'disabled'` the source is back but no clone is re-created.
+   */
+  agentSync: QuarantineAgentSyncState;
+}
+
+/** Settings layer a per-agent model is stored in (`agentGeneration.models`). */
+export type AgentModelSettingsScope = 'machine' | 'workspace';
+
+/** One layer's stored values classified: `slug | '*'` → provider → class. */
+export type AgentModelLayerClassification = Record<
+  string,
+  Partial<Record<AgentModelProvider, AgentModelClass>>
+>;
+
+export interface SkillSynthesisGetAgentModelsParams {
+  /**
+   * Optional. When given it must be the active workspace, otherwise the call
+   * is refused; when absent the active workspace is used.
+   */
+  workspaceRoot?: string;
+}
+
+export interface SkillSynthesisGetAgentModelsResult {
+  /**
+   * The harness-resolved active workspace root (the path `setAgentModel` must
+   * send back), `null` when no folder is open. With `null`, both layers are
+   * `null` and nothing can be saved.
+   */
+  workspaceRoot: string | null;
+  /** Machine layer as stored (string leaves of known providers only). */
+  machine: AgentModelSettingsValue | null;
+  /** This workspace's layer as stored (same filtering as `machine`). */
+  workspace: AgentModelSettingsValue | null;
+  /**
+   * The server's classification lists. Entries with `isFallback: true` are
+   * curated, not provider-reported, and never make a value `listed`. `null`
+   * when the lists could not be read (every value is then `unverifiable` or
+   * `malformed`).
+   */
+  lists: Record<AgentModelProvider, AgentModelEntry[]> | null;
+  /** Server classification of every stored string value, per layer. */
+  classification: {
+    machine: AgentModelLayerClassification;
+    workspace: AgentModelLayerClassification;
+  };
+  /**
+   * Providers whose agent format cannot carry a model. `setAgentModel`
+   * refuses them, so the editor disables their rows up front.
+   */
+  unsupportedProviders: AgentModelProvider[];
+}
+
+/**
+ * Refusals (all `RpcUserError`, nothing is written):
+ * - `INVALID_PARAMS`: missing/blank `workspaceRoot`, bad slug/provider/scope,
+ *   unsupported provider ("not supported for <provider>"), malformed value;
+ * - `WORKSPACE_NOT_OPEN`: no folder is open;
+ * - `UNAUTHORIZED_WORKSPACE`: `workspaceRoot` is not the active workspace
+ *   ("workspace changed; reload");
+ * - `MODEL_NOT_AVAILABLE`: value is `unlisted` and `confirmUnlisted` is not
+ *   `true` ("needs confirmation");
+ * - `PERSISTENCE_UNAVAILABLE`: this host has no agent model settings, or the
+ *   save failed (stored settings unchanged).
+ */
+export interface SkillSynthesisSetAgentModelParams {
+  workspaceRoot: string;
+  /** Agent slug, or `'*'` for every agent without its own value. */
+  slug: string;
+  provider: AgentModelProvider;
+  scope: AgentModelSettingsScope;
+  /** `null` (or blank) clears the value. */
+  value: string | null;
+  /** Required `true` to save a value the provider's list does not contain. */
+  confirmUnlisted?: boolean;
+}
+
+export interface SkillSynthesisSetAgentModelResult {
+  /** Server classification of the saved value (`'empty'` for a clear). */
+  classification: AgentModelClass;
+  /** Both layers re-read after the save. */
+  machine: AgentModelSettingsValue | null;
+  workspace: AgentModelSettingsValue | null;
 }

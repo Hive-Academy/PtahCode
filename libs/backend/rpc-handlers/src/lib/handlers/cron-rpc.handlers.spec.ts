@@ -24,6 +24,7 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
+  CronJobService,
   normalizeWorkspaceRoot,
   type CronScheduler,
   type ScheduledJob,
@@ -45,10 +46,16 @@ function makeJob(over: Partial<ScheduledJob> = {}): ScheduledJob {
     updatedAt: over.updatedAt ?? 0,
     lastRunAt: over.lastRunAt ?? null,
     nextRunAt: over.nextRunAt ?? null,
+    createdBy: over.createdBy ?? { kind: 'user' },
+    lastRunStatus: over.lastRunStatus ?? null,
+    maxTurns: over.maxTurns ?? null,
+    providerId: over.providerId ?? null,
+    model: over.model ?? null,
   };
 }
 
 interface FakeScheduler {
+  get: jest.Mock;
   list: jest.Mock;
   create: jest.Mock;
   update: jest.Mock;
@@ -63,15 +70,22 @@ function buildSuite(): Suite {
   const logger = createMockLogger();
   const rpc = createMockRpcHandler();
   const scheduler: FakeScheduler = {
+    get: jest.fn().mockReturnValue(null),
     list: jest.fn().mockReturnValue([]),
     create: jest.fn((input) => makeJob(input)),
     update: jest.fn((_id, patch) => makeJob(patch)),
   };
 
+  // The real CronJobService sits between the handlers and the fake
+  // scheduler, so these specs cover the validation the handlers rely on.
+  const service = new CronJobService(
+    scheduler as unknown as CronScheduler,
+    logger as unknown as Logger,
+  );
   const handlers = new CronRpcHandlers(
     logger as unknown as Logger,
     rpc as unknown as RpcHandler,
-    scheduler as unknown as CronScheduler,
+    service,
   );
   handlers.register();
 
@@ -166,6 +180,46 @@ describe('cron:list', () => {
 });
 
 describe('cron:create', () => {
+  it.each(
+    [
+      Array.from({ length: 21 }, () => ({ kind: 'file', path: 'f' })),
+      [{ kind: 'file', path: 'x'.repeat(501) }],
+      [{ kind: 'file', path: 'C:x' }],
+      [{ kind: 'verdict', marker: 'x'.repeat(201) }],
+    ].map((outputs) => ({ outputs })),
+  )(
+    'rejects invalid required outputs on both write paths',
+    async ({ outputs }) => {
+      const { rpc, scheduler } = buildSuite();
+      await expect(
+        getHandler(
+          rpc,
+          'cron:create',
+        )({
+          name: 'job',
+          cronExpr: '0 * * * *',
+          prompt: 'work',
+          requiredOutputs: outputs,
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+      });
+      await expect(
+        getHandler(
+          rpc,
+          'cron:update',
+        )({
+          id: 'job',
+          patch: { requiredOutputs: outputs },
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+      });
+      expect(scheduler.create).not.toHaveBeenCalled();
+      expect(scheduler.update).not.toHaveBeenCalled();
+    },
+  );
+
   it('stores the canonical (normalized) workspaceRoot', async () => {
     const { rpc, scheduler } = buildSuite();
     const handler = getHandler(rpc, 'cron:create');
@@ -225,6 +279,21 @@ describe('cron:create', () => {
 describe('cron:update', () => {
   // cron:update runs the id through JobId.from, which requires a valid ULID.
   const JOB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+
+  it('returns INVALID_PARAMS when clearing the root would orphan file outputs', async () => {
+    const { rpc, scheduler } = buildSuite();
+    scheduler.get.mockReturnValue({
+      ...makeJob({ workspaceRoot: path.resolve('workspace') }),
+      requiredOutputs: [{ kind: 'file', path: 'report' }],
+    });
+    await expect(
+      getHandler(
+        rpc,
+        'cron:update',
+      )({ id: JOB_ID, patch: { workspaceRoot: null } }),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(scheduler.update).not.toHaveBeenCalled();
+  });
 
   it('normalizes a supplied workspaceRoot patch', async () => {
     const { rpc, scheduler } = buildSuite();

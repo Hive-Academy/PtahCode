@@ -7,6 +7,7 @@
 
 import type { PermissionLevel } from './model-autopilot.types';
 import type { QuestionItem } from '../type-guards/guards';
+import type { AgentPermissionRequest } from './agent-permission.types';
 
 /**
  * Sentinel value for when the parent agent's toolCallId cannot be resolved.
@@ -69,6 +70,9 @@ export interface PermissionRequest {
   /** Session ID this permission belongs to (for UI routing to correct tab) */
   readonly sessionId?: string;
 
+  /** Whether this request can store a session-scoped Always Allow rule. */
+  readonly canAlwaysAllow?: boolean;
+
   /** Frontend tab ID for direct tab routing (authoritative over `sessionId`). */
   readonly tabId?: string;
 
@@ -78,6 +82,14 @@ export interface PermissionRequest {
    * permission UI to its own chrome instead of the standard chat surface.
    */
   readonly surfaceMode?: boolean;
+
+  /**
+   * Display label of the child session that asked, when a child's
+   * `ExitPlanMode` (plan approval) request is routed to its parent's tab.
+   * Absent for every other permission request. The renderer uses it to name
+   * the child on the card.
+   */
+  readonly childLabel?: string;
 }
 
 /**
@@ -107,12 +119,17 @@ export interface PermissionResponse {
  * This breaks the circular dependency between vscode-core and agent-sdk.
  */
 export interface ISdkPermissionHandler {
+  /** Live CLI lane prompts for replay after a lane resumes or the renderer reconnects. */
+  getPendingCliAgentPermissions(): AgentPermissionRequest[];
+  /** Optional diagnostics for SDK hosts that track budget stops. */
+  recordBudgetStop?(sessionId: string): void;
+  getPendingPermissionCount?(sessionId?: string): number;
   /**
    * Handle permission response from webview
    * @param requestId - The permission request ID
    * @param response - The user's response
    */
-  handleResponse(requestId: string, response: PermissionResponse): void;
+  handleResponse(requestId: string, response: PermissionResponse): boolean;
 
   /**
    * Handle question response from webview (for AskUserQuestion tool)
@@ -192,6 +209,18 @@ export interface AskUserQuestionRequest {
    * question UI to its own chrome instead of the standard chat surface.
    */
   readonly surfaceMode?: boolean;
+  /**
+   * Agent id of the CLI lane that asked. Absent for a main chat question; the
+   * renderer uses it to label the card with the lane.
+   */
+  readonly agentId?: string;
+  /**
+   * Display label of the child session that asked, when a child's question
+   * is routed to its parent's tab. Absent for a main chat question or a CLI
+   * lane question (see `agentId`); the renderer uses it to name the child on
+   * the card.
+   */
+  readonly childLabel?: string;
 }
 
 /**

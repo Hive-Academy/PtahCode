@@ -6,19 +6,26 @@
  *                plus GitInfoService.
  *   - Phase 4.2: the capability-gated classes only Electron serves, plus the
  *                host service they depend on (UpdateManager behind
- *                PLATFORM_TOKENS.APP_UPDATER). The former app-local editor
+ *                PLATFORM_TOKENS.APP_UPDATER, and GitRootWatcherPool behind
+ *                PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY). The former app-local editor
  *                handler (TASK_2026_173) was deleted in
  *                TASK_2026_385 Batch 4.2 — its file explorer/Monaco methods
  *                had no caller left once `libs/frontend/editor` was deleted.
  */
 
-import type { DependencyContainer } from 'tsyringe';
+import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
+import { app } from 'electron';
+import { registerBotsComposition } from './register-bots-composition';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import {
   PLATFORM_TOKENS,
   type IProcessSpawner,
+  type ISecretStorage,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { LANE_ROUTING_TOKENS, SkillRankingCallerService } from '@ptah-extension/lane-routing';
 import {
   TOKENS,
   GitInfoService,
@@ -26,11 +33,15 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   SessionRpcHandlers,
+  SessionHandoffCloser,
+  ArtifactRpcHandlers,
+  DisplayWindowRpcHandlers,
+  GitWindowRpcHandlers,
   ChatRpcHandlers,
   ConfigRpcHandlers,
+  ConfigScopeRpcHandlers,
   AuthRpcHandlers,
   ContextRpcHandlers,
-  LicenseRpcHandlers,
   AutocompleteRpcHandlers,
   SubagentRpcHandlers,
   PluginRpcHandlers,
@@ -40,6 +51,7 @@ import {
   WebSearchRpcHandlers,
   HarnessRpcHandlers,
   McpDirectoryRpcHandlers,
+  CapabilityRpcHandlers,
   GitRpcHandlers,
   MemoryRpcHandlers,
   MemRpcHandlers,
@@ -59,13 +71,29 @@ import {
   ElectronFileOpenRpcHandlers,
   EditorRpcHandlers,
   FileViewRpcHandlers,
+  FileEditRpcHandlers,
   UpdateRpcHandlers,
+  GitWatchRpcHandlers,
   registerHarnessServices,
   registerChatServices,
+  ParentActivationHostAdapter,
+  registerHostRouting,
   registerSharedRpcHandlers,
 } from '@ptah-extension/rpc-handlers';
 import { UpdateManager } from '../services/update/update-manager';
+import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { UPDATE_MANAGER_TOKEN } from '../services/update/update-tokens';
+import { GitRootWatcherPool } from '../services/git-root-watcher-pool';
+import {
+  MachineRegistry,
+  MachineSecurityStore,
+  MachineTokenStore,
+  MachinesRpcHandlers,
+  MachinesService,
+  SshHostTrust,
+  SshTunnelKeyProvisioner,
+  type MachinesBroadcaster,
+} from '@ptah-extension/remote-machines';
 
 /**
  * Phase 4: Register all RPC handler classes with the container.
@@ -83,14 +111,28 @@ export function registerPhase4Handlers(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  // The lane-routing library registers the caller token during phase 2.
+  container.register(SkillRankingCallerService, {
+    useToken: LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER,
+  });
   registerHarnessServices(container);
+  registerBotsComposition(container, logger);
   registerChatServices(container);
+  container.registerSingleton(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, ParentActivationHostAdapter);
+  registerHostRouting(container);
+  container.registerSingleton(SessionHandoffCloser);
+  container.register(CLI_AGENT_RUNTIME_TOKENS.HANDOFF_PREDECESSOR_CLOSER, {
+    useToken: SessionHandoffCloser,
+  });
   container.registerSingleton(SessionRpcHandlers);
+  container.registerSingleton(ArtifactRpcHandlers);
+  container.registerSingleton(DisplayWindowRpcHandlers);
+  container.registerSingleton(GitWindowRpcHandlers);
   container.registerSingleton(ChatRpcHandlers);
   container.registerSingleton(ConfigRpcHandlers);
   container.registerSingleton(AuthRpcHandlers);
+  container.registerSingleton(ConfigScopeRpcHandlers);
   container.registerSingleton(ContextRpcHandlers);
-  container.registerSingleton(LicenseRpcHandlers);
   container.registerSingleton(AutocompleteRpcHandlers);
   container.registerSingleton(SubagentRpcHandlers);
   container.registerSingleton(PluginRpcHandlers);
@@ -101,6 +143,7 @@ export function registerPhase4Handlers(
   registerSharedRpcHandlers(container);
   container.registerSingleton(HarnessRpcHandlers);
   container.registerSingleton(McpDirectoryRpcHandlers);
+  container.registerSingleton(CapabilityRpcHandlers);
   // Hand GitInfoService the off-thread spawner phase 2 already bound. Every
   // `git:*` call otherwise runs `CreateProcessW` inline on the main thread,
   // which is the one synchronous main-thread spawn left on the boot path
@@ -131,15 +174,18 @@ export function registerPhase4Handlers(
   container.registerSingleton(ElectronFileOpenRpcHandlers);
   container.registerSingleton(EditorRpcHandlers);
   container.registerSingleton(FileViewRpcHandlers);
+  container.registerSingleton(FileEditRpcHandlers);
 
   logger.info('[Electron DI] Shared RPC handler classes registered', {
     handlers: [
       'SessionRpcHandlers',
+      'ArtifactRpcHandlers',
+      'DisplayWindowRpcHandlers',
+      'GitWindowRpcHandlers',
       'ChatRpcHandlers',
       'ConfigRpcHandlers',
       'AuthRpcHandlers',
       'ContextRpcHandlers',
-      'LicenseRpcHandlers',
       'AutocompleteRpcHandlers',
       'SubagentRpcHandlers',
       'PluginRpcHandlers',
@@ -156,6 +202,7 @@ export function registerPhase4Handlers(
       // ---
       'HarnessRpcHandlers',
       'McpDirectoryRpcHandlers',
+      'CapabilityRpcHandlers',
       'GitRpcHandlers',
       'MemoryRpcHandlers',
       'MemRpcHandlers',
@@ -185,6 +232,63 @@ export function registerPhase4Handlers(
     useToken: UPDATE_MANAGER_TOKEN,
   });
   container.registerSingleton(UpdateRpcHandlers);
+  // Secondary per-root git watchers behind `git:watchRoots` (TASK_2026_855).
+  // The pool is built here so the handler can resolve it; the heavy boot
+  // attaches the watcher factory once the primary git watcher exists.
+  container.register(PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY, {
+    useValue: new GitRootWatcherPool(logger),
+  });
+  container.registerSingleton(GitWatchRpcHandlers);
+  const controllerRoot = join(homedir(), '.ptah');
+  container.register(MachineSecurityStore, {
+    useFactory: instanceCachingFactory(
+      () =>
+        new MachineSecurityStore(join(controllerRoot, 'machine-security.json')),
+    ),
+  });
+  container.register(SshHostTrust, {
+    useFactory: instanceCachingFactory(
+      () =>
+        new SshHostTrust(join(controllerRoot, 'ssh-host-trust'), {
+          executable: process.execPath,
+          script: app.isPackaged
+            ? resolve(process.resourcesPath, 'ssh-host-key-candidate.cjs')
+            : resolve(
+                process.cwd(),
+                'apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs',
+              ),
+        }),
+    ),
+  });
+  container.register(SshTunnelKeyProvisioner, {
+    useFactory: instanceCachingFactory(
+      (provider) =>
+        new SshTunnelKeyProvisioner(
+          provider.resolve(MachineSecurityStore),
+          join(controllerRoot, 'tunnel-identities'),
+        ),
+    ),
+  });
+  container.register(MachinesService, {
+    useFactory: instanceCachingFactory(
+      (provider) =>
+        new MachinesService({
+          registry: new MachineRegistry(),
+          security: provider.resolve(MachineSecurityStore),
+          trust: provider.resolve(SshHostTrust),
+          tunnel: provider.resolve(SshTunnelKeyProvisioner),
+          tokens: new MachineTokenStore(
+            provider.resolve<ISecretStorage>(PLATFORM_TOKENS.SECRET_STORAGE),
+          ),
+          webviewManager: provider.resolve<MachinesBroadcaster>(
+            TOKENS.WEBVIEW_MANAGER,
+          ),
+          ptahVersion: app.getVersion(),
+          logger: { error: (message) => logger.error(message) },
+        }),
+    ),
+  });
+  container.registerSingleton(MachinesRpcHandlers);
 
   logger.info('[Electron DI] Capability-gated RPC handler classes registered', {
     // These live in @ptah-extension/rpc-handlers and are registered here
@@ -196,6 +300,8 @@ export function registerPhase4Handlers(
       'AgentRpcHandlers',
       'SkillsShRpcHandlers',
       'UpdateRpcHandlers',
+      'GitWatchRpcHandlers',
+      'MachinesRpcHandlers',
     ],
   });
 }

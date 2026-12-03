@@ -31,9 +31,9 @@
  * `quick_check` and record a clean verdict for a file nobody checked — the same
  * trap `backup.service.ts:56-69` guards.
  *
- * EVERY FAILURE IS `'unavailable'`, NEVER `'corrupt'`. A missing native module,
- * an ABI mismatch, a locked file, a refused open, a thrown pragma: none of them
- * is evidence about the data. `'corrupt'` is reserved for `quick_check` having
+ * Failures before the quick and foreign-key checks are `'unavailable'`, never
+ * `'corrupt'`. A failed full integrity check retains those completed results
+ * with a null full-check outcome and an error detail. `'corrupt'` is reserved for `quick_check` having
  * actually run and answered something other than `ok`. The driving service
  * writes NO record for `'unavailable'`, so an inconclusive check retries in the
  * next window instead of being remembered as clean.
@@ -42,12 +42,13 @@
  * so it stays bundleable in isolation with `better-sqlite3` as its one
  * external.
  *
- * IT ALSO TAKES THE BACKUP (TASK_2026_383). `db.backup()` is one synchronous
- * full-file copy on its first slice — `better-sqlite3`'s `runBackup` transfers
- * at an unlimited rate before it ever yields, so no option makes a 1 GB copy
- * cheap. Like `quick_check`, the cost is intrinsic and the only lever is the
- * thread it runs on, so the copy moved here rather than staying on the main
- * process. The SOURCE is opened read-only by the same `openReadOnly` the check
+ * IT ALSO TAKES THE BACKUP (TASK_2026_383). Like `quick_check`, reading and
+ * writing a gigabyte is intrinsic cost, so the copy moved here rather than
+ * staying on the main process. `better-sqlite3`'s `runBackup` copies in
+ * 100-page slices by default, and without a held read transaction every slice
+ * restarts the copy when the host has written in between; the copy is
+ * therefore taken from ONE read snapshot and, for daily backups, paced
+ * (`snapshot-backup-copy.ts`, main-loop-sync-blocks fix-12). The SOURCE is opened read-only by the same `openReadOnly` the check
  * uses (assumption A-1, measured: a `{ readonly: true }` connection backs up
  * fine, including against a live writer), so this worker still issues no write
  * statement against the live database — the only file it writes is the copy.
@@ -69,9 +70,16 @@ import {
   isIntegrityCheckRequest,
   performBackup,
   type BackupEnvironment,
+  type BackupFlushHandle,
+  type BackupSourceDatabase,
   type IntegrityCheckRequest,
   type IntegrityWorkerOutbound,
 } from './integrity-worker-protocol';
+import {
+  isTableSizeRequest,
+  performTableSizeReport,
+  type TableSizeEnvironment,
+} from './table-size-protocol';
 
 /**
  * Electron utilityProcess `process.parentPort` (a `MessagePortMain`): its
@@ -123,11 +131,36 @@ if (electronParentPort) {
  * `backup` is optional because a database instance may not expose it (the same
  * `typeof db.backup !== 'function'` guard `backup.service.ts` has always
  * carried) — a missing method is inconclusive, never corruption.
+ *
+ * `exec` is used for exactly two statements, `BEGIN` / `COMMIT` around one
+ * read: the read snapshot the backup copies from (`snapshot-backup-copy.ts`).
+ * Neither writes, and both are legal on a read-only connection.
  */
-interface ReadOnlyDatabase {
+interface ReadOnlyDatabase extends BackupSourceDatabase {
   pragma(source: string, options?: { simple?: boolean }): unknown;
-  backup?(destination: string): Promise<unknown>;
-  close(): void;
+  prepare(sql: string): { all(...params: unknown[]): unknown[] };
+}
+
+/**
+ * Block this worker for `ms`. The paced copy needs a synchronous pause because
+ * `better-sqlite3` calls its progress callback synchronously. This process
+ * serves nothing else while a backup runs, so blocking it costs no one.
+ */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * A second handle on the staging file, used only to `fsync` it while SQLite
+ * writes it. A flush on any handle writes back the file's cached data, which
+ * bounds how much dirty cache one backup can build up.
+ */
+function openFlushHandle(target: string): BackupFlushHandle {
+  const fd = fs.openSync(target, 'r+');
+  return {
+    flush: () => fs.fsyncSync(fd),
+    close: () => fs.closeSync(fd),
+  };
 }
 
 type DatabaseCtor = new (
@@ -185,8 +218,8 @@ function describe(error: unknown): string {
 }
 
 /**
- * Run both pragmas and build the response. Never throws: the whole body is one
- * try, and every escape lands on the `'unavailable'` verdict.
+ * Run the checks and build the response. A failed full integrity check retains
+ * earlier results; failures in the outer try return `'unavailable'`.
  */
 function runCheck(request: IntegrityCheckRequest): IntegrityWorkerOutbound {
   const startedAt = Date.now();
@@ -202,6 +235,20 @@ function runCheck(request: IntegrityCheckRequest): IntegrityWorkerOutbound {
     // the pair's warm cost — so it is always worth running once we are here.
     const fkRows = db.pragma('foreign_key_check');
     const foreignKeyViolations = Array.isArray(fkRows) ? fkRows.length : 0;
+    const foreignKeyViolationSample = Array.isArray(fkRows)
+      ? fkRows.slice(0, 3) as Array<{ table: string; rowid: number; parent: string; fkid: number }>
+      : [];
+    let integrityCheckPassed: boolean | null | undefined;
+    let integrityCheckError: string | null = null;
+    if (request.fullCheck) {
+      try {
+        integrityCheckPassed = db.pragma('integrity_check', { simple: true }) === 'ok';
+      } catch (error: unknown) {
+        // degradation-audit: reported - retain completed checks and report the failed full check.
+        integrityCheckPassed = null;
+        integrityCheckError = describe(error);
+      }
+    }
 
     const pageCountRaw = db.pragma('page_count', { simple: true });
     const pageCount = typeof pageCountRaw === 'number' ? pageCountRaw : 0;
@@ -214,6 +261,9 @@ function runCheck(request: IntegrityCheckRequest): IntegrityWorkerOutbound {
     } else if (verdict === 'ok' && foreignKeyViolations > 0) {
       detail = `${foreignKeyViolations} foreign key violation(s)`;
     }
+    if (integrityCheckError) {
+      detail = detail ? `${detail}; integrity_check failed: ${integrityCheckError}` : `integrity_check failed: ${integrityCheckError}`;
+    }
 
     return {
       id: request.id,
@@ -221,6 +271,8 @@ function runCheck(request: IntegrityCheckRequest): IntegrityWorkerOutbound {
       verdict,
       quickCheck,
       foreignKeyViolations,
+      foreignKeyViolationSample,
+      integrityCheckPassed,
       durationMs: Date.now() - startedAt,
       pageCount,
       detail,
@@ -261,10 +313,22 @@ const backupEnvironment: BackupEnvironment = {
   openSource: openReadOnly,
   openCopy: openForValidation,
   now: () => Date.now(),
+  sleep: sleepSync,
+  openFlushHandle,
   inFlight: new Set<string>(),
 };
 
+/** `table-size` command environment: read-only opener plus a wall clock. */
+const tableSizeEnvironment: TableSizeEnvironment = {
+  openReadOnly,
+  now: () => Date.now(),
+};
+
 subscribe((msg: unknown) => {
+  if (isTableSizeRequest(msg)) {
+    post(performTableSizeReport(tableSizeEnvironment, msg));
+    return;
+  }
   if (isIntegrityCheckRequest(msg)) {
     post(runCheck(msg));
     return;

@@ -18,18 +18,18 @@
  *     and excludes child sessions unless `includeChildren` is true.
  *   - `addCliSession` upserts by `cliSessionId` (resume replaces, not
  *     duplicates).
- *   - `addStats` accumulates, and if the session is a child, propagates the
- *     stats to the parent referenced via `cliSessions[*].sdkSessionId`.
  *   - Concurrent `addCliSession` calls serialize through the internal write
  *     queue (no lost updates).
  */
 
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   AgentOutputCursorStaleError,
+  CodexSessionMetadataError,
   SessionMetadataStore,
+  SESSION_METADATA_MIGRATION,
   flushSessionMetadataStores,
   type PersistedAgentOutput,
   type TaggedAgentOutputItem,
@@ -39,24 +39,55 @@ import {
   StateStorageValueTooLargeError,
   jsonUtf8Bytes,
   omitJsonPaths,
+  type HostRunLeaseRecord,
   type IAsyncStateStorage,
+  type IHostRunLeaseRepository,
+  type ISessionRecordRepository,
   type StateStorageGetOptions,
   type StateStorageSequenceReadOptions,
 } from '@ptah-extension/platform-core';
-import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
+import {
+  createMockSessionBlobStore,
+  createMockSessionRecordRepository,
+  createMockStateStorage,
+} from '@ptah-extension/platform-core/testing';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
+import { createCodexThreadIdentityStore } from './wiring/codex-thread-identity-store';
+import * as hostRunIdModule from './host-run-id';
+import * as hostProcessProbe from './host-process-probe';
+import {
+  repositoryLeaseStore,
+  stateStorageLeaseStore,
+} from './host-run-lease-stores';
+import {
+  HOST_RUN_HEARTBEAT_INTERVAL_MS,
+  HOST_RUN_LEASE_RETENTION_MS,
+  HOST_RUN_STALE_AFTER_MS,
+  HostRunLease,
+  hostRunLeaseKey,
+} from './host-run-lease';
+import { currentHostRunId } from './host-run-id';
+import { initializeSessionRuntimeIdentityLookup } from './wiring/session-runtime-identity-cache';
 import type {
   AgentId,
+  CliAdapterManifest,
   CliOutputSegment,
   CliSessionReference,
   FlatStreamEventUnion,
+  QuotaOwnerRef,
   SubagentRecord,
+} from '@ptah-extension/shared';
+import {
+  SessionId,
+  type SessionRuntimeIdentity,
+  ownerRelation,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { SdkError } from './errors';
+import { CodexSessionUsageOwner } from './codex-app-server/codex-session-usage-owner';
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
@@ -84,6 +115,154 @@ function streamEvents(count: number): readonly FlatStreamEventUnion[] {
   })) as unknown as readonly FlatStreamEventUnion[];
 }
 
+const RESTORE_MANIFEST: CliAdapterManifest = {
+  messaging: {
+    steer: { state: 'unsupported', reason: 'No steer transport.' },
+    interrupt: { state: 'unsupported', reason: 'No interrupt transport.' },
+    continuation: { state: 'supported' },
+    resume: { state: 'supported' },
+  },
+  roleChannel: 'task-prompt',
+  permissionModes: {},
+  networkModes: {
+    allow: { state: 'supported' },
+    deny: { state: 'unsupported', reason: 'No deny mode.' },
+  },
+  limitReader: { state: 'no-reliable-source', reason: 'No limit reader.' },
+  mcp: { state: 'unsupported', reason: 'No MCP transport.' },
+};
+
+/**
+ * Faithful copies of current `capabilities()` output (cli-agent-runtime):
+ * the Claude lane (yolo), the Codex app-server lane, and the two ACP lanes
+ * whose `turnInput`, `usage` and `prompts` come from `acpLaneManifestSections`.
+ */
+function acpSections(
+  blocked: string[],
+  usage: NonNullable<CliAdapterManifest['usage']>,
+  reason: string,
+): Required<Pick<CliAdapterManifest, 'turnInput' | 'usage' | 'prompts'>> {
+  return {
+    turnInput: {
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: false },
+      files: { state: 'supported', delivery: 'reference' },
+      commands: { state: 'supported', blocked },
+      skills: { state: 'supported' },
+    },
+    usage,
+    prompts: {
+      approvals: { state: 'unsupported', reason },
+      questions: { state: 'unsupported', reason },
+    },
+  };
+}
+const CURRENT_MANIFESTS: ReadonlyArray<[string, CliAdapterManifest]> = [
+  ['claude', {
+    messaging: {
+      steer: { state: 'supported' }, interrupt: { state: 'supported' },
+      continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'system-prompt',
+    permissionModes: {
+      plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
+      ask: { state: 'supported', nativeMode: 'default', networkModes: ['allow'] },
+      'auto-edit': { state: 'supported', nativeMode: 'acceptEdits', networkModes: ['allow'] },
+      yolo: { state: 'supported', nativeMode: 'bypassPermissions', networkModes: ['allow'] },
+    },
+    networkModes: {
+      allow: { state: 'supported' },
+      deny: { state: 'unsupported', reason: 'The Claude SDK has no verified general network sandbox.' },
+    },
+    limitReader: { state: 'available', source: 'anthropic' },
+    mcp: { state: 'supported' },
+    turnInput: {
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: false, onResume: true },
+      files: { state: 'supported', delivery: 'path-text' },
+      commands: { state: 'supported', blocked: [] },
+      skills: { state: 'supported' },
+    },
+    usage: { timing: 'live' },
+    prompts: {
+      approvals: { state: 'unsupported', reason: 'This lane runs in yolo mode: every tool runs without an approval prompt.' },
+      questions: { state: 'supported' },
+    },
+  }],
+  ['codex', {
+    messaging: {
+      steer: { state: 'supported' }, interrupt: { state: 'supported' },
+      continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'developer-instructions',
+    permissionModes: {
+      plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] },
+      ask: { state: 'unsupported', reason: 'Codex lanes force approvalPolicy never; no Ptah approval route exists.', networkModes: [] },
+      'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow', 'deny'] },
+      yolo: { state: 'supported', nativeMode: 'danger-full-access', networkModes: ['allow'] },
+    },
+    networkModes: { allow: { state: 'supported' }, deny: { state: 'supported' } },
+    limitReader: { state: 'available', source: 'openai-codex' },
+    mcp: { state: 'supported' },
+    turnInput: {
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: true },
+      files: { state: 'supported', delivery: 'reference' },
+      commands: { state: 'unsupported', reason: 'No slash commands in Codex lanes.' },
+      skills: { state: 'unsupported', reason: 'Codex lanes do not expose skills to the composer.' },
+    },
+    usage: { timing: 'live' },
+    prompts: {
+      approvals: { state: 'unsupported', reason: 'Codex lanes force approvalPolicy never; no Ptah approval route exists.' },
+      questions: { state: 'unsupported', reason: 'Codex lane questions do not reach Ptah.' },
+    },
+  }],
+  ['grok', {
+    messaging: {
+      steer: { state: 'unsupported', reason: 'ACP messages begin the next turn.' },
+      interrupt: { state: 'supported' }, continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'task-prompt',
+    permissionModes: {
+      plan: { state: 'unsupported', reason: 'Grok exposes no native read-only plan flag.', networkModes: [] },
+      ask: { state: 'unsupported', reason: 'Grok exposes no native per-lane ask flag.', networkModes: [] },
+      'auto-edit': { state: 'unsupported', reason: 'Grok exposes no native scoped edit flag.', networkModes: [] },
+      yolo: { state: 'supported', nativeMode: '--always-approve', networkModes: ['allow'] },
+    },
+    networkModes: {
+      allow: { state: 'supported' },
+      deny: { state: 'unsupported', reason: 'No verified ACP network sandbox exists.' },
+    },
+    limitReader: { state: 'available', source: 'grok' },
+    mcp: { state: 'supported' },
+    ...acpSections(['always-approve'], { timing: 'live' }, 'Grok exposes no native per-lane ask flag.'),
+  }],
+  ['antigravity', {
+    messaging: {
+      steer: { state: 'unsupported', reason: 'ACP messages begin the next turn.' },
+      interrupt: { state: 'supported' }, continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'task-prompt',
+    permissionModes: {
+      plan: { state: 'supported', nativeMode: 'ACP mode plan', networkModes: ['allow'] },
+      ask: { state: 'unsupported', reason: 'A lane has no approval route; tool approvals are decided headlessly.', networkModes: [] },
+      'auto-edit': { state: 'supported', nativeMode: 'ACP mode accept-edits', networkModes: ['allow'] },
+      yolo: { state: 'supported', nativeMode: '--dangerously-skip-permissions, ACP mode auto', networkModes: ['allow'] },
+    },
+    networkModes: {
+      allow: { state: 'supported' },
+      deny: { state: 'unsupported', reason: 'No verified general network sandbox exists.' },
+    },
+    limitReader: { state: 'available', source: 'antigravity' },
+    mcp: { state: 'supported' },
+    ...acpSections([], { timing: 'turn-end', reason: 'Antigravity reports token usage when the turn ends.' },
+      'A lane has no approval route; tool approvals are decided headlessly.'),
+  }],
+];
+
 function cliRef(
   overrides: Partial<CliSessionReference> = {},
 ): CliSessionReference {
@@ -109,11 +288,114 @@ describe('SessionMetadataStore', () => {
     store = new SessionMetadataStore(storage, asLogger(logger));
   });
 
+  // A running reference arms the host-run heartbeat; stop it after each test.
+  afterEach(async () => {
+    await flushSessionMetadataStores();
+  });
+
   // -------------------------------------------------------------------------
   // create / createChild — idempotence + child flag
   // -------------------------------------------------------------------------
 
   describe('create / createChild', () => {
+    it('persists the latest known provider without losing it on unrelated writes', async () => {
+      const created = await store.create(
+        'provider-session',
+        WORKSPACE,
+        'Provider',
+        'created',
+        undefined,
+        'anthropic',
+      );
+      expect(created.providerId).toBe('anthropic');
+      await store.updateProvider('provider-session', 'openrouter');
+      await store.updateProvider('provider-session', null);
+      await store.save({ ...created, providerId: undefined, totalCost: 1 });
+      await store.save({ ...created, totalCost: 2 });
+      await store.create('provider-session', WORKSPACE, 'Duplicate');
+      expect((await store.get('provider-session'))?.providerId).toBe(
+        'openrouter',
+      );
+      expect((await store.getForWorkspace(WORKSPACE))[0]?.providerId).toBe(
+        'openrouter',
+      );
+      expect(SESSION_METADATA_MIGRATION.summaryFields).toContainEqual({
+        sourcePath: ['providerId'],
+      });
+    });
+
+    it('updates a pre-created record only for a non-empty provider', async () => {
+      await store.create(
+        'existing-provider',
+        WORKSPACE,
+        'Original',
+        'created',
+        undefined,
+        'anthropic',
+      );
+      await store.create(
+        'existing-provider',
+        WORKSPACE,
+        'Ignored',
+        'created',
+        undefined,
+        'openrouter',
+      );
+      expect((await store.get('existing-provider'))?.providerId).toBe(
+        'openrouter',
+      );
+      await store.create(
+        'existing-provider',
+        WORKSPACE,
+        'Ignored',
+        'created',
+        undefined,
+        '  ',
+      );
+      expect((await store.get('existing-provider'))?.providerId).toBe(
+        'openrouter',
+      );
+    });
+
+    it('does not save or emit when the provider is unchanged', async () => {
+      await store.create(
+        'unchanged-provider',
+        WORKSPACE,
+        'Original',
+        'created',
+        undefined,
+        'anthropic',
+      );
+      const changed = jest.fn();
+      const unsubscribe = store.onMetadataChanged(changed);
+      storage.update.mockClear();
+      await store.updateProvider('unchanged-provider', 'anthropic');
+      expect(storage.update).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it('preserves both changes when save and updateProvider run concurrently', async () => {
+      await store.create(
+        'concurrent-provider',
+        WORKSPACE,
+        'Original',
+        'created',
+        undefined,
+        'anthropic',
+      );
+      const current = await store.get('concurrent-provider');
+      if (!current) throw new Error('Missing metadata');
+      await Promise.all([
+        store.save({ ...current, totalCost: 7 }),
+        store.updateProvider('concurrent-provider', 'openrouter'),
+      ]);
+      expect(await store.get('concurrent-provider')).toMatchObject({
+        totalCost: 7,
+        providerId: 'openrouter',
+      });
+    });
+
     it('creates new metadata with zeroed stats', async () => {
       const md = await store.create('sess-1', WORKSPACE, 'First session');
       expect(md).toMatchObject({
@@ -148,6 +430,42 @@ describe('SessionMetadataStore', () => {
       await expect(store.get(id)).resolves.toBeNull();
     });
 
+    // TASK_2026_584: an agent child session runs in a worktree but is listed
+    // under its parent's workspace.
+    it('records workingDirectory = workspaceId when no working directory is given', async () => {
+      const md = await store.create('sess-1', WORKSPACE, 'Plain');
+      expect(md.workingDirectory).toBe(WORKSPACE);
+    });
+
+    it('records an explicit workingDirectory and keeps the workspaceId', async () => {
+      const md = await store.create(
+        'sess-child',
+        '/root',
+        'Child',
+        'created',
+        '/root/.claude-worktrees/x',
+      );
+      expect(md).toMatchObject({
+        workspaceId: '/root',
+        workingDirectory: '/root/.claude-worktrees/x',
+      });
+      await expect(store.get('sess-child')).resolves.toMatchObject({
+        workspaceId: '/root',
+        workingDirectory: '/root/.claude-worktrees/x',
+      });
+    });
+
+    it('falls back to workspaceId for a blank workingDirectory', async () => {
+      const md = await store.create(
+        'sess-1',
+        WORKSPACE,
+        'Plain',
+        'created',
+        '  ',
+      );
+      expect(md.workingDirectory).toBe(WORKSPACE);
+    });
+
     it('marks child sessions with isChildSession=true', async () => {
       const md = await store.createChild(
         'sess-child',
@@ -174,10 +492,9 @@ describe('SessionMetadataStore', () => {
 
     it('flags an already-imported top-level session WITHOUT clobbering name/cost', async () => {
       await store.create('leaked-1', WORKSPACE, 'Real name');
-      await store.addStats('leaked-1', {
-        cost: 4.2,
-        tokens: { input: 10, output: 5 },
-      });
+      const created = await store.get('leaked-1');
+      if (!created) throw new Error('create did not persist leaked-1');
+      await store.save({ ...created, totalCost: 4.2 });
 
       await store.markChildSession('leaked-1', WORKSPACE);
 
@@ -202,6 +519,71 @@ describe('SessionMetadataStore', () => {
   // -------------------------------------------------------------------------
 
   describe('getForWorkspace', () => {
+    // A Codex lane identity needs an absolute workspace on every platform.
+    const LANE_WORKSPACE = resolve(WORKSPACE);
+
+    it('keeps lane thread rows out of chat listings and chat resume', async () => {
+      const identity = {
+        threadId: SessionId.from('11111111-1111-4111-8111-111111111111'),
+        contextId: 'lane-context',
+        processGeneration: 1,
+        normalizedHome: '/codex-home',
+        workspaceId: LANE_WORKSPACE,
+        providerId: 'codex',
+        profileFingerprint: 'lane-fingerprint',
+      };
+      const laneStore = createCodexThreadIdentityStore(store, store, 'lane');
+      await laneStore.persist(identity);
+
+      expect((await store.get(identity.threadId))?.codexThread?.consumer).toBe('lane');
+      expect(await laneStore.read(identity.contextId)).toEqual(identity);
+      expect(await createCodexThreadIdentityStore(store, store).read(identity.contextId))
+        .toBeUndefined();
+      expect(await store.getForWorkspace(LANE_WORKSPACE)).toEqual([]);
+      expect(await store.getForWorkspace(LANE_WORKSPACE, true)).toEqual([]);
+
+      const chatLookup = await initializeSessionRuntimeIdentityLookup(store, asLogger(logger));
+      try {
+        expect(chatLookup.lookup(identity.threadId)).toBeUndefined();
+      } finally {
+        chatLookup.dispose();
+      }
+    });
+
+    it('keeps lane thread rows out of records-backed chat listings and chat resume', async () => {
+      const records = createMockSessionRecordRepository();
+      const recordsStore = new SessionMetadataStore(storage, asLogger(logger), records);
+      const identity = {
+        threadId: SessionId.from('22222222-2222-4222-8222-222222222222'),
+        contextId: 'records-lane-context',
+        processGeneration: 1,
+        normalizedHome: '/codex-home',
+        workspaceId: LANE_WORKSPACE,
+        providerId: 'codex',
+        profileFingerprint: 'records-lane-fingerprint',
+      };
+      const laneStore = createCodexThreadIdentityStore(recordsStore, recordsStore, 'lane');
+      await laneStore.persist(identity);
+
+      expect(records.__records.get(identity.threadId)?.isChild).toBe(true);
+      expect((await recordsStore.get(identity.threadId))?.codexThread?.consumer).toBe('lane');
+      expect(await laneStore.read(identity.contextId)).toEqual(identity);
+      expect(await createCodexThreadIdentityStore(recordsStore, recordsStore)
+        .read(identity.contextId)).toBeUndefined();
+      expect(await recordsStore.getForWorkspace(LANE_WORKSPACE)).toEqual([]);
+      expect(await recordsStore.getForWorkspace(LANE_WORKSPACE, true)).toEqual([]);
+      expect(records.listForWorkspace).toHaveBeenCalled();
+
+      const chatLookup = await initializeSessionRuntimeIdentityLookup(
+        recordsStore, asLogger(logger),
+      );
+      try {
+        expect(chatLookup.lookup(identity.threadId)).toBeUndefined();
+      } finally {
+        chatLookup.dispose();
+      }
+    });
+
     it('excludes child sessions by default and includes them when asked', async () => {
       await store.create('parent-1', WORKSPACE, 'Parent');
       await store.createChild('child-1', WORKSPACE, 'Child');
@@ -214,6 +596,26 @@ describe('SessionMetadataStore', () => {
         'child-1',
         'parent-1',
       ]);
+    });
+
+    it('lists a session created in a worktree under the parent workspace (session:list source)', async () => {
+      await store.create('parent-1', '/root', 'Parent');
+      await store.create(
+        'child-wt',
+        '/root',
+        'Child',
+        'created',
+        '/root/.claude-worktrees/x',
+      );
+
+      const listed = await store.getForWorkspace('/root');
+      expect(listed.map((m) => m.sessionId).sort()).toEqual([
+        'child-wt',
+        'parent-1',
+      ]);
+      await expect(
+        store.getForWorkspace('/root/.claude-worktrees/x'),
+      ).resolves.toEqual([]);
     });
 
     it('matches workspaceId across path-separator differences (Windows/POSIX)', async () => {
@@ -351,6 +753,94 @@ describe('SessionMetadataStore', () => {
       const after = await store.get('sess-1');
       expect(after?.resumableSdkSubagents).toEqual([base]);
     });
+
+    it('never writes a retired record back into the snapshot', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      const record: SubagentRecord = {
+        toolCallId: 'retired',
+        agentType: 'backend',
+        status: 'interrupted',
+        startedAt: Date.now(),
+        parentSessionId: 'sess-1',
+        agentId: 'agent-r',
+      };
+      await store.saveResumeState('sess-1', {
+        resumableSdkSubagents: [record],
+      });
+      await store.retireResumableSubagents('sess-1', ['retired']);
+
+      // A stale registry snapshot must not resurrect it.
+      await store.saveResumeState('sess-1', {
+        resumableSdkSubagents: [record],
+      });
+
+      const after = await store.get('sess-1');
+      expect(after?.resumableSdkSubagents).toEqual([]);
+      expect(after?.retiredSubagentToolCallIds).toEqual(['retired']);
+    });
+  });
+
+  describe('dismissResumableSubagents / retireResumableSubagents', () => {
+    const record = (toolCallId: string): SubagentRecord => ({
+      toolCallId,
+      agentType: 'backend',
+      status: 'interrupted',
+      startedAt: 1,
+      parentSessionId: 'sess-1',
+      agentId: `agent-${toolCallId}`,
+    });
+
+    it('upserts dismissed records without dropping the rest of the snapshot', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      await store.saveResumeState('sess-1', {
+        resumableSdkSubagents: [record('a'), record('b')],
+      });
+
+      await store.dismissResumableSubagents('sess-1', [
+        record('b'),
+        record('history-only'),
+        { ...record('foreign'), parentSessionId: 'sess-2' },
+      ]);
+
+      const after = await store.get('sess-1');
+      expect(after?.resumableSdkSubagents).toEqual([
+        record('a'),
+        { ...record('b'), dismissed: true },
+        { ...record('history-only'), dismissed: true },
+      ]);
+    });
+
+    it('retires ids durably and keeps them when a later save omits them', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      await store.saveResumeState('sess-1', {
+        resumableSdkSubagents: [record('a'), record('b')],
+      });
+
+      await store.retireResumableSubagents('sess-1', ['a']);
+      await store.retireResumableSubagents('sess-1', ['a', 'c']);
+      const current = (await store.get('sess-1')) as NonNullable<
+        Awaited<ReturnType<typeof store.get>>
+      >;
+      await store.save({
+        ...current,
+        retiredSubagentToolCallIds: undefined,
+        name: 'renamed',
+      });
+
+      const after = await store.get('sess-1');
+      expect(after?.resumableSdkSubagents).toEqual([record('b')]);
+      expect(after?.retiredSubagentToolCallIds).toEqual(['a', 'c']);
+    });
+
+    it('does not write for a missing session', async () => {
+      await expect(
+        store.retireResumableSubagents('missing', ['a']),
+      ).resolves.toBeUndefined();
+      await expect(
+        store.dismissResumableSubagents('missing', [record('a')]),
+      ).resolves.toBeUndefined();
+      expect(await store.get('missing')).toBeNull();
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -390,6 +880,31 @@ describe('SessionMetadataStore', () => {
       const md = await store.get('sess-1');
       expect(md?.cliSessions).toHaveLength(1);
       expect(md?.cliSessions?.[0].status).toBe('completed');
+    });
+
+    it('replaces abandoned CLI IDs in place and removes other abandoned entries', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      await store.addCliSession('sess-1', cliRef({ cliSessionId: 'unrelated' }));
+      await store.addCliSession('sess-1', cliRef({ cliSessionId: 'old' }));
+      await store.addCliSession('sess-1', cliRef({ cliSessionId: 'other-old' }));
+      await store.addCliSession('sess-1', cliRef({
+        cliSessionId: 'new', replacesCliSessionIds: ['old', 'other-old'],
+      }));
+
+      const refs = (await store.get('sess-1'))?.cliSessions;
+      expect(refs?.map((ref) => ref.cliSessionId)).toEqual(['unrelated', 'new']);
+      expect(refs?.[1].replacesCliSessionIds).toEqual(['old', 'other-old']);
+    });
+
+    it('ignores a delayed abandoned-ID write after replacement', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      await store.addCliSession('sess-1', cliRef({
+        cliSessionId: 'new', replacesCliSessionIds: ['old'],
+      }));
+      await store.addCliSession('sess-1', cliRef({ cliSessionId: 'old' }));
+
+      expect((await store.get('sess-1'))?.cliSessions?.map((ref) => ref.cliSessionId))
+        .toEqual(['new']);
     });
 
     it('serializes concurrent calls so no reference is lost', async () => {
@@ -445,8 +960,7 @@ describe('SessionMetadataStore', () => {
     it('has reached storage by the time an awaited write resolves', async () => {
       await store.create('sess-1', WORKSPACE, 'parent');
       const persisted = storage.__state.entries.get(METADATA_KEY) as
-        | Array<{ sessionId: string }>
-        | undefined;
+        Array<{ sessionId: string }> | undefined;
       expect(persisted?.map((m) => m.sessionId)).toEqual(['sess-1']);
     });
 
@@ -495,8 +1009,7 @@ describe('SessionMetadataStore', () => {
 
     function persistedNames(): string[] {
       const blob = storage.__state.entries.get(METADATA_KEY) as
-        | Array<{ name: string }>
-        | undefined;
+        Array<{ name: string }> | undefined;
       return (blob ?? []).map((m) => m.name);
     }
 
@@ -717,10 +1230,7 @@ describe('SessionMetadataStore', () => {
         fatDetail([fatRef('agent-a', 'cli-a'), fatRef('agent-b', 'cli-b')]),
       ]);
 
-      await store.addStats('sess-1', {
-        cost: 0.01,
-        tokens: { input: 1, output: 1 },
-      });
+      await store.touch('sess-1');
 
       const blob = JSON.stringify(storage.__state.entries.get(METADATA_KEY));
       expect(blob).not.toContain('streamEvents');
@@ -922,6 +1432,176 @@ describe('SessionMetadataStore', () => {
       ).toEqual([
         { tag: 'segment', value: { type: 'text', content: 'raw only' } },
       ]);
+    });
+
+    it('stores and pages optional blob header metadata while still loading legacy blobs without it', async () => {
+      const summary = {
+        totalCalls: 3,
+        ptahCalls: 2,
+        nativeCalls: 1,
+        otherMcpCalls: 0,
+        discoveryCalls: 0,
+        ptahErrors: 0,
+        nativeErrors: 0,
+        unknownOutcomes: 0,
+        callsBeforeFirstPtahSuccess: 1,
+        substitutableNative: {
+          textSearch: 0,
+          fileRead: 1,
+          pathListing: 0,
+          gitRead: 0,
+        },
+        byTool: {
+          Read: { calls: 1, errors: 0 },
+          ptah_grep: { calls: 2, errors: 0 },
+        },
+        byToolOverflow: 0,
+      };
+      await store.saveAgentOutput(FAT_AGENT, {
+        segments: segments(2),
+        cli: 'codex',
+        model: 'gpt-5-codex',
+        startedAt: '2026-11-27T00:00:00.000Z',
+        segmentsTruncated: true,
+        toolCallSummary: summary,
+      });
+
+      const stored = storage.__state.entries.get(
+        `ptah.agentOutput:${FAT_AGENT}`,
+      ) as PersistedAgentOutput;
+      expect(stored.cli).toBe('codex');
+      expect(stored.model).toBe('gpt-5-codex');
+      expect(stored.startedAt).toBe('2026-11-27T00:00:00.000Z');
+      expect(stored.segmentsTruncated).toBe(true);
+      expect(stored.toolCallSummary).toEqual(summary);
+
+      const paged = await store.getAgentOutputPage(FAT_AGENT, undefined, 4096);
+      expect(paged.done).toBe(true);
+      expect(paged.items).toHaveLength(2);
+
+      // Legacy blob shape without optional header fields still pages cleanly.
+      await storage.update(`ptah.agentOutput:${FAT_AGENT}`, {
+        agentId: FAT_AGENT,
+        savedAt: 1700000000000,
+        segments: segments(1),
+      });
+      const legacyPage = await store.getAgentOutputPage(
+        FAT_AGENT,
+        undefined,
+        4096,
+      );
+      expect(legacyPage.done).toBe(true);
+      expect(legacyPage.items).toHaveLength(1);
+    });
+
+    it('persists and reads header metadata across sync, async-sequence, and session-blob branches for structured and summary-only outputs', async () => {
+      const summary = {
+        totalCalls: 4,
+        ptahCalls: 3,
+        nativeCalls: 1,
+        otherMcpCalls: 0,
+        discoveryCalls: 1,
+        ptahErrors: 0,
+        nativeErrors: 0,
+        unknownOutcomes: 0,
+        callsBeforeFirstPtahSuccess: 1,
+        substitutableNative: {
+          textSearch: 0,
+          fileRead: 0,
+          pathListing: 0,
+          gitRead: 0,
+        },
+        byTool: {
+          ToolSearch: { calls: 1, errors: 0 },
+          ptah_grep: { calls: 3, errors: 0 },
+        },
+        byToolOverflow: 0,
+      };
+      const meta = {
+        cli: 'codex' as const,
+        model: 'gpt-5-codex',
+        startedAt: '2026-11-27T01:00:00.000Z',
+        segmentsTruncated: true,
+        toolCallSummary: summary,
+      };
+
+      // 1. Sync IStateStorage branch: structured output and summary-only save
+      await store.saveAgentOutput(FAT_AGENT, { segments: segments(1), ...meta });
+      expect(await store.getAgentOutputHeader(FAT_AGENT)).toMatchObject({
+        agentId: FAT_AGENT,
+        ...meta,
+      });
+      await store.saveAgentOutput('agent-sync-summary', { ...meta });
+      expect(
+        await store.getAgentOutputHeader('agent-sync-summary'),
+      ).toMatchObject({ agentId: 'agent-sync-summary', ...meta });
+      expect(
+        await store.getAgentOutputPage('agent-sync-summary', undefined, 4096),
+      ).toEqual({ items: [], nextCursor: null, done: true });
+
+      // 2. Async sequence IAsyncStateStorage branch: structured output, summary-only, and delete
+      const { asyncStore } = createAsyncFake();
+      await asyncStore.saveAgentOutput('agent-async-full', {
+        segments: segments(2),
+        ...meta,
+      });
+      expect(
+        await asyncStore.getAgentOutputHeader('agent-async-full'),
+      ).toMatchObject({ agentId: 'agent-async-full', ...meta });
+      expect(
+        (await asyncStore.getAgentOutputPage('agent-async-full', undefined, 4096))
+          .items,
+      ).toHaveLength(2);
+
+      await asyncStore.saveAgentOutput('agent-async-summary', { ...meta });
+      expect(
+        await asyncStore.getAgentOutputHeader('agent-async-summary'),
+      ).toMatchObject({ agentId: 'agent-async-summary', ...meta });
+      expect(
+        await asyncStore.getAgentOutputPage(
+          'agent-async-summary',
+          undefined,
+          4096,
+        ),
+      ).toEqual({ items: [], nextCursor: null, done: true });
+      await asyncStore.deleteAgentOutput('agent-async-summary');
+      expect(
+        await asyncStore.getAgentOutputHeader('agent-async-summary'),
+      ).toBeUndefined();
+
+      // 3. Session blob store branch: structured output and summary-only save
+      const records = createMockSessionRecordRepository();
+      const blobs = createMockSessionBlobStore();
+      const blobStore = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(logger),
+        records,
+        blobs,
+      );
+      await blobStore.saveAgentOutput(
+        'agent-blob-full',
+        { segments: segments(1), ...meta },
+        'sess-blob',
+      );
+      expect(
+        await blobStore.getAgentOutputHeader('agent-blob-full', 'sess-blob'),
+      ).toMatchObject({ agentId: 'agent-blob-full', ...meta });
+      await blobStore.saveAgentOutput(
+        'agent-blob-summary',
+        { ...meta },
+        'sess-blob',
+      );
+      expect(
+        await blobStore.getAgentOutputHeader('agent-blob-summary', 'sess-blob'),
+      ).toMatchObject({ agentId: 'agent-blob-summary', ...meta });
+      expect(
+        await blobStore.getAgentOutputPage(
+          'agent-blob-summary',
+          undefined,
+          4096,
+          'sess-blob',
+        ),
+      ).toEqual({ items: [], nextCursor: null, done: true });
     });
 
     it('writes nothing when there is no output to store', async () => {
@@ -1357,6 +2037,682 @@ describe('SessionMetadataStore', () => {
       ]);
     });
 
+    it('leaves a running reference written by this host run live', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      await store.addCliSession(
+        'sess-1',
+        cliRef({ status: 'running', completedAt: undefined }),
+      );
+
+      const [read] = await store.getCliSessionsForRestore('sess-1');
+      expect(read.status).toBe('running');
+      expect(read.stopReason).toBeUndefined();
+      expect(read.completedAt).toBeUndefined();
+      expect(read).not.toHaveProperty('hostRunId');
+
+      const reloaded = new SessionMetadataStore(storage, asLogger(logger));
+      const [again] = await reloaded.getCliSessionsForRestore('sess-1');
+      const stored = await reloaded.get('sess-1');
+      expect(again.status).toBe('running');
+      expect(stored?.cliSessions?.[0]).toMatchObject({
+        status: 'running',
+        hostRunId: currentHostRunId(),
+      });
+    });
+
+    describe('across host runs sharing one store', () => {
+      const T0 = Date.parse('2026-10-17T12:00:00.000Z');
+      let hostRun: jest.SpyInstance<string, []>;
+
+      beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(T0);
+        hostRun = jest.spyOn(hostRunIdModule, 'currentHostRunId');
+      });
+
+      afterEach(async () => {
+        await flushSessionMetadataStores();
+        hostRun.mockRestore();
+        jest.useRealTimers();
+      });
+
+      /** Host A persists a running lane, then host B opens the same store. */
+      async function runningLaneOfHostA(
+        overrides: Partial<CliSessionReference> = {},
+      ): Promise<{
+        hostA: SessionMetadataStore;
+        hostB: SessionMetadataStore;
+      }> {
+        hostRun.mockReturnValue('host-run-a');
+        const hostA = new SessionMetadataStore(storage, asLogger(logger));
+        await hostA.create('sess-1', WORKSPACE, 'parent');
+        await hostA.addCliSession(
+          'sess-1',
+          cliRef({ status: 'running', completedAt: undefined, ...overrides }),
+        );
+        await hostA.flush();
+        hostRun.mockReturnValue('host-run-b');
+        const hostB = new SessionMetadataStore(storage, asLogger(logger));
+        return { hostA, hostB };
+      }
+
+      async function storedRef(
+        reader: SessionMetadataStore,
+        sessionId = 'sess-1',
+      ): Promise<CliSessionReference | undefined> {
+        return (await reader.get(sessionId))?.cliSessions?.[0];
+      }
+
+      it('keeps a lane of another live host running and unchanged on disk', async () => {
+        const { hostB } = await runningLaneOfHostA();
+        // Host A keeps beating: its interval fires inside this window.
+        await jest.advanceTimersByTimeAsync(120_000);
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+
+        expect(read.status).toBe('running');
+        expect(read.stopReason).toBeUndefined();
+        expect(await storedRef(hostB)).toMatchObject({
+          status: 'running',
+          hostRunId: 'host-run-a',
+        });
+        expect(
+          storage.__state.entries.get(hostRunLeaseKey('host-run-a')),
+        ).toBe(T0 + 120_000);
+      });
+
+      it('interrupts a lane once after its host stops beating', async () => {
+        const { hostA, hostB } = await runningLaneOfHostA();
+        // A crash: the heartbeat timer dies with the process, the entry stays.
+        await hostA.flushForShutdown();
+        await storage.update(hostRunLeaseKey('host-run-a'), T0);
+        await jest.advanceTimersByTimeAsync(HOST_RUN_STALE_AFTER_MS + 1_000);
+        const firstRestoreAt = Date.now();
+
+        const [first] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(first).toMatchObject({
+          status: 'stopped',
+          stopReason: 'host-restart',
+          completedAt: new Date(firstRestoreAt).toISOString(),
+          lastActivityAt: new Date(firstRestoreAt).toISOString(),
+        });
+        expect(first).not.toHaveProperty('hostRunId');
+        expect(await storedRef(hostB)).not.toHaveProperty('hostRunId');
+
+        jest.setSystemTime(firstRestoreAt + 601_000);
+        hostRun.mockReturnValue('host-run-c');
+        const laterHost = new SessionMetadataStore(storage, asLogger(logger));
+        const [second] = await laterHost.getCliSessionsForRestore('sess-1');
+
+        expect(second).toEqual(first);
+        expect(second.lastActivityAt).toBe(first.lastActivityAt);
+      });
+
+      it('keeps valid identity fields during dead-host normalization', async () => {
+        const { hostA, hostB } = await runningLaneOfHostA({
+          ptahCliId: 'ptah-config',
+          workspaceKey: '/workspace/root',
+          potentialCapabilities: RESTORE_MANIFEST,
+        });
+        await hostA.flushForShutdown();
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(read).toMatchObject({
+          status: 'stopped',
+          stopReason: 'host-restart',
+          ptahCliId: 'ptah-config',
+          workspaceKey: '/workspace/root',
+          potentialCapabilities: RESTORE_MANIFEST,
+        });
+      });
+
+      it('keeps a valid Ptah CLI agent name on restore (TASK_2026_905)', async () => {
+        const { hostA, hostB } = await runningLaneOfHostA({
+          ptahCliId: 'glm-id',
+          ptahCliName: 'Glm',
+        });
+        await hostA.flushForShutdown();
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(read).toMatchObject({ ptahCliId: 'glm-id', ptahCliName: 'Glm' });
+      });
+
+      it('drops a blank or over-long Ptah CLI agent name on restore (TASK_2026_905)', async () => {
+        const { hostA, hostB } = await runningLaneOfHostA({
+          ptahCliId: 'glm-id',
+          ptahCliName: 'x'.repeat(201),
+        });
+        await hostA.flushForShutdown();
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(read).toMatchObject({ ptahCliId: 'glm-id' });
+        expect(read).not.toHaveProperty('ptahCliName');
+      });
+
+      it('interrupts a lane at once after its host exited cleanly', async () => {
+        const { hostA, hostB } = await runningLaneOfHostA();
+        await hostA.flushForShutdown();
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+
+        expect(read).toMatchObject({
+          status: 'stopped',
+          stopReason: 'host-restart',
+        });
+        expect(
+          storage.__state.entries.has(hostRunLeaseKey('host-run-a')),
+        ).toBe(false);
+      });
+
+      it('disposes the heartbeat timer on shutdown', async () => {
+        const { hostA } = await runningLaneOfHostA();
+        expect(jest.getTimerCount()).toBe(1);
+
+        await hostA.flushForShutdown();
+
+        expect(jest.getTimerCount()).toBe(0);
+        await jest.advanceTimersByTimeAsync(HOST_RUN_HEARTBEAT_INTERVAL_MS * 3);
+        expect(
+          storage.__state.entries.has(hostRunLeaseKey('host-run-a')),
+        ).toBe(false);
+      });
+
+      it('keeps host A live when hosts A and B interleave heartbeat writes', async () => {
+        hostRun.mockReturnValue('host-run-a');
+        const hostA = new SessionMetadataStore(storage, asLogger(logger));
+        await hostA.create('sess-1', WORKSPACE, 'parent');
+        const metadata = await hostA.get('sess-1');
+        if (!metadata) throw new Error('Expected seeded session metadata');
+        await hostA.save({
+          ...metadata,
+          cliSessions: [
+            cliRef({
+              status: 'running',
+              completedAt: undefined,
+              hostRunId: 'host-run-a',
+            }),
+          ],
+        });
+        hostRun.mockReturnValue('host-run-b');
+        const hostB = new SessionMetadataStore(storage, asLogger(logger));
+        const leaseStorage = {
+          read: async (key: string) => storage.get(key),
+          write: (key: string, value: number | undefined) =>
+            storage.update(key, value),
+          keys: () => storage.keys(),
+        };
+
+        hostRun.mockReturnValue('host-run-a');
+        const leaseA = new HostRunLease(
+          stateStorageLeaseStore(leaseStorage),
+          asLogger(logger),
+        );
+        const writeA = leaseA.start();
+        hostRun.mockReturnValue('host-run-b');
+        const leaseB = new HostRunLease(
+          stateStorageLeaseStore(leaseStorage),
+          asLogger(logger),
+        );
+        const writeB = leaseB.start();
+        await Promise.all([writeA, writeB]);
+
+        // B restores A before A's next beat. B's write cannot erase A's key.
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(read.status).toBe('running');
+        expect(read.stopReason).toBeUndefined();
+        expect(await storedRef(hostA)).toMatchObject({
+          status: 'running',
+          hostRunId: 'host-run-a',
+        });
+        expect(storage.__state.entries.get(hostRunLeaseKey('host-run-a'))).toBe(
+          T0,
+        );
+        expect(storage.__state.entries.get(hostRunLeaseKey('host-run-b'))).toBe(
+          T0,
+        );
+        await Promise.all([leaseA.dispose(), leaseB.dispose()]);
+      });
+
+      it('rejects a running write when the first heartbeat fails, then retries', async () => {
+        hostRun.mockReturnValue('host-run-a');
+        const hostA = new SessionMetadataStore(storage, asLogger(logger));
+        await hostA.create('sess-1', WORKSPACE, 'parent');
+        storage.update.mockRejectedValueOnce(new Error('lease unavailable'));
+
+        await expect(
+          hostA.addCliSession(
+            'sess-1',
+            cliRef({ status: 'running', completedAt: undefined }),
+          ),
+        ).rejects.toThrow('lease unavailable');
+        expect(jest.getTimerCount()).toBe(0);
+        expect((await hostA.get('sess-1'))?.cliSessions ?? []).toEqual([]);
+        expect(storage.__state.entries.has(hostRunLeaseKey('host-run-a'))).toBe(
+          false,
+        );
+
+        await expect(
+          hostA.addCliSession(
+            'sess-1',
+            cliRef({ status: 'running', completedAt: undefined }),
+          ),
+        ).resolves.toBeUndefined();
+        expect(storage.__state.entries.get(hostRunLeaseKey('host-run-a'))).toBe(
+          T0,
+        );
+        expect(jest.getTimerCount()).toBe(1);
+      });
+
+      it('prunes expired, future and malformed lease keys on heartbeat', async () => {
+        await storage.update(
+          hostRunLeaseKey('host-run-old'),
+          T0 - HOST_RUN_LEASE_RETENTION_MS - 1,
+        );
+        await storage.update(hostRunLeaseKey('host-run-recent'), T0 - 60_000);
+        await storage.update(hostRunLeaseKey('host-run-future'), T0 + 3_600_000);
+        await runningLaneOfHostA();
+
+        expect(storage.__state.entries.get(hostRunLeaseKey('host-run-a'))).toBe(
+          T0,
+        );
+        expect(
+          storage.__state.entries.get(hostRunLeaseKey('host-run-recent')),
+        ).toBe(T0 - 60_000);
+        expect(storage.__state.entries.has(hostRunLeaseKey('host-run-old'))).toBe(
+          false,
+        );
+        expect(
+          storage.__state.entries.has(hostRunLeaseKey('host-run-future')),
+        ).toBe(false);
+
+        await storage.update(hostRunLeaseKey('host-run-x'), 'yesterday');
+        await jest.advanceTimersByTimeAsync(HOST_RUN_HEARTBEAT_INTERVAL_MS);
+        expect(storage.__state.entries.get(hostRunLeaseKey('host-run-a'))).toBe(
+          T0 + HOST_RUN_HEARTBEAT_INTERVAL_MS,
+        );
+        expect(storage.__state.entries.has(hostRunLeaseKey('host-run-x'))).toBe(
+          false,
+        );
+      });
+    });
+
+    describe('host-run leases', () => {
+      const T0 = Date.parse('2026-10-17T12:00:00.000Z');
+      const OTHER_PID = 4242;
+      let hostRun: jest.SpyInstance<string, []>;
+      let probe: jest.SpyInstance<boolean, [number]>;
+
+      beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(T0);
+        hostRun = jest.spyOn(hostRunIdModule, 'currentHostRunId');
+        probe = jest.spyOn(hostProcessProbe, 'isProcessAlive');
+      });
+
+      afterEach(async () => {
+        await flushSessionMetadataStores();
+        hostRun.mockRestore();
+        probe.mockRestore();
+        jest.useRealTimers();
+      });
+
+      /** The shared `sessions.sqlite` lease table, as both hosts see it. */
+      function createLeaseRepository(): {
+        rows: Map<string, HostRunLeaseRecord>;
+        repository: IHostRunLeaseRepository;
+      } {
+        const rows = new Map<string, HostRunLeaseRecord>();
+        const repository: IHostRunLeaseRepository = {
+          beat: async (hostRunId, pid, heartbeatAt) => {
+            rows.set(hostRunId, { hostRunId, pid, heartbeatAt });
+          },
+          withdraw: async (hostRunId) => {
+            rows.delete(hostRunId);
+          },
+          get: async (hostRunId) => rows.get(hostRunId) ?? null,
+          listStale: async (olderThan) =>
+            [...rows.values()].filter((row) => row.heartbeatAt < olderThan),
+          withdrawIfUnchanged: async (observed) => {
+            const row = rows.get(observed.hostRunId);
+            if (
+              row?.pid !== observed.pid ||
+              row.heartbeatAt !== observed.heartbeatAt
+            ) {
+              return false;
+            }
+            rows.delete(observed.hostRunId);
+            return true;
+          },
+        };
+        return { rows, repository };
+      }
+
+      function storeWithLeases(
+        repository: IHostRunLeaseRepository,
+      ): SessionMetadataStore {
+        return new SessionMetadataStore(
+          storage,
+          asLogger(logger),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          repository,
+        );
+      }
+
+      /** Host A persists a running lane. */
+      async function laneOfHostA(
+        repository: IHostRunLeaseRepository,
+      ): Promise<SessionMetadataStore> {
+        hostRun.mockReturnValue('host-run-a');
+        const hostA = storeWithLeases(repository);
+        await hostA.create('sess-1', WORKSPACE, 'parent');
+        await hostA.addCliSession(
+          'sess-1',
+          cliRef({ status: 'running', completedAt: undefined }),
+        );
+        await hostA.flush();
+        return hostA;
+      }
+
+      /** Host A, in another process, stops beating; its row stays behind. */
+      async function silenceHostA(
+        hostA: SessionMetadataStore,
+        rows: Map<string, HostRunLeaseRecord>,
+        pid: number = OTHER_PID,
+      ): Promise<void> {
+        await hostA.flushForShutdown();
+        rows.set('host-run-a', { hostRunId: 'host-run-a', pid, heartbeatAt: T0 });
+        await jest.advanceTimersByTimeAsync(HOST_RUN_STALE_AFTER_MS + 1_000);
+      }
+
+      it('shares the lease through the repository, not workspace state', async () => {
+        const { rows, repository } = createLeaseRepository();
+        await laneOfHostA(repository);
+        hostRun.mockReturnValue('host-run-b');
+        const hostB = storeWithLeases(repository);
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+
+        expect(read.status).toBe('running');
+        expect(rows.get('host-run-a')).toEqual({
+          hostRunId: 'host-run-a',
+          pid: process.pid,
+          heartbeatAt: T0,
+        });
+        expect(
+          storage.__state.entries.has(hostRunLeaseKey('host-run-a')),
+        ).toBe(false);
+      });
+
+      it('normalizes once when the stale owner pid is dead', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows);
+        probe.mockReturnValue(false);
+        hostRun.mockReturnValue('host-run-b');
+        const hostB = storeWithLeases(repository);
+
+        const [first] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(first).toMatchObject({
+          status: 'stopped',
+          stopReason: 'host-restart',
+        });
+        expect(probe).toHaveBeenCalledWith(OTHER_PID);
+
+        jest.setSystemTime(Date.now() + 601_000);
+        hostRun.mockReturnValue('host-run-c');
+        const laterHost = storeWithLeases(repository);
+        const [second] = await laterHost.getCliSessionsForRestore('sess-1');
+        expect(second).toEqual(first);
+      });
+
+      it('keeps a paused host running: stale heartbeat, live pid', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows);
+        probe.mockReturnValue(true);
+        hostRun.mockReturnValue('host-run-b');
+        const hostB = storeWithLeases(repository);
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+
+        expect(read.status).toBe('running');
+        expect(read.stopReason).toBeUndefined();
+        expect((await hostB.get('sess-1'))?.cliSessions?.[0]).toMatchObject({
+          status: 'running',
+          hostRunId: 'host-run-a',
+        });
+      });
+
+      /** Host B beats once, which prunes the leases it can prove dead. */
+      async function beatAsHostB(
+        repository: IHostRunLeaseRepository,
+      ): Promise<void> {
+        hostRun.mockReturnValue('host-run-b');
+        const lease = new HostRunLease(
+          repositoryLeaseStore(repository),
+          asLogger(logger),
+        );
+        await lease.start();
+        await lease.dispose();
+      }
+
+      const HOUR_MS = 60 * 60 * 1000;
+
+      it('keeps a host paused 23 h with a live pid: live and not pruned', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows);
+        jest.setSystemTime(T0 + 23 * HOUR_MS);
+        probe.mockReturnValue(true);
+
+        await beatAsHostB(repository);
+        expect(rows.has('host-run-a')).toBe(true);
+
+        const hostB = storeWithLeases(repository);
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(read.status).toBe('running');
+      });
+
+      it('treats a host silent 25 h as dead whatever its pid: pruned, normalized once', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows);
+        jest.setSystemTime(T0 + 25 * HOUR_MS);
+        probe.mockReturnValue(true);
+
+        await beatAsHostB(repository);
+        expect(rows.has('host-run-a')).toBe(false);
+        expect(probe).not.toHaveBeenCalled();
+
+        const hostB = storeWithLeases(repository);
+        const [first] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(first).toMatchObject({
+          status: 'stopped',
+          stopReason: 'host-restart',
+        });
+        jest.setSystemTime(Date.now() + 601_000);
+        hostRun.mockReturnValue('host-run-c');
+        const laterHost = storeWithLeases(repository);
+        const [second] = await laterHost.getCliSessionsForRestore('sess-1');
+        expect(second).toEqual(first);
+      });
+
+      it('prunes a stale lease whose pid is dead', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows);
+        probe.mockReturnValue(false);
+
+        await beatAsHostB(repository);
+
+        expect(rows.has('host-run-a')).toBe(false);
+        expect(probe).toHaveBeenCalledWith(OTHER_PID);
+      });
+
+      it('keeps a lease its owner renewed between the stale read and the delete', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows);
+        probe.mockReturnValue(false);
+        const renewedAt = Date.now();
+        const racing: IHostRunLeaseRepository = {
+          ...repository,
+          listStale: async (olderThan) => {
+            const stale = await repository.listStale(olderThan);
+            // A resumes and beats after B's snapshot, before B's delete.
+            rows.set('host-run-a', {
+              hostRunId: 'host-run-a',
+              pid: OTHER_PID,
+              heartbeatAt: renewedAt,
+            });
+            return stale;
+          },
+        };
+
+        await beatAsHostB(racing);
+
+        expect(probe).toHaveBeenCalledWith(OTHER_PID);
+        expect(rows.get('host-run-a')?.heartbeatAt).toBe(renewedAt);
+        const hostB = storeWithLeases(repository);
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+        expect(read.status).toBe('running');
+      });
+
+      it('fallback removes a per-run key only while it holds the listed value', async () => {
+        const fallback = stateStorageLeaseStore({
+          read: async (key: string) => storage.get(key),
+          write: (key: string, value: number | undefined) =>
+            storage.update(key, value),
+          keys: () => storage.keys(),
+        });
+        const key = hostRunLeaseKey('host-run-a');
+        await storage.update(key, T0 + 1);
+        const listed = { hostRunId: 'host-run-a', pid: undefined };
+
+        expect(
+          await fallback.withdrawIfUnchanged({ ...listed, heartbeatAt: T0 }),
+        ).toBe(false);
+        expect(storage.__state.entries.get(key)).toBe(T0 + 1);
+        expect(
+          await fallback.withdrawIfUnchanged({ ...listed, heartbeatAt: T0 + 1 }),
+        ).toBe(true);
+        expect(storage.__state.entries.has(key)).toBe(false);
+      });
+
+      it('never lets this process pid vouch for a foreign stale run', async () => {
+        const { rows, repository } = createLeaseRepository();
+        const hostA = await laneOfHostA(repository);
+        await silenceHostA(hostA, rows, process.pid);
+        hostRun.mockReturnValue('host-run-b');
+        const hostB = storeWithLeases(repository);
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+
+        expect(read.status).toBe('stopped');
+        expect(probe).not.toHaveBeenCalled();
+      });
+
+      it('keeps lanes running and warns when a lease read fails', async () => {
+        const { repository } = createLeaseRepository();
+        await laneOfHostA(repository);
+        hostRun.mockReturnValue('host-run-b');
+        const failure = new Error('lease table locked');
+        const hostB = storeWithLeases({
+          ...repository,
+          get: () => Promise.reject(failure),
+        });
+
+        const [read] = await hostB.getCliSessionsForRestore('sess-1');
+
+        expect(read.status).toBe('running');
+        expect((await hostB.get('sess-1'))?.cliSessions?.[0]).toMatchObject({
+          status: 'running',
+          hostRunId: 'host-run-a',
+        });
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('Could not read a host run lease'),
+          failure,
+        );
+      });
+
+      it('does not arm the heartbeat when dispose runs during the first beat', async () => {
+        const writes: number[] = [];
+        let releaseFirstBeat: () => void = () => undefined;
+        const firstBeatGate = new Promise<void>((resolve) => {
+          releaseFirstBeat = resolve;
+        });
+        const lease = new HostRunLease(
+          {
+            beat: (_hostRunId, at) => {
+              writes.push(at);
+              return writes.length === 1 ? firstBeatGate : Promise.resolve();
+            },
+            withdraw: async () => {
+              writes.push(-1);
+            },
+            read: async () => undefined,
+            listStale: async () => [],
+            withdrawIfUnchanged: async () => false,
+          },
+          asLogger(logger),
+        );
+
+        const started = lease.start();
+        const disposed = lease.dispose();
+        releaseFirstBeat();
+        await Promise.all([started, disposed]);
+        await jest.advanceTimersByTimeAsync(HOST_RUN_HEARTBEAT_INTERVAL_MS * 3);
+
+        expect(writes).toEqual([T0, -1]);
+        expect(lease.isRunning).toBe(false);
+        expect(jest.getTimerCount()).toBe(0);
+
+        // A later start still leases again.
+        await lease.start();
+        expect(lease.isRunning).toBe(true);
+        await lease.dispose();
+      });
+    });
+
+    it('interrupts a legacy running reference that has no host-run stamp', async () => {
+      storage.__state.seed(METADATA_KEY, [
+        fatDetail([
+          {
+            ...fatRef('agent-a', 'cli-a'),
+            status: 'running',
+            completedAt: undefined,
+          },
+        ]),
+      ]);
+
+      const [read] = await store.getCliSessionsForRestore('sess-1');
+
+      expect(read).toMatchObject({
+        status: 'stopped',
+        stopReason: 'host-restart',
+      });
+    });
+
+    it('interrupts a legacy starting reference that has no process', async () => {
+      storage.__state.seed(METADATA_KEY, [
+        fatDetail([
+          {
+            ...fatRef('agent-a', 'cli-a'),
+            status: 'starting',
+            completedAt: undefined,
+          },
+        ]),
+      ]);
+      const [read] = await store.getCliSessionsForRestore('sess-1');
+      expect(read).toMatchObject({
+        status: 'stopped',
+        stopReason: 'host-restart',
+      });
+    });
+
     it('returns an empty list for a session with no CLI agents', async () => {
       await store.create('sess-1', WORKSPACE, 'parent');
       await expect(store.getCliSessionsForRestore('sess-1')).resolves.toEqual(
@@ -1526,57 +2882,254 @@ describe('SessionMetadataStore', () => {
   });
 
   // -------------------------------------------------------------------------
-  // addStats — accumulation + parent propagation
+  // TASK_2026_596 G3 — the persisted run owner is validated on restore
   // -------------------------------------------------------------------------
 
-  describe('addStats', () => {
-    it('accumulates cost and tokens', async () => {
+  describe('getCliSessionsForRestore quotaOwner validation', () => {
+    const OWNER_A: QuotaOwnerRef = {
+      providerId: 'anthropic',
+      identityKind: 'account',
+      key: 'anthropic#account:aaaaaaaaaaaaaaaa',
+      label: 'Claude account',
+    };
+    const OWNER_B: QuotaOwnerRef = {
+      ...OWNER_A,
+      key: 'anthropic#account:bbbbbbbbbbbbbbbb',
+    };
+
+    async function seedRun(quotaOwner: unknown, extra = {}): Promise<void> {
       await store.create('sess-1', WORKSPACE, 'parent');
-      await store.addStats('sess-1', {
-        cost: 0.01,
-        tokens: { input: 5, output: 3 },
-      });
-      await store.addStats('sess-1', {
-        cost: 0.02,
-        tokens: { input: 2, output: 1 },
-      });
+      await store.addCliSession('sess-1', {
+        ...cliRef(),
+        quotaOwner,
+        ...extra,
+      } as unknown as CliSessionReference);
+    }
 
-      const md = await store.get('sess-1');
-      expect(md?.totalCost).toBeCloseTo(0.03, 5);
-      expect(md?.totalTokens).toEqual({ input: 7, output: 4 });
+    it('G3 restart: run A recorded on account A, no ledger evidence, session now on B -> still "Different owner"', async () => {
+      await seedRun(OWNER_A);
+      await store.flush();
+
+      // A reload: a fresh store over the same storage, as on host restart.
+      const reloaded = new SessionMetadataStore(storage, asLogger(logger));
+      const [run] = await reloaded.getCliSessionsForRestore('sess-1');
+
+      expect(run.quotaOwner).toEqual(OWNER_A);
+      expect(ownerRelation(run.quotaOwner, OWNER_B)).toBe('different');
     });
 
-    it('propagates child session stats to the referenced parent', async () => {
-      await store.create('parent-1', WORKSPACE, 'parent');
-      await store.createChild('child-1', WORKSPACE, 'child');
-      // Link the child to the parent via a CliSessionReference whose
-      // sdkSessionId points at the child's session id.
-      await store.addCliSession(
-        'parent-1',
-        cliRef({
-          cliSessionId: 'cli-parent-link',
-          sdkSessionId: 'child-1',
-        }),
+    it.each<[string, unknown]>([
+      ['a legacy key string', 'anthropic#account:aaaaaaaaaaaaaaaa'],
+      ['an unknown identityKind', { ...OWNER_A, identityKind: 'email' }],
+      ['an extra secret-looking field', { ...OWNER_A, apiKey: 'sk-secret' }],
+      ['a malformed key', { ...OWNER_A, key: 'anthropic#account:me@x.test' }],
+      ['a wrong type', 17],
+    ])(
+      'drops %s to no owner, never the current owner',
+      async (_name, value) => {
+        await seedRun(value);
+
+        const [run] = await store.getCliSessionsForRestore('sess-1');
+
+        expect(run).not.toHaveProperty('quotaOwner');
+        expect(ownerRelation(run.quotaOwner, OWNER_B)).toBe('unknown');
+        expect(run.cliSessionId).toBe('cli-1');
+      },
+    );
+
+    it('drops a stray legacy quotaOwnerKey field and restores no owner', async () => {
+      await seedRun(undefined, {
+        quotaOwnerKey: 'anthropic#account:aaaaaaaaaaaaaaaa',
+      });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+
+      expect(run).not.toHaveProperty('quotaOwnerKey');
+      expect(run).not.toHaveProperty('quotaOwner');
+    });
+
+    it('keeps a valid owner while dropping a stray quotaOwnerKey beside it', async () => {
+      await seedRun(OWNER_A, { quotaOwnerKey: 'legacy' });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+
+      expect(run).not.toHaveProperty('quotaOwnerKey');
+      expect(run.quotaOwner).toEqual(OWNER_A);
+    });
+
+    it('leaves a reference without owner fields untouched', async () => {
+      await store.create('sess-1', WORKSPACE, 'parent');
+      await store.addCliSession('sess-1', cliRef());
+
+      await expect(store.getCliSessionsForRestore('sess-1')).resolves.toEqual([
+        cliRef(),
+      ]);
+    });
+
+    it('round-trips valid lane policies', async () => {
+      const effectivePolicy = { permission: 'ask' as const, permissionSource: 'spawn' as const, network: 'deny' as const };
+      const requestedPolicy = { permission: 'ask' as const, network: 'deny' as const };
+      await seedRun(undefined, { effectivePolicy, requestedPolicy });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.effectivePolicy).toEqual(effectivePolicy);
+      expect(run.requestedPolicy).toEqual(requestedPolicy);
+    });
+
+    it('fails closed for a malformed effective policy and drops a malformed requested policy', async () => {
+      await seedRun(undefined, {
+        effectivePolicy: { permission: 'yolo', unexpected: true },
+        requestedPolicy: { network: 'wide-open' },
+      });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.effectivePolicy).toEqual({ permission: 'plan', network: 'deny' });
+      expect(run).not.toHaveProperty('requestedPolicy');
+    });
+
+    it('fails closed to plan without a network field for a malformed Claude policy', async () => {
+      await seedRun(undefined, {
+        cli: 'claude',
+        effectivePolicy: 'not-an-object',
+      });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.effectivePolicy).toEqual({ permission: 'plan' });
+    });
+
+    it('leaves a legacy reference without an effective policy unset', async () => {
+      await seedRun(undefined, { requestedPolicy: { permission: 'ask' } });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run).not.toHaveProperty('effectivePolicy');
+    });
+
+    it('restores a valid manifest and workspace key', async () => {
+      await seedRun(undefined, {
+        potentialCapabilities: RESTORE_MANIFEST,
+        workspaceKey: '/workspace/root',
+      });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.potentialCapabilities).toEqual(RESTORE_MANIFEST);
+      expect(run.workspaceKey).toBe('/workspace/root');
+    });
+
+    it.each(CURRENT_MANIFESTS)('round-trips a current %s manifest with turnInput, usage and prompts', async (_cli, manifest) => {
+      await seedRun(undefined, { potentialCapabilities: manifest });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.potentialCapabilities).toEqual(manifest);
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        '[SessionMetadataStore] Dropped an invalid persisted lane manifest', expect.anything(),
       );
+    });
 
-      await store.addStats('child-1', {
-        cost: 0.05,
-        tokens: { input: 100, output: 50 },
+    it('still restores a manifest persisted before the optional sections existed', async () => {
+      const { turnInput: _turnInput, usage: _usage, prompts: _prompts, ...legacy } = CURRENT_MANIFESTS[0][1];
+      await seedRun(undefined, { potentialCapabilities: legacy });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.potentialCapabilities).toEqual(legacy);
+    });
+
+    it.each<[string, (manifest: CliAdapterManifest) => unknown]>([
+      ['an unknown turn input key', (m) => ({ ...m, turnInput: { ...m.turnInput, extra: { state: 'supported' } } })],
+      ['an unknown image flag', (m) => ({ ...m, turnInput: { ...m.turnInput, images: { state: 'supported', secret: true } } })],
+      ['a bad usage timing', (m) => ({ ...m, usage: { timing: 'sometimes' } })],
+      ['a prompts section without questions', (m) => ({ ...m, prompts: { approvals: { state: 'supported' } } })],
+      ['an unknown top-level key', (m) => ({ ...m, commands: [] })],
+    ])('drops a manifest with %s and warns with its issue paths', async (_name, mutate) => {
+      await seedRun(undefined, { potentialCapabilities: mutate(CURRENT_MANIFESTS[0][1]) });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run).not.toHaveProperty('potentialCapabilities');
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[SessionMetadataStore] Dropped an invalid persisted lane manifest',
+        { agentId: expect.any(String), issuePaths: expect.arrayContaining([expect.any(String)]) },
+      );
+    });
+
+    it('logs no persisted value when it drops a manifest', async () => {
+      await seedRun(undefined, {
+        potentialCapabilities: {
+          ...RESTORE_MANIFEST,
+          messaging: { ...RESTORE_MANIFEST.messaging, secret: 'do-not-restore' },
+        },
+      });
+      await store.getCliSessionsForRestore('sess-1');
+      const warned = logger.warn.mock.calls.filter(
+        ([message]) => message === '[SessionMetadataStore] Dropped an invalid persisted lane manifest',
+      );
+      expect(warned).toHaveLength(1);
+      expect(warned[0][1]).toEqual({ agentId: expect.any(String), issuePaths: ['messaging'] });
+      expect(JSON.stringify(warned)).not.toContain('do-not-restore');
+    });
+
+    it('drops only a malformed manifest and keeps a valid workspace key', async () => {
+      await seedRun(undefined, {
+        potentialCapabilities: {
+          ...RESTORE_MANIFEST,
+          messaging: { ...RESTORE_MANIFEST.messaging, secret: 'do-not-restore' },
+        },
+        workspaceKey: '/workspace/root',
       });
 
-      const parent = await store.get('parent-1');
-      expect(parent?.totalCost).toBeCloseTo(0.05, 5);
-      expect(parent?.totalTokens).toEqual({ input: 100, output: 50 });
-
-      const child = await store.get('child-1');
-      expect(child?.totalCost).toBeCloseTo(0.05, 5);
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run).not.toHaveProperty('potentialCapabilities');
+      expect(run.workspaceKey).toBe('/workspace/root');
     });
 
-    it('silently no-ops when the target session does not exist', async () => {
-      await expect(
-        store.addStats('missing', { cost: 1, tokens: { input: 1, output: 1 } }),
-      ).resolves.toBeUndefined();
+    it('drops only a malformed workspace key and keeps a valid manifest', async () => {
+      await seedRun(undefined, {
+        potentialCapabilities: RESTORE_MANIFEST,
+        workspaceKey: '',
+      });
+
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.potentialCapabilities).toEqual(RESTORE_MANIFEST);
+      expect(run).not.toHaveProperty('workspaceKey');
     });
+
+    it.each<[string, unknown]>([
+      ['null', null],
+      ['a string', 'cli-orphan'],
+      ['a number', 42],
+    ])(
+      'does not throw on a persisted %s entry and still restores valid siblings with their owners',
+      async (_name, junk) => {
+        await store.create('sess-1', WORKSPACE, 'parent');
+        await store.addCliSession('sess-1', {
+          ...cliRef(),
+          quotaOwner: OWNER_A,
+        });
+        await store.addCliSession('sess-1', {
+          ...cliRef({ cliSessionId: 'cli-2' }),
+          quotaOwner: OWNER_B,
+        });
+        await store.flush();
+
+        // Corrupt the persisted blob directly, as an older or damaged file would.
+        const blob = storage.__state.entries.get(METADATA_KEY) as Array<{
+          sessionId: string;
+          cliSessions: unknown[];
+        }>;
+        const session = blob.find((m) => m.sessionId === 'sess-1');
+        if (!session) throw new Error('seeded session missing');
+        session.cliSessions = [
+          session.cliSessions[0],
+          junk,
+          session.cliSessions[1],
+        ];
+        storage.__state.seed(METADATA_KEY, blob);
+
+        const reloaded = new SessionMetadataStore(storage, asLogger(logger));
+        const refs = await reloaded.getCliSessionsForRestore('sess-1');
+
+        expect(refs).toHaveLength(3);
+        expect(refs[1]).toBe(junk);
+        expect(refs[0].cliSessionId).toBe('cli-1');
+        expect(refs[0].quotaOwner).toEqual(OWNER_A);
+        expect(refs[2].cliSessionId).toBe('cli-2');
+        expect(refs[2].quotaOwner).toEqual(OWNER_B);
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -1634,5 +3187,887 @@ describe('SessionMetadataStore', () => {
       const after = await store.get('a');
       expect(after?.lastActiveAt ?? 0).toBeGreaterThan(original);
     });
+
+    it('touch racing a rename keeps the new name', async () => {
+      await store.create('a', WORKSPACE, 'Original');
+
+      await Promise.all([store.touch('a'), store.rename('a', 'Renamed')]);
+
+      expect((await store.get('a'))?.name).toBe('Renamed');
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Plane PTAH-32 guard: a session whose workspace is not the active one must
+// not be written into the active workspace's store, where neither list shows
+// it. It is kept in memory and persisted once its workspace is active again.
+// ---------------------------------------------------------------------------
+
+describe('SessionMetadataStore — sessions of an inactive workspace', () => {
+  const WS_A = '/workspace/a';
+  const WS_B = '/workspace/b';
+
+  function routedStorage() {
+    const stores = new Map([
+      [WS_A, createMockStateStorage()],
+      [WS_B, createMockStateStorage()],
+    ]);
+    let active = WS_A;
+    const current = () =>
+      stores.get(active) as ReturnType<typeof createMockStateStorage>;
+    const storage = {
+      get: <T>(key: string, fallback?: T) => current().get<T>(key, fallback),
+      update: (key: string, value: unknown) => current().update(key, value),
+      keys: () => current().keys(),
+      getActiveWorkspacePath: () => active,
+      getStorageForWorkspace: (path: string) => stores.get(path),
+    };
+    return {
+      storage,
+      stores,
+      activate: (path: string) => {
+        active = path;
+      },
+    };
+  }
+
+  function sessionIds(value: unknown): string[] {
+    const items = Array.isArray(value)
+      ? value
+      : ((value as { items?: unknown[] } | undefined)?.items ?? []);
+    return (items as Array<{ sessionId: string }>).map((m) => m.sessionId);
+  }
+
+  it('keeps a session created for an inactive workspace out of the active store', async () => {
+    const routed = routedStorage();
+    const store = new SessionMetadataStore(
+      routed.storage as never,
+      asLogger(createMockLogger()),
+    );
+    routed.activate(WS_B);
+
+    await store.create('sess-a', WS_A, 'Started in A');
+
+    expect(
+      sessionIds(routed.stores.get(WS_B)?.__state.entries.get(METADATA_KEY)),
+    ).not.toContain('sess-a');
+    await expect(store.get('sess-a')).resolves.toMatchObject({
+      workspaceId: WS_A,
+      name: 'Started in A',
+    });
+  });
+
+  it('applies later writes in memory instead of dropping them', async () => {
+    const routed = routedStorage();
+    const store = new SessionMetadataStore(
+      routed.storage as never,
+      asLogger(createMockLogger()),
+    );
+    routed.activate(WS_B);
+    await store.create('sess-a', WS_A, 'Started in A');
+
+    await store.saveResumeState('sess-a', {
+      workingDirectory: `${WS_A}/.worktrees/fix`,
+      resumableSdkSubagents: [],
+    });
+
+    await expect(store.get('sess-a')).resolves.toMatchObject({
+      workingDirectory: `${WS_A}/.worktrees/fix`,
+    });
+  });
+
+  it('lists and persists the session once its workspace is active again', async () => {
+    const routed = routedStorage();
+    const store = new SessionMetadataStore(
+      routed.storage as never,
+      asLogger(createMockLogger()),
+    );
+    routed.activate(WS_B);
+    await store.create('sess-a', WS_A, 'Started in A');
+
+    routed.activate(WS_A);
+    const listed = await store.getForWorkspace(WS_A);
+    expect(listed.map((m) => m.sessionId)).toEqual(['sess-a']);
+
+    await store.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      sessionIds(routed.stores.get(WS_A)?.__state.entries.get(METADATA_KEY)),
+    ).toContain('sess-a');
+    expect(
+      sessionIds(routed.stores.get(WS_B)?.__state.entries.get(METADATA_KEY)),
+    ).not.toContain('sess-a');
+  });
+
+  it('writes normally for an unregistered workspace path, as before', async () => {
+    const routed = routedStorage();
+    const store = new SessionMetadataStore(
+      routed.storage as never,
+      asLogger(createMockLogger()),
+    );
+
+    await store.create('sess-x', '/not/registered', 'Odd path');
+
+    expect(
+      sessionIds(routed.stores.get(WS_A)?.__state.entries.get(METADATA_KEY)),
+    ).toContain('sess-x');
+  });
+
+  it('forgets a deleted session that was kept in memory', async () => {
+    const routed = routedStorage();
+    const store = new SessionMetadataStore(
+      routed.storage as never,
+      asLogger(createMockLogger()),
+    );
+    routed.activate(WS_B);
+    await store.create('sess-a', WS_A, 'Started in A');
+
+    await store.delete('sess-a');
+
+    await expect(store.get('sess-a')).resolves.toBeNull();
+    routed.activate(WS_A);
+    await expect(store.getForWorkspace(WS_A)).resolves.toEqual([]);
+  });
+});
+
+describe('Codex metadata identity', () => {
+  const threadId = SessionId.from('12345678-1234-4234-8234-123456789abc');
+  const workspaceId =
+    process.platform === 'win32' ? 'C:\\Work\\Project\\' : '/work/project/';
+  const canonicalWorkspace =
+    process.platform === 'win32' ? 'c:/work/project' : '/work/project';
+  const execution: Extract<
+    SessionRuntimeIdentity,
+    { runtime: 'codex-app-server' }
+  > = {
+    version: 1,
+    sessionId: threadId,
+    runtime: 'codex-app-server',
+    providerId: 'openai-codex',
+    workspaceId,
+    codex: { normalizedHome: '/home/codex' },
+  };
+
+  function fixture(async = false) {
+    const storage = createMockStateStorage();
+    const asyncStorage: IAsyncStateStorage = {
+      ...storage,
+      getAsync: async <T>(key: string, fallback?: T) =>
+        storage.get<T>(key, fallback),
+      readJsonSequence: (): AsyncIterable<never> => {
+        throw new Error('Unused sequence read');
+      },
+      replaceJsonSequence: async () => {
+        throw new Error('Unused sequence write');
+      },
+    };
+    return {
+      storage,
+      store: new SessionMetadataStore(
+        async ? asyncStorage : storage,
+        asLogger(createMockLogger()),
+      ),
+    };
+  }
+
+  it('stores a duration-only write beside the checkpoint without touching usage', async () => {
+    const contributions: unknown[] = [];
+    const { storage } = fixture();
+    const store = new SessionMetadataStore(
+      storage, asLogger(createMockLogger()), undefined, undefined, undefined,
+      { recordUsage: (value) => { contributions.push(value); } },
+    );
+    await store.updateCodexExecution(threadId, () => execution);
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    const before = await store.get(threadId);
+    const sunk = contributions.length;
+    await store.updateCodexTurnDuration(threadId, { completedMs: 0, turnId: 'turn-1', turnMs: 7_000 });
+    // A shorter replay keeps the stored time.
+    await store.updateCodexTurnDuration(threadId, { completedMs: 0, turnId: 'turn-1', turnMs: 2_000 });
+    const row = await store.get(threadId);
+    expect(row?.codexTurnDuration).toEqual({ completedMs: 0, turnId: 'turn-1', turnMs: 7_000 });
+    expect(row?.codexUsageCheckpoint).toEqual(before?.codexUsageCheckpoint);
+    expect(row?.totalCost).toEqual(before?.totalCost);
+    expect(row?.totalTokens).toEqual(before?.totalTokens);
+    expect(contributions).toHaveLength(sunk);
+    // Reopen: a new store over the same storage restores the time.
+    const reloaded = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+    const saved = await reloaded.get(threadId);
+    expect(saved?.codexTurnDuration?.turnMs).toBe(7_000);
+    const restored = CodexSessionUsageOwner.restore(
+      threadId, 'native-root', saved?.codexUsageCheckpoint,
+    );
+    restored.restoreDuration(saved?.codexTurnDuration);
+    expect(restored.snapshot().durationMs).toBe(7_000);
+  });
+
+  it('accepts a duration-only write for a native session with no checkpoint yet', async () => {
+    const { storage, store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    expect((await store.get(threadId))?.codexUsageCheckpoint).toBeUndefined();
+    await store.updateCodexTurnDuration(threadId, { completedMs: 0, turnId: 'turn-1', turnMs: 3_000 });
+    const reloaded = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+    const row = await reloaded.get(threadId);
+    expect(row?.codexUsageCheckpoint).toBeUndefined();
+    expect(row?.codexTurnDuration).toEqual({ completedMs: 0, turnId: 'turn-1', turnMs: 3_000 });
+  });
+
+  it('refuses a duration-only write for a session that is not native Codex', async () => {
+    const { store } = fixture();
+    await expect(store.updateCodexTurnDuration(
+      SessionId.from('77777777-7777-4777-8777-777777777777'),
+      { completedMs: 0, turnMs: 1 },
+    )).rejects.toThrow('non-native');
+  });
+
+  it('stores Codex turn time beside the checkpoint and never lowers it', async () => {
+    const { storage, store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    owner.recordTurnDuration('turn-1', 4_000);
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), owner.serializeDuration());
+    const row = await store.get(threadId);
+    expect(row?.codexTurnDuration).toEqual({ completedMs: 0, turnId: 'turn-1', turnMs: 4_000 });
+    expect(row?.codexUsageCheckpoint).not.toHaveProperty('duration');
+    // A stale or replayed write with a shorter time keeps the stored one.
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize(),
+      { completedMs: 0, turnId: 'turn-1', turnMs: 1_000 });
+    expect((await store.get(threadId))?.codexTurnDuration?.turnMs).toBe(4_000);
+    // A write without a duration (an older caller) keeps it as well.
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect((await store.get(threadId))?.codexTurnDuration?.turnMs).toBe(4_000);
+    owner.recordTurnDuration('turn-2', 500);
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), owner.serializeDuration());
+    const reloaded = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+    const saved = await reloaded.get(threadId);
+    expect(saved?.codexTurnDuration).toEqual({ completedMs: 4_000, turnId: 'turn-2', turnMs: 500 });
+    // A later unrelated metadata write keeps the turn time.
+    await reloaded.updateCodexExecution(threadId, () => execution);
+    expect((await reloaded.get(threadId))?.codexTurnDuration?.completedMs).toBe(4_000);
+  });
+
+  it('persists a native usage checkpoint and restores sidebar totals after reload', async () => {
+    const { storage, store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    expect((await store.get(threadId))?.totalCost).toBeNull();
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect((await store.get(threadId))?.totalCost).toBeNull();
+    owner.accept({
+      threadId: 'native-root', turnId: 'turn-1', timestamp: 1, terminalState: 'failed',
+      total: { uncachedInputTokens: 5, outputTokens: 2, cacheReadTokens: 3,
+        cacheCreationTokens: 1, reasoningOutputTokens: 0, totalTokens: 11 },
+      last: { uncachedInputTokens: 5, outputTokens: 2, cacheReadTokens: 3,
+        cacheCreationTokens: 1, reasoningOutputTokens: 0, totalTokens: 11 },
+      accepted: true, resetOrStale: false, epoch: 0,
+      cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [],
+    });
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    const contributions: Array<{ eventKey: string; totalCostMicroUsd: number | null; executorType?: string | null }> = [];
+    const reloaded = new SessionMetadataStore(
+      storage, asLogger(createMockLogger()), undefined, undefined, undefined,
+      { recordUsage: (value) => { contributions.push(value); } },
+    );
+    const row = await reloaded.get(threadId);
+    expect(row?.totalTokens).toEqual({ input: 9, output: 2 });
+    expect(row?.totalCost).toBeNull();
+    expect(row?.codexUsageCheckpoint).toEqual(owner.serialize());
+    await reloaded.updateCodexExecution(threadId, () => execution);
+    expect((await reloaded.get(threadId))?.totalTokens).toEqual({ input: 9, output: 2 });
+    expect((await reloaded.get(threadId))?.totalCost).toBeNull();
+    owner.recordTurnPrice({ totalCost: 0.0001, costBasis: 'estimated' });
+    await reloaded.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect((await reloaded.get(threadId))?.totalCost).toBe(0.0001);
+    expect(contributions.at(-1)).toMatchObject({
+      executorType: 'session',
+      eventKey: expect.stringContaining('#price#100'),
+      totalCostMicroUsd: 100,
+    });
+    owner.recordTurnPrice({ totalCost: 0.0001, costBasis: 'estimated' });
+    await reloaded.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect(contributions.at(-1)).toMatchObject({
+      eventKey: expect.stringContaining('#price#200'),
+      totalCostMicroUsd: 100,
+    });
+    expect(contributions.at(-2)?.eventKey).not.toBe(contributions.at(-1)?.eventKey);
+    const priced = owner.serialize();
+    if (!priced.pricing) throw new Error('Expected priced checkpoint');
+    await expect(reloaded.updateCodexUsageCheckpoint(threadId, {
+      ...priced, pricing: { ...priced.pricing, knownCost: 0,
+        segments: priced.pricing.segments?.map((segment) => ({ ...segment, knownCost: 0 })) },
+    })).rejects.toMatchObject({ code: 'usage-regression' });
+    const nextCounters = { uncachedInputTokens: 10, outputTokens: 4,
+      cacheReadTokens: 3, cacheCreationTokens: 1,
+      reasoningOutputTokens: 0, totalTokens: 18 };
+    owner.accept({
+      threadId: 'native-root', turnId: 'turn-2', timestamp: 2,
+      terminalState: 'completed', total: nextCounters, last: nextCounters,
+      accepted: true, resetOrStale: false, epoch: 0,
+      cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [],
+    });
+    owner.recordTurnPrice({ totalCost: 0.0002,
+      costBasis: 'covered-by-subscription' });
+    await reloaded.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect((await reloaded.get(threadId))?.totalCost).toBeNull();
+  });
+
+  it('stores a recoverable partial orphan checkpoint without a false regression', async () => {
+    const { store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    const counts = { uncachedInputTokens: 5, outputTokens: 0, cacheReadTokens: 0,
+      cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 5 };
+    owner.accept({ threadId: 'child', parentThreadId: 'missing', turnId: 'turn',
+      total: counts, last: counts, timestamp: 1, terminalState: 'completed',
+      accepted: true, resetOrStale: false, epoch: 0,
+      cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [] });
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect((await store.get(threadId))?.codexUsageCheckpoint).toEqual(owner.serialize());
+    expect((await store.get(threadId))?.totalCost).toBeNull();
+  });
+
+  it('rejects older checkpoints and preserves a newer checkpoint on stale ordinary save', async () => {
+    const { store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    const staleRow = await store.get(threadId);
+    if (!staleRow) throw new Error('Missing Codex row');
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    const base = { uncachedInputTokens: 5, outputTokens: 1, cacheReadTokens: 0,
+      cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 6 };
+    owner.accept({ threadId: 'native-root', turnId: 'turn', total: base, last: base,
+      timestamp: 1, terminalState: 'none', accepted: true, resetOrStale: false,
+      epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [] });
+    const older = owner.serialize();
+    await store.updateCodexUsageCheckpoint(threadId, older);
+    const higher = { ...base, uncachedInputTokens: 8, totalTokens: 9 };
+    owner.accept({ threadId: 'native-root', turnId: 'turn', total: higher, last: higher,
+      timestamp: 2, terminalState: 'completed', accepted: true, resetOrStale: false,
+      epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [] });
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    await expect(store.updateCodexUsageCheckpoint(threadId, older)).rejects.toMatchObject({
+      code: 'usage-regression',
+    });
+    await store.save({ ...staleRow, codexUsageCheckpoint: older, name: 'Renamed' });
+    const saved = await store.get(threadId);
+    expect(saved?.name).toBe('Renamed');
+    expect(saved?.codexUsageCheckpoint).toEqual(owner.serialize());
+    expect(saved?.totalTokens).toEqual({ input: 8, output: 1 });
+  });
+
+  it.each([false, true])(
+    'persists normalized thread identity and preserves it on ordinary save (async=%s)',
+    async (asyncStorage) => {
+      const { storage, store } = fixture(asyncStorage);
+      await store.updateCodexExecution(threadId, () => execution);
+      const row = await store.get(threadId);
+      expect(row).toMatchObject({
+        sessionId: threadId,
+        workspaceId,
+        codexExecution: { ...execution, workspaceId: canonicalWorkspace },
+      });
+      expect(row).not.toHaveProperty('accountBinding');
+      if (!row) throw new Error('Missing Codex row');
+      const { codexExecution: omitted, ...ordinary } = row;
+      expect(omitted).toBeDefined();
+      await store.save({ ...ordinary, name: 'Renamed' });
+      await store.rename(threadId, 'Renamed again');
+      expect((await store.get(threadId))?.codexExecution).toEqual(omitted);
+      expect(storage.get(METADATA_KEY)).toBeDefined();
+    },
+  );
+
+  it.each([false, true])(
+    'persists native start lineage through the Codex write and keeps it immutable (async=%s)',
+    async (asyncStorage) => {
+      const { store } = fixture(asyncStorage);
+      await store.withCodexStartLineage(['/true-parent'], () =>
+        store.updateCodexExecution(threadId, () => execution),
+      );
+      expect((await store.get(threadId))?.pluginConfigAncestorRoots).toEqual(['/true-parent']);
+
+      await store.withCodexStartLineage(['/wrong-parent'], () =>
+        store.updateCodexExecution(threadId, () => execution),
+      );
+      expect((await store.get(threadId))?.pluginConfigAncestorRoots).toEqual(['/true-parent']);
+    },
+  );
+
+  it('does not replace native roots when a stale legacy upgrade follows resume', async () => {
+    const { store } = fixture();
+    await store.withCodexStartLineage(['/true-parent'], () =>
+      store.updateCodexExecution(threadId, () => execution),
+    );
+    await expect(
+      store.upgradeLegacyPluginConfigAncestorRoots(threadId, ['/derived-parent']),
+    ).resolves.toEqual({ status: 'valid', roots: ['/true-parent'] });
+    expect((await store.get(threadId))?.pluginConfigAncestorRoots).toEqual(['/true-parent']);
+  });
+
+  it('keeps concurrent native start lineage scoped to each thread', async () => {
+    const { store } = fixture();
+    const otherId = SessionId.from('87654321-4321-4321-8321-cba987654321');
+    await Promise.all([
+      store.withCodexStartLineage(['/parent-a'], () =>
+        store.updateCodexExecution(threadId, () => execution),
+      ),
+      store.withCodexStartLineage(['/parent-b'], () =>
+        store.updateCodexExecution(otherId, () => ({ ...execution, sessionId: otherId })),
+      ),
+    ]);
+    expect((await store.get(threadId))?.pluginConfigAncestorRoots).toEqual(['/parent-a']);
+    expect((await store.get(otherId))?.pluginConfigAncestorRoots).toEqual(['/parent-b']);
+  });
+
+  it.each([false, true])(
+    'preserves child references across runtime updates (async=%s)',
+    async (asyncStorage) => {
+      const { store } = fixture(asyncStorage);
+      await store.updateCodexExecution(threadId, () => execution);
+      await store.addCliSession(threadId, cliRef());
+      await store.updateCodexExecution(threadId, (current) => {
+        if (!current) throw new Error('Missing runtime binding');
+        return current;
+      });
+      expect((await store.get(threadId))?.cliSessions).toEqual([cliRef()]);
+    },
+  );
+
+  it.each([false, true])(
+    'uses a trimmed native title on first save and replaces an id placeholder (async=%s)',
+    async (asyncStorage) => {
+      const { store } = fixture(asyncStorage);
+      await store.updateCodexExecution(threadId, () => execution, undefined, '  First title  ');
+      expect((await store.get(threadId))?.name).toBe('First title');
+
+      await store.rename(threadId, threadId);
+      await store.updateCodexExecution(threadId, () => execution, undefined, '  New title  ');
+      expect((await store.get(threadId))?.name).toBe('New title');
+    },
+  );
+
+  it.each([false, true])('increments native visible messages from a legacy record without a count (async=%s)', async (asyncStorage) => {
+    const { store } = fixture(asyncStorage);
+    await store.updateCodexExecution(threadId, () => execution);
+    expect((await store.get(threadId))?.codexMessageCount).toBeUndefined();
+    await Promise.all([
+      store.incrementCodexMessageCount(threadId),
+      store.incrementCodexMessageCount(threadId),
+    ]);
+    expect((await store.get(threadId))?.codexMessageCount).toBe(4);
+    expect((await store.getForWorkspace(canonicalWorkspace))[0]?.codexMessageCount).toBe(4);
+  });
+
+  it('refuses to count messages for a Claude session', async () => {
+    const { store } = fixture();
+    await store.create(threadId, workspaceId, 'Claude');
+    await expect(store.incrementCodexMessageCount(threadId)).rejects.toBeInstanceOf(CodexSessionMetadataError);
+    expect((await store.get(threadId))?.codexMessageCount).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    'preserves a user rename and ignores empty native titles (async=%s)',
+    async (asyncStorage) => {
+      const { store } = fixture(asyncStorage);
+      await store.updateCodexExecution(threadId, () => execution, undefined, '   ');
+      expect((await store.get(threadId))?.name).toBe(threadId);
+
+      await store.rename(threadId, 'My renamed chat');
+      await store.updateCodexExecution(threadId, () => execution, undefined, 'Later title');
+      expect((await store.get(threadId))?.name).toBe('My renamed chat');
+    },
+  );
+
+  it('never converts a legacy row, including malformed account rows', async () => {
+    const { store, storage } = fixture();
+    await store.create(threadId, WORKSPACE, 'Legacy');
+    await expect(
+      store.updateCodexExecution(threadId, () => execution),
+    ).rejects.toThrow('legacy');
+    const row = await store.get(threadId);
+    storage.__state.seed(METADATA_KEY, [{ ...row, accountBinding: {} }]);
+    await expect(
+      store.updateCodexExecution(threadId, () => execution),
+    ).rejects.toThrow('legacy');
+  });
+
+  it('keeps a malformed account row and a Codex row listed across async index rebuilds', async () => {
+    const { store, storage } = fixture(true);
+    storage.__state.seed(METADATA_KEY, {
+      schemaVersion: 1,
+      items: [
+        {
+          sessionId: 'legacy',
+          name: 'Legacy',
+          workspaceId: canonicalWorkspace,
+          createdAt: 1,
+          lastActiveAt: 1,
+          totalCost: 0,
+          totalTokens: { input: 0, output: 0 },
+          accountBinding: {},
+        },
+      ],
+    });
+    await store.updateCodexExecution(threadId, () => execution);
+    await store.updateCodexExecution(threadId, (current) => {
+      if (!current) throw new Error('Missing binding');
+      return current;
+    });
+    expect((await store.getAll()).map((row) => row.sessionId)).toEqual([
+      'legacy',
+      threadId,
+    ]);
+    expect(storage.get<{ items: unknown[] }>(METADATA_KEY)?.items).toHaveLength(
+      2,
+    );
+    expect((await store.getAll())[0]).toHaveProperty('accountBinding', {});
+    expect(await store.get(threadId)).not.toHaveProperty('accountBinding');
+  });
+
+  it('serializes updates and rejects rebinding without poisoning the queue', async () => {
+    const { store } = fixture();
+    const first = store.updateCodexExecution(threadId, () => execution);
+    const second = store.updateCodexExecution(threadId, (current) => {
+      expect(current?.workspaceId).toBe(canonicalWorkspace);
+      if (!current) throw new Error('Missing binding');
+      return current;
+    });
+    await Promise.all([first, second]);
+    await expect(
+      store.updateCodexExecution(threadId, (current) => ({
+        ...current!,
+        providerId: 'other',
+      })),
+    ).rejects.toThrow('binding');
+    await store.updateCodexExecution(threadId, () => execution);
+    await expect(store.updateProvider(threadId, 'other')).rejects.toThrow(
+      'binding',
+    );
+  });
+
+  it('rejects normal-save runtime writes, mismatched thread ids, and invalid homes', async () => {
+    const { store } = fixture();
+    await store.create('legacy', WORKSPACE, 'Legacy');
+    const row = await store.get('legacy');
+    if (!row) throw new Error('Missing legacy row');
+    await expect(
+      store.save({ ...row, codexExecution: execution }),
+    ).rejects.toThrow('updateCodexExecution');
+    await expect(
+      store.updateCodexExecution(
+        SessionId.from('99999999-9999-4999-8999-999999999999'),
+        () => execution,
+      ),
+    ).rejects.toThrow('identity');
+    await expect(
+      store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        transcript: [],
+      })),
+    ).rejects.toThrow('identity');
+    await expect(
+      store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        codex: { normalizedHome: 'relative' },
+      })),
+    ).rejects.toThrow('identity');
+  });
+
+  it('writes the global repository under the native thread id', async () => {
+    const upsert = jest.fn().mockResolvedValue(undefined);
+    const records: jest.Mocked<ISessionRecordRepository> = {
+      listAll: jest.fn().mockResolvedValue([]),
+      get: jest.fn().mockResolvedValue(null),
+      upsert,
+      delete: jest.fn().mockResolvedValue(undefined),
+      listForWorkspace: jest.fn().mockResolvedValue([]),
+      hasMigrationSource: jest.fn().mockResolvedValue(false),
+      recordMigrationSource: jest.fn().mockResolvedValue(undefined),
+    };
+    const store = new SessionMetadataStore(
+      createMockStateStorage(),
+      asLogger(createMockLogger()),
+      records,
+    );
+    await store.updateCodexExecution(threadId, () => execution);
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: threadId,
+        workspacePath: workspaceId,
+        detail: expect.objectContaining({
+          codexExecution: { ...execution, workspaceId: canonicalWorkspace },
+        }),
+      }),
+    );
+    expect(upsert.mock.calls[0][0].detail).not.toHaveProperty('accountBinding');
+  });
+
+  it.each([false, true])(
+    'preserves resume state and tokens while clearing unverified cost (async=%s)',
+    async (asyncStorage) => {
+      const { store } = fixture(asyncStorage);
+      await store.updateCodexExecution(threadId, () => execution);
+      const row = await store.get(threadId);
+      if (!row) throw new Error('Missing Codex row');
+      await store.save({
+        ...row,
+        totalCost: 7,
+        totalTokens: { input: 23, output: 41 },
+      });
+      await store.saveResumeState(threadId, {
+        workingDirectory: '/work/project/worktree',
+        resumableSdkSubagents: [],
+      });
+      await store.updateCodexExecution(threadId, () => execution);
+      expect(await store.get(threadId)).toMatchObject({
+        workingDirectory: '/work/project/worktree',
+        resumableSdkSubagents: [],
+        totalCost: null,
+        totalTokens: { input: 23, output: 41 },
+      });
+    },
+  );
+
+  it('emits created and updated only after durable writes', async () => {
+    const { store, storage } = fixture(true);
+    const writeCounts: number[] = [];
+    const changed = jest.fn(() => {
+      writeCounts.push(storage.update.mock.calls.length);
+    });
+    const unsubscribe = store.onMetadataChanged(changed);
+    await store.updateCodexExecution(threadId, () => execution);
+    await store.updateCodexExecution(threadId, () => execution);
+    expect(changed.mock.calls).toHaveLength(2);
+    expect(writeCounts[0]).toBeGreaterThan(0);
+    expect(writeCounts[1]).toBeGreaterThan(writeCounts[0]);
+    expect(changed).toHaveBeenNthCalledWith(1, {
+      kind: 'created',
+      sessionId: threadId,
+      workspaceId,
+    });
+    expect(changed).toHaveBeenNthCalledWith(2, {
+      kind: 'updated',
+      sessionId: threadId,
+      workspaceId,
+    });
+    unsubscribe();
+  });
+
+  it.each([false, true])(
+    'lists Windows paths regardless of casing and separators (async=%s)',
+    async (asyncStorage) => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        const { store } = fixture(asyncStorage);
+        const callerPath = 'C:/Work/Project';
+        await store.updateCodexExecution(threadId, () => ({
+          ...execution,
+          workspaceId: callerPath,
+        }));
+        expect(await store.get(threadId)).toMatchObject({
+          workspaceId: callerPath,
+          codexExecution: { workspaceId: 'c:/work/project' },
+        });
+        expect((await store.getForWorkspace(callerPath))[0]?.sessionId).toBe(
+          threadId,
+        );
+        expect(
+          (await store.getForWorkspace('C:\\WORK\\Project\\')).map(
+            (row) => row.sessionId,
+          ),
+        ).toEqual([threadId]);
+        expect(
+          (await store.getForWorkspace('c:/work/project')).map(
+            (row) => row.sessionId,
+          ),
+        ).toEqual([threadId]);
+      } finally {
+        if (platform) Object.defineProperty(process, 'platform', platform);
+      }
+    },
+  );
+
+  it('lists a mixed-case Windows caller path through the records repository', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const records = createMockSessionRecordRepository();
+      const store = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+        records,
+      );
+      const callerPath = 'C:/Work/Project';
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: callerPath,
+      }));
+      expect(records.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspacePath: callerPath,
+          detail: expect.objectContaining({
+            workspaceId: callerPath,
+            codexExecution: expect.objectContaining({
+              workspaceId: 'c:/work/project',
+            }),
+          }),
+        }),
+      );
+      expect((await store.getForWorkspace(callerPath))[0]?.sessionId).toBe(
+        threadId,
+      );
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('preserves a stored caller path and repairs a legacy normalized-key path', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const callerPath = 'C:/Work/Project';
+      const { store } = fixture();
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: callerPath,
+      }));
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: 'c:/work/project',
+      }));
+      expect((await store.get(threadId))?.workspaceId).toBe(callerPath);
+
+      const { store: legacyStore } = fixture();
+      await legacyStore.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: 'c:/work/project',
+      }));
+      await legacyStore.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: callerPath,
+      }));
+      expect((await legacyStore.get(threadId))?.workspaceId).toBe(callerPath);
+      expect((await legacyStore.getForWorkspace(callerPath))[0]?.sessionId).toBe(
+        threadId,
+      );
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it.each(['D:/Other/Project', 'relative/project'])(
+    'replaces a %s stored workspace path with the caller path',
+    async (storedPath) => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        const callerPath = 'C:/Work/Project';
+        const { store, storage } = fixture();
+        await store.updateCodexExecution(threadId, () => ({
+          ...execution,
+          workspaceId: callerPath,
+        }));
+        const row = await store.get(threadId);
+        if (!row) throw new Error('Missing Codex row');
+        storage.__state.seed(METADATA_KEY, [
+          { ...row, workspaceId: storedPath },
+        ]);
+
+        const reloaded = new SessionMetadataStore(
+          storage,
+          asLogger(createMockLogger()),
+        );
+        await reloaded.updateCodexExecution(threadId, () => ({
+          ...execution,
+          workspaceId: callerPath,
+        }));
+        expect((await reloaded.get(threadId))?.workspaceId).toBe(callerPath);
+        expect((await reloaded.getForWorkspace(callerPath))[0]?.sessionId).toBe(
+          threadId,
+        );
+      } finally {
+        if (platform) Object.defineProperty(process, 'platform', platform);
+      }
+    },
+  );
+
+  it('preserves an existing POSIX caller path for the same workspace', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      const { store } = fixture();
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: '/Work/Project/',
+      }));
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        workspaceId: '/Work/Project',
+      }));
+      expect((await store.get(threadId))?.workspaceId).toBe('/Work/Project/');
+      expect((await store.get(threadId))?.codexExecution?.workspaceId).toBe(
+        '/Work/Project',
+      );
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('rejects a Codex write to inactive storage with unavailable-storage', async () => {
+    const storage = createMockStateStorage();
+    const routed = {
+      ...storage,
+      getActiveWorkspacePath: () => '/another-workspace',
+      getStorageForWorkspace: () => storage,
+    };
+    const store = new SessionMetadataStore(
+      routed,
+      asLogger(createMockLogger()),
+    );
+    await expect(
+      store.updateCodexExecution(threadId, () => execution),
+    ).rejects.toMatchObject({
+      name: 'CodexSessionMetadataError',
+      code: 'unavailable-storage',
+    });
+    expect(storage.update).not.toHaveBeenCalled();
+  });
+
+  it('exposes stable error codes for identity and direct-write refusals', async () => {
+    const { store } = fixture();
+    await expect(
+      store.updateCodexExecution(
+        SessionId.from('99999999-9999-4999-8999-999999999999'),
+        () => execution,
+      ),
+    ).rejects.toMatchObject({
+      name: 'CodexSessionMetadataError',
+      code: 'invalid-identity',
+    });
+    await store.create(threadId, WORKSPACE, 'Legacy');
+    await expect(
+      store.updateCodexExecution(threadId, () => execution),
+    ).rejects.toBeInstanceOf(CodexSessionMetadataError);
+    await expect(
+      store.updateCodexExecution(threadId, () => execution),
+    ).rejects.toMatchObject({ code: 'legacy-conversion' });
+    const row = await store.get(threadId);
+    if (!row) throw new Error('Missing legacy row');
+    await expect(
+      store.save({ ...row, codexExecution: execution }),
+    ).rejects.toMatchObject({ code: 'direct-runtime-write' });
+  });
+
+  it('propagates durable identity write failures', async () => {
+    const { storage, store } = fixture(true);
+    const changed = jest.fn();
+    store.onMetadataChanged(changed);
+    storage.update.mockRejectedValueOnce(new Error('disk unavailable'));
+    await expect(
+      store.updateCodexExecution(threadId, () => execution),
+    ).rejects.toThrow('disk unavailable');
+    expect(changed).not.toHaveBeenCalled();
   });
 });

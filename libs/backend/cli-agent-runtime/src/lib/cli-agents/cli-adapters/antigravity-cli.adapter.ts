@@ -1,168 +1,255 @@
 /**
- * Antigravity CLI Adapter (`agy`)
+ * Antigravity CLI Adapter (`agy`), ACP-only (TASK_2026_2291 P3, TASK_2026_2322).
  *
- * Spawn-based, structured-JSONL adapter for Google's Antigravity CLI. As of
- * `agy` v1.1.11 print mode supports `--output-format stream-json`, which emits
- * one JSON object per line, so segment parsing here is an event loop like the
- * opencode / Codex adapters — not the old plain-text heuristic classifier.
+ * Every lane runs `agy acp`: one long-lived Agent Client Protocol session per
+ * lane through `@ptah-extension/acp-runtime` and the provider-session lane
+ * handle (`antigravityAcpProfile`). The installed `agy` must be at or above
+ * `AGY_ACP_MIN_VERSION`; an older build fails the spawn with an upgrade
+ * message, and detection still reports it installed. A version that cannot
+ * be read is not cached, and the lane tries ACP: the handshake reports a real
+ * failure as one error.
  *
- * Non-interactive run:  agy --dangerously-skip-permissions
- *                           --output-format stream-json --model <label>
- *                           --add-dir <cwd> --print "<prompt>"
- *
- * Observed stream-json schema (captured from agy 1.1.11 — see
- * `.ptah/specs/TASK_2026_199/stream-json-capture.md`). Every line is
- * `{"event": <name>, ...}` with the payload nested under a key of that name:
- *
- * - `init`   — `{event, conversation_id, init:{cwd, tools[], permission_mode}}`
- *              The conversation id IS on the stream, so no mtime scan is needed.
- * - `step_update` — `{event, step_update:{conversation_id, step_index, state,
- *              step_type, tool_name?, tool_info?, text_delta?, duration_seconds?,
- *              usage?}}`. `state` is `ACTIVE` | `DONE`; `step_type` observed as
- *              `user_input`, `agent_response`, `tool`, `checkpoint`, `unknown`
- *              (the binary also carries a `system_message` literal).
- *              `tool_info` is `{name, parameters, output?}` — `output` only on
- *              the `DONE` update, and it carries failure text inline (there is
- *              no separate error flag or exit code).
- * - `result` — `{event, result:{conversation_id, status, response,
- *              duration_seconds, num_turns, usage}}`. `response` is the full
- *              concatenation of the `text_delta`s already streamed, so it is
- *              NOT re-emitted; only a usage summary is.
- *
- * Notes:
- * - `text_delta` is INCREMENTAL per `agent_response` step (each event carries
- *   only the newly appended chunk), so no last-seen-text diffing is required.
- * - `agy` does NOT stream reasoning text — thinking shows up only as
- *   `usage.thinking_tokens`. No `thinking` segments are emitted; guessing them
- *   from prose (the previous behaviour) produced false positives.
- * - Lines that fail to parse as JSON fall back to being emitted verbatim as
- *   `text` (banners, crash dumps, a partial final line).
- * - `--print` (alias `--prompt`/`-p`) is a STRING flag whose value is the
- *   prompt; Go's flag parser consumes the following argv element, so it is
- *   always passed LAST with the prompt as a single argv item.
- * - `--dangerously-skip-permissions` maps to autoApprove; required or
- *   file-writing tool calls hang waiting for interactive approval.
- * - `--effort` takes `low|medium|high` only; other values are dropped rather
- *   than passed through (same allowlist shape as the Codex adapter).
- * - `agy` has no GEMINI_SYSTEM_MD support, so systemPrompt/projectGuidance are
- *   prepended to the task prompt via buildTaskPrompt (the shared fallback).
+ * - Ptah MCP travels as an ACP `http` entry in `session/new`, so
+ *   `~/.gemini/config/mcp_config.json` is never written by a lane.
+ * - Continuation and interrupt (`session/cancel`, process kept) are
+ *   supported; steer and `ask` are not (see `antigravityAcpManifest`).
+ * - A resume id the agent does not know starts a new session with one info
+ *   notice (the lane handle's `attachFailure: 'new-session'`), so ids saved
+ *   by older lanes are safe.
+ * - Effort travels as the ACP `thought_level` option. With a chosen model,
+ *   `agyModelId` maps a saved id agy no longer lists to the closest live one
+ *   (`agy models`, cached per binary).
+ * - Workspace access is passed to agy with --add-dir.
+ * - The headless sink grants tool approvals only for an unattended lane
+ *   (`antigravitySkipsPermissions`): `plan` and `auto-edit` lanes are refused.
  *
  * See: https://antigravity.google/docs/cli/reference
  */
-import { readFile, writeFile, mkdir } from 'fs/promises';
-import { homedir } from 'os';
-import { join } from 'path';
-import {
-  createMcpFacet,
-  PTAH_SPAWN_MCP_KEY,
-  type IHarnessMcpFacet,
-} from '@ptah-extension/harness-sync';
+import { prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
+import type { CliDetectionResult } from '@ptah-extension/shared';
+import { closestLiveModel } from '@ptah-extension/shared';
 import type {
-  CliDetectionResult,
-  CliOutputSegment,
-  McpServerConfig,
-} from '@ptah-extension/shared';
-import type {
-  AgentMessagingCapabilities,
+  CliAdapterManifest,
   CliAdapter,
   CliCommandOptions,
   CliModelInfo,
   SdkHandle,
 } from './cli-adapter.interface';
 import { bestMessagingCapability } from './cli-adapter.interface';
+import { validateLaneSpawnPolicy } from '../lane-spawn-policy';
 import {
-  assertCommandLineWithinLimit,
   stripAnsiCodes,
-  buildTaskPrompt,
   probeCliVersion,
   resolveCliPath,
-  resolveDirectSpawn,
   spawnCli,
-  killProcessTree,
-  createBufferedEmitter,
 } from './cli-adapter.utils';
-import type { IProcessSpawner } from '@ptah-extension/platform-core';
-import { ptahMcpServerUrl } from './ptah-mcp-url';
-import { classifyCliStderr } from './cli-stderr-severity';
+import {
+  killProcessTree,
+  type IProcessSpawner,
+} from '@ptah-extension/platform-core';
+import {
+  antigravityAcpProfile,
+  antigravitySkipsPermissions,
+} from '@ptah-extension/acp-runtime';
+import {
+  AGY_ACP_MIN_VERSION,
+  antigravityAcpManifest,
+  meetsAgyAcpFloor,
+  withAgyConptyNoiseFilter,
+  type AntigravityAcpSeam,
+} from './antigravity-acp-lane';
+import {
+  acpProfileEfforts,
+  createProviderSessionLaneHandle,
+} from './provider-session/provider-session-lane-handle';
+import type { Logger } from '@ptah-extension/vscode-core';
+
+/** Values agy accepts as an effort (ACP `thought_level`, model-id suffix). Anything else is dropped. */
+const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export type AgyEffort = (typeof AGY_EFFORTS)[number];
+
+function isAgyEffort(value: string | undefined): value is AgyEffort {
+  return value !== undefined && (AGY_EFFORTS as readonly string[]).includes(value);
+}
+
+const AGY_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/;
 
 /**
- * Print-mode wait timeout. `agy` defaults to 5m, which kills most real coding
- * tasks; align it with AgentProcessManager's 1h execution cap so the manager
- * owns the timeout rather than the CLI.
+ * Aborts the usage prewarm when the lane is aborted. The listener fires at
+ * most once and goes with the lane's signal, so a lane that ends without an
+ * abort leaves the finished prewarm alone.
  */
-const PRINT_TIMEOUT = '3600s';
-
-/** Values `agy --effort` accepts. Anything else is dropped. */
-const AGY_EFFORTS = ['low', 'medium', 'high'] as const;
-
-/** Token/cost accounting attached to `agent_response` / `checkpoint` / `result`. */
-interface AgyUsage {
-  readonly input_tokens?: number;
-  readonly output_tokens?: number;
-  readonly thinking_tokens?: number;
-  readonly cache_read_tokens?: number;
-  readonly total_tokens?: number;
+function linkPrewarmToLane(lane: AbortSignal, prewarm: AbortController): void {
+  if (lane.aborted) {
+    prewarm.abort();
+    return;
+  }
+  lane.addEventListener('abort', () => prewarm.abort(), { once: true });
 }
 
-/** Tool invocation detail. `output` is present only on the `DONE` update. */
-interface AgyToolInfo {
-  readonly name?: string;
-  readonly parameters?: Record<string, unknown>;
-  readonly output?: string;
+/** How long the ids of the last successful `agy models` read stay current. */
+const AGY_MODEL_IDS_FRESH_MS = 10 * 60_000;
+
+/** Budget of the `agy models` probe. */
+const AGY_MODELS_PROBE_TIMEOUT_MS = 8000;
+
+/** How long spawns skip the `agy models` probe after one listed nothing or failed. */
+const AGY_MODEL_IDS_RETRY_MS = 60_000;
+
+/** What one `agy models` run produced. */
+type AgyModelsProbe =
+  | { readonly kind: 'output'; readonly stdout: string; readonly exitCode: number | null }
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'error'; readonly code: string | undefined };
+
+type AgyModelLogger = Pick<Logger, 'debug' | 'warn'>;
+
+/** A legacy-format line that starts with a status or error word is never a model. */
+const AGY_STATUS_LINE_START =
+  /^(error|warning|fetching|loading|usage|failed)\b/i;
+
+/** A legacy-format line ending in an ellipsis ("...", "…") or ":" is a status line. */
+const AGY_STATUS_LINE_END = /(\.\.\.|…|:)$/;
+
+/**
+ * Parse `agy models` stdout (TASK_2026_555 Batch 52.2). Two formats:
+ *
+ * - agy 1.2: a status line ("Fetching available models...") and then
+ *   `id<TAB>display name` per model ("claude-sonnet-4-6\tClaude Sonnet 4.6
+ *   (Thinking)"). When ANY line has a tab, only tab lines are read and every
+ *   other line (status, progress, error) is ignored.
+ * - Older builds: one label per line ("Gemini 3.1 Pro (High)"), which is both
+ *   the id and the name. With no tab anywhere, a line is a model unless it is
+ *   a status or error line: ending in "...", "…" or ":", or starting with a
+ *   status/error word ({@link AGY_STATUS_LINE_START}).
+ *
+ * The spawn passes only the id (`agyModelId`).
+ */
+export function parseAgyModels(stdout: string): CliModelInfo[] {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (lines.some((line) => line.includes('\t'))) {
+    return lines.flatMap((line) => {
+      const tab = line.indexOf('\t');
+      if (tab < 0) return [];
+      const id = line.slice(0, tab).trim();
+      const name = line.slice(tab + 1).trim();
+      return id ? [{ id, name: name || id }] : [];
+    });
+  }
+  return lines
+    .filter(
+      (line) =>
+        !AGY_STATUS_LINE_END.test(line) && !AGY_STATUS_LINE_START.test(line),
+    )
+    .map((line) => ({ id: line, name: line }));
 }
 
-/** Payload of a `step_update` event. */
-interface AgyStepUpdate {
-  readonly conversation_id?: string;
-  readonly step_index?: number;
-  readonly state?: string;
-  readonly step_type?: string;
-  readonly tool_name?: string;
-  readonly tool_info?: AgyToolInfo;
-  readonly text_delta?: string;
-  readonly duration_seconds?: number;
-  readonly usage?: AgyUsage;
-}
+/**
+ * Effort variants tried, in order, when a replacement base is not itself live
+ * and no chosen effort is: a middle effort first.
+ */
+const AGY_DEFAULT_EFFORT_ORDER: readonly AgyEffort[] = ['medium', 'high', 'low', 'xhigh', 'max'];
 
-/** Payload of the terminal `result` event. */
-interface AgyResult {
-  readonly conversation_id?: string;
-  readonly status?: string;
-  readonly response?: string;
-  readonly duration_seconds?: number;
-  readonly num_turns?: number;
-  readonly usage?: AgyUsage;
-}
-
-/** A single line of `agy --output-format stream-json` output. */
-interface AgyEvent {
-  readonly event?: string;
-  /** Present at the TOP level of the `init` event (not nested under `init`). */
-  readonly conversation_id?: string;
-  readonly init?: {
-    readonly cwd?: string;
-    readonly tools?: readonly string[];
-    readonly permission_mode?: string;
-  };
-  readonly step_update?: AgyStepUpdate;
-  readonly result?: AgyResult;
+/**
+ * The value of the ACP `model` option. A model saved from the
+ * earlier parse is the whole `id<TAB>name` line; only its id is passed
+ * (Batch 52.2).
+ *
+ * `liveIds` are the ids of the last `agy models` read (`null` when none could
+ * be read). A saved id agy no longer lists is replaced by a live id of the
+ * closest live base (a live id with its effort suffix removed), logged at
+ * `warn`. The replacement is always a member of `liveIds`, tried in order:
+ * `<base>-<chosen effort>` (the saved id's own effort suffix, else `effort`),
+ * then the unsuffixed `<base>`, then `<base>-<effort>` over
+ * {@link AGY_DEFAULT_EFFORT_ORDER}. With no live ids, or no close base, the
+ * id passes unchanged and agy reports it.
+ */
+export function agyModelId(
+  value: string,
+  liveIds: ReadonlySet<string> | null,
+  logger?: AgyModelLogger,
+  effort?: AgyEffort,
+): string {
+  const modelId = value.split('\t')[0].trim();
+  if (!liveIds || liveIds.size === 0 || liveIds.has(modelId)) return modelId;
+  const savedEffort = AGY_EFFORT_SUFFIX.exec(modelId)?.[0].slice(1);
+  const chosenEffort = isAgyEffort(savedEffort) ? savedEffort : effort;
+  const bases = [...new Set([...liveIds].map((id) => id.replace(AGY_EFFORT_SUFFIX, '')))];
+  const base = closestLiveModel(modelId.replace(AGY_EFFORT_SUFFIX, ''), bases);
+  if (base === null) return modelId;
+  const candidates = [
+    ...(chosenEffort ? [`${base}-${chosenEffort}`] : []),
+    base,
+    ...AGY_DEFAULT_EFFORT_ORDER.map((variant) => `${base}-${variant}`),
+  ];
+  // `base` came from a live id, so one candidate is live unless that id's
+  // suffix is outside AGY_EFFORT_SUFFIX, which the base strip cannot produce.
+  const model = candidates.find((id) => liveIds.has(id));
+  if (model === undefined) return modelId;
+  logger?.warn(
+    '[AntigravityCliAdapter] agy no longer lists the saved model; using the closest live model',
+    { saved: modelId, model },
+  );
+  return model;
 }
 
 export class AntigravityCliAdapter implements CliAdapter {
   readonly name = 'antigravity' as const;
   readonly displayName = 'Antigravity';
   readonly roleChannel = 'task-prompt' as const;
-  /** MCP is configured via ~/.gemini/config/mcp_config.json before each spawn */
+  /**
+   * Ptah MCP travels as an ACP `http` entry in `session/new.mcpServers`;
+   * `~/.gemini/config/mcp_config.json` is not written.
+   */
   readonly supportsMcp = true;
+
+  /**
+   * Binaries whose version met the ACP floor. Only a pass is cached: a
+   * below-floor or unreadable answer is probed again, so an in-place agy
+   * upgrade is seen without a restart. A below-floor read in detection
+   * drops the pass, so an in-place downgrade is seen too.
+   */
+  private readonly acpFloorPassed = new Set<string>();
+  /** Binaries whose unreadable version was already logged at warn (later reads log at debug). */
+  private readonly unreadableVersionWarned = new Set<string>();
+  /** Lanes spawned before a binary's first probe settles share it. */
+  private readonly acpProbesInFlight = new Map<string, Promise<boolean | undefined>>();
+  /** The version string the floor check last read, per binary, for the upgrade message. */
+  private readonly versionByBinary = new Map<string, string>();
+  /**
+   * Ids of the last successful `agy models` read, per binary (process
+   * lifetime): two `agy` builds can accept different ids.
+   */
+  private readonly lastModelIds = new Map<
+    string,
+    { ids: ReadonlySet<string>; at: number }
+  >();
+  /** Spawns of one binary that need ids while none are current share one probe. */
+  private readonly modelIdsInFlight = new Map<
+    string,
+    Promise<ReadonlySet<string> | null>
+  >();
+  /** When a binary's spawn probe last listed nothing or failed (see AGY_MODEL_IDS_RETRY_MS). */
+  private readonly modelIdsMissedAt = new Map<string, number>();
 
   /**
    * @param spawner - Off-thread process spawner. Supplied by
    *   `CliDetectionService` from `SDK_TOKENS.SDK_PROCESS_SPAWNER`. Without it
    *   every spawn below runs `cross-spawn` inline, which on Windows is a
    *   synchronous `CreateProcessW` that cost 300-900 ms of event-loop lag per
-   *   rival-CLI launch (TASK_2026_367).
+   *   rival-CLI launch (TASK_2026_367). The ACP lane handle reports a missing
+   *   spawner as the lane's one error.
+   * @param acp - ACP seams for specs and live recordings; production passes none.
    */
-  constructor(private readonly spawner?: IProcessSpawner) {}
+  constructor(
+    private readonly spawner?: IProcessSpawner,
+    private readonly logger?: Logger,
+    private readonly acp: AntigravityAcpSeam = {},
+  ) {}
 
   async detect(): Promise<CliDetectionResult> {
     try {
@@ -180,6 +267,8 @@ export class AntigravityCliAdapter implements CliAdapter {
         undefined,
         this.spawner,
       );
+      // Detection read the version already, even when it came back unreadable.
+      await this.probeAcp(binaryPath, { version });
 
       return {
         cli: 'antigravity',
@@ -197,13 +286,141 @@ export class AntigravityCliAdapter implements CliAdapter {
     }
   }
 
+  /** Authentication is unverified until ACP opens the session. */
+  async ensureTokensFresh(): Promise<boolean> {
+    return false;
+  }
+
+  /** Every lane runs on `agy acp`, so the manifest is the ACP lane's. */
+  capabilities(): CliAdapterManifest {
+    return antigravityAcpManifest(this.roleChannel);
+  }
+
+  private now(): number {
+    return (this.acp.now ?? Date.now)();
+  }
+
   /**
-   * One-shot `--print` per turn with stdin closed immediately: no live channel,
-   * no run-scoped abort, and the handle carries no `continue`, so there is no
-   * session to address between turns. Nothing can be delivered.
+   * Whether `binary` meets the ACP version floor: `true` or `false` once
+   * known, `undefined` while the version cannot be read. Only `true` is
+   * cached per binary; `false` and `undefined` re-read the version on the
+   * next check, so an agy upgraded in place passes without a restart. Lanes
+   * that ask while a probe runs share it. Never spawns `agy acp` itself.
+   *
+   * `fresh` is a `--version` read the caller already made (detection),
+   * unreadable or not: the floor is judged from it, with no second read and
+   * no cache short-cut, and a below-floor answer drops a cached pass so an
+   * agy downgraded in place is rejected by the next lane. Without `fresh` the
+   * probe reads `agy --version` itself unless a pass is cached.
    */
-  capabilities(): AgentMessagingCapabilities {
-    return { steer: false, interrupt: false, continuation: false };
+  private probeAcp(
+    binary: string,
+    fresh?: { readonly version: string | undefined },
+  ): Promise<boolean | undefined> {
+    if (!fresh && this.acpFloorPassed.has(binary)) return Promise.resolve(true);
+    const inFlight = this.acpProbesInFlight.get(binary);
+    if (inFlight) return inFlight;
+    const probe = this.runAcpProbe(binary, fresh)
+      .then((meetsFloor) => {
+        if (meetsFloor === true) this.acpFloorPassed.add(binary);
+        if (meetsFloor === false) this.acpFloorPassed.delete(binary);
+        return meetsFloor;
+      })
+      .finally(() => this.acpProbesInFlight.delete(binary));
+    this.acpProbesInFlight.set(binary, probe);
+    return probe;
+  }
+
+  /** One version-floor probe; `undefined` when it could not tell. */
+  private async runAcpProbe(
+    binary: string,
+    fresh: { readonly version: string | undefined } | undefined,
+  ): Promise<boolean | undefined> {
+    if (this.acp.probe) return this.acp.probe(binary);
+    const version = fresh
+      ? fresh.version
+      : await probeCliVersion(binary, undefined, undefined, this.spawner);
+    if (version === undefined || !/\d+\.\d+\.\d+/.test(version)) {
+      // Detection polls, so only the first unreadable read per binary warns.
+      const message =
+        '[AntigravityCliAdapter] could not read the agy version; the lane tries ACP and the next lane probes again';
+      const context = { version: version ?? null };
+      if (this.unreadableVersionWarned.has(binary)) {
+        this.logger?.debug(message, context);
+      } else {
+        this.unreadableVersionWarned.add(binary);
+        this.logger?.warn(message, context);
+      }
+      return undefined;
+    }
+    this.versionByBinary.set(binary, version);
+    const meetsFloor = meetsAgyAcpFloor(version);
+    if (!meetsFloor) {
+      this.logger?.info('[AntigravityCliAdapter] agy is below the ACP floor', {
+        version,
+        minVersion: AGY_ACP_MIN_VERSION,
+      });
+    }
+    return meetsFloor;
+  }
+
+  /**
+   * The ACP lane: `agy acp` through the provider-session lane handle. The
+   * Ptah MCP entry goes in
+   * `session/new.mcpServers`, so `mcp_config.json` is left alone. A session
+   * that never opens fails the lane with one error.
+   *
+   * The headless sink grants a tool approval only when the lane runs
+   * unattended (`antigravitySkipsPermissions`, S1): `plan` and `auto-edit`
+   * lanes are refused.
+   */
+  private async runAcp(options: CliCommandOptions, binary: string): Promise<SdkHandle> {
+    validateLaneSpawnPolicy(
+      this.name,
+      antigravityAcpManifest(this.roleChannel),
+      options,
+    );
+    // The usage prewarm lives as long as the lane: aborting the lane handle
+    // (CLI Engine teardown kills through it) or failing to create it stops
+    // the `agy /usage` run too.
+    const prewarm = new AbortController();
+    prewarmAntigravityCliUsage(this.logger, prewarm.signal);
+    this.logger?.info('[AntigravityCliAdapter] lane runs on agy acp', {
+      agentId: options.agentId,
+    });
+    let handle: SdkHandle;
+    try {
+      const model = options.model
+        ? agyModelId(
+            options.model,
+            await this.currentModelIds(binary),
+            this.logger,
+            isAgyEffort(options.reasoningEffort) ? options.reasoningEffort : undefined,
+          )
+        : undefined;
+      handle = createProviderSessionLaneHandle({
+        profile: antigravityAcpProfile,
+        options: {
+          ...options,
+          model,
+          autoApprove: antigravitySkipsPermissions(options),
+        },
+        command: binary,
+        spawner: this.spawner,
+        // Without a spawner or a seam factory the lane handle reports the
+        // missing spawner; a wrapped factory would hide that.
+        transportFactory:
+          this.spawner || this.acp.transportFactory
+            ? withAgyConptyNoiseFilter(this.acp.transportFactory)
+            : undefined,
+        logger: this.logger,
+      });
+    } catch (error: unknown) {
+      prewarm.abort();
+      throw error;
+    }
+    linkPrewarmToLane(handle.abort.signal, prewarm);
+    return handle;
   }
 
   parseOutput(raw: string): string {
@@ -211,542 +428,156 @@ export class AntigravityCliAdapter implements CliAdapter {
   }
 
   /**
-   * Resolve the ~/.gemini home root.
-   *
-   * Prefers $HOME / $USERPROFILE over os.homedir() so tests (and sandbox
-   * setups) that reassign HOME after module load are honoured. Mirrors the
-   * env-first pattern in CodexCliAdapter.getAuthPath().
+   * The levels a live agy lane serves for `model` (the profile mapping); no
+   * lane needed. A model id that carries its own effort suffix gets none.
    */
-  private static geminiRoot(): string {
-    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    return join(home, '.gemini');
+  laneEfforts(model?: string): readonly string[] {
+    return acpProfileEfforts(antigravityAcpProfile, model);
   }
 
   /**
-   * List available models by parsing `agy models` stdout (one label per line,
-   * e.g. "Gemini 3.1 Pro (High)"). The label IS the value passed to `--model`,
-   * so it serves as both id and display name. Falls back to an empty list when
-   * the probe fails — the caller treats a bare binary on PATH as "installed".
+   * List available models by parsing `agy models` stdout (`parseAgyModels`).
+   * A probe that times out, cannot start or exits non-zero throws (the
+   * timeout with code `ETIMEDOUT`, a start failure with the spawn error's
+   * code), so a caller can tell a failure from an empty answer: rows printed
+   * before a failing exit or a signal may be incomplete and are not used. A
+   * clean exit that lists nothing is `[]` and drops that binary's earlier
+   * ids. A non-empty answer becomes the ids spawns of that binary read
+   * ({@link currentModelIds}).
    */
   async listModels(): Promise<CliModelInfo[]> {
     const binaryPath = (await resolveCliPath('agy')) ?? 'agy';
-    const raw = await this.probeModels(binaryPath);
-    if (!raw) {
-      return [];
+    return this.readModels(binaryPath);
+  }
+
+  private async readModels(binary: string): Promise<CliModelInfo[]> {
+    const probe = await this.probeModels(binary, AGY_MODELS_PROBE_TIMEOUT_MS);
+    if (probe.kind === 'timeout') {
+      throw Object.assign(new Error('agy models timed out'), { code: 'ETIMEDOUT' });
     }
-    return stripAnsiCodes(raw)
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .map((label) => ({ id: label, name: label }));
+    if (probe.kind === 'error') {
+      throw Object.assign(new Error('agy models could not start'), { code: probe.code });
+    }
+    // Only a clean exit is a complete answer. A signal-terminated probe closes
+    // with a `null` code and may have printed part of the list.
+    if (probe.exitCode !== 0) {
+      throw new Error(
+        probe.exitCode === null
+          ? 'agy models was terminated by a signal'
+          : `agy models exited with code ${probe.exitCode}`,
+      );
+    }
+    const models = parseAgyModels(stripAnsiCodes(probe.stdout));
+    if (models.length > 0) {
+      this.lastModelIds.set(binary, { ids: new Set(models.map((m) => m.id)), at: this.now() });
+    } else {
+      // A clean empty answer replaces an earlier list: spawns must not keep
+      // deriving their model from ids the binary no longer reports.
+      this.lastModelIds.delete(binary);
+      this.modelIdsMissedAt.set(binary, this.now());
+    }
+    return models;
   }
 
   /**
-   * Run `agy models` and capture stdout. Never throws — resolves undefined on
-   * timeout/error/no output. Separate from probeCliVersion because we need the
-   * full multi-line stdout, not just the first line.
+   * The live model ids a spawn derives its model value from: the last read
+   * while it is under 10 minutes old, otherwise one `agy models` probe shared
+   * by every spawn waiting on it. `null` when the probe lists nothing or
+   * fails; that answer is kept for {@link AGY_MODEL_IDS_RETRY_MS}, so spawns
+   * in that window do not each wait out the probe budget again.
    */
-  private probeModels(
-    binary: string,
-    timeoutMs = 8000,
-  ): Promise<string | undefined> {
+  private currentModelIds(binary: string): Promise<ReadonlySet<string> | null> {
+    const last = this.lastModelIds.get(binary);
+    if (last && this.now() - last.at < AGY_MODEL_IDS_FRESH_MS) {
+      return Promise.resolve(last.ids);
+    }
+    const missed = this.modelIdsMissedAt.get(binary);
+    if (missed !== undefined && this.now() - missed < AGY_MODEL_IDS_RETRY_MS) {
+      return Promise.resolve(null);
+    }
+    let inFlight = this.modelIdsInFlight.get(binary);
+    if (!inFlight) {
+      inFlight = this.readModels(binary)
+        .then((models) => {
+          if (models.length > 0) {
+            this.modelIdsMissedAt.delete(binary);
+            return new Set(models.map((m) => m.id));
+          }
+          this.modelIdsMissedAt.set(binary, this.now());
+          this.logger?.debug(
+            '[AntigravityCliAdapter] agy models listed nothing; the model passes as chosen',
+          );
+          return null;
+        })
+        .catch((error: unknown) => {
+          // degradation-audit: reported - logged at warn; without live ids the model passes as chosen and agy validates it
+          this.modelIdsMissedAt.set(binary, this.now());
+          this.logger?.warn('[AntigravityCliAdapter] agy models probe failed; the model passes as chosen', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        })
+        .finally(() => {
+          this.modelIdsInFlight.delete(binary);
+        });
+      this.modelIdsInFlight.set(binary, inFlight);
+    }
+    return inFlight;
+  }
+
+  /**
+   * Run `agy models` and capture stdout. Never rejects: a timeout, a start
+   * error and the exit are each reported as an {@link AgyModelsProbe}.
+   * Separate from probeCliVersion because we need the full multi-line
+   * stdout, not just the first line.
+   */
+  private probeModels(binary: string, timeoutMs: number): Promise<AgyModelsProbe> {
     return new Promise((resolve) => {
       let stdout = '';
-      const child = spawnCli(binary, ['models'], { spawner: this.spawner });
+      let childClosed = false;
+      const child = spawnCli(binary, ['models'], { spawner: this.spawner, detached: true });
       const timer = setTimeout(() => {
-        child.kill();
-        resolve(undefined);
+        void child.whenSpawned.then((pid) => {
+          if (pid && !childClosed && !child.killed) {
+            void killProcessTree(pid, 'SIGTERM', undefined, {
+              groupOnly: process.platform !== 'win32',
+            });
+          }
+        });
+        resolve({ kind: 'timeout' });
       }, timeoutMs);
 
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (data: string) => {
         stdout += data;
       });
-      child.on('close', () => {
+      child.on('close', (code: number | null) => {
+        childClosed = true;
         clearTimeout(timer);
-        resolve(stdout.trim() || undefined);
+        resolve({ kind: 'output', stdout: stdout.trim(), exitCode: code ?? null });
       });
-      child.on('error', () => {
+      child.on('error', (error: Error) => {
         clearTimeout(timer);
-        resolve(undefined);
+        const code = (error as { code?: unknown }).code;
+        resolve({ kind: 'error', code: typeof code === 'string' ? code : undefined });
       });
     });
   }
 
   /**
-   * Ensure the workspace folder is trusted by `agy`.
-   * Prevents the interactive "Do you trust this folder?" prompt from blocking
-   * headless execution. `agy` reads a `trustedWorkspaces` ARRAY of absolute
-   * paths from ~/.gemini/antigravity-cli/settings.json.
-   * Non-fatal: errors are silently caught.
-   */
-  private async ensureFolderTrusted(folder: string): Promise<void> {
-    try {
-      const cliDir = join(
-        AntigravityCliAdapter.geminiRoot(),
-        'antigravity-cli',
-      );
-      const settingsPath = join(cliDir, 'settings.json');
-      const normalizedFolder =
-        process.platform === 'win32' ? folder.replace(/\//g, '\\') : folder;
-
-      let settings: Record<string, unknown> = {};
-      try {
-        const content = await readFile(settingsPath, 'utf8');
-        settings = JSON.parse(content) as Record<string, unknown>;
-      } catch {
-        // Missing or malformed file — start fresh.
-      }
-
-      const trusted = Array.isArray(settings['trustedWorkspaces'])
-        ? (settings['trustedWorkspaces'] as unknown[]).filter(
-            (v): v is string => typeof v === 'string',
-          )
-        : [];
-      if (trusted.includes(folder) || trusted.includes(normalizedFolder)) {
-        return;
-      }
-      trusted.push(normalizedFolder);
-      settings['trustedWorkspaces'] = trusted;
-
-      await mkdir(cliDir, { recursive: true });
-      await writeFile(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
-    } catch {
-      // --dangerously-skip-permissions bypasses tool approval, so a failure
-      // here only re-surfaces the trust prompt on a future interactive run.
-    }
-  }
-
-  /**
-   * The ONE writer of `~/.gemini/config/mcp_config.json`.
-   *
-   * This adapter used to hand-roll its own read-modify-write of that file. Then
-   * `agy` became a user-installable MCP target (TASK_2026_285) and the harness
-   * reconciler started writing the SAME file, which made the hand-rolled copy a
-   * second writer with a second idea of the format and no serialization at all
-   * — one lost update and the user's installed server disappears after an agent
-   * run, silently.
-   *
-   * So both sides go through the facet from `harness-sync`, which owns the
-   * schema (`mcpServers`, `serverUrl` for remote), the atomic write and the
-   * config-file lock. The dependency direction is the allowed one:
-   * `cli-agent-runtime` → `harness-sync`, never the reverse.
-   *
-   * `homeDir` is resolved env-first for the same reason `geminiRoot()` is —
-   * tests and sandboxes reassign `HOME` after module load, and the facet's
-   * default would otherwise resolve `os.homedir()` and write to the real one.
-   */
-  private static mcpFacet(): IHarnessMcpFacet {
-    return createMcpFacet('antigravity', {
-      homeDir: process.env['HOME'] || process.env['USERPROFILE'] || homedir(),
-    });
-  }
-
-  /**
-   * Publish Ptah's own MCP server for this run.
-   *
-   * The key is `PTAH_SPAWN_MCP_KEY`, shared with the reconciler so the two
-   * writers cannot disagree about which name is ephemeral. The facet's write is
-   * read-modify-write of ONE key, so a user's servers — installed through the
-   * marketplace or by hand — are carried through untouched.
-   *
-   * Non-fatal: a failure here costs MCP tools for this run, and the CLI still
-   * functions, so it must not abort the spawn.
-   */
-  private async configureMcpServer(
-    port: number,
-    workingDirectory: string,
-    agentId?: string,
-  ): Promise<McpServerConfig | undefined> {
-    try {
-      const facet = AntigravityCliAdapter.mcpFacet();
-      // Captured BEFORE the write so cleanup can put it back. `CodeExecutionMCP`
-      // now keeps a PERSISTENT `ptah` entry in this file for as long as its HTTP
-      // server is up, so that a user's own `agy` — not just one Ptah spawned —
-      // has the tools. Deleting the key after this run would take that away and
-      // leave it gone until the next registration pass.
-      const prior = facet.readAll('').get(PTAH_SPAWN_MCP_KEY);
-      await facet.write(
-        '',
-        PTAH_SPAWN_MCP_KEY,
-        // `agy`'s remote transport is SSE and the facet serializes this as
-        // `{ serverUrl }`, which is the only remote shape the CLI reads.
-        // Passing `sse` is safe beside the persistent writer because the facet
-        // drops the discriminant on disk — and `ptahMcpServerUrl` percent-
-        // encodes the directory, so the URL cannot grow a literal `/sse` that
-        // would flip `inferTransportType` on read-back. The URL itself is
-        // scoped to this run's working directory (TASK_2026_364); it differs
-        // from the persistent bare home entry only while this run is in
-        // flight, and cleanup restores whatever this run found.
-        { type: 'sse', url: ptahMcpServerUrl(port, workingDirectory, agentId) },
-      );
-      return prior;
-    } catch {
-      // degradation-audit: optional-capability - per the doc comment on this
-      // method, MCP tools won't be available this run; CLI still functions.
-      return undefined;
-    }
-  }
-
-  /**
-   * Put the `ptah` key back the way this run found it, so no stale localhost
-   * port is left pointing at a closed server.
-   *
-   * **RESTORE, not delete.** It used to remove the key unconditionally, which
-   * was right while this adapter was the only thing that ever wrote it. It no
-   * longer is: `CodeExecutionMCP` keeps a PERSISTENT entry here for as long as
-   * its HTTP server is up, so that `agy` sessions the USER starts have Ptah
-   * tools too. An unconditional delete would silently revoke that every time a
-   * Ptah-spawned agent finished.
-   *
-   * Restoring needs no knowledge of who the other writer is: `prior` is
-   * whatever was in the file before this run. Absent means nobody owned the
-   * key, and removing it is exactly the old behaviour.
-   *
-   * Removes or rewrites exactly `PTAH_SPAWN_MCP_KEY` and nothing else. An older
-   * version also deleted the whole `mcpServers` map once it looked empty, which
-   * was safe only while Ptah was its sole writer; now that a user's install can
-   * live in that map, "empty" is a claim this code is not entitled to make.
-   *
-   * Non-fatal: the next spawn, and the next registration pass, both rewrite it.
-   */
-  private async cleanupMcpEntry(prior?: McpServerConfig): Promise<void> {
-    try {
-      const facet = AntigravityCliAdapter.mcpFacet();
-      if (prior === undefined) {
-        await facet.remove('', PTAH_SPAWN_MCP_KEY);
-      } else {
-        await facet.write('', PTAH_SPAWN_MCP_KEY, prior);
-      }
-    } catch {
-      // Stale ptah entry will be overwritten on next configureMcpServer().
-    }
-  }
-
-  /**
-   * Run the task via `agy` print mode with `--output-format stream-json`.
-   *
-   * Spawns `agy` with the prompt as the value of the trailing `--print` flag,
-   * buffers stdout by line, JSON.parses each line defensively, and dispatches
-   * to structured `CliOutputSegment`s. The conversation id is captured from the
-   * `init` event. stderr and non-zero exit surface as `error` segments.
+   * Run the task on `agy acp`. An `agy` below `AGY_ACP_MIN_VERSION` rejects
+   * before any spawn or MCP use; the manager revokes the lane
+   * credential and surfaces the message. A version that cannot be read runs
+   * ACP, and the handshake reports a real failure.
    */
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
-    if (options.workingDirectory) {
-      await this.ensureFolderTrusted(options.workingDirectory);
-    }
-    const spawnEnv: Record<string, string> = {};
-    if (process.platform === 'win32') {
-      spawnEnv['NODE_PTY_USE_CONPTY'] = '0';
-    }
-
-    // No GEMINI_SYSTEM_MD support in `agy`: fold systemPrompt/projectGuidance
-    // into the task prompt via the shared builder.
-    const taskPrompt = buildTaskPrompt(options, this.name);
-    const abortController = new AbortController();
-    let capturedSessionId: string | undefined;
-
-    const args: string[] = ['--output-format', 'stream-json'];
-    if (options.autoApprove !== false) {
-      args.push('--dangerously-skip-permissions');
-    }
-    args.push('--print-timeout', PRINT_TIMEOUT);
-    if (options.model) {
-      args.push('--model', options.model);
-    }
-    if (
-      options.reasoningEffort &&
-      (AGY_EFFORTS as readonly string[]).includes(options.reasoningEffort)
-    ) {
-      args.push('--effort', options.reasoningEffort);
-    }
-    if (options.workingDirectory) {
-      args.push('--add-dir', options.workingDirectory);
-    }
-    if (options.resumeSessionId) {
-      args.push('--conversation', options.resumeSessionId);
-    }
-    // `--print` is a string flag whose value is the prompt; keep it LAST so the
-    // Go flag parser consumes the prompt (and nothing else) as its value.
-    args.push('--print', taskPrompt);
-
     const binary = options.binaryPath ?? 'agy';
-    // `agy` ships as a real `.exe` under %LOCALAPPDATA%\agy\bin, which
-    // resolveDirectSpawn returns unchanged; when it is instead an npm `.cmd`
-    // shim, resolveDirectSpawn points spawn at the real node entrypoint/binary
-    // so child.pid is the process taskkill /T should walk from (not the cmd.exe
-    // shim). No-op off-Windows.
-    const spawnDescriptor = await resolveDirectSpawn(binary);
-    assertCommandLineWithinLimit(spawnDescriptor.command, [
-      ...spawnDescriptor.prefixArgs,
-      ...args,
-    ]);
-
-    // The `ptah` entry as this run found it. Held in a LOCAL, not a field:
-    // two `agy` agents can be in flight at once and a shared slot would let
-    // one run's cleanup restore the other run's snapshot.
-    let priorMcpEntry: McpServerConfig | undefined;
-    if (options.mcpPort) {
-      priorMcpEntry = await this.configureMcpServer(
-        options.mcpPort,
-        options.workingDirectory,
-        options.agentId,
+    if ((await this.probeAcp(binary)) === false) {
+      const installed = this.versionByBinary.get(binary) ?? 'unknown';
+      throw new Error(
+        `Antigravity lanes need agy ${AGY_ACP_MIN_VERSION} or later (installed: ${installed}). Update agy and try again.`,
       );
     }
-
-    const output = createBufferedEmitter<string>();
-    const segment = createBufferedEmitter<CliOutputSegment>();
-
-    const child = spawnCli(
-      spawnDescriptor.command,
-      [...spawnDescriptor.prefixArgs, ...args],
-      {
-        cwd: options.workingDirectory,
-        env: Object.keys(spawnEnv).length > 0 ? spawnEnv : undefined,
-        needsConsole: true,
-        detached: true,
-        spawner: this.spawner,
-      },
-    );
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-    // Prompt is passed via argv; nothing is written to stdin.
-    child.stdin?.end();
-
-    const onAbort = (): void => {
-      // `pid` is known synchronously for an inline spawn and NOT for an
-      // off-thread one, where the child is created on a worker. `whenSpawned`
-      // is the one read that works for both; it settles to null if the child
-      // never started, so this can never hang (TASK_2026_367).
-      void child.whenSpawned.then((pid) => {
-        if (pid && !child.killed) {
-          // Tree-kill the whole process group — child.kill() alone orphans the
-          // real `agy` process (and any shell subprocesses) when child is a shim.
-          void killProcessTree(pid);
-        }
-      });
-    };
-    abortController.signal.addEventListener('abort', onAbort);
-
-    const setSessionId = (id: string | undefined): void => {
-      if (!capturedSessionId && id) {
-        capturedSessionId = id;
-      }
-    };
-
-    let lineBuf = '';
-    child.stdout?.on('data', (data: string) => {
-      lineBuf += stripAnsiCodes(data);
-      const lines = lineBuf.split(/\r?\n/);
-      lineBuf = lines.pop() ?? '';
-      // A single stream-json line carries a whole tool output, so the cap is
-      // sized like opencode's rather than the old plain-text 64KB.
-      const LINE_BUF_CAP = 1024 * 1024;
-      if (lineBuf.length > LINE_BUF_CAP) {
-        output.emit(
-          `[Antigravity CLI Warning] Line buffer exceeded ${LINE_BUF_CAP} bytes without a newline; resetting.\n`,
-        );
-        segment.emit({
-          type: 'info',
-          content: `Line buffer exceeded ${LINE_BUF_CAP} bytes without a newline; resetting.`,
-        });
-        lineBuf = '';
-      }
-      for (const line of lines) {
-        this.handleLine(line, output.emit, segment.emit, setSessionId);
-      }
-    });
-
-    let suppressConptyLines = 0;
-    child.stderr?.on('data', (data: string) => {
-      const cleaned = stripAnsiCodes(data).trim();
-      if (!cleaned) return;
-      if (cleaned.includes('conpty_console_list_agent')) {
-        suppressConptyLines = 5; // Suppress this + next few stack trace lines
-        return;
-      }
-      if (cleaned.includes('AttachConsole failed')) {
-        suppressConptyLines = 3;
-        return;
-      }
-      if (suppressConptyLines > 0) {
-        suppressConptyLines--;
-        return;
-      }
-      output.emit(`[stderr] ${cleaned}\n`);
-      segment.emit({ type: classifyCliStderr(cleaned), content: cleaned });
-    });
-
-    const done = new Promise<number>((resolve) => {
-      child.on('close', (code, signal) => {
-        abortController.signal.removeEventListener('abort', onAbort);
-        if (lineBuf.trim()) {
-          this.handleLine(lineBuf, output.emit, segment.emit, setSessionId);
-          lineBuf = '';
-        }
-        const exitCode = code ?? (signal ? 1 : 0);
-        if (exitCode !== 0 && !abortController.signal.aborted) {
-          segment.emit({
-            type: 'error',
-            content: `Antigravity CLI exited with code ${exitCode}`,
-          });
-        }
-        resolve(exitCode);
-      });
-
-      child.on('error', (err) => {
-        abortController.signal.removeEventListener('abort', onAbort);
-        output.emit(`\n[Antigravity CLI Error] ${err.message}\n`);
-        segment.emit({
-          type: 'error',
-          content: `Antigravity CLI Error: ${err.message}`,
-        });
-        resolve(1);
-      });
-    });
-
-    if (options.mcpPort) {
-      done.then(() => {
-        this.cleanupMcpEntry(priorMcpEntry);
-      });
-    }
-
-    return {
-      abort: abortController,
-      done,
-      onOutput: output.subscribe,
-      onSegment: segment.subscribe,
-      getSessionId: () => capturedSessionId,
-      getPid: () => child.pid,
-    };
-  }
-
-  /**
-   * Parse one stream-json line and emit its raw text + structured segment(s).
-   * A line that is not valid JSON falls back to being emitted verbatim as
-   * `text` — `agy` prints banners and crash dumps outside the event stream.
-   */
-  private handleLine(
-    line: string,
-    emitOutput: (data: string) => void,
-    emitSegment: (segment: CliOutputSegment) => void,
-    setSessionId: (id: string | undefined) => void,
-  ): void {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-
-    let event: AgyEvent;
-    try {
-      event = JSON.parse(trimmed) as AgyEvent;
-    } catch {
-      // degradation-audit: optional-capability - agy prints banners and crash
-      // dumps outside the JSON event stream; a non-JSON line is emitted
-      // verbatim as text instead of being treated as a parse failure, per the
-      // doc comment on this method.
-      emitOutput(trimmed + '\n');
-      emitSegment({ type: 'text', content: trimmed });
-      return;
-    }
-
-    switch (event.event) {
-      case 'init':
-        // Carries the conversation id; nothing user-facing to render.
-        setSessionId(event.conversation_id);
-        break;
-      case 'step_update':
-        if (event.step_update) {
-          setSessionId(event.step_update.conversation_id);
-          this.handleStepUpdate(event.step_update, emitOutput, emitSegment);
-        }
-        break;
-      case 'result':
-        if (event.result) {
-          setSessionId(event.result.conversation_id);
-          this.handleResult(event.result, emitOutput, emitSegment);
-        }
-        break;
-      default:
-        // Defensive fallback — surface unrecognized events rather than dropping.
-        emitSegment({ type: 'info', content: trimmed });
-        break;
-    }
-  }
-
-  /**
-   * Map a `step_update` to segments.
-   *
-   * - `tool` + `ACTIVE` → `tool-call` (parameters known, output not yet)
-   * - `tool` + `DONE`   → `tool-result` (`tool_info.output` carries failure
-   *   text inline; `agy` reports no separate error flag or exit code, so no
-   *   `tool-result-error` / `command` segment is synthesized)
-   * - `agent_response`  → `text` for each incremental `text_delta`
-   * - everything else (`user_input`, `checkpoint`, `unknown`, …) is a
-   *   structural marker and produces no segment.
-   */
-  private handleStepUpdate(
-    step: AgyStepUpdate,
-    emitOutput: (data: string) => void,
-    emitSegment: (segment: CliOutputSegment) => void,
-  ): void {
-    if (step.step_type === 'tool') {
-      const toolName = step.tool_name ?? step.tool_info?.name ?? 'tool';
-      const toolCallId =
-        step.step_index !== undefined ? String(step.step_index) : undefined;
-
-      if (step.state === 'DONE') {
-        emitSegment({
-          type: 'tool-result',
-          toolName,
-          content: step.tool_info?.output ?? '',
-          toolCallId,
-        });
-        return;
-      }
-
-      const parameters = step.tool_info?.parameters;
-      emitOutput(`[Tool] ${toolName}\n`);
-      emitSegment({
-        type: 'tool-call',
-        toolName,
-        toolArgs: parameters ? JSON.stringify(parameters) : undefined,
-        toolInput: parameters,
-        content: '',
-        toolCallId,
-      });
-      return;
-    }
-
-    if (step.step_type === 'agent_response' && step.text_delta) {
-      emitOutput(step.text_delta);
-      emitSegment({ type: 'text', content: step.text_delta });
-    }
-  }
-
-  /**
-   * Emit the terminal outcome. `result.response` repeats text already streamed
-   * as deltas, so only a usage summary is emitted on success; a non-SUCCESS
-   * status surfaces as an `error` segment carrying the response body.
-   */
-  private handleResult(
-    result: AgyResult,
-    emitOutput: (data: string) => void,
-    emitSegment: (segment: CliOutputSegment) => void,
-  ): void {
-    if (result.status && result.status !== 'SUCCESS') {
-      const message = result.response?.trim()
-        ? `${result.status}: ${result.response.trim()}`
-        : `Antigravity CLI finished with status ${result.status}`;
-      emitOutput(`\n[Error] ${message}\n`);
-      emitSegment({ type: 'error', content: message });
-      return;
-    }
-
-    const usage = result.usage;
-    if (!usage) return;
-    const usageStr = `Usage: ${usage.input_tokens ?? 0} input, ${
-      usage.output_tokens ?? 0
-    } output tokens`;
-    emitOutput(`\n[${usageStr}]\n`);
-    emitSegment({ type: 'info', content: usageStr });
+    return this.runAcp(options, binary);
   }
 }

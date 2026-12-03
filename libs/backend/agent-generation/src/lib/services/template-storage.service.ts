@@ -47,7 +47,10 @@ function readFrontmatterVariables(
  * Service for loading and managing agent templates from storage.
  *
  * Responsibilities:
- * - Load templates from extension/templates/agents/ directory
+ * - Load templates from the downloaded content cache, `~/.ptah/templates/agents/`
+ *   (filled by `ContentDownloadService` from the published content manifest;
+ *   the repository's `libs/backend/agent-generation/templates/` is the SOURCE
+ *   of that manifest, never read at runtime)
  * - Parse YAML frontmatter and markdown content
  * - Validate template structure and metadata
  * - Cache templates in memory for performance
@@ -72,7 +75,7 @@ export class TemplateStorageService implements ITemplateStorageService {
 
   /**
    * Absolute path to the templates directory.
-   * Defaults to extension/templates/agents/ if not specified.
+   * Defaults to `~/.ptah/templates/agents/`, the content-download cache.
    */
   private readonly templatesPath: string;
 
@@ -91,6 +94,18 @@ export class TemplateStorageService implements ITemplateStorageService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
+    // `@inject` is REQUIRED even though the live path never uses it. The
+    // production bundlers emit no `design:paramtypes` (emitDecoratorMetadata
+    // is off, and esbuild ignores it regardless), so an undecorated position
+    // is a hole tsyringe fills with `undefined` — silently. Today this class
+    // is only ever built by the factory in `di/register.ts`, which passes a
+    // resolver explicitly, so the hole is unreachable. But the class is
+    // exported from the library's public index, so any consumer calling
+    // `container.resolve(TemplateStorageService)` would get `undefined` here
+    // and crash later inside `resolve()`. Decorating it costs nothing and
+    // removes the trap. `TemplatePartialResolver` is `@injectable()` with a
+    // fully decorated constructor, so the class token resolves cleanly.
+    @inject(TemplatePartialResolver)
     private readonly partialResolver: TemplatePartialResolver,
     templatesPath?: string,
   ) {
@@ -210,12 +225,12 @@ export class TemplateStorageService implements ITemplateStorageService {
    * Template ID must match the filename without the .template.md extension.
    * Results are cached for subsequent calls.
    *
-   * @param templateId - Unique template identifier (e.g., 'backend-developer')
+   * @param templateId - Unique template identifier (e.g., 'reviewer')
    * @returns Result containing the template, or Error if not found or invalid
    *
    * @example
    * ```typescript
-   * const result = await service.loadTemplate('backend-developer');
+   * const result = await service.loadTemplate('reviewer');
    * if (result.isOk()) {
    *   console.log(`Loaded template: ${result.value.name}`);
    * }
@@ -328,7 +343,7 @@ export class TemplateStorageService implements ITemplateStorageService {
    * Load a template file from disk and parse it.
    *
    * @param templateId - Template identifier for error messages
-   * @param fileName - Filename to read (e.g., 'backend-developer.template.md')
+   * @param fileName - Filename to read (e.g., 'reviewer.template.md')
    * @returns Result containing parsed template, or Error if loading/parsing fails
    */
   private async loadTemplateFromDisk(
@@ -392,8 +407,7 @@ export class TemplateStorageService implements ITemplateStorageService {
         frontmatter['version'] = frontmatter['templateVersion'];
       }
       const rules = frontmatter['applicabilityRules'] as
-        | Record<string, unknown>
-        | undefined;
+        Record<string, unknown> | undefined;
       if (rules) {
         if (!Array.isArray(rules['frameworks'])) {
           rules['frameworks'] = [];

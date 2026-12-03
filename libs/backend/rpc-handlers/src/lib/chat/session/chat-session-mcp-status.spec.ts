@@ -1,3 +1,4 @@
+import { createFakeDriverLockCoordinator } from '../../../test-utils/fake-driver-lock-coordinator';
 /**
  * ChatSessionService — MCP-status fan-out wiring (TASK_2026_375 B4.3).
  *
@@ -116,7 +117,6 @@ function makeHarness(opts: { broadcastRejects?: boolean } = {}): Harness {
     createMockWorkspaceProvider({
       folders: ['/c/projects/my-repo'],
     }) as unknown as IWorkspaceProvider,
-    { exists: jest.fn().mockResolvedValue(true) } as never,
     {
       type: 'cli',
       extensionPath: '/tmp/ptah-app',
@@ -138,6 +138,9 @@ function makeHarness(opts: { broadcastRejects?: boolean } = {}): Harness {
       hasProviderKey: jest.fn().mockResolvedValue(false),
     } as never,
     {
+      resolveStoredModel: jest.fn(
+        (_path: string, model: string) => model || 'default',
+      ),
       resolveProviderProfileForWorkspace: jest
         .fn()
         .mockResolvedValue(undefined),
@@ -146,6 +149,16 @@ function makeHarness(opts: { broadcastRejects?: boolean } = {}): Harness {
     registry,
     fanOut as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    createFakeDriverLockCoordinator(),
   );
 
   return {

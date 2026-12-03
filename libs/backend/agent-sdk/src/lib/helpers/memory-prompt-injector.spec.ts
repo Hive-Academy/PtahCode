@@ -563,6 +563,21 @@ describe('MemoryPromptInjector.buildSessionStartBlock — guard conditions', () 
 });
 
 describe('MemoryPromptInjector.buildSessionStartBlock — populated case', () => {
+  it('shares concurrent snapshot reads and invalidates after a write revision', async () => {
+    let revision = 0;
+    const lister: IMemoryLister = {
+      getRevision: () => revision,
+      listAll: jest.fn().mockReturnValue({ memories: [makeRecord()], total: 1 }),
+    };
+    const injector = makeInjector(makeReader({ hits: [], bm25Only: true }), lister);
+    const first = injector.buildSessionStartBlock('D:/ws');
+    const second = injector.buildSessionStartBlock('D:/ws');
+    expect(await first).toBe(await second);
+    expect(lister.listAll).toHaveBeenCalledTimes(1);
+    revision++;
+    await injector.buildSessionStartBlock('D:/ws');
+    expect(lister.listAll).toHaveBeenCalledTimes(2);
+  });
   it('returns block with workspace memory snapshot heading and subjects', async () => {
     const lister = makeLister({
       memories: [
@@ -930,5 +945,38 @@ describe('MemoryPromptInjector.buildCorpusBlock — privacy invariant', () => {
     expect(result).toContain(secret);
     expect(result).not.toContain('tool_response_text');
     expect(result).not.toContain('source_message_ids');
+  });
+});
+
+/**
+ * Size guard on the recalled-memory block (TASK_2026_2323). The block rides
+ * the system prompt of every turn with a query; the hit count and the chunk
+ * cap keep it bounded. The input is the worst realistic case: the store
+ * returns every hit it is asked for, each with a long subject and a chunk far
+ * over the cap. Raise the budget only with a measured reason.
+ */
+describe('MemoryPromptInjector.buildBlock size budget', () => {
+  // Measured 2,767 chars on main (TASK_2026_2323), plus five percent.
+  const BLOCK_CHAR_BUDGET = 2_905;
+
+  it('stays within the measured budget for the worst realistic hits', async () => {
+    const reader: IMemoryReader = {
+      search: jest.fn((_query: string, limit: number) =>
+        Promise.resolve({
+          hits: Array.from({ length: limit }, (_, i) =>
+            makeHit({
+              memoryId: `mem-${i}`,
+              subject: `decision: ${'s'.repeat(110)} ${i}`,
+              chunkText: 'word '.repeat(400),
+            }),
+          ),
+          bm25Only: false,
+        } satisfies MemoryHitPage),
+      ),
+    };
+
+    const block = await makeInjector(reader).buildBlock(LONG_QUERY, '/ws');
+
+    expect(block.length).toBeLessThanOrEqual(BLOCK_CHAR_BUDGET);
   });
 });

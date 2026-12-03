@@ -6,25 +6,15 @@ import { test, expect } from '../support/fixtures';
  * re-render, even though cost, duration, model, tokenUsage and status all stay
  * put.
  *
- * ## What the fix changed, and what this spec can honestly claim
+ * ## What this spec pins
  *
- * The fix widened `fingerprintNode`
- * (`libs/frontend/chat-streaming/src/lib/execution-tree-builder.service.ts`)
- * to fold `node.summaryContent` and `node.toolCount`. Read against the current
- * builders, NO producer writes either field onto an agent node:
- * `buildAgentNode` (`chat-execution-tree/src/lib/builders/agent-node.fn.ts`)
- * renders the summary as a `-summary-text` CHILD node and takes its stats from
- * `AgentStatsService.aggregateAgentStats`, which returns only `agentModel`,
- * `tokenUsage`, `cost` and `duration`. So the two new folds are DEFENSIVE
- * today and cannot be exercised through the running app — that part is
- * reported as not-observable.
- *
- * What IS observable, and what this spec pins, is the user-visible behaviour
- * the task exists to protect: the rendered agent card must follow its summary
- * text and its tool count. That currently holds through two other mechanisms —
- * the summary folds into `computeGlobalEpoch` via `agentSummaryAccumulators`
- * total length, and both summary and tools change the node's CHILDREN, whose
- * fingerprints the parent folds. A regression in either would show up here.
+ * The user-visible behaviour the task exists to protect: the rendered agent
+ * card must follow its summary text and its tool count. The summary reaches
+ * the card through `agent_progress` (the lane's `SubagentRecord.latestSummary`
+ * peek); the tools change the node's CHILDREN, whose fingerprints the parent
+ * folds. A stale cached node would show up here. (`agent:summary-chunk`, which
+ * this spec used to emit as well, was removed in TASK_2026_703: no host sends
+ * it, and sub-agent text arrives as forwarded sub-agent messages.)
  *
  * ## Method
  *
@@ -32,34 +22,40 @@ import { test, expect } from '../support/fixtures';
  * - the agent card itself from a `Task` `tool_start` plus a parent-linked
  *   `agent_start` (shapes copied from
  *   `chat-execution-tree/src/lib/builders/builders.spec.ts`),
- * - the summary from `agent:summary-chunk`
- *   (`MESSAGE_TYPES.AGENT_SUMMARY_CHUNK`), the only writer of
- *   `StreamingState.agentSummaryAccumulators`
- *   (`chat-lifecycle.service.ts` `handleAgentSummaryChunk`),
+ * - the summary from `agent_progress` (which updates the lane's
+ *   `SubagentRecord.latestSummary` peek),
  * - each nested tool from a sub-`message_start` carrying
  *   `parentToolUseId` plus its own `tool_start`.
  *
- * The tool-count observable is the card's own header badge, `childStats()`
- * (`inline-agent-bubble.component.ts`), which renders `"<n> tools"` once the
- * agent is no longer streaming.
+ * The card is the store-backed sub-agent lane (`subagent-lane.component.ts`,
+ * TASK_2026_685). The transcript tile is a compact one-line row: it has no
+ * activity line, so the rolling summary (`latestSummary`) must NOT stream
+ * into the transcript. The flat lane renders no header peek either. The
+ * tool-count observable is the lane's disclosure row, which renders
+ * `"1 tool"` / `"<n> tools"`.
  *
  * ## Falsifiability
  *
- * Every assertion is paired with its negation: after the second summary delta
- * the card must show the NEW text AND no longer show only the old marker
- * alone; after the second nested tool the badge must read `2 tools` and must
- * NOT still read `1 tools`. A card served from a stale cached node fails the
- * second half of each pair while passing the first.
+ * Every assertion is paired with its negation: summary deltas must leave the
+ * tile without their text; after the second nested tool the row must read
+ * `2 tools` and must NOT still read `1 tool`. A card served from a stale
+ * cached node fails the second half of each pair while passing the first.
  */
 
 const CHAT_CHUNK = 'chat:chunk';
-const AGENT_SUMMARY_CHUNK = 'agent:summary-chunk';
-const TILE = '[data-testid="canvas-tile"]';
-const AGENT_CARD = 'ptah-inline-agent-bubble';
+// The pane's accessible name carries the session title (`Focused session: <title>`),
+// so match the focus area itself, not an exact label.
+const FOCUSED_SESSION = 'ptah-canvas-focus-area';
+// The Rail transcript renders an agent as a compact tile (`agentTileMode`);
+// opening it shows the store-backed sub-agent lane.
+const AGENT_TILE = 'ptah-subagent-tile';
+const AGENT_TILE_OPEN = '[data-testid="subagent-open"]';
+const AGENT_CARD = 'ptah-subagent-lane';
 
 const SUMMARY_ONE = 'PTAH_E2E_SUMMARY_FIRST';
 const SUMMARY_TWO = 'PTAH_E2E_SUMMARY_SECOND';
 const AGENT_TYPE = 'researcher-expert';
+const AGENT_DESCRIPTION = 'Investigate the reuse key';
 
 function chunk(sessionId: string, event: Record<string, unknown>) {
   return { type: CHAT_CHUNK, payload: { sessionId, event } };
@@ -100,7 +96,7 @@ function taskToolStart(
     toolName: 'Task',
     isTaskTool: true,
     agentType: AGENT_TYPE,
-    agentDescription: 'Investigate the reuse key',
+    agentDescription: AGENT_DESCRIPTION,
   });
 }
 
@@ -121,7 +117,7 @@ function agentStart(
     parentToolUseId: toolCallId,
     toolCallId,
     agentType: AGENT_TYPE,
-    agentDescription: 'Investigate the reuse key',
+    agentDescription: AGENT_DESCRIPTION,
     agentId,
   });
 }
@@ -168,16 +164,30 @@ function toolResult(
   });
 }
 
-function summaryChunk(
+function agentProgress(
   sessionId: string,
-  toolUseId: string,
+  messageId: string,
+  toolCallId: string,
   agentId: string,
-  summaryDelta: string,
+  summary: string,
+  timestamp: number,
 ) {
-  return {
-    type: AGENT_SUMMARY_CHUNK,
-    payload: { sessionId, toolUseId, agentId, summaryDelta },
-  };
+  return chunk(sessionId, {
+    id: randomUUID(),
+    eventType: 'agent_progress',
+    timestamp,
+    sessionId,
+    source: 'complete',
+    messageId,
+    parentToolUseId: toolCallId,
+    taskId: 'task-e2e-337',
+    agentId,
+    description: AGENT_DESCRIPTION,
+    summary,
+    totalTokens: 0,
+    toolUses: 0,
+    durationMs: 0,
+  });
 }
 
 test.describe('Agent card follows its summary and tool count (TASK_2026_337)', () => {
@@ -194,8 +204,10 @@ test.describe('Agent card follows its summary and tool count (TASK_2026_337)', (
     const agentId = 'agent337';
     const t0 = Date.now();
 
-    const tile = page.locator(TILE).first();
-    const card = tile.locator(AGENT_CARD);
+    const focusArea = page.locator(FOCUSED_SESSION);
+    const tile = focusArea.locator(AGENT_TILE);
+    // The card the assertions follow. It renders only inside the sub-agent lane.
+    const card = focusArea.locator(AGENT_CARD);
 
     // Root assistant message binds the tile to the session, then spawns the
     // agent.
@@ -207,32 +219,57 @@ test.describe('Agent card follows its summary and tool count (TASK_2026_337)', (
       agentStart(sessionId, rootMessageId, taskToolCallId, agentId, t0 + 2),
     );
 
-    await expect(card).toHaveCount(1);
-    await expect(card).toContainText(AGENT_TYPE);
+    // The transcript shows the agent as a compact one-line tile with no
+    // activity line, so the rolling summary never streams into it.
+    await expect(tile).toHaveCount(1);
+    await expect(tile).toContainText(AGENT_TYPE);
+    await expect(
+      tile.locator('[data-testid="subagent-activity"]'),
+    ).toHaveCount(0);
 
     // --- Summary: first delta ------------------------------------------
     await ui.pushEvent(
-      summaryChunk(sessionId, taskToolCallId, agentId, `${SUMMARY_ONE} `),
+      agentProgress(
+        sessionId,
+        rootMessageId,
+        taskToolCallId,
+        agentId,
+        `${SUMMARY_ONE} `,
+        t0 + 3,
+      ),
     );
-    await expect(card).toContainText(SUMMARY_ONE);
-    await expect(card).not.toContainText(SUMMARY_TWO);
+    await expect(tile).toContainText(AGENT_TYPE);
+    await expect(tile).not.toContainText(SUMMARY_ONE);
 
     // --- Summary: second delta. Cost, duration, model, tokenUsage and the
-    // agent's status are all untouched by an `agent:summary-chunk`, so this is
-    // exactly the "only the summary moved" case.
+    // agent's status stay visually unchanged as the rolling summary updates.
     await ui.pushEvent(
-      summaryChunk(sessionId, taskToolCallId, agentId, `${SUMMARY_TWO} `),
+      agentProgress(
+        sessionId,
+        rootMessageId,
+        taskToolCallId,
+        agentId,
+        `${SUMMARY_ONE} ${SUMMARY_TWO} `,
+        t0 + 4,
+      ),
     );
-    await expect(card).toContainText(SUMMARY_TWO);
-    // Deltas append, so the first marker must still be there — a card that
-    // replaced rather than appended would be a different defect.
-    await expect(card).toContainText(SUMMARY_ONE);
+    await expect(tile).toContainText(AGENT_TYPE);
+    await expect(tile).not.toContainText(SUMMARY_TWO);
+
+    // Open the lane. The flat lane renders no header row, so no live peek.
+    await tile.locator(AGENT_TILE_OPEN).click();
+    await expect(card).toHaveCount(1);
+    await expect(card.locator('ptah-execution-header')).toHaveCount(0);
+    // The lane header repeats no tool count; the transcript bubble owns it.
+    const meta = card.locator(
+      'ptah-lane-transcript [data-test="turn-disclosure-meta"]',
+    );
 
     // --- Tool count -----------------------------------------------------
-    // One nested tool, then close the Task tool so the agent leaves
-    // `streaming` and the header badge (childStats) renders.
+    // One nested tool, then close the Task tool so the lane's disclosure
+    // row shows the finalized tool count.
     await ui.pushEvent(
-      messageStart(sessionId, agentMessageId, t0 + 3, taskToolCallId),
+      messageStart(sessionId, agentMessageId, t0 + 5, taskToolCallId),
     );
     await ui.pushEvent(
       nestedToolStart(
@@ -241,14 +278,14 @@ test.describe('Agent card follows its summary and tool count (TASK_2026_337)', (
         taskToolCallId,
         'toolu_e2e_child_1',
         'Read',
-        t0 + 4,
+        t0 + 6,
       ),
     );
     await ui.pushEvent(
-      toolResult(sessionId, rootMessageId, taskToolCallId, t0 + 5),
+      toolResult(sessionId, rootMessageId, taskToolCallId, t0 + 7),
     );
 
-    await expect(card).toContainText('1 tools');
+    await expect(meta).toContainText('1 tool');
 
     // Add a SECOND nested tool. Nothing else about the agent moves: same
     // status, same description, same (absent) stats.
@@ -259,11 +296,11 @@ test.describe('Agent card follows its summary and tool count (TASK_2026_337)', (
         taskToolCallId,
         'toolu_e2e_child_2',
         'Grep',
-        t0 + 6,
+        t0 + 8,
       ),
     );
 
-    await expect(card).toContainText('2 tools');
-    await expect(card).not.toContainText('1 tools');
+    await expect(meta).toContainText('2 tools');
+    await expect(meta).not.toContainText('1 tool');
   });
 });

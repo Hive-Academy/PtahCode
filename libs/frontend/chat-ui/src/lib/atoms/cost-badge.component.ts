@@ -4,6 +4,23 @@ import {
   computed,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import {
+  formatUsdCost,
+  type SessionCostBasis,
+  type SessionCostUnavailableReason,
+} from '@ptah-extension/shared';
+import { PtahBadgeDirective } from '@ptah-extension/ui';
+
+/** Final price meaning shared by cost badges and session stats views. */
+export function costBasisLabel(
+  cost: number | null | undefined,
+  basis: SessionCostBasis | undefined,
+): string | null {
+  if (typeof cost !== 'number' || !Number.isFinite(cost)) return null;
+  if (basis === 'estimated') return 'estimated';
+  if (basis === 'covered-by-subscription') return 'covered by subscription';
+  return null;
+}
 
 /**
  * CostBadgeComponent - Displays message cost with formatting
@@ -11,10 +28,9 @@ import {
  * Complexity Level: 1 (Simple atom)
  * Patterns: Standalone component, OnPush change detection
  *
- * Formats costs:
- * - < $0.01: "$0.0042" (4 decimal places)
- * - >= $0.01: "$0.12" (2 decimal places)
- * - >= $1.00: "$1.23" (2 decimal places)
+ * Formatting lives in the shared `formatUsdCost` (`@ptah-extension/shared`),
+ * so this badge and every other surface print the same string for the same
+ * cost.
  *
  * UNKNOWN vs ZERO: a null/undefined cost renders "cost unavailable", never
  * "$0.00". The two are different facts and the difference is load-bearing —
@@ -22,26 +38,51 @@ import {
  * provider with no configured pricing simply has no rate to compute from
  * (TASK_2026_236). Collapsing the second into the first tells the user their
  * paid gateway is free, which is a lie the UI has no business telling.
+ *
+ * INK: the solid `badge-success` fill carries the measured `.ok-solid-text`
+ * ink, not daisyUI's `text-success-content` — that stock pairing measures
+ * 2.64:1 on this theme's success fill in `anubis` (FU-PHASE6). The override is
+ * dark-theme-only; `anubis-light` keeps the stock pairing (6.01:1). Same
+ * pattern as the git badges (task-pr-panel).
  */
 @Component({
   selector: 'ptah-cost-badge',
   standalone: true,
+  imports: [PtahBadgeDirective],
   template: `
     @if (knownCost(); as cost) {
       <span
-        class="badge badge-sm badge-success text-success-content"
-        [title]="'$' + cost.value.toFixed(4) + ' USD'"
+        ptahBadge
+        tone="ok"
+        [title]="'$' + cost.value.toFixed(4) + ' USD' + (basisLabel() ? ' — ' + basisLabel() : '')"
       >
-        {{ formatCost(cost.value) }}
+        {{ formatUsdCost(cost.value) }}
+        @if (basisLabel(); as label) {
+          <span class="ml-1" data-testid="cost-basis-label">{{ label }}</span>
+        }
       </span>
     } @else {
-      <span
-        class="badge badge-sm badge-ghost opacity-70"
-        title="No per-token pricing is known for this provider or model, so cost cannot be calculated."
-        data-testid="cost-unavailable"
-      >
-        cost unavailable
-      </span>
+      @if (notPriced()) {
+        <span
+          ptahBadge
+          tone="neutral"
+          class="opacity-70"
+          title="Ptah does not have the rate needed to calculate this cost."
+          data-testid="cost-not-priced"
+        >
+          not priced
+        </span>
+      } @else {
+        <span
+          ptahBadge
+          tone="neutral"
+          class="opacity-70"
+          title="No per-token pricing is known for this provider or model, so cost cannot be calculated."
+          data-testid="cost-unavailable"
+        >
+          cost unavailable
+        </span>
+      }
     }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -56,6 +97,30 @@ export class CostBadgeComponent {
    */
   readonly cost = input.required<number | null | undefined>();
 
+  /** Optional final price meaning; absent snapshots keep the legacy badge. */
+  readonly costBasis = input<SessionCostBasis>();
+
+  /**
+   * Backend's narrow cause of a null cost. Only `rate-missing` changes the
+   * label: Ptah lacks a rate needed for the model, while
+   * every other null-cost reason (unknown billing, unusable usage) keeps
+   * "cost unavailable" so the badge never claims more than it knows.
+   */
+  readonly costUnavailableReason = input<SessionCostUnavailableReason>();
+
+  protected readonly basisLabel = computed(() =>
+    costBasisLabel(this.cost(), this.costBasis()),
+  );
+
+  /**
+   * Whether the null cost is a model without a rate available to Ptah, from the same
+   * known-cost gate the template's `@if` uses, so a genuine `0` stays priced.
+   */
+  protected readonly notPriced = computed(() =>
+    this.knownCost() === null &&
+    this.costUnavailableReason() === 'rate-missing',
+  );
+
   /**
    * The cost when it is genuinely known, wrapped so a real `0` survives the
    * template's `@if` truthiness check — an unwrapped `0` would fall into the
@@ -68,11 +133,6 @@ export class CostBadgeComponent {
       : null;
   });
 
-  protected formatCost(cost: number): string {
-    if (cost < 0.01) {
-      return `$${cost.toFixed(4)}`;
-    }
-
-    return `$${cost.toFixed(2)}`;
-  }
+  /** Shared formatter; the known-cost branch always passes a finite number. */
+  protected readonly formatUsdCost = formatUsdCost;
 }

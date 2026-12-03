@@ -125,6 +125,7 @@ describe('InternalQueryService', () => {
     it('forwards every InternalQueryConfig field with mode set to "oneShot"', async () => {
       const h = makeRunnerHarness();
       const abortController = new AbortController();
+      const onProviderSubmit = jest.fn();
       const outputFormat = {
         type: 'json_schema',
         schema: { type: 'object', properties: {} },
@@ -140,6 +141,7 @@ describe('InternalQueryService', () => {
         maxTurns: 12,
         outputFormat,
         abortController,
+        onProviderSubmit,
       };
 
       await h.service.execute(config);
@@ -156,7 +158,27 @@ describe('InternalQueryService', () => {
         maxTurns: 12,
         outputFormat,
         abortController,
+        onProviderSubmit,
       });
+      expect(onProviderSubmit).not.toHaveBeenCalled();
+    });
+
+    it('forwards toolAccess so a deny-all caller reaches the runner', async () => {
+      const h = makeRunnerHarness();
+
+      await h.service.execute(makeConfig({ toolAccess: 'none' }));
+
+      const [input] = h.runner.runOneShot.mock.calls[0] as [OneShotRunInput];
+      expect(input.toolAccess).toBe('none');
+    });
+
+    it('forwards the connector opt-in to the runner', async () => {
+      const h = makeRunnerHarness();
+
+      await h.service.execute(makeConfig({ includeConnectors: true }));
+
+      const [input] = h.runner.runOneShot.mock.calls[0] as [OneShotRunInput];
+      expect(input.includeConnectors).toBe(true);
     });
 
     it('forwards optional fields as undefined when omitted from the config', async () => {
@@ -171,6 +193,8 @@ describe('InternalQueryService', () => {
       expect(input.maxTurns).toBeUndefined();
       expect(input.outputFormat).toBeUndefined();
       expect(input.abortController).toBeUndefined();
+      expect(input.toolAccess).toBeUndefined();
+      expect(input.includeConnectors).toBeUndefined();
     });
 
     it('propagates rejections thrown by the runner', async () => {
@@ -383,6 +407,27 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
     expect(h.started()).toBe(0);
   });
 
+  it('releases a slot granted to an aborted waiter without invoking runOneShot', async () => {
+    const h = makeGatedHarness();
+    const first = await h.service.execute(makeConfig());
+    const abortController = new AbortController();
+    const onProviderSubmit = jest.fn();
+    const queued = h.service.execute(
+      makeConfig({ abortController, onProviderSubmit }),
+    );
+
+    // Grant the slot, then abort before execute resumes from its await.
+    first.close();
+    abortController.abort();
+
+    await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+    expect(h.started()).toBe(1);
+    expect(onProviderSubmit).not.toHaveBeenCalled();
+    const next = await h.service.execute(makeConfig({ queueTimeoutMs: 20 }));
+    expect(h.started()).toBe(2);
+    next.close();
+  });
+
   /**
    * TASK_2026_328 — the gate has a wait ceiling. A one-shot query queued
    * behind a long-running one cannot block indefinitely: once
@@ -395,13 +440,17 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
     const h = makeGatedHarness();
 
     const first = await h.service.execute(makeConfig());
-    const queued = h.service.execute(makeConfig({ queueTimeoutMs: 20 }));
+    const onProviderSubmit = jest.fn();
+    const queued = h.service.execute(
+      makeConfig({ queueTimeoutMs: 20, onProviderSubmit }),
+    );
 
     await settle();
     expect(h.started()).toBe(1);
 
     await expect(queued).rejects.toThrow(InternalQueryQueueTimeoutError);
     await expect(queued).rejects.toMatchObject({ queueTimeoutMs: 20 });
+    expect(onProviderSubmit).not.toHaveBeenCalled();
 
     // Releasing the first slot must NOT hand it to the departed waiter: a third
     // caller takes it instead, which is the observable form of "left the queue,
@@ -425,12 +474,14 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
     await h.service.execute(makeConfig());
     await h.service.execute(makeConfig());
     await h.service.execute(makeConfig());
-    const fifth = h.service.execute(makeConfig());
+    const abortController = new AbortController();
+    const fifth = h.service.execute(makeConfig({ abortController }));
 
     await settle();
     expect(h.started()).toBe(4);
 
-    void fifth;
+    abortController.abort();
+    await expect(fifth).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   /**
@@ -454,12 +505,16 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
       const h = makeGatedHarness();
 
       await h.service.execute(makeConfig({ lane: 'skill-synthesis' }));
-      const queued = h.service.execute(makeConfig({ lane: 'skill-synthesis' }));
+      const abortController = new AbortController();
+      const queued = h.service.execute(
+        makeConfig({ lane: 'skill-synthesis', abortController }),
+      );
 
       await settle();
       expect(h.started()).toBe(1);
 
-      void queued;
+      abortController.abort();
+      await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('holds a fourth lane at the global ceiling', async () => {
@@ -468,12 +523,16 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
       await h.service.execute(makeConfig({ lane: 'memory-curator' }));
       await h.service.execute(makeConfig({ lane: 'skill-synthesis' }));
       await h.service.execute(makeConfig({ lane: 'default' }));
-      const fourth = h.service.execute(makeConfig({ lane: 'user-action' }));
+      const abortController = new AbortController();
+      const fourth = h.service.execute(
+        makeConfig({ lane: 'user-action', abortController }),
+      );
 
       await settle();
       expect(h.started()).toBe(DEFAULT_MAX_CONCURRENT);
 
-      void fourth;
+      abortController.abort();
+      await expect(fourth).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('admits a user-action query while both background lanes hold slots at the defaults', async () => {
@@ -517,8 +576,9 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
       const h = makeGatedHarness();
 
       await h.service.execute(makeConfig({ lane: 'memory-curator' }));
+      const abortController = new AbortController();
       const queued = h.service.execute(
-        makeConfig({ lane: '  Memory-Curator ' }),
+        makeConfig({ lane: '  Memory-Curator ', abortController }),
       );
 
       // A near-miss must NOT mint a second lane with its own ceiling — that
@@ -526,19 +586,24 @@ describe('InternalQueryService — concurrency gate (TASK_2026_323 B6)', () => {
       await settle();
       expect(h.started()).toBe(1);
 
-      void queued;
+      abortController.abort();
+      await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('charges a caller that names no lane to the shared default', async () => {
       const h = makeGatedHarness();
 
       await h.service.execute(makeConfig());
-      const queued = h.service.execute(makeConfig({ lane: '   ' }));
+      const abortController = new AbortController();
+      const queued = h.service.execute(
+        makeConfig({ lane: '   ', abortController }),
+      );
 
       await settle();
       expect(h.started()).toBe(1);
 
-      void queued;
+      abortController.abort();
+      await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
     });
   });
 

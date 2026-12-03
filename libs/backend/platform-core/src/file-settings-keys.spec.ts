@@ -1,10 +1,33 @@
 import {
+  ENHANCE_TIMEOUT_DEFAULT_MS,
+  FILE_BASED_OBJECT_SETTINGS_KEYS,
   FILE_BASED_SETTINGS_KEYS,
   FILE_BASED_SETTINGS_DEFAULTS,
   isFileBasedSettingKey,
 } from './file-settings-keys';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  ADVANCED_SETTINGS,
+  CLAUDE_REASONING_EFFORT_VALUES,
+  SCOPED_SETTING_KEYS,
+  SESSION_BUDGET_SETTINGS,
+  SUBAGENT_PROMPT_CACHE_TTL_SETTINGS,
+} from '@ptah-extension/shared';
+import { PtahFileSettingsManager } from './file-settings-manager';
 
 describe('isFileBasedSettingKey', () => {
+  it('routes compaction.threshold from Electron settings.json', () => {
+    expect(isFileBasedSettingKey('compaction.threshold')).toBe(true);
+    expect(FILE_BASED_SETTINGS_KEYS.has('compaction.threshold')).toBe(true);
+  });
+  it('routes the Codex sandbox choice to file settings with the networked default', () => {
+    expect(isFileBasedSettingKey('agentOrchestration.codexSandboxMode')).toBe(true);
+    expect(isFileBasedSettingKey('agentOrchestration.cliLaneDefaults')).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.cliLaneDefaults']).toEqual({});
+    expect(FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.codexSandboxMode']).toBe('danger-full-access');
+  });
   describe('static SET membership', () => {
     it('returns true for every key in FILE_BASED_SETTINGS_KEYS', () => {
       for (const key of FILE_BASED_SETTINGS_KEYS) {
@@ -15,6 +38,15 @@ describe('isFileBasedSettingKey', () => {
     it('returns false for keys not in any registered pattern', () => {
       expect(isFileBasedSettingKey('nonExistent.key')).toBe(false);
       expect(isFileBasedSettingKey('')).toBe(false);
+    });
+  });
+
+  describe('agent generation model keys (TASK_2026_609)', () => {
+    it.each([
+      'agentGeneration.models',
+      'workspace.abc123.agentGeneration.models',
+    ])('routes %s to file-based storage', (key) => {
+      expect(isFileBasedSettingKey(key)).toBe(true);
     });
   });
 
@@ -50,7 +82,7 @@ describe('isFileBasedSettingKey', () => {
 
     it('returns true for cliAgent tier patterns', () => {
       expect(
-        isFileBasedSettingKey('provider.moonshot.cliAgent.modelTier.sonnet'),
+        isFileBasedSettingKey('provider.z-ai.cliAgent.modelTier.sonnet'),
       ).toBe(true);
       expect(
         isFileBasedSettingKey('provider.lm-studio.cliAgent.modelTier.haiku'),
@@ -131,6 +163,19 @@ describe('isFileBasedSettingKey', () => {
       ).toBe(true);
     });
 
+    it('still routes a stale moonshot key by pattern instead of dropping it', () => {
+      // `moonshot` is no longer a built-in; its leftover keys must stay
+      // file-routed (inert), not fall through to a store that discards them.
+      expect(
+        FILE_BASED_SETTINGS_KEYS.has(
+          'provider.thirdParty.moonshot.selectedModel',
+        ),
+      ).toBe(false);
+      expect(
+        isFileBasedSettingKey('provider.thirdParty.moonshot.selectedModel'),
+      ).toBe(true);
+    });
+
     it('returns false for uppercase ids and unknown leaf names', () => {
       expect(
         isFileBasedSettingKey('provider.thirdParty.MyBox.selectedModel'),
@@ -171,6 +216,24 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
+  describe('skill enhancement and telemetry settings', () => {
+    const defaults = {
+      'skills.enhancement.provider': '',
+      'skills.enhancement.model': 'inherit',
+      'skills.enhancement.timeoutMs': ENHANCE_TIMEOUT_DEFAULT_MS,
+      'skills.telemetry.enabled': true,
+    } as const;
+
+    it.each(Object.entries(defaults))(
+      'routes and defaults %s',
+      (key, value) => {
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+        expect(isFileBasedSettingKey(key)).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(value);
+      },
+    );
+  });
+
   describe('memory lifecycle keys (TASK_2026_443)', () => {
     const lifecycleDefaults = {
       'memory.lifecycle.enabled': true,
@@ -187,6 +250,207 @@ describe('isFileBasedSettingKey', () => {
         expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
       },
     );
+  });
+
+  describe('Codex lane budget keys (TASK_2026_597)', () => {
+    /** Web search remains a Codex-specific file setting. */
+    const codexBudgetDefaults = {
+      'agentOrchestration.codexWebSearch': true,
+    } as const;
+
+    it.each(['AutoCompactTokens', 'ToolOutputTokenLimit'])(
+      'does not allow the removed Codex %s key', (suffix) => {
+        const key = `agentOrchestration.codex${suffix}`;
+        expect(isFileBasedSettingKey(key)).toBe(false);
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(false);
+      },
+    );
+
+    it.each(Object.entries(codexBudgetDefaults))(
+      'registers and defaults %s to %s',
+      (key, expected) => {
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+        expect(isFileBasedSettingKey(key)).toBe(true);
+        expect(
+          Object.prototype.hasOwnProperty.call(
+            FILE_BASED_SETTINGS_DEFAULTS,
+            key,
+          ),
+        ).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
+      },
+    );
+
+  });
+
+  describe('compaction and lane-guard keys (TASK_2026_597 Wave D)', () => {
+    const wave = {
+      'compaction.toolOutputBudgetTokens': 2500,
+      'compaction.subagentHandoffTokens': 150000,
+      'compaction.rotationSuggestTokens': 300000,
+      'compaction.subagentStopWeightedTokens': 3000000,
+      'agentOrchestration.laneRepeatCallStopAt': 20,
+    } as const;
+
+    it.each(Object.entries(wave))(
+      'registers and defaults %s to %s',
+      (key, expected) => {
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+        expect(isFileBasedSettingKey(key)).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
+      },
+    );
+
+    it('routes compaction.threshold through the file-based set', () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has('compaction.threshold')).toBe(true);
+    });
+  });
+
+  describe('idle compaction keys (TASK_2026_692)', () => {
+    it.each([
+      ['compaction.idleCompactionEnabled', true],
+      ['compaction.idleCompactionMinTokens', 750_000],
+    ] as const)('registers and defaults %s to %s', (key, expected) => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
+    });
+  });
+
+  describe('subagent prompt-cache TTL key (TASK_2026_597 N1)', () => {
+    // Written through `agent:setConfig`; unrouted, the write would be dropped
+    // while the read still served the default.
+    const key = 'agentOrchestration.subagentPromptCacheTtl';
+
+    it('is file-based and defaults to auto', () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('auto');
+    });
+
+    it('defaults to a value the setting accepts', () => {
+      expect(SUBAGENT_PROMPT_CACHE_TTL_SETTINGS).toContain(
+        FILE_BASED_SETTINGS_DEFAULTS[key],
+      );
+    });
+
+    it('is a global-only scoped key', () => {
+      expect(SCOPED_SETTING_KEYS[key]).toEqual({
+        appScopable: false,
+        supportedTargets: ['global'],
+      });
+    });
+  });
+
+  describe('Claude system-lane keys (TASK_2026_712)', () => {
+    // Written through `agent:setConfig`; unrouted, the write would be dropped
+    // while the read still served the default.
+    const keys = [
+      'agentOrchestration.claudeModel',
+      'agentOrchestration.claudeReasoningEffort',
+    ] as const;
+
+    it.each(keys)('%s is file-based and defaults to the SDK default', (key) => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('');
+    });
+
+    it('defaults the effort to a value the setting accepts', () => {
+      expect(CLAUDE_REASONING_EFFORT_VALUES).toContain(
+        FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.claudeReasoningEffort'],
+      );
+    });
+
+    it.each(keys)('%s is a global-only scoped key', (key) => {
+      expect(SCOPED_SETTING_KEYS[key]).toEqual({
+        appScopable: false,
+        supportedTargets: ['global'],
+      });
+    });
+  });
+
+  describe('Grok and Antigravity effort keys (TASK_2026_712, Batch 34b)', () => {
+    // Written through `agent:setConfig` and read by the lane spawn
+    // environment; unrouted, the write would miss ~/.ptah/settings.json.
+    it.each([
+      'agentOrchestration.grokReasoningEffort',
+      'agentOrchestration.antigravityReasoningEffort',
+    ])('%s is file-based and defaults to the CLI default', (key) => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('');
+    });
+  });
+
+  describe('decision-model selection key (TASK_2026_646_136a)', () => {
+    // Written by `DecisionModelConfig.setSelection`. VS Code has no schema for
+    // it, so an unrouted write is rejected there.
+    const key = 'agentOrchestration.decisionModel';
+
+    it('is file-based and defaults to null (read as unset)', () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(
+        Object.prototype.hasOwnProperty.call(FILE_BASED_SETTINGS_DEFAULTS, key),
+      ).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBeNull();
+    });
+
+    it('is stored as a whole object', () => {
+      expect(FILE_BASED_OBJECT_SETTINGS_KEYS.has(key)).toBe(true);
+    });
+
+    it('lists only file-based keys as whole-object keys', () => {
+      for (const objectKey of FILE_BASED_OBJECT_SETTINGS_KEYS) {
+        expect(FILE_BASED_SETTINGS_KEYS.has(objectKey)).toBe(true);
+      }
+    });
+  });
+
+  it('registers the file-backed spawn routing policy with advise as its default', () => {
+    const key = 'agentOrchestration.spawnRoutingPolicy';
+    expect(isFileBasedSettingKey(key)).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('advise');
+  });
+
+  describe('host routing setting', () => {
+    const key = 'agentOrchestration.hostRouting';
+
+    it('is file-based and defaults to enabled', () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(true);
+    });
+
+    it('persists a disabled value across store restart', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-host-routing-'));
+      try {
+        const store = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(store.get(key)).toBe(true);
+        await store.set(key, false);
+        const reopened = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(reopened.get(key)).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('lane rotation setting', () => {
+    const key = 'agentOrchestration.laneRotation';
+
+    it('is file-based and defaults to enabled', () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(true);
+    });
   });
 
   describe('saved Tasks-board view keys (TASK_2026_181)', () => {
@@ -216,38 +480,27 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
-  describe('curator/synthesis trigger keys (TASK_2026_126)', () => {
+  describe('curator trigger keys (TASK_2026_126)', () => {
     const memoryTriggerKeys = [
-      'memory.triggers.preCompact',
       'memory.triggers.idleMs',
       'memory.triggers.turnThreshold',
       'memory.triggers.bootScan',
     ] as const;
 
-    const skillTriggerKeys = [
-      'skillSynthesis.triggers.sessionEnd',
-      'skillSynthesis.triggers.idleMs',
-      'skillSynthesis.triggers.bootScan',
-    ] as const;
-
     const expectedDefaults: Record<string, boolean | number> = {
-      'memory.triggers.preCompact': true,
       'memory.triggers.idleMs': 600000,
       'memory.triggers.turnThreshold': 20,
       'memory.triggers.bootScan': true,
-      'skillSynthesis.triggers.sessionEnd': true,
-      'skillSynthesis.triggers.idleMs': 600000,
-      'skillSynthesis.triggers.bootScan': true,
     };
 
-    it.each([...memoryTriggerKeys, ...skillTriggerKeys])(
+    it.each(memoryTriggerKeys)(
       'registers %s in FILE_BASED_SETTINGS_KEYS',
       (key) => {
         expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
       },
     );
 
-    it.each([...memoryTriggerKeys, ...skillTriggerKeys])(
+    it.each(memoryTriggerKeys)(
       'declares a default for %s in FILE_BASED_SETTINGS_DEFAULTS',
       (key) => {
         expect(
@@ -261,7 +514,7 @@ describe('isFileBasedSettingKey', () => {
     );
 
     it('routes every trigger key through isFileBasedSettingKey', () => {
-      for (const key of [...memoryTriggerKeys, ...skillTriggerKeys]) {
+      for (const key of memoryTriggerKeys) {
         expect(isFileBasedSettingKey(key)).toBe(true);
       }
     });
@@ -276,27 +529,13 @@ describe('isFileBasedSettingKey', () => {
       'memory.triggers.maxCuratesPerHour',
     ] as const;
 
-    const skillHookTriggerKeys = [
-      'skillSynthesis.triggers.subagentStop.enabled',
-      'skillSynthesis.triggers.postToolUse.enabled',
-      'skillSynthesis.triggers.postToolUse.minEditCount',
-      'skillSynthesis.triggers.maxAnalyzesPerHour',
-    ] as const;
-
-    const allHookKeys = [
-      ...memoryHookTriggerKeys,
-      ...skillHookTriggerKeys,
-    ] as const;
+    const allHookKeys = memoryHookTriggerKeys;
 
     const expectedScalarDefaults: Record<string, boolean | number> = {
       'memory.triggers.userPromptSubmit.enabled': true,
       'memory.triggers.userPromptSubmit.minPromptLength': 20,
       'memory.triggers.postToolUse.enabled': true,
       'memory.triggers.maxCuratesPerHour': 20,
-      'skillSynthesis.triggers.subagentStop.enabled': true,
-      'skillSynthesis.triggers.postToolUse.enabled': true,
-      'skillSynthesis.triggers.postToolUse.minEditCount': 3,
-      'skillSynthesis.triggers.maxAnalyzesPerHour': 6,
     };
 
     const expectedCueList = [
@@ -349,414 +588,14 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
-  describe('synthesis drain + budget keys (TASK_2026_180, Phase 0)', () => {
-    /**
-     * The values on the right are the SAME numbers as `SKILL_DRAIN_DEFAULTS`
-     * in `skill-synthesis/src/lib/queue/skill-drain.service.ts`. They cannot be
-     * imported here — `platform-core` is the leaf every backend lib depends on,
-     * so importing `skill-synthesis` would invert the graph. This table is the
-     * literal restatement, and it is why the drain behaves identically before
-     * and after a user has ever written `~/.ptah/settings.json`.
-     */
-    const drainDefaults: Record<string, string | number | boolean> = {
-      'skillSynthesis.drain.cronExpr': '*/15 * * * *',
-      'skillSynthesis.drain.nightlyCronExpr': '0 3 * * *',
-      'skillSynthesis.drain.weeklyCronExpr': '0 4 * * 0',
-      'skillSynthesis.drain.maxItemsPerRun': 4,
-      'skillSynthesis.drain.nightlyMaxItemsPerRun': 40,
-      'skillSynthesis.drain.weeklyMaxItemsPerRun': 400,
-      'skillSynthesis.drain.perWorkspaceBatch': 1,
-      'skillSynthesis.drain.foregroundBackoffMs': 300000,
-      'skillSynthesis.drain.pauseOnBattery': true,
-      'skillSynthesis.drain.maxAttempts': 5,
-      'skillSynthesis.drain.staleClaimTtlMs': 900000,
-      'skillSynthesis.budget.maxTokensPerDay': 2000000,
-      'skillSynthesis.trayKeepalive': false,
-    };
-
-    const drainKeys = Object.keys(drainDefaults);
-
-    it.each(drainKeys)('registers %s in FILE_BASED_SETTINGS_KEYS', (key) => {
-      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
-    });
-
-    it.each(drainKeys)('routes %s through isFileBasedSettingKey', (key) => {
-      expect(isFileBasedSettingKey(key)).toBe(true);
-    });
-
-    it.each(Object.entries(drainDefaults))(
-      'declares default %s = %s',
-      (key, expected) => {
-        expect(
-          Object.prototype.hasOwnProperty.call(
-            FILE_BASED_SETTINGS_DEFAULTS,
-            key,
-          ),
-        ).toBe(true);
-        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
-      },
-    );
-
-    // Decision Q-B. The tray's "Pause background learning" writes
-    // `skillSynthesis.enabled` — the drain's first gate — rather than a second
-    // pause key. A `trayPaused`/`queueEnabled` key appearing here would mean
-    // two ways to say "off" and a gate order that no longer matches the
-    // documented contract.
-    it('adds no second pause switch beside skillSynthesis.enabled', () => {
-      const pauseLike = [...FILE_BASED_SETTINGS_KEYS].filter(
-        (key) =>
-          key.startsWith('skillSynthesis.') && /paused|queueEnabled/i.test(key),
-      );
-      expect(pauseLike).toEqual([]);
-      expect(FILE_BASED_SETTINGS_DEFAULTS['skillSynthesis.enabled']).toBe(true);
-    });
-
-    it('ships the tray keep-alive OFF so commit C5 is purely additive', () => {
-      expect(FILE_BASED_SETTINGS_DEFAULTS['skillSynthesis.trayKeepalive']).toBe(
-        false,
-      );
-    });
-
-    /**
-     * The nightly tier fires ONCE a day against a frequent tier that fires 96
-     * times, so a shared item cap is 96× more generous to the tier that needs
-     * it least. If these two ever converge, the nightly-only stages are back to
-     * ≤ 4 rows a day of supply and the queue grows without bound.
-     */
-    it('gives the nightly tier a strictly larger item cap than the frequent one', () => {
-      const frequent = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.drain.maxItemsPerRun'
-      ] as number;
-      const nightly = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.drain.nightlyMaxItemsPerRun'
-      ] as number;
-      expect(nightly).toBeGreaterThan(frequent);
-      expect(nightly).toBe(40);
-    });
-
-    /**
-     * The same argument one cadence further out. The weekly tick fires once
-     * every SEVEN days, so its cap is a whole week's supply for `judge-panel`
-     * and `trigger-eval` — both of which phase 3 chains off every successful
-     * prefilter, roughly two rows per eligible session. A weekly cap that is
-     * merely EQUAL to the nightly one already gives the rarer tier 7× less
-     * throughput per unit time, so "strictly larger" is the invariant, not
-     * "different".
-     */
-    it('gives the weekly tier a strictly larger item cap than the nightly one', () => {
-      const nightly = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.drain.nightlyMaxItemsPerRun'
-      ] as number;
-      const weekly = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.drain.weeklyMaxItemsPerRun'
-      ] as number;
-      expect(weekly).toBeGreaterThan(nightly);
-      expect(weekly).toBe(400);
-    });
-
-    /**
-     * Measured, not chosen: ~163 prefilter-eligible sessions a week over an
-     * 828-session corpus, times the two weekly rows phase 3 chains off each
-     * one, is ~325 rows a week of demand. A cap below that is the starvation
-     * defect this key exists to remove, whatever number is in the table.
-     */
-    it('keeps the weekly cap above measured weekly demand', () => {
-      const MEASURED_WEEKLY_DEMAND_ROWS = 325;
-      expect(
-        FILE_BASED_SETTINGS_DEFAULTS[
-          'skillSynthesis.drain.weeklyMaxItemsPerRun'
-        ] as number,
-      ).toBeGreaterThan(MEASURED_WEEKLY_DEMAND_ROWS);
-    });
-
-    it('uses the quarter-hour cadence for the frequent tier (Q5)', () => {
-      expect(
-        FILE_BASED_SETTINGS_DEFAULTS['skillSynthesis.drain.cronExpr'],
-      ).toBe('*/15 * * * *');
-    });
-  });
-
-  describe('empirical-gate keys (TASK_2026_180, Phase 3)', () => {
-    /**
-     * WHY THIS DESCRIBE EXISTS AT ALL, given the generic
-     * "every key in FILE_BASED_SETTINGS_DEFAULTS is also in
-     * FILE_BASED_SETTINGS_KEYS" assertion further up.
-     *
-     * That generic pair only proves the two tables agree with EACH OTHER. It
-     * says nothing when a key is missing from BOTH, which is the actual failure
-     * mode: an unrouted key fails in the WRITE direction only. The read falls
-     * through to a `getConfiguration` default and looks correct, while the
-     * write goes to a store that does not own the key and is silently dropped —
-     * so the settings panel shows the gate off while the drain keeps running
-     * it. This task has already been bitten by exactly that twice (the missing
-     * `lane` scope in `PROVIDER_SCOPED_TIER_PATTERN`, and B1.8's four unrouted
-     * `maxPasses` keys). Naming the five keys literally here is what makes a
-     * forgotten one a red test instead of a silent behaviour.
-     */
-    const gateDefaults: Record<string, boolean | number> = {
-      'skillSynthesis.replayValidation.enabled': true,
-      'skillSynthesis.replayValidation.minConfidence': 0.5,
-      'skillSynthesis.triggerEval.enabled': true,
-      'skillSynthesis.judgePanel.enabled': true,
-      'skillSynthesis.judgePanel.disagreementThreshold': 3,
-    };
-
-    const gateKeys = Object.keys(gateDefaults);
-
-    it.each(gateKeys)('registers %s in FILE_BASED_SETTINGS_KEYS', (key) => {
-      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
-    });
-
-    it.each(gateKeys)('routes %s through isFileBasedSettingKey', (key) => {
-      expect(isFileBasedSettingKey(key)).toBe(true);
-    });
-
-    it.each(Object.entries(gateDefaults))(
-      'declares default %s = %s',
-      (key, expected) => {
-        expect(
-          Object.prototype.hasOwnProperty.call(
-            FILE_BASED_SETTINGS_DEFAULTS,
-            key,
-          ),
-        ).toBe(true);
-        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
-      },
-    );
-
-    /**
-     * All three gates ship ON. A gate defaulting off would mean every install
-     * that never opens the settings panel keeps phase 1's promotion rule while
-     * the code claims phase 3's — the hardest kind of behaviour to notice,
-     * because nothing errors and the UI is telling the truth about the setting.
-     */
+  describe('retained skill synthesis settings', () => {
     it.each([
-      'skillSynthesis.replayValidation.enabled',
-      'skillSynthesis.triggerEval.enabled',
-      'skillSynthesis.judgePanel.enabled',
-    ])('ships %s ON', (key) => {
-      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(true);
-    });
-
-    /**
-     * NO GATE KEY MAY LAND INSIDE A LANE'S SUB-TREE.
-     *
-     * `replay` is one of the four lane ids, so `skillSynthesis.replay.*` is
-     * already the replay LANE's eight capability fields. The batch text for
-     * this phase asked for `skillSynthesis.replay.enabled` /
-     * `.minConfidence`, which would have made two gate switches look like
-     * ninth and tenth lane fields — to a human reading the settings file, and
-     * to `skillSynthesis:getLanes` / `setLanes`, which round-trip that
-     * sub-tree. B1.8's stray-lane-key guard (below, and its mirror in
-     * `rpc-handlers`) rejected both, which is exactly what it was written for.
-     *
-     * The keys were renamed to `replayValidation.*`; the lane is what the gate
-     * RUNS ON, the gate is a different thing. This assertion is what stops the
-     * collision being reintroduced by a later gate — `judgePanel` is already
-     * one character from the `judge` lane.
-     */
-    it('places no gate key inside one of the four lane sub-trees', () => {
-      const laneScoped = gateKeys.filter((key) =>
-        /^skillSynthesis\.(archaeologist|synthesis|judge|replay)\./.test(key),
-      );
-      expect(laneScoped).toEqual([]);
-    });
-
-    /**
-     * `minConfidence` is compared against the stored `replay_confidence`, which
-     * migration `0036` and `SkillCandidateStore.recordReplay` both hold to
-     * 0–1. A threshold outside that range makes the comparison answer the same
-     * way for every candidate — always-promote at `< 0`, never at `> 1` — which
-     * is a disabled gate wearing an enabled gate's name.
-     */
-    it('keeps minConfidence on the same 0–1 scale as replay_confidence', () => {
-      const value = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.replayValidation.minConfidence'
-      ] as number;
-      expect(value).toBeGreaterThanOrEqual(0);
-      expect(value).toBeLessThanOrEqual(1);
-    });
-
-    /**
-     * The disagreement threshold lives on the JUDGE's 0–10 scale, the same one
-     * `minJudgeScore` uses — it is a gap between two panellists' headline
-     * scores, not a probability. Pinning both here is what stops a later reader
-     * "harmonising" it onto the 0–1 replay scale, which would escalate every
-     * verdict and quadruple promotion cost (R8).
-     */
-    it('keeps disagreementThreshold on the judge 0–10 scale', () => {
-      const threshold = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.judgePanel.disagreementThreshold'
-      ] as number;
-      const minJudgeScore = FILE_BASED_SETTINGS_DEFAULTS[
-        'skillSynthesis.minJudgeScore'
-      ] as number;
-      expect(threshold).toBeGreaterThan(1);
-      expect(threshold).toBeLessThanOrEqual(10);
-      expect(minJudgeScore).toBeLessThanOrEqual(10);
-    });
-
-    /**
-     * Each gate carries its OWN `enabled`. One shared `gates.enabled` would tie
-     * trigger-eval — whose retrieval is local-embedding only and spends nothing
-     * — to replay and judge-panel, which each cost a lane call per candidate
-     * (R8). A user who wants the free gate but not the expensive ones must be
-     * able to say so.
-     */
-    it('gives each gate its own switch rather than one shared flag', () => {
-      const enabledKeys = [...FILE_BASED_SETTINGS_KEYS].filter(
-        (key) =>
-          /^skillSynthesis\.(replayValidation|triggerEval|judgePanel)\./.test(
-            key,
-          ) && key.endsWith('.enabled'),
-      );
-      expect(enabledKeys.sort()).toEqual([
-        'skillSynthesis.judgePanel.enabled',
-        'skillSynthesis.replayValidation.enabled',
-        'skillSynthesis.triggerEval.enabled',
-      ]);
-    });
-  });
-
-  describe('skill-synthesis lane keys (TASK_2026_180, Phase 1)', () => {
-    /**
-     * The literal restatement of `SKILL_LANE_DEFAULTS`
-     * (`skill-synthesis/src/lib/lanes/skill-lane-config.ts`). It cannot be
-     * imported: `platform-core` is the leaf `skill-synthesis` depends on, so
-     * the import would close a cycle — the same constraint that produced the
-     * drain-defaults table above.
-     *
-     * This spec pins the SHAPE (all four lanes × all eight fields present,
-     * routed, and defaulted). The cross-lib equality against the real
-     * `SKILL_LANE_KEYS` / `SKILL_LANE_DEFAULTS` is asserted in
-     * `rpc-handlers/.../skills-synthesis-rpc.handlers.spec.ts`, which is the
-     * one place that may legally import both sides.
-     */
-    const laneDefaults: Record<string, Record<string, string | number>> = {
-      archaeologist: {
-        provider: '',
-        model: '',
-        defaultTier: 'haiku',
-        structuredOutput: 'sdk',
-        toolUse: 'required',
-        timeoutMs: 120000,
-        maxInputChars: 12000,
-        maxPasses: 4,
-      },
-      synthesis: {
-        provider: '',
-        model: '',
-        defaultTier: 'haiku',
-        structuredOutput: 'sdk',
-        toolUse: 'none',
-        timeoutMs: 90000,
-        maxInputChars: 8000,
-        maxPasses: 1,
-      },
-      judge: {
-        provider: '',
-        model: '',
-        defaultTier: 'haiku',
-        structuredOutput: 'sdk',
-        toolUse: 'none',
-        timeoutMs: 45000,
-        maxInputChars: 3000,
-        maxPasses: 1,
-      },
-      replay: {
-        provider: '',
-        model: '',
-        defaultTier: 'haiku',
-        structuredOutput: 'sdk',
-        toolUse: 'none',
-        timeoutMs: 90000,
-        maxInputChars: 8000,
-        maxPasses: 1,
-      },
-    };
-
-    const laneEntries: Array<[string, string | number]> = Object.entries(
-      laneDefaults,
-    ).flatMap(([lane, fields]) =>
-      Object.entries(fields).map(
-        ([field, value]): [string, string | number] => [
-          `skillSynthesis.${lane}.${field}`,
-          value,
-        ],
-      ),
-    );
-
-    const laneKeys = laneEntries.map(([key]) => key);
-
-    it('registers 32 lane keys — four lanes × eight fields', () => {
-      expect(laneKeys).toHaveLength(32);
-      for (const key of laneKeys) {
-        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
-      }
-    });
-
-    it.each(laneKeys)('routes %s through isFileBasedSettingKey', (key) => {
+      ['skillSynthesis.enabled', true],
+      ['skillSynthesis.skillsRoot', ''],
+    ] as const)('routes and defaults %s', (key, value) => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
       expect(isFileBasedSettingKey(key)).toBe(true);
-    });
-
-    it.each(laneEntries)('declares default %s = %s', (key, expected) => {
-      expect(
-        Object.prototype.hasOwnProperty.call(FILE_BASED_SETTINGS_DEFAULTS, key),
-      ).toBe(true);
-      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
-    });
-
-    it('carries a maxPasses key for EVERY lane, not only the multi-pass one', () => {
-      // A missing `maxPasses` fails in the write direction only: the read
-      // falls through to the default and looks correct while the write is
-      // handed to a store that does not own the key and is dropped silently.
-      for (const lane of Object.keys(laneDefaults)) {
-        expect(
-          FILE_BASED_SETTINGS_KEYS.has(`skillSynthesis.${lane}.maxPasses`),
-        ).toBe(true);
-      }
-    });
-
-    it('defaults every lane to "inherit" — provider and model both empty', () => {
-      // The untouched-existing-installs guarantee. A lane defaulted to a
-      // concrete provider would repoint background work on upgrade, with no
-      // user action and nothing in the UI to explain it.
-      for (const lane of Object.keys(laneDefaults)) {
-        expect(
-          FILE_BASED_SETTINGS_DEFAULTS[`skillSynthesis.${lane}.provider`],
-        ).toBe('');
-        expect(
-          FILE_BASED_SETTINGS_DEFAULTS[`skillSynthesis.${lane}.model`],
-        ).toBe('');
-      }
-    });
-
-    it('names no provider id in any lane default', () => {
-      // Global invariant 1: lanes differ ONLY by capability fields. A provider
-      // id reaching a default here is the first step to a lane that behaves
-      // differently because of WHO the provider is rather than WHAT it
-      // declared.
-      const laneValues = laneKeys.map(
-        (key) => FILE_BASED_SETTINGS_DEFAULTS[key],
-      );
-      const providerish =
-        /anthropic|openai|copilot|codex|openrouter|moonshot|z-ai|ollama|lm-studio|cursor/i;
-      for (const value of laneValues) {
-        if (typeof value === 'string') {
-          expect(providerish.test(value)).toBe(false);
-        }
-      }
-    });
-
-    it('adds no lane key outside the four declared lanes', () => {
-      const declared = new Set(laneKeys);
-      const stray = [...FILE_BASED_SETTINGS_KEYS].filter(
-        (key) =>
-          /^skillSynthesis\.(archaeologist|synthesis|judge|replay)\./.test(
-            key,
-          ) && !declared.has(key),
-      );
-      expect(stray).toEqual([]);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(value);
     });
   });
 
@@ -974,6 +813,174 @@ describe('isFileBasedSettingKey', () => {
         )
         .map(([key]) => key);
       expect(slashed).toEqual([]);
+    });
+  });
+
+  describe('session budget keys (TASK_2026_597 N7)', () => {
+    /**
+     * Named literally so a key dropped from the shared table, or a default
+     * changed there, is a red test here rather than a silently dropped write.
+     */
+    const budgetDefaults: Record<string, unknown> = {
+      'sessionBudget.enabled': true,
+      'sessionBudget.autoHandoffAtLimit': true,
+      'sessionBudget.unit': 'tokens',
+      'sessionBudget.tokenMeasure': 'weighted',
+      'sessionBudget.tokens': 50_000_000,
+      'sessionBudget.usd': 30,
+      'sessionBudget.fallbackWeightedTokens': 9_000_000,
+      'sessionBudget.tightenPercent': 50,
+      'sessionBudget.handoffPercent': 80,
+      'sessionBudget.handoffAfterCompactions': 3,
+      'sessionBudget.tightenWindowTokens': null,
+    };
+
+    it.each(Object.entries(budgetDefaults))(
+      'registers, routes and defaults %s to %s',
+      (key, expected) => {
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+        expect(isFileBasedSettingKey(key)).toBe(true);
+        expect(
+          Object.prototype.hasOwnProperty.call(
+            FILE_BASED_SETTINGS_DEFAULTS,
+            key,
+          ),
+        ).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
+      },
+    );
+
+    it('registers exactly the keys of the shared table', () => {
+      const budgetKeys = [...FILE_BASED_SETTINGS_KEYS].filter((key) =>
+        key.startsWith('sessionBudget.'),
+      );
+      expect(budgetKeys.sort()).toEqual(Object.keys(budgetDefaults).sort());
+      expect(
+        Object.values(SESSION_BUDGET_SETTINGS)
+          .map((setting) => setting.key)
+          .sort(),
+      ).toEqual(Object.keys(budgetDefaults).sort());
+    });
+
+    it('serves the null tightenWindowTokens default as null through the file store', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-budget-keys-'));
+      try {
+        const store = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(store.get('sessionBudget.tightenWindowTokens')).toBeNull();
+        expect(store.get('sessionBudget.tokens')).toBe(50_000_000);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('Settings advanced keys (TASK_2026_658)', () => {
+    /**
+     * The values these keys had as literals in FILE_BASED_SETTINGS_DEFAULTS
+     * before they were derived from the shared ADVANCED_SETTINGS table, plus
+     * the two harness keys, whose defaults equal the harness-sync constants
+     * (DEFAULT_PREFLIGHT_TIMEOUT_MS, DEFAULT_MANAGE_GITIGNORE). Named
+     * literally so a default changed in the shared table is a red test here.
+     */
+    const advancedDefaults: Record<string, unknown> = {
+      'compaction.toolOutputBudgetTokens': 2500,
+      'compaction.rotationSuggestTokens': 300000,
+      'agentBudget.warnRatio': 0.85,
+      'agentBudget.stopWeightedTokens': 3000000,
+      'agentBudget.handoffContextTokens': 150000,
+      'agentBudget.maxDurationMin': 90,
+      'compaction.idleCompactionEnabled': true,
+      'compaction.idleCompactionMinTokens': 750000,
+      'agentOrchestration.codexWebSearch': true,
+      'internalQuery.maxConcurrent': 3,
+      'internalQuery.maxConcurrentPerLane': 1,
+      'internalQuery.queueTimeoutMs': 60000,
+      'memory.symbolInjectionEnabled': true,
+      'memory.retention.processedDays': 7,
+      'memory.retention.stuckDays': 14,
+      'memory.retention.batchSize': 500,
+      'memory.lifecycle.archiveAfterDays': 30,
+      'memory.lifecycle.deleteAfterDays': 60,
+      'memory.lifecycle.maxPerWorkspace': 25000,
+      'cron.maxConcurrentJobs': 3,
+      'cron.catchupWindowMs': 86400000,
+      'harness.preflightTimeoutMs': 1500,
+      'harness.manageGitignore': true,
+      'display.autoOpenArtifacts': true,
+      'notifications.hostEnabled': true,
+      'notifications.failureHostEnabled': false,
+    };
+
+    it.each(Object.entries(advancedDefaults))(
+      'registers, routes and defaults %s to %s',
+      (key, expected) => {
+        expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+        expect(isFileBasedSettingKey(key)).toBe(true);
+        expect(
+          Object.prototype.hasOwnProperty.call(
+            FILE_BASED_SETTINGS_DEFAULTS,
+            key,
+          ),
+        ).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(expected);
+      },
+    );
+
+    it('derives every default from the shared table, key for key', () => {
+      expect(ADVANCED_SETTINGS
+        .filter((setting) => setting.default !== null)
+        .map((setting) => setting.key).sort()).toEqual(
+        Object.keys(advancedDefaults).sort(),
+      );
+      for (const setting of ADVANCED_SETTINGS) {
+        expect(FILE_BASED_SETTINGS_KEYS.has(setting.key)).toBe(true);
+        expect(FILE_BASED_SETTINGS_DEFAULTS[setting.key]).toBe(setting.default ?? undefined);
+        if (setting.default === null) {
+          expect(Object.prototype.hasOwnProperty.call(FILE_BASED_SETTINGS_DEFAULTS, setting.key)).toBe(false);
+        }
+      }
+    });
+
+    it('serves the derived defaults through the file store', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-advanced-keys-'));
+      try {
+        const store = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(store.get('cron.maxConcurrentJobs')).toBe(3);
+        expect(store.get('harness.preflightTimeoutMs')).toBe(1500);
+        expect(store.get('harness.manageGitignore')).toBe(true);
+        expect(store.get('notifications.hostEnabled')).toBe(true);
+        expect(store.get('notifications.failureHostEnabled')).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('persists notification preferences across store restart', async () => {
+      const dir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'ptah-notification-keys-'),
+      );
+      try {
+        const store = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        await store.set('notifications.hostEnabled', false);
+        await store.set('notifications.failureHostEnabled', true);
+        const reopened = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(reopened.get('notifications.hostEnabled')).toBe(false);
+        expect(reopened.get('notifications.failureHostEnabled')).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

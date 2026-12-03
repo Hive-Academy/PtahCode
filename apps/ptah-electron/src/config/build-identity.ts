@@ -27,11 +27,47 @@ export function readBuildIdentity(
       readFileSync(join(appPath, 'package.json'), 'utf8'),
     );
     return PackageMetadataSchema.parse(raw).ptahBuildIdentity ?? null;
-  } catch {
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - missing or invalid metadata
+    // means the normal production build by contract (null); file read
+    // failures other than ENOENT are logged at warn and also return null.
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (typeof code === 'string' && code !== 'ENOENT') {
+      console.warn('[BuildIdentity] Could not read package metadata', { code });
+    }
     return null;
   }
 }
 
 export function isLocalProductionBuild(): boolean {
   return readBuildIdentity()?.kind === 'local-production';
+}
+
+export type DistributionChannel = 'microsoft-store' | 'direct';
+
+/** Formats only validated package metadata for the startup log. */
+export function formatBuildIdentitySummary(
+  version: string,
+  channel: DistributionChannel,
+  identity: unknown,
+): string {
+  const parsed = BuildIdentitySchema.safeParse(identity);
+  const commit = parsed.success ? parsed.data.gitSha : 'unknown';
+  return `Electron build identity: version=${version} channel=${channel} commit=${commit}`;
+}
+
+/**
+ * Reports how this install was distributed. Electron sets
+ * `process.windowsStore` from the MSIX package identity, so no environment
+ * variable or build metadata can fake it. Anything other than `true` means
+ * the direct (GitHub release) channel.
+ */
+export function readDistributionChannel(
+  runtime: { readonly windowsStore?: boolean } = process,
+): DistributionChannel {
+  return runtime.windowsStore === true ? 'microsoft-store' : 'direct';
+}
+
+export function isMicrosoftStoreBuild(): boolean {
+  return readDistributionChannel() === 'microsoft-store';
 }

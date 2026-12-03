@@ -21,8 +21,23 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   'fileSystemAccess',
   // No renderer, so nothing can host an in-app file viewer.
   'fileViewer',
+  // Nor the spot editor that saves through it.
+  'fileEditor',
   'commandExecution',
   'appUpdater',
+  // `agent:getLanePlanLimits` serves the desktop display panel only; the
+  // headless hosts have no renderer to show per-lane plan limits (R10.9).
+  'lanePlanLimits',
+  // Named Claude account management (`provider:*Account*`) ships in the
+  // desktop app first; its sign-in flow needs a renderer (TASK_2026_712 D30).
+  'providerAccounts',
+  // Secondary per-root git watchers (`git:watchRoots`) need the desktop
+  // watcher pool and a renderer to lease them (TASK_2026_855).
+  'gitRootWatch',
+  // Remote machines (`machines:*`) are driven from the desktop app, whose
+  // main process owns the SSH transport and pairing tokens (TASK_2026_858).
+  // Disabling this capability excludes the entire shared machine RPC group.
+  'remoteMachines',
 ] as const;
 
 /**

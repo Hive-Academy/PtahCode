@@ -5,8 +5,10 @@ import {
 } from '@playwright/test';
 import type { EditorDetectTargetsResult } from '@ptah-extension/shared';
 import { launchPtah } from './electron-launcher';
+import { attachAppLogsOnFailure } from './attach-app-logs';
 import { RpcBridge } from './rpc-bridge';
 import { UiDriver } from './ui-driver';
+import { captureRendererConsoleErrors } from './renderer-console-errors';
 
 const NO_EDITOR_TARGETS = {
   success: true,
@@ -36,17 +38,32 @@ export interface PtahFixtures {
   mainWindow: Page;
   rpcBridge: RpcBridge;
   ui: UiDriver;
+  /** Set false to exercise the first-run onboarding redirect. */
+  onboardingAlreadyShown: boolean;
   /** Captured stdout+stderr lines from the Electron main process. */
   mainProcessOutput: MainProcessOutput;
+  /** Renderer console errors captured before the test starts navigating. */
+  rendererConsoleErrors: string[];
 }
 
 export const test = base.extend<PtahFixtures>({
+  onboardingAlreadyShown: [true, { option: true }],
+  rendererConsoleErrors: async ({ mainWindow }, use) => {
+    const capture = captureRendererConsoleErrors(mainWindow);
+    try {
+      await use(capture.lines);
+    } finally {
+      capture.dispose();
+    }
+  },
+
   // eslint-disable-next-line no-empty-pattern
-  electronApp: async ({}, use) => {
+  electronApp: async ({}, use, testInfo) => {
     const app = await launchPtah();
     try {
       await use(app);
     } finally {
+      await attachAppLogsOnFailure(app, testInfo);
       await app.close().catch(() => {});
     }
   },
@@ -87,7 +104,7 @@ export const test = base.extend<PtahFixtures>({
     await use(new RpcBridge(electronApp));
   },
 
-  ui: async ({ electronApp, mainWindow }, use) => {
+  ui: async ({ electronApp, mainWindow, onboardingAlreadyShown }, use) => {
     await mainWindow.waitForLoadState('domcontentloaded');
     const driver = new UiDriver(electronApp, mainWindow);
     await driver.installFakeRpcListener();
@@ -107,9 +124,16 @@ export const test = base.extend<PtahFixtures>({
       'editor:detectTargets': NO_EDITOR_TARGETS,
       'cron:list': { jobs: [] },
       'gateway:listBindings': { bindings: [] },
-      'skillSynthesis:listCandidates': { candidates: [] },
       'memory:list': { memories: [], total: 0 },
     });
+    if (onboardingAlreadyShown) {
+      await mainWindow.evaluate(() =>
+        localStorage.setItem(
+          'ptah.onboarding.v1',
+          JSON.stringify({ shownAt: new Date().toISOString() }),
+        ),
+      );
+    }
     await driver.prepare();
     await use(driver);
   },

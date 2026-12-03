@@ -16,7 +16,16 @@
  *   SUBAGENT_CONTEXT_INJECTOR ← PTAH_CLI
  *   SLASH_COMMAND_ROUTER      ← SDK_CONTEXT, STREAM_BROADCASTER
  *   MCP_STATUS                ← (no chat deps)
+ *   HISTORY_READ              ← (no chat deps)
+ *   FOLLOW_UP_QUEUE           ← (no chat deps)
  *   SESSION                   ← all of the above
+ *   CARRY_OVER                ← SESSION, HISTORY_READ, RUNTIME_PROFILE
+ *   SURFACE_SUBMIT_TURN       ← STREAM_BROADCASTER
+ *   CLI_AGENT_RUNTIME_TOKENS.CHILD_CHAT_SESSION_HOST ← SESSION
+ *
+ * `SLASH_COMMAND_ROUTER` and `SESSION` also resolve
+ * `AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER`, registered
+ * by `registerAuthProvidersServices` on every host.
  *
  * `SESSION` also resolves `OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION`, which is
  * NOT registered here — `registerOutputStyleServices` owns it, because the
@@ -33,22 +42,47 @@ import {
   SDK_TOKENS,
   type SessionIdResolvedCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
+import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 
+import { ChatRuntimeProfileService } from './session/chat-runtime-profile.service';
+import { TOKENS } from '@ptah-extension/vscode-core';
+import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import { CHAT_TOKENS } from './tokens';
 import { ChatSdkContextService } from './session/chat-sdk-context.service';
 import { ChatPtahCliService } from './ptah-cli/chat-ptah-cli.service';
 import { ChatStreamBroadcaster } from './streaming/chat-stream-broadcaster.service';
+import { ChatStreamDeliveryCoordinator } from './streaming/chat-stream-delivery-coordinator.service';
 import { ChatSubagentContextInjectorService } from './session/chat-subagent-context-injector.service';
 import { ChatSlashCommandRouterService } from './session/chat-slash-command-router.service';
 import { ChatSessionService } from './session/chat-session.service';
+import { SessionDriverLockCoordinator } from './session/session-driver-lock-coordinator';
+import { ChatCarryOverService } from './session/chat-carry-over.service';
+import { ChatHistoryReadService } from './session/chat-history-read.service';
 import { SessionMcpStatusRegistry } from './session/session-mcp-status.registry';
+import { ChildChatSessionHostAdapter } from './session/child-chat-session-host.adapter';
+import { ChatFollowUpQueueService } from './follow-up/chat-follow-up-queue.service';
+import {
+  SURFACE_SUBMIT_DISPATCH_DEADLINE_MS,
+  SURFACE_SUBMIT_TURN_OPTIONS,
+  SurfaceSubmitTurnService,
+  type SurfaceSubmitTurnOptions,
+} from './session/surface-submit-turn.service';
 
 export { CHAT_TOKENS } from './tokens';
 
 export function registerChatServices(container: DependencyContainer): void {
   assertOutputStyleServicesRegistered(container);
+  container.registerSingleton(
+    CHAT_TOKENS.RUNTIME_PROFILE,
+    ChatRuntimeProfileService,
+  );
   container.registerSingleton(CHAT_TOKENS.SDK_CONTEXT, ChatSdkContextService);
   container.registerSingleton(CHAT_TOKENS.PTAH_CLI, ChatPtahCliService);
+  container.registerSingleton(
+    CHAT_TOKENS.STREAM_DELIVERY_COORDINATOR,
+    ChatStreamDeliveryCoordinator,
+  );
   container.registerSingleton(
     CHAT_TOKENS.STREAM_BROADCASTER,
     ChatStreamBroadcaster,
@@ -65,11 +99,60 @@ export function registerChatServices(container: DependencyContainer): void {
   // constructor subscribes to the `agent-sdk` fan-out and writes here, so the
   // registry must exist by the time that resolution happens.
   container.registerSingleton(CHAT_TOKENS.MCP_STATUS, SessionMcpStatusRegistry);
+  container.registerSingleton(CHAT_TOKENS.HISTORY_READ, ChatHistoryReadService);
+  container.registerSingleton(
+    CHAT_TOKENS.SESSION_DRIVER_LOCK_COORDINATOR,
+    SessionDriverLockCoordinator,
+  );
+  // Registered BEFORE `SESSION`, which injects it. Its constructor subscribes
+  // to the adapter's queued follow-up states (TASK_2026_884).
+  container.registerSingleton(
+    CHAT_TOKENS.FOLLOW_UP_QUEUE,
+    ChatFollowUpQueueService,
+  );
   // No output-style registration here. `OutputStyleSessionActivationService`
   // moved to `output-styles` when the CLI-agent spawn path started needing the
   // same composition, and `registerOutputStyleServices` — which every host
   // already calls — binds it under `OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION`.
   container.registerSingleton(CHAT_TOKENS.SESSION, ChatSessionService);
+  container.registerSingleton(CHAT_TOKENS.CARRY_OVER, ChatCarryOverService);
+  // The carry-over's request-ID tags for `SESSION_ID_RESOLVED` (TASK_2026_865).
+  // Bound under the `cli-agent-runtime` token because the broadcaster lives
+  // there and cannot import this lib; the same singleton as `CARRY_OVER`.
+  container.register(CLI_AGENT_RUNTIME_TOKENS.CARRY_OVER_RESOLUTION_TAGS, {
+    useToken: CHAT_TOKENS.CARRY_OVER,
+  });
+  const surfaceSubmitTurnOptions: SurfaceSubmitTurnOptions = {
+    dispatchDeadlineMs: SURFACE_SUBMIT_DISPATCH_DEADLINE_MS,
+  };
+  container.register(SURFACE_SUBMIT_TURN_OPTIONS, {
+    useValue: surfaceSubmitTurnOptions,
+  });
+  container.registerSingleton(
+    CHAT_TOKENS.SURFACE_SUBMIT_TURN,
+    SurfaceSubmitTurnService,
+  );
+  // The chat-path host port for child sessions (TASK_2026_584). Bound under
+  // the `cli-agent-runtime` token because the spawner that consumes it lives
+  // there and cannot import this lib. Resolves `SESSION` lazily.
+  container.registerSingleton(
+    CLI_AGENT_RUNTIME_TOKENS.CHILD_CHAT_SESSION_HOST,
+    ChildChatSessionHostAdapter,
+  );
+  // Null default: a host that admits provider-session profiles binds the
+  // probe before the auth handlers resolve; every other host sends no rows.
+  // A factory is required: tsyringe treats `{ useValue: null }` as a class
+  // provider (its check is `useValue != undefined`), so resolving it throws.
+  if (!container.isRegistered(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, true)) {
+    container.register(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, {
+      useFactory: () => null,
+    });
+  }
+  if (container.isRegistered(LANE_ROUTING_TOKENS.CHILD_SETTING_ROUTER, true)) {
+    container.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_SETTING_ROUTER, {
+      useToken: LANE_ROUTING_TOKENS.CHILD_SETTING_ROUTER,
+    });
+  }
 
   // A fresh session streams under its tabId until the SDK reports the real
   // UUID. Same wiring `SessionTurnStateRegistry` gets in
@@ -92,9 +175,17 @@ export function registerChatServices(container: DependencyContainer): void {
       .resolve<SessionIdResolvedCallbackRegistry>(
         SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
       )
-      .register(({ tabId, realSessionId }) => {
+      .register(({ tabId, realSessionId, isNewSession }) => {
         if (tabId) {
           mcpStatus.rekey(tabId, realSessionId);
+        }
+        // A session the SDK just minted has no durable resume state to load,
+        // so its registry view is already complete. Marking it lets its
+        // session end queue the resume-state write synchronously.
+        if (isNewSession) {
+          container
+            .resolve<SubagentRegistryService>(TOKENS.SUBAGENT_REGISTRY_SERVICE)
+            .hydrateResumeState(realSessionId, {});
         }
       });
   }

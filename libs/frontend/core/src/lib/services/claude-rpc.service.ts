@@ -16,13 +16,29 @@ import {
   SubagentQueryResult,
   SubagentCommandResult,
   type RpcUserErrorCode,
+  parseRpcUserErrorCode,
+  CHAT_ADMISSION_RPC_TIMEOUT_MS,
 } from '@ptah-extension/shared';
+
+/** Renderer-side timeout for an RPC whose caller passes none. */
+export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+
+/**
+ * Methods that can run a named Claude account admission before the host
+ * answers (D72): a new chat, a `chat:continue` that auto-resumes an inactive
+ * session, and an activating `chat:resume`. They default to
+ * {@link CHAT_ADMISSION_RPC_TIMEOUT_MS}, which outlasts the host's admission
+ * budget; an explicit `options.timeout` still wins.
+ */
+const CHAT_ADMISSION_RPC_METHODS: ReadonlySet<RpcMethodName> =
+  new Set<RpcMethodName>(['chat:start', 'chat:continue', 'chat:resume']);
 
 /**
  * Options for RPC calls
  */
 export interface RpcCallOptions {
-  timeout?: number; // milliseconds, default: 30000
+  /** Milliseconds; default `DEFAULT_RPC_TIMEOUT_MS`, or `CHAT_ADMISSION_RPC_TIMEOUT_MS` for chat admission methods. */
+  timeout?: number;
   /**
    * Optional AbortSignal — when fired, the pending call is dropped and the
    * promise resolves with `success=false, error='RPC aborted: <method>'`.
@@ -72,7 +88,7 @@ interface RpcResponse<T = unknown> {
   data?: T;
   error?: string | { message: string };
   /** Error code for programmatic handling — see RpcUserErrorCode for all values. */
-  errorCode?: RpcUserErrorCode;
+  errorCode?: unknown;
   correlationId: string;
 }
 
@@ -132,7 +148,11 @@ export class ClaudeRpcService implements MessageHandler {
     options?: RpcCallOptions,
   ): Promise<RpcResult<RpcMethodResult<T>>> {
     const correlationId = CorrelationId.create();
-    const timeout = options?.timeout ?? 30000;
+    const timeout =
+      options?.timeout ??
+      (CHAT_ADMISSION_RPC_METHODS.has(method)
+        ? CHAT_ADMISSION_RPC_TIMEOUT_MS
+        : DEFAULT_RPC_TIMEOUT_MS);
     const signal = options?.signal;
     if (signal?.aborted) {
       return new RpcResult<RpcMethodResult<T>>(
@@ -177,7 +197,7 @@ export class ClaudeRpcService implements MessageHandler {
             response.success,
             response.data,
             errorStr,
-            response.errorCode,
+            parseRpcUserErrorCode(response.errorCode),
           ),
         );
       }) as (response: RpcResponse<unknown>) => void);
@@ -353,11 +373,18 @@ export class ClaudeRpcService implements MessageHandler {
     userMessageId: string,
     dryRun?: boolean,
     anchorHint?: MessageAnchorHint,
+    systemPrompt?: string,
   ): Promise<RpcResult<SessionRewindResult>> {
     const timeout = dryRun === true ? 15000 : 60000;
     return this.call(
       'session:rewindFiles',
-      { sessionId, userMessageId, dryRun, anchorHint },
+      {
+        sessionId,
+        userMessageId,
+        dryRun,
+        anchorHint,
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+      },
       { timeout },
     );
   }
@@ -399,15 +426,5 @@ export class ClaudeRpcService implements MessageHandler {
     taskId: string,
   ): Promise<RpcResult<SubagentCommandResult>> {
     return this.call('subagent:stop', { sessionId, taskId });
-  }
-
-  /**
-   * Interrupt the entire active session (all running subagents in scope).
-   * @param sessionId - Session to interrupt
-   */
-  async interruptSubagentSession(
-    sessionId: SessionId,
-  ): Promise<RpcResult<SubagentCommandResult>> {
-    return this.call('subagent:interrupt', { sessionId });
   }
 }

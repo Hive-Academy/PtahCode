@@ -31,8 +31,12 @@ import type {
   SessionIdResolvedPayload,
 } from '@ptah-extension/agent-sdk';
 import { CuratorRateLimitService } from '@ptah-extension/agent-sdk';
-import { MemoryTriggerService } from './memory-trigger.service';
+import {
+  MAX_FAILED_PASS_RETRIES,
+  MemoryTriggerService,
+} from './memory-trigger.service';
 import type { MemoryCuratorService } from '../memory-curator.service';
+import { curatorRunMessage } from '../curator-llm/curator-activity-log';
 import type {
   ObservationQueueInsert,
   ObservationQueueRow,
@@ -197,7 +201,6 @@ function makeWorkspace(
     'memory.triggers.idleMs': 600000,
     'memory.triggers.turnThreshold': 20,
     'memory.triggers.bootScan': false,
-    'memory.triggers.preCompact': true,
     'memory.triggers.userPromptSubmit.enabled': true,
     'memory.triggers.userPromptSubmit.cueList': [
       'remember (this|that)',
@@ -234,6 +237,7 @@ function makeCurator(): MemoryCuratorService {
     pushEvent: jest.fn(),
     recentEvents: jest.fn(() => []),
     lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+    forgetSession: jest.fn(),
     rekeySession: jest.fn(),
   } as unknown as MemoryCuratorService;
 }
@@ -337,6 +341,7 @@ function buildService(opts?: {
   rateLimiter?: CuratorRateLimitService;
   transcriptText?: string;
   observationQueue?: FakeQueueStore;
+  logger?: Logger;
 }): {
   service: MemoryTriggerService;
   activity: ActivityHarness;
@@ -365,6 +370,7 @@ function buildService(opts?: {
   rateLimiter: CuratorRateLimitService;
   queue: FakeQueueStore;
   transcriptReader: ITranscriptReader;
+  logger: Logger;
 } {
   const activity = makeActivityRegistry();
   const sessionEnd = makeSessionEndRegistry();
@@ -381,8 +387,9 @@ function buildService(opts?: {
     opts?.rateLimiter ?? new CuratorRateLimitService(makeLogger());
   const queue = opts?.observationQueue ?? makeObservationQueue();
   const transcriptReader = makeTranscriptReader(opts?.transcriptText ?? '');
+  const logger = opts?.logger ?? makeLogger();
   const service = new MemoryTriggerService(
-    makeLogger(),
+    logger,
     curator,
     activity.registry,
     sessionEnd.endRegistry,
@@ -432,6 +439,7 @@ function buildService(opts?: {
     rateLimiter,
     queue,
     transcriptReader,
+    logger,
   };
 }
 
@@ -463,6 +471,7 @@ function postToolUsePayload(
   overrides?: Partial<PostToolUsePayload>,
 ): PostToolUsePayload {
   return {
+    toolUseId: 'toolu-test',
     toolName: 'Bash',
     toolInput: { command: 'git commit -m "feat: hello"' },
     toolOutput: '',
@@ -683,6 +692,39 @@ describe('MemoryTriggerService', () => {
     );
   });
 
+  it('logs a rejected asynchronous turn-complete dispatch', async () => {
+    const logger = makeLogger();
+    const { service, stop } = buildService({
+      logger,
+      workspace: makeWorkspace({
+        'memory.triggers.idleMs': 0,
+        'memory.triggers.turnThreshold': 1,
+      }),
+    });
+    jest
+      .spyOn(
+        service as unknown as {
+          tryEpisodeCurate: () => Promise<void> | null;
+        },
+        'tryEpisodeCurate',
+      )
+      .mockReturnValue(Promise.reject(new Error('provider unavailable')));
+
+    service.start();
+    stop.fire(stopPayload());
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(logger.error).toHaveBeenCalledWith(
+      '[memory-curator] asynchronous curate trigger failed',
+      expect.objectContaining({
+        sessionId: 's1',
+        source: 'turn-complete',
+        error: 'provider unavailable',
+      }),
+    );
+  });
+
   it('turn counter resets after firing', async () => {
     const { service, stop, curator } = buildService({
       workspace: makeWorkspace({
@@ -747,7 +789,11 @@ describe('MemoryTriggerService', () => {
       timestamp: 1,
     });
     expect(jest.getTimerCount()).toBe(1);
-    sessionEnd.endActive.current?.({ sessionId: 's1', workspaceRoot: '/ws' });
+    sessionEnd.endActive.current?.({
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      cause: 'user-stop',
+    });
     expect(jest.getTimerCount()).toBe(0);
     jest.advanceTimersByTime(200);
     expect(curator.curate).not.toHaveBeenCalled();
@@ -859,6 +905,238 @@ describe('MemoryTriggerService', () => {
     stop.fire(stopPayload({ timestamp: 3 }));
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(curator.curate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('MemoryTriggerService — memory master pause and resume', () => {
+  it('pauses a real buffered episode and re-arms its idle boundary once on resume', async () => {
+    jest.useFakeTimers();
+    const enabled = { value: true };
+    let configurationListener:
+      | ((event: { affectsConfiguration: (key: string) => boolean }) => void)
+      | undefined;
+    const workspace = makeWorkspace({ 'memory.triggers.idleMs': 1 });
+    (workspace.getConfiguration as jest.Mock).mockImplementation(
+      (_section: string, key: string, fallback: unknown) =>
+        key === 'memory.enabled'
+          ? enabled.value
+          : key === 'memory.triggers.idleMs'
+            ? 1
+            : key === 'memory.triggers.maxCuratesPerHour'
+              ? 1
+              : fallback,
+    );
+    (workspace.onDidChangeConfiguration as jest.Mock).mockImplementation(
+      (listener) => {
+        configurationListener = listener;
+        return { dispose: () => undefined };
+      },
+    );
+    const { service, activity, stop, curator } = buildService({ workspace });
+    service.start();
+    // A completed assistant turn populates the episode. Without the pause
+    // gate, this idle timer reaches `curate`, making the negative assertion
+    // non-vacuous.
+    stop.fire(
+      stopPayload({
+        sessionId: 'paused-idle',
+        workspaceRoot: '/ws',
+        lastAssistantMessage: 'The important buffered episode content.',
+      }),
+    );
+    activity.registry.notifyAll({
+      sessionId: 'paused-idle',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+    enabled.value = false;
+    configurationListener?.({
+      affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+    });
+    await jest.advanceTimersByTimeAsync(10);
+
+    expect(curator.curate).not.toHaveBeenCalled();
+    enabled.value = true;
+    configurationListener?.({
+      affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+    });
+    await jest.advanceTimersByTimeAsync(1);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(10);
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    service.stop();
+    jest.useRealTimers();
+  });
+
+  it('does not curate when an external edit pauses the live idle fire', async () => {
+    jest.useFakeTimers();
+    const enabled = { value: true };
+    const workspace = makeWorkspace({ 'memory.triggers.idleMs': 1 });
+    (workspace.getConfiguration as jest.Mock).mockImplementation(
+      (_section: string, key: string, fallback: unknown) =>
+        key === 'memory.enabled'
+          ? enabled.value
+          : key === 'memory.triggers.idleMs'
+            ? 1
+            : fallback,
+    );
+    const { service, activity, stop, curator } = buildService({ workspace });
+    service.start();
+    stop.fire(
+      stopPayload({
+        sessionId: 'external-idle',
+        lastAssistantMessage: 'Buffered before the external settings edit.',
+      }),
+    );
+    activity.registry.notifyAll({
+      sessionId: 'external-idle',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+
+    // No configuration event is delivered for the external settings edit.
+    enabled.value = false;
+    await jest.advanceTimersByTimeAsync(1);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(curator.curate).not.toHaveBeenCalled();
+
+    enabled.value = true;
+    activity.registry.notifyAll({
+      sessionId: 'resume-external-idle',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+    await jest.advanceTimersByTimeAsync(1);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    service.stop();
+    jest.useRealTimers();
+  });
+
+  it('re-arms quiet episodes only on resume and only when idle retry admission is open', () => {
+    const enabled = { value: true };
+    let configurationListener:
+      | ((event: { affectsConfiguration: (key: string) => boolean }) => void)
+      | undefined;
+    const workspace = makeWorkspace({ 'memory.triggers.idleMs': 1 });
+    (workspace.getConfiguration as jest.Mock).mockImplementation(
+      (_section: string, key: string, fallback: unknown) =>
+        key === 'memory.enabled'
+          ? enabled.value
+          : key === 'memory.triggers.idleMs'
+            ? 1
+            : key === 'memory.triggers.maxCuratesPerHour'
+              ? 1
+              : fallback,
+    );
+    (workspace.onDidChangeConfiguration as jest.Mock).mockImplementation(
+      (listener) => {
+        configurationListener = listener;
+        return { dispose: () => undefined };
+      },
+    );
+    const { service, activity, stop, curator, rateLimiter } = buildService({
+      workspace,
+    });
+    service.start();
+    stop.fire(
+      stopPayload({
+        sessionId: 'quiet-backoff',
+        lastAssistantMessage: 'Keep this quiet episode buffered.',
+      }),
+    );
+    activity.registry.notifyAll({
+      sessionId: 'quiet-backoff',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+    enabled.value = false;
+    configurationListener?.({
+      affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+    });
+    (curator.networkDeferralMs as jest.Mock).mockReturnValue(1_000);
+    enabled.value = true;
+    configurationListener?.({
+      affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+    });
+
+    const sessions = (
+      service as unknown as {
+        sessions: Map<string, { idleTimer: unknown }>;
+      }
+    ).sessions;
+    expect(sessions.get('quiet-backoff')?.idleTimer).toBeNull();
+
+    (curator.networkDeferralMs as jest.Mock).mockReturnValue(0);
+    activity.registry.notifyAll({
+      sessionId: 'another-session',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+    expect(sessions.get('quiet-backoff')?.idleTimer).toBeNull();
+
+    enabled.value = false;
+    configurationListener?.({
+      affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+    });
+    rateLimiter.tryAcquire('memory.curate', 1);
+    enabled.value = true;
+    configurationListener?.({
+      affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+    });
+    expect(sessions.get('quiet-backoff')?.idleTimer).toBeNull();
+    service.stop();
+  });
+
+  it('boots paused and re-arms its owed boot scan exactly once on resume activity', () => {
+    const enabled = { value: false };
+    const workspace = makeWorkspace({
+      'memory.triggers.bootScan': true,
+      'memory.triggers.bootScanDelayMs': 60_000,
+    });
+    (workspace.getConfiguration as jest.Mock).mockImplementation(
+      (_section: string, key: string, fallback: unknown) =>
+        key === 'memory.enabled' ? enabled.value : fallback,
+    );
+    const { service, activity } = buildService({ workspace });
+    service.start();
+    const state = service as unknown as {
+      bootScanArmed: boolean;
+      bootScanOwed: boolean;
+    };
+    expect(state.bootScanOwed).toBe(true);
+    expect(state.bootScanArmed).toBe(false);
+
+    enabled.value = true;
+    activity.registry.notifyAll({
+      sessionId: 'resume-session',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+    const scheduler = (service as unknown as { bootScanScheduler: unknown })
+      .bootScanScheduler;
+    activity.registry.notifyAll({
+      sessionId: 'resume-session-2',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+      role: 'assistant',
+    });
+
+    expect(state.bootScanArmed).toBe(true);
+    expect(state.bootScanOwed).toBe(false);
+    expect(
+      (service as unknown as { bootScanScheduler: unknown }).bootScanScheduler,
+    ).toBe(scheduler);
+    service.stop();
   });
 });
 
@@ -1229,6 +1507,32 @@ describe('MemoryTriggerService — episode / failure / session-end', () => {
     expect(snippet.endsWith('…')).toBe(true);
   });
 
+  it('tool-failure event never carries a secret from the tool failure text', async () => {
+    const { service, toolFailure, curator } = buildService();
+    service.start();
+    const sentinel = 'sk-ant-SENTINEL0123456789abcdef';
+    const rawError = `401 from https://bot:SENTINELpw@api.example.com Authorization: Bearer ${sentinel}`;
+    toolFailure.fire({
+      toolName: 'WebFetch',
+      toolInput: { url: 'https://api.example.com' },
+      error: rawError,
+      isInterrupt: false,
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      timestamp: 10,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const pushed = (curator.pushEvent as jest.Mock).mock.calls.filter(
+      ([e]: [{ kind: string }]) => e.kind === 'tool-failure',
+    );
+    expect(pushed).toHaveLength(1);
+    const wire = JSON.stringify(pushed[0][0]);
+    expect(wire).not.toContain('SENTINEL');
+    expect(pushed[0][0].stats.error).toContain('401 from https://');
+    expect(pushed[0][0].stats.error).toContain('[REDACTED]');
+  });
+
   it('recovery-only episode (turnCount === 0) does NOT fire episode-trigger', async () => {
     const { service, toolFailure, postToolUse, curator } = buildService({
       workspace: makeWorkspace({
@@ -1347,12 +1651,138 @@ describe('MemoryTriggerService — episode / failure / session-end', () => {
     });
     service.start();
     stop.fire(stopPayload());
-    sessionEnd.endActive.current?.({ sessionId: 's1', workspaceRoot: '/ws' });
+    sessionEnd.endActive.current?.({
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      cause: 'user-stop',
+    });
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(curator.pushEvent).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'session-end-trigger' }),
     );
     expect(curator.curate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears failed-pass state after a rekeyed session-end pass settles', async () => {
+    let settle: ((value: Record<string, unknown>) => void) | undefined;
+    const curator = {
+      ...makeCurator(),
+      curate: jest.fn(
+        () =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            settle = resolve;
+          }),
+      ),
+    } as unknown as MemoryCuratorService;
+    const { service, stop, sessionEndHook } = buildService({
+      curator,
+      workspace: makeWorkspace({
+        'memory.triggers.idleMs': 0,
+        'memory.triggers.turnThreshold': 0,
+      }),
+    });
+    service.start();
+    stop.fire(stopPayload());
+    sessionEndHook.fire({
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      reason: 'clear',
+      timestamp: 20,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const internals = service as unknown as {
+      failedPasses: Map<string, number>;
+    };
+    internals.failedPasses.set('s1', 1);
+    service.rekeySession('s1', 's2');
+    settle?.({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(internals.failedPasses).toEqual(new Map());
+  });
+
+  it('does not clear failure state when session end coalesces with an in-flight pass', async () => {
+    let settle: ((value: Record<string, unknown>) => void) | undefined;
+    const curator = {
+      ...makeCurator(),
+      curate: jest.fn(
+        () =>
+          new Promise<Record<string, unknown>>((resolve) => (settle = resolve)),
+      ),
+    } as unknown as MemoryCuratorService;
+    const { service, stop, sessionEndHook } = buildService({
+      curator,
+      workspace: makeWorkspace({
+        'memory.triggers.idleMs': 0,
+        'memory.triggers.turnThreshold': 1,
+      }),
+    });
+    service.start();
+    stop.fire(stopPayload());
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const internals = service as unknown as {
+      failedPasses: Map<string, number>;
+    };
+    internals.failedPasses.set('s1', 1);
+    sessionEndHook.fire({
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      reason: 'clear',
+      timestamp: 20,
+    });
+    settle?.({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(internals.failedPasses.get('s1')).toBe(2);
+  });
+
+  it('does not reattach an episode after a failed session-end pass', async () => {
+    const curator = {
+      ...makeCurator(),
+      curate: jest.fn().mockResolvedValue({
+        outcome: 'failed',
+        extracted: 0,
+        merged: 0,
+        created: 0,
+        skipped: 0,
+      }),
+    } as unknown as MemoryCuratorService;
+    const { service, stop, sessionEndHook } = buildService({
+      curator,
+      workspace: makeWorkspace({
+        'memory.triggers.idleMs': 0,
+        'memory.triggers.turnThreshold': 0,
+      }),
+    });
+    service.start();
+    stop.fire(stopPayload());
+    sessionEndHook.fire({
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      reason: 'clear',
+      timestamp: 20,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(
+      (
+        service as unknown as {
+          episodes: { snapshot(id: string): { isEmpty: boolean } };
+        }
+      ).episodes.snapshot('s1').isEmpty,
+    ).toBe(true);
   });
 
   it('SessionEnd hook with empty episode does not curate', async () => {
@@ -1386,6 +1816,22 @@ describe('MemoryTriggerService — episode / failure / session-end', () => {
     });
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(curator.curate).not.toHaveBeenCalled();
+  });
+
+  it('session end drops the curator PreCompact watermark even with sessionEnd curation disabled', () => {
+    const { service, sessionEndHook, curator } = buildService({
+      workspace: makeWorkspace({
+        'memory.triggers.sessionEnd.enabled': false,
+      }),
+    });
+    service.start();
+    sessionEndHook.fire({
+      sessionId: 's1',
+      workspaceRoot: '/ws',
+      reason: 'clear',
+      timestamp: 20,
+    });
+    expect(curator.forgetSession).toHaveBeenCalledWith('s1');
   });
 });
 
@@ -1774,6 +2220,7 @@ describe('MemoryTriggerService — observation queue side effects', () => {
     const { service, postToolUse, queue } = buildService();
     service.start();
     postToolUse.fire({
+      toolUseId: 'toolu-test',
       toolName: 'Read',
       toolInput: { file_path: '/ws/src/index.ts' },
       toolOutput: 'file contents',
@@ -1791,6 +2238,7 @@ describe('MemoryTriggerService — observation queue side effects', () => {
     );
     queue.inserts.length = 0;
     postToolUse.fire({
+      toolUseId: 'toolu-test',
       toolName: 'Edit',
       toolInput: { file_path: '/ws/src/index.ts' },
       toolOutput: 'updated',
@@ -1899,6 +2347,7 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
       pushEvent: jest.fn(),
       recentEvents: jest.fn(() => []),
       lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+      forgetSession: jest.fn(),
     } as unknown as MemoryCuratorService;
     const { service, stop, queue } = buildService({
       curator: failingCurator,
@@ -1955,6 +2404,7 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
         pushEvent: jest.fn(),
         recentEvents: jest.fn(() => []),
         lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+        forgetSession: jest.fn(),
         rekeySession: jest.fn(),
       } as unknown as MemoryCuratorService;
     }
@@ -2080,6 +2530,7 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
       pushEvent: jest.fn(),
       recentEvents: jest.fn(() => []),
       lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+      forgetSession: jest.fn(),
     } as unknown as MemoryCuratorService;
     const { service, stop } = buildService({
       curator: blockingCurator,
@@ -2158,6 +2609,28 @@ describe('MemoryTriggerService — rekeySession (TASK_2026_296)', () => {
     expect(h.sessionIdResolved.registry.size).toBe(0);
   });
 
+  it("rekeys a Codex tab without moving another tab's armed state", async () => {
+    const h = armed(100_000);
+    const codexTab = 'd6596760-14ac-4961-bb50-3f13893e60d1';
+    const codexThread = '99728cd0-f06d-47b0-b83c-575c1797f094';
+    arm(h, TAB_ID);
+    arm(h, codexTab);
+    h.sessionIdResolved.fire({
+      tabId: codexTab,
+      realSessionId: codexThread,
+      isNewSession: true,
+      timestamp: Date.now(),
+    });
+    jest.advanceTimersByTime(100_001);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(h.curator.pushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'idle-trigger', sessionId: TAB_ID }),
+    );
+    expect(h.curator.pushEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'idle-trigger', sessionId: codexThread }),
+    );
+  });
+
   // The literal context.md acceptance criterion (plan §6e spec 2).
   it('a SessionEnd under the UUID clears state registered under the tabId, timer included', async () => {
     const h = armed();
@@ -2174,6 +2647,7 @@ describe('MemoryTriggerService — rekeySession (TASK_2026_296)', () => {
     h.sessionEnd.endActive.current?.({
       sessionId: REAL_ID,
       workspaceRoot: '/ws',
+      cause: 'user-stop',
     });
     for (let i = 0; i < 8; i++) await Promise.resolve();
     (h.curator.curate as jest.Mock).mockClear();
@@ -2192,6 +2666,7 @@ describe('MemoryTriggerService — rekeySession (TASK_2026_296)', () => {
     h.sessionEnd.endActive.current?.({
       sessionId: TAB_ID,
       workspaceRoot: '/ws',
+      cause: 'user-stop',
     });
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(h.curator.curate).not.toHaveBeenCalled();
@@ -2319,6 +2794,7 @@ describe('MemoryTriggerService — rekeySession (TASK_2026_296)', () => {
     h.sessionEnd.endActive.current?.({
       sessionId: TAB_ID,
       workspaceRoot: '/ws',
+      cause: 'user-stop',
     });
     for (let i = 0; i < 8; i++) await Promise.resolve();
 
@@ -2362,6 +2838,7 @@ describe('MemoryTriggerService — capture gating and caches (TASK_2026_323)', (
     postToolUse.fire(postToolUsePayload());
     userPromptSubmit.fire(userPromptPayload());
     postToolUse.fire({
+      toolUseId: 'toolu-test',
       toolName: 'Read',
       toolInput: { file_path: '/a.ts' },
       toolOutput: 'file contents',
@@ -2530,6 +3007,7 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
       pushEvent: jest.fn(),
       recentEvents: jest.fn(() => []),
       lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+      forgetSession: jest.fn(),
       rekeySession: jest.fn(),
     } as unknown as MemoryCuratorService;
   }
@@ -2604,6 +3082,30 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
     expect(rateLimiter.snapshot('memory.curate')?.count ?? 0).toBe(0);
   });
 
+  it('refunds the slot of a pass the curator provider cannot run', async () => {
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const curator = heldCurator({ value: 0 });
+    (curator.curate as jest.Mock).mockResolvedValue({
+      outcome: 'stalled',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'provider-unsupported',
+    });
+    const { service, userPromptSubmit } = buildService({
+      curator,
+      rateLimiter,
+    });
+    service.start();
+
+    userPromptSubmit.fire(userPromptPayload());
+    for (let i = 0; i < 16; i++) await Promise.resolve();
+
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    expect(rateLimiter.snapshot('memory.curate')?.count ?? 0).toBe(0);
+  });
+
   it('keeps the slot of a pass that dispatched and found the provider unreachable', async () => {
     const rateLimiter = new CuratorRateLimitService(makeLogger());
     const curator = heldCurator({ value: 0 });
@@ -2624,5 +3126,445 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
     for (let i = 0; i < 16; i++) await Promise.resolve();
 
     expect(rateLimiter.snapshot('memory.curate')?.count).toBe(1);
+  });
+});
+
+/**
+ * TASK_2026_621 silent drop (a). A pass whose extract or resolve call failed
+ * with a non-network error was reported `'ran'`, and `invokeCurate` marked the
+ * drained rows processed — the observations were lost without a memory ever
+ * being written. A `'failed'` pass now keeps them for a bounded number of
+ * consecutive retries per session, then gives up loudly.
+ */
+describe('MemoryTriggerService — a failed curation pass keeps its input, bounded (TASK_2026_621)', () => {
+  const FAILED = {
+    outcome: 'failed',
+    extracted: 0,
+    merged: 0,
+    created: 0,
+    skipped: 0,
+  } as const;
+  const RAN = { ...FAILED, outcome: 'ran' } as const;
+  const GIVE_UP =
+    '[memory-curator] curation pass failed after every retry; observations marked processed uncurated';
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: FAKE_CLOCK_EPOCH });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function harness() {
+    const curator = makeCurator();
+    const queue = makeObservationQueue();
+    const built = buildService({
+      curator,
+      observationQueue: queue,
+      workspace: makeWorkspace({
+        'memory.triggers.idleMs': 0,
+        'memory.triggers.turnThreshold': 1,
+        'memory.triggers.maxCuratesPerHour': 100,
+      }),
+    });
+    built.service.start();
+    let t = FAKE_CLOCK_EPOCH;
+    /** One Stop-driven pass, past the per-session coalesce window. */
+    const pass = async (): Promise<void> => {
+      t += 5001;
+      jest.setSystemTime(new Date(t));
+      built.stop.fire(stopPayload({ lastAssistantMessage: `turn at ${t}` }));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+    };
+    return { ...built, curator, queue, pass };
+  }
+
+  it('keeps the drained rows unprocessed and re-drains them on the next pass', async () => {
+    const h = harness();
+    (h.curator.curate as jest.Mock).mockResolvedValue(FAILED);
+
+    await h.pass();
+    expect(h.curator.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+    const rows = h.queue.rowsBySession.get('s1') ?? [];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.processedAt === null)).toBe(true);
+    const firstPassIds = rows.map((r) => r.id);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] curation pass failed; observations kept for a retry',
+      expect.objectContaining({ sessionId: 's1', failures: 1 }),
+    );
+
+    // The retry succeeds: every row from both turns is consumed by it.
+    (h.curator.curate as jest.Mock).mockResolvedValue(RAN);
+    await h.pass();
+    expect(h.curator.curate).toHaveBeenCalledTimes(2);
+    expect(h.queue.markProcessed).toHaveBeenCalledTimes(1);
+    const consumed = h.queue.markProcessed.mock.calls[0][0] as number[];
+    expect(consumed).toEqual(expect.arrayContaining(firstPassIds));
+    expect(consumed.length).toBeGreaterThan(firstPassIds.length);
+  });
+
+  it(`gives up after ${MAX_FAILED_PASS_RETRIES} retries so a failing transcript is not re-fed forever`, async () => {
+    const h = harness();
+    (h.curator.curate as jest.Mock).mockResolvedValue(FAILED);
+
+    for (let i = 0; i < MAX_FAILED_PASS_RETRIES; i++) await h.pass();
+    expect(h.curator.curate).toHaveBeenCalledTimes(MAX_FAILED_PASS_RETRIES);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+    await h.pass();
+    expect(h.queue.markProcessed).toHaveBeenCalledTimes(1);
+    const rows = h.queue.rowsBySession.get('s1') ?? [];
+    expect(rows.every((r) => r.processedAt !== null)).toBe(true);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      GIVE_UP,
+      expect.objectContaining({
+        sessionId: 's1',
+        failures: MAX_FAILED_PASS_RETRIES + 1,
+        observations: rows.length,
+      }),
+    );
+  });
+
+  it('a pass that ran resets the failure count', async () => {
+    const h = harness();
+    const curate = h.curator.curate as jest.Mock;
+    curate.mockResolvedValue(FAILED);
+    for (let i = 0; i < MAX_FAILED_PASS_RETRIES; i++) await h.pass();
+    curate.mockResolvedValueOnce(RAN);
+    await h.pass();
+    expect(h.queue.markProcessed).toHaveBeenCalledTimes(1);
+
+    // A fresh failure after the reset is retried again, not given up on.
+    await h.pass();
+    expect(h.queue.markProcessed).toHaveBeenCalledTimes(1);
+    expect(h.logger.warn).not.toHaveBeenCalledWith(GIVE_UP, expect.anything());
+  });
+});
+
+describe('MemoryTriggerService — failure events carry fixed sentences (TASK_2026_878)', () => {
+  const SENTINEL = 'upstream 401 key=sk-SENTINEL-7f3a https://internal.example';
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: FAKE_CLOCK_EPOCH });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function errorEvents(curator: MemoryCuratorService): unknown[] {
+    return (curator.pushEvent as jest.Mock).mock.calls
+      .map(([event]: [{ kind: string }]) => event)
+      .filter((event: { kind: string }) => event.kind === 'error');
+  }
+
+  it('a thrown trigger curate pushes the curator-error sentence and logs the raw text', async () => {
+    const curator = makeCurator();
+    (curator.curate as jest.Mock).mockRejectedValue(new Error(SENTINEL));
+    const logger = makeLogger();
+    const { service, postToolUse } = buildService({ curator, logger });
+    service.start();
+
+    postToolUse.fire(postToolUsePayload());
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const events = errorEvents(curator);
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'error',
+        sessionId: 's1',
+        error: curatorRunMessage('curator-error'),
+      }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain('sk-SENTINEL');
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] trigger curate failed',
+      expect.objectContaining({ error: SENTINEL }),
+    );
+  });
+
+  it('a thrown boot scan pushes the curator-error sentence and logs the raw text', async () => {
+    const curator = makeCurator();
+    const logger = makeLogger();
+    const workspace = makeWorkspace();
+    (workspace.getWorkspaceRoot as jest.Mock).mockImplementation(() => {
+      throw new Error(SENTINEL);
+    });
+    const { service } = buildService({ curator, logger, workspace });
+
+    await (
+      service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+
+    const events = errorEvents(curator);
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'error',
+        error: curatorRunMessage('curator-error'),
+      }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain('sk-SENTINEL');
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] boot-scan failed',
+      { error: SENTINEL },
+    );
+  });
+});
+
+describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () => {
+  const STATS = {
+    outcome: 'ran',
+    extracted: 4,
+    merged: 1,
+    created: 2,
+    skipped: 0,
+  } as const;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: FAKE_CLOCK_EPOCH });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function harness(config: Partial<Record<string, unknown>> = {}) {
+    const queue = makeObservationQueue();
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const built = buildService({
+      observationQueue: queue,
+      rateLimiter,
+      workspace: makeWorkspace({
+        'memory.enabled': true,
+        'memory.triggers.sessionEnd.enabled': true,
+        'memory.triggers.maxCuratesPerHour': 100,
+        ...config,
+      }),
+    });
+    const curate = built.curator.curate as jest.Mock;
+    const inFlight = (): boolean =>
+      (
+        built.service as unknown as { inFlightCurates: Set<string> }
+      ).inFlightCurates.has('s1');
+    const enqueueRow = (): void => {
+      queue.store.enqueue({
+        sessionId: 's1',
+        workspaceRoot: '/ws',
+        kind: 'assistant-turn',
+        assistantMessage: 'did work',
+      });
+    };
+    return { ...built, queue, rateLimiter, curate, inFlight, enqueueRow };
+  }
+
+  it.each([
+    [{ 'memory.enabled': false }, 'memory-disabled'],
+    [{ 'memory.triggers.sessionEnd.enabled': false }, 'session-end-disabled'],
+    [{ 'memory.triggers.maxCuratesPerHour': 1 }, 'hourly-limit'],
+  ] as const)('gate %o gives gated/%s without a pass', async (config, gate) => {
+    const h = harness(config);
+    if (gate === 'hourly-limit') h.rateLimiter.tryAcquire('memory.curate', 1);
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({ kind: 'gated', gate });
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.inFlight()).toBe(false);
+  });
+
+  it('gives gated/in-flight while a pass for the session is running', async () => {
+    const h = harness();
+    let release: (value: unknown) => void = () => undefined;
+    h.curate.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const first = h.service.curateSessionForTaskEnd('s1', '/ws');
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(h.inFlight()).toBe(true);
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({ kind: 'gated', gate: 'in-flight' });
+
+    release(STATS);
+    await expect(first).resolves.toMatchObject({ kind: 'ran' });
+    expect(h.inFlight()).toBe(false);
+  });
+
+  it('holds on the network back-off before the hourly slot: stalled, transcript not read', async () => {
+    const h = harness();
+    (h.curator.networkDeferralMs as jest.Mock).mockReturnValue(30_000);
+    const acquire = jest.spyOn(h.rateLimiter, 'tryAcquire');
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({
+      kind: 'stalled',
+      reason: 'network-backoff',
+      transcript: 'not-read',
+    });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(h.transcriptReader.read).not.toHaveBeenCalled();
+    expect(h.curate).not.toHaveBeenCalled();
+  });
+
+  it('ran: returns the counts and marks the drained rows processed', async () => {
+    const h = harness();
+    h.enqueueRow();
+    h.curate.mockResolvedValueOnce(STATS);
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({
+      kind: 'ran',
+      counts: { extracted: 4, merged: 1, created: 2 },
+      transcript: 'read',
+    });
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+    expect(h.inFlight()).toBe(false);
+  });
+
+  it.each([
+    ['provider-cooling-down', undefined, false],
+    ['concurrency-slot-timeout', 'concurrency-slot-timeout', false],
+    ['network-backoff', 'network-backoff', true],
+    ['provider-unsupported', undefined, true],
+  ] as const)(
+    'stalled/%s keeps the rows (refund: %s / %s)',
+    async (reason, deferral, refunded) => {
+      const h = harness();
+      h.enqueueRow();
+      const refund = jest.spyOn(h.rateLimiter, 'refund');
+      h.curate.mockResolvedValueOnce({
+        ...STATS,
+        outcome: 'stalled',
+        reason,
+        ...(deferral ? { deferral } : {}),
+      });
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toEqual({ kind: 'stalled', reason, transcript: 'read' });
+      expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      expect(refund).toHaveBeenCalledTimes(refunded ? 1 : 0);
+      expect(h.inFlight()).toBe(false);
+    },
+  );
+
+  it('a stalled pass without a reason gives reason null', async () => {
+    const h = harness();
+    h.curate.mockResolvedValueOnce({ ...STATS, outcome: 'stalled' });
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({ kind: 'stalled', reason: null, transcript: 'read' });
+  });
+
+  it.each(['curator-error', 'auth-required'] as const)(
+    'failed/%s keeps the observations within the retry cap; the next failure marks them uncurated',
+    async (reason) => {
+      const h = harness();
+      h.enqueueRow();
+      h.curate.mockResolvedValue({ ...STATS, outcome: 'failed', reason });
+
+      for (let i = 0; i < MAX_FAILED_PASS_RETRIES; i++) {
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual({
+          kind: 'failed',
+          reason,
+          observations: 'kept',
+          transcript: 'read',
+        });
+      }
+      expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toEqual({
+        kind: 'failed',
+        reason,
+        observations: 'marked-uncurated',
+        transcript: 'read',
+      });
+      expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+      expect(h.inFlight()).toBe(false);
+    },
+  );
+
+  it('a transcript read failure still runs the pass and reports read-failed', async () => {
+    const h = harness();
+    (h.transcriptReader.read as jest.Mock).mockRejectedValueOnce(
+      new Error('ENOENT'),
+    );
+    h.curate.mockResolvedValueOnce(STATS);
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({
+      kind: 'ran',
+      counts: { extracted: 4, merged: 1, created: 2 },
+      transcript: 'read-failed',
+    });
+    expect(h.curate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a curate exception gives threw/pass with no error text in the result', async () => {
+    const h = harness();
+    h.curate.mockRejectedValueOnce(new Error('sk-test-123'));
+
+    const result = await h.service.curateSessionForTaskEnd('s1', '/ws');
+
+    expect(result).toEqual({ kind: 'threw', stage: 'pass' });
+    expect(JSON.stringify(result)).not.toContain('sk-test-123');
+    expect(h.inFlight()).toBe(false);
+  });
+
+  it('a gate that throws gives threw/unexpected and the promise resolves', async () => {
+    const h = harness();
+    jest.spyOn(h.rateLimiter, 'tryAcquire').mockImplementation(() => {
+      throw new Error('sk-test-456');
+    });
+
+    const result = await h.service.curateSessionForTaskEnd('s1', '/ws');
+
+    expect(result).toEqual({ kind: 'threw', stage: 'unexpected' });
+    expect(JSON.stringify(result)).not.toContain('sk-test-456');
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] task-end curate failed unexpectedly',
+      expect.objectContaining({ sessionId: 's1' }),
+    );
+    expect(h.inFlight()).toBe(false);
+  });
+
+  it('a pass that rejects before its own try releases the in-flight claim', async () => {
+    const workspace = makeWorkspace({
+      'memory.enabled': true,
+      'memory.triggers.sessionEnd.enabled': true,
+    });
+    const h = harness();
+    const real = h.workspace.getConfiguration as jest.Mock;
+    real.mockImplementation((section: string, key: string, def: unknown) => {
+      if (key === 'memory.triggers.maxObservationsPerCurate') {
+        throw new Error('settings store gone');
+      }
+      return (
+        workspace.getConfiguration as unknown as (
+          s: string,
+          k: string,
+          d: unknown,
+        ) => unknown
+      )(section, key, def);
+    });
+
+    await expect(
+      h.service.curateSessionForTaskEnd('s1', '/ws'),
+    ).resolves.toEqual({ kind: 'threw', stage: 'unexpected' });
+    expect(h.inFlight()).toBe(false);
+    expect(h.curate).not.toHaveBeenCalled();
   });
 });

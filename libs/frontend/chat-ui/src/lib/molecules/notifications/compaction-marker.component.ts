@@ -1,4 +1,10 @@
+import type {
+  CompactionMeasurement,
+  IdleCompactionNotice,
+} from '@ptah-extension/shared';
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 import {
+  inject,
   Component,
   computed,
   input,
@@ -6,26 +12,39 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { LucideAngularModule, Archive, X } from 'lucide-angular';
+import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
 import { MarkdownBlockComponent } from '@ptah-extension/markdown';
 
 @Component({
   selector: 'ptah-compaction-marker',
   standalone: true,
-  imports: [LucideAngularModule, MarkdownBlockComponent],
+  imports: [LucideAngularModule, MarkdownBlockComponent, PtahButtonDirective, PtahIconButtonDirective],
   template: `
     <!-- Compact inline chip -->
     <div
       class="inline-flex items-center gap-1.5 my-2 px-2 py-0.5 rounded-full border border-base-300 bg-base-200/40 text-xs text-base-content-muted max-w-full"
     >
       <lucide-angular [img]="ArchiveIcon" class="w-3 h-3 flex-shrink-0" />
-      <span class="font-medium text-base-content-muted">Context compacted</span>
+      <span
+        data-testid="compaction-marker-label"
+        class="font-medium text-base-content-muted"
+      >
+        @if (idleCompaction(); as idle) {
+          Compacted while idle to save usage before the prompt cache expired
+          (was {{ format(idle.preTokens) }} tokens).
+        } @else {
+          Context compacted
+        }
+      </span>
       @if (tokenLine(); as line) {
         <span class="opacity-60 truncate">· {{ line }}</span>
       }
       @if (summary()) {
         <button
           type="button"
-          class="btn btn-ghost btn-xs h-4 min-h-4 px-1 text-primary"
+          ptahButton
+          variant="ghost"
+          size="xs"
           (click)="open()"
         >
           View
@@ -47,9 +66,9 @@ import { MarkdownBlockComponent } from '@ptah-extension/markdown';
               <span class="font-bold text-base">Context compacted</span>
             </div>
             <button
-              class="btn btn-sm btn-circle btn-ghost"
+              ptahIconButton
+              label="Close compaction summary"
               type="button"
-              aria-label="Close compaction summary"
               (click)="close()"
             >
               <lucide-angular
@@ -66,7 +85,10 @@ import { MarkdownBlockComponent } from '@ptah-extension/markdown';
 
           <div class="flex-1 overflow-y-auto text-sm pr-1">
             @if (isOpen()) {
-              <ptah-markdown-block [content]="text" />
+              <ptah-markdown-block
+                [active]="surfaceActive()"
+                [content]="text"
+              />
             }
           </div>
         </div>
@@ -84,9 +106,12 @@ import { MarkdownBlockComponent } from '@ptah-extension/markdown';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CompactionMarkerComponent {
+  protected readonly surfaceActive = inject(SURFACE_ACTIVE);
+
   readonly summary = input<string | null>(null);
-  readonly preTokens = input<number | null>(null);
-  readonly postTokens = input<number | null>(null);
+  readonly boundaryId = input<string | undefined>();
+  readonly measurement = input<CompactionMeasurement | undefined>();
+  readonly idleCompaction = input<IdleCompactionNotice | undefined>();
   readonly durationMs = input<number | null>(null);
 
   protected readonly ArchiveIcon = Archive;
@@ -95,11 +120,20 @@ export class CompactionMarkerComponent {
   protected readonly isOpen = this._isOpen.asReadonly();
 
   protected readonly tokenLine = computed<string | null>(() => {
-    const pre = this.preTokens();
-    const post = this.postTokens();
-    if (pre === null || post === null) return null;
-    const prefix = pre > post ? 'shrank ' : '';
-    const base = `${prefix}${this.format(pre)} → ${this.format(post)} tokens`;
+    const pair = this.measurement();
+    if (
+      !pair ||
+      pair.source !== 'sdk-compact-metadata' ||
+      !pair.boundaryId ||
+      pair.boundaryId !== this.boundaryId() ||
+      !Number.isFinite(pair.preTokens) ||
+      pair.preTokens < 0 ||
+      !Number.isFinite(pair.postTokens) ||
+      pair.postTokens < 0 ||
+      pair.preTokens <= pair.postTokens
+    )
+      return null;
+    const base = `shrank ${this.format(pair.preTokens)} \u2192 ${this.format(pair.postTokens)} tokens`;
     const ms = this.durationMs();
     if (ms === null) return base;
     return `${base} in ${this.formatDuration(ms)}`;
@@ -113,7 +147,7 @@ export class CompactionMarkerComponent {
     this._isOpen.set(false);
   }
 
-  private format(value: number): string {
+  protected format(value: number): string {
     return value.toLocaleString();
   }
 

@@ -6,7 +6,8 @@
  *   - handleCompactionStart early-returns + warns when no tab matches sessionId
  *   - handleCompactionStart clears prior timeout before scheduling new one
  *   - Safety timeout fires: resets tab, marks idle, sets sessionManager loaded
- *   - handleCompactionComplete clears tree-builder cache, snapshots preloadedStats
+ *   - handleCompactionComplete clears tree-builder cache and never manufactures
+ *     session totals (the tab keeps the backend snapshot, TASK_2026_533)
  *   - handleCompactionComplete early-returns when tab no longer exists
  *   - clearCompactionStateForTab clears registry inFlight via tab→conv lookup
  *   - clearCompactionState(tabId) clears specified conversation + timeout
@@ -25,6 +26,7 @@
  * rather than asserted against a mock that was told to agree.
  */
 
+import { NgZone } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { CompactionLifecycleService } from './compaction-lifecycle.service';
 import {
@@ -88,9 +90,8 @@ function makeTab(overrides: Partial<TabState> = {}): TabState {
     compactionCount: 0,
     queuedContent: null,
     queuedOptions: null,
-    preloadedStats: null,
+    sessionStats: null,
     liveModelStats: null,
-    modelUsageList: null,
     ...overrides,
   } as unknown as TabState;
 }
@@ -119,6 +120,7 @@ describe('CompactionLifecycleService', () => {
   let createMock: jest.Mock;
   let warn: jest.SpyInstance;
   let info: jest.SpyInstance;
+  let runInAngularZone: jest.SpyInstance;
 
   // Each tab maps to a synthetic conversation id so registry writes are
   // observable without standing up the real binding service. Rebuilt per test
@@ -231,11 +233,15 @@ describe('CompactionLifecycleService', () => {
       ],
     });
     service = TestBed.inject(CompactionLifecycleService);
+    runInAngularZone = jest
+      .spyOn(TestBed.inject(NgZone), 'run')
+      .mockImplementation((fn) => fn());
   });
 
   afterEach(() => {
     warn.mockRestore();
     info.mockRestore();
+    runInAngularZone.mockRestore();
     jest.useRealTimers();
     TestBed.resetTestingModule();
   });
@@ -315,9 +321,12 @@ describe('CompactionLifecycleService', () => {
 
       expect(applyCompactionTimeoutResetMock).not.toHaveBeenCalled();
       expect(markTabIdleMock).not.toHaveBeenCalled();
-      expect(setCompactionStateMock).not.toHaveBeenCalledWith(tabToConv['tab-1'], {
-        inFlight: false,
-      });
+      expect(setCompactionStateMock).not.toHaveBeenCalledWith(
+        tabToConv['tab-1'],
+        {
+          inFlight: false,
+        },
+      );
     });
 
     it('does NOT fire the safety net at the old 120s ceiling — a real large-session compaction takes ~2 minutes', () => {
@@ -336,6 +345,7 @@ describe('CompactionLifecycleService', () => {
       expect(applyCompactionTimeoutResetMock).toHaveBeenCalledWith('tab-1');
       expect(markTabIdleMock).toHaveBeenCalledWith('tab-1');
       expect(setStatusMock).toHaveBeenCalledWith('loaded');
+      expect(runInAngularZone).toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
         '[ChatStore] Compaction safety timeout reached — compaction_complete event may have been lost',
       );
@@ -401,7 +411,10 @@ describe('CompactionLifecycleService', () => {
         tabId: 'tab-1',
         compactionSessionId: SESS_RELOAD,
       });
-      expect(clearCacheMock).toHaveBeenCalled();
+      // Only the reset tab's entry (shared by its canvas tile) — never a global
+      // clear, which rebuilt every open tab's tree on each compaction.
+      expect(clearCacheMock).toHaveBeenCalledWith('tab-tab-1');
+      expect(clearCacheMock).toHaveBeenCalledTimes(1);
       expect(applyCompactionCompleteMock).toHaveBeenCalledWith(
         'tab-1',
         expect.objectContaining({
@@ -436,25 +449,28 @@ describe('CompactionLifecycleService', () => {
       );
     });
 
-    it('snapshots preloadedStats when none exist and messages are present', () => {
+    it('never manufactures session totals from messages on compaction', () => {
       tabs = [
         makeTab({
           messages: [{ id: 'm1' } as unknown as TabState['messages'][number]],
-          preloadedStats: null,
+          sessionStats: null,
         }),
       ];
       service.handleCompactionComplete({
         tabId: 'tab-1',
         compactionSessionId: SESS_RELOAD,
       });
-      const call = applyCompactionCompleteMock.mock.calls.find(
-        (c) => (c[1] as { compactionCount: number }).compactionCount === 1,
-      );
-      expect(call).toBeDefined();
-      const payload = (
-        call as unknown as [string, { preloadedStats: unknown }]
-      )[1];
-      expect(payload.preloadedStats).toBeDefined();
+      expect(applyCompactionCompleteMock).toHaveBeenCalledTimes(1);
+      const [, payload] = applyCompactionCompleteMock.mock.calls[0] as [
+        string,
+        Record<string, unknown>,
+      ];
+      // Only compaction bookkeeping: no stats object is built from messages.
+      expect(Object.keys(payload).sort()).toEqual([
+        'compactionCount',
+        'postCompactionContextTokens',
+      ]);
+      expect(payload['compactionCount']).toBe(1);
     });
 
     it('does nothing when tab no longer exists', () => {
@@ -470,12 +486,14 @@ describe('CompactionLifecycleService', () => {
     // Additional regression gates.
     // -----------------------------------------------------------------
 
-    it('B2 — preserves lifetime stats when a targeted reload fails', async () => {
+    it('B2 — leaves the lifetime snapshot to the tab when a targeted reload fails', async () => {
       switchSessionMock.mockRejectedValueOnce(new Error('reload failed'));
       tabs = [
         makeTab({
           messages: [{ id: 'm1' } as unknown as TabState['messages'][number]],
-          preloadedStats: {
+          sessionStats: {
+            sessionId: SESS_1,
+            model: 'claude-opus-4-7',
             totalCost: 2.34,
             tokens: {
               input: 1000,
@@ -483,7 +501,10 @@ describe('CompactionLifecycleService', () => {
               cacheRead: 100,
               cacheCreation: 50,
             },
+            tokenCount: 1650,
             messageCount: 7,
+            status: 'ok',
+            revision: 3,
           },
         }),
       ];
@@ -496,58 +517,17 @@ describe('CompactionLifecycleService', () => {
       expect(applyCompactionCompleteMock).toHaveBeenCalledTimes(1);
       const [, payload] = applyCompactionCompleteMock.mock.calls[0] as [
         string,
-        {
-          preloadedStats: {
-            totalCost: number;
-            tokens: {
-              input: number;
-              output: number;
-              cacheRead: number;
-              cacheCreation: number;
-            };
-            messageCount: number;
-          };
-        },
+        Record<string, unknown>,
       ];
-      expect(payload.preloadedStats.tokens).toEqual({
-        input: 1000,
-        output: 500,
-        cacheRead: 100,
-        cacheCreation: 50,
-      });
-      expect(payload.preloadedStats.totalCost).toBeCloseTo(2.34);
-      expect(payload.preloadedStats.messageCount).toBe(7);
+      // Compaction neither replaces nor rebuilds accounting: the snapshot
+      // stays on the tab (TabManagerService.applyCompactionComplete keeps it).
+      expect(payload).not.toHaveProperty('sessionStats');
+      expect(payload).not.toHaveProperty('preloadedStats');
       await Promise.resolve();
       expect(warn).toHaveBeenCalledWith(
         '[ChatStore] Failed to reload session after compaction:',
         expect.any(Error),
       );
-    });
-
-    it('B4 — flips suppressAnimateOnce true synchronously and resets it via microtask', async () => {
-      tabs = [
-        makeTab({
-          messages: [{ id: 'm1' } as unknown as TabState['messages'][number]],
-        }),
-      ];
-
-      expect(service.suppressAnimateOnce()).toBe(false);
-
-      service.handleCompactionComplete({
-        tabId: 'tab-1',
-        compactionSessionId: SESS_RELOAD,
-      });
-
-      // Synchronously after the call: suppression must be ON for the
-      // current change-detection tick.
-      expect(service.suppressAnimateOnce()).toBe(true);
-
-      // After a microtask flush, the flag returns to false. The outer suite
-      // uses jest.useFakeTimers() (legacy timers do not drain microtasks
-      // via Promise.resolve), so explicitly advance both timer queues.
-      jest.runAllTicks();
-      await Promise.resolve();
-      expect(service.suppressAnimateOnce()).toBe(false);
     });
 
     it('C1 — writes through ConversationRegistry.setCompactionState on complete (clears inFlight)', async () => {
@@ -861,6 +841,26 @@ describe('CompactionLifecycleService', () => {
     });
   });
 
+  it('forwards the compact-boundary measurement unchanged to the conversation marker', () => {
+    tabs = [makeTab({ claudeSessionId: SESS_RELOAD })];
+    const measurement = {
+      source: 'sdk-compact-metadata' as const,
+      boundaryId: 'A',
+      preTokens: 1000,
+      postTokens: 600,
+    };
+    service.handleCompactionComplete({
+      tabId: 'tab-1',
+      compactionSessionId: SESS_RELOAD,
+      boundaryId: 'A',
+      measurement,
+    });
+    expect(setCompactionMarkerTokensMock).toHaveBeenCalledWith(
+      tabToConv['tab-1'],
+      expect.objectContaining({ boundaryId: 'A', measurement }),
+    );
+  });
+
   describe('compaction marker (token + summary merge inputs)', () => {
     it('handleCompactionComplete upserts token fields into the marker', () => {
       tabs = [
@@ -877,6 +877,7 @@ describe('CompactionLifecycleService', () => {
         preTokens: 8000,
         postTokens: 1500,
         durationMs: 1200,
+        idleCompaction: { preTokens: 8000 },
       });
 
       expect(setCompactionMarkerTokensMock).toHaveBeenCalledWith(
@@ -885,6 +886,7 @@ describe('CompactionLifecycleService', () => {
           preTokens: 8000,
           postTokens: 1500,
           durationMs: 1200,
+          idleCompaction: { preTokens: 8000 },
         }),
       );
     });
@@ -1071,6 +1073,7 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenCalledWith(SESS_1, {
         reason: 'compaction',
         targetTabId: 'tab-1',
+        compactionDelayed: true,
       });
     });
 
@@ -1091,7 +1094,11 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenCalledTimes(1);
       expect(setCompactionMarkerTokensMock).toHaveBeenCalledWith(
         tabToConv['tab-1'],
-        expect.objectContaining({ preTokens: 8000, postTokens: 1500, durationMs: 1200 }),
+        expect.objectContaining({
+          preTokens: 8000,
+          postTokens: 1500,
+          durationMs: 1200,
+        }),
       );
     });
 
@@ -1126,7 +1133,6 @@ describe('CompactionLifecycleService', () => {
       jest.advanceTimersByTime(250);
 
       expect(applyCompactionCompleteMock).toHaveBeenCalledWith('tab-1', {
-        preloadedStats: null,
         compactionCount: 1,
         postCompactionContextTokens: undefined,
       });
@@ -1372,7 +1378,9 @@ describe('CompactionLifecycleService', () => {
 
       // One generation entry per unrelated session. 256 more starts take the
       // map to 257, and the trim evicts SESS_1 as the oldest key.
-      const bulkSessions = Array.from({ length: 256 }, () => SessionId.create());
+      const bulkSessions = Array.from({ length: 256 }, () =>
+        SessionId.create(),
+      );
       const bulkTabs = bulkSessions.map((sessionId, i) =>
         makeTab({ id: `gen-${i}`, claudeSessionId: sessionId }),
       );
@@ -1483,6 +1491,7 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenCalledWith(SESS_B, {
         reason: 'compaction',
         targetTabId: 'tab-1',
+        compactionDelayed: true,
       });
       expect(applyCompactionCompleteMock).toHaveBeenCalledTimes(1);
       expect(setCompactionStateMock).toHaveBeenLastCalledWith(
@@ -1511,6 +1520,7 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenCalledWith(SESS_B, {
         reason: 'compaction',
         targetTabId: 'tab-1',
+        compactionDelayed: true,
       });
       jest.advanceTimersByTime(SAFETY_TIMEOUT_MS);
       expect(applyCompactionTimeoutResetMock).not.toHaveBeenCalled();
@@ -1553,6 +1563,7 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenLastCalledWith(SESS_A, {
         reason: 'compaction',
         targetTabId: 'tab-1',
+        compactionDelayed: true,
       });
 
       jest.advanceTimersByTime(250 * 10);
@@ -1591,6 +1602,7 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenCalledWith(SESS_A, {
         reason: 'compaction',
         targetTabId: 'tab-1',
+        compactionDelayed: true,
       });
     });
 

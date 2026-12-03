@@ -22,7 +22,12 @@ import type {
   Options,
 } from '@ptah-extension/agent-sdk';
 import type { ProviderModelsService } from '@ptah-extension/auth-providers';
-import type { PtahCliConfig } from '@ptah-extension/shared';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import type {
+  EffectiveCapabilitySet,
+  PtahCliConfig,
+} from '@ptah-extension/shared';
+import type { DependencyContainer } from 'tsyringe';
 import type {
   SpawnOptions,
   SpawnedProcess,
@@ -35,16 +40,15 @@ jest.mock('@ptah-extension/agent-sdk', () => {
   return {
     ...actual,
     getAnthropicProvider: jest.fn(() => ({
-      id: 'moonshot',
-      name: 'Moonshot (Kimi)',
-      baseUrl: 'https://api.moonshot.ai/anthropic/',
+      id: 'z-ai',
+      name: 'Z.AI (GLM)',
+      baseUrl: 'https://api.z.ai/api/anthropic',
       authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
       keyPrefix: '',
       helpUrl: '',
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'kimi-k2', name: 'Kimi K2' }],
       defaultTiers: {
         sonnet: 'kimi-tier-sonnet',
         opus: 'kimi-tier-opus',
@@ -52,13 +56,38 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
 
 async function* emptyStream(): AsyncGenerator<never, void, unknown> {
   // No messages — streamLoop.run resolves with exit code 0.
+}
+
+/**
+ * A container holding a resolver that answers with a VERIFIED policy, so the
+ * spawn takes the normal path and the only log lines are the ones under test.
+ * (With no resolver the spawn fails closed, which logs a warning.)
+ */
+function verifiedPolicyContainer(): DependencyContainer {
+  const policy: EffectiveCapabilitySet = {
+    physicalRoot: '/test/dir',
+    policyKey: '/test/dir',
+    status: 'verified',
+    reasons: [],
+    ptahEnabled: true,
+    deniedMcpServers: [],
+    approvedProjectMcpServers: [],
+    deniedSkillNames: [],
+    disabledPluginIds: [],
+    harnessFingerprint: 'fp-test',
+  };
+  const resolver = { resolve: jest.fn().mockResolvedValue(policy) };
+  return {
+    isRegistered: (token: symbol) =>
+      token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
+    resolve: () => resolver,
+  } as unknown as DependencyContainer;
 }
 
 interface SpawnHarness {
@@ -98,6 +127,8 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
   } as unknown as IAuthSecretsService;
 
   const providerModels = {
+    resolveEffectiveTiers: jest.fn(specTierPreferences),
+    getCachedModelIds: jest.fn(() => null),
     getModelTiers: jest.fn().mockReturnValue({
       sonnet: null,
       opus: null,
@@ -111,6 +142,7 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
 
   const spawnOptionsService = {
     assembleSpawnOptions: jest.fn().mockResolvedValue({
+      builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
       mcpServers: {},
       hooks: undefined,
       autoCompact: {},
@@ -149,6 +181,8 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
     null as never, // modelResolver
     { get: jest.fn(() => undefined) } as unknown as never, // configManager
     spawner,
+    null, // harnessPreflight
+    verifiedPolicyContainer(),
   );
 
   return {
@@ -162,11 +196,29 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
 const BASE_CONFIG: PtahCliConfig = {
   id: 'pc-spawn-001',
   name: 'Spawn Test Agent',
-  providerId: 'moonshot',
+  providerId: 'z-ai',
   enabled: true,
   tierMappings: undefined,
   updatedAt: 0,
 };
+
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
+}
 
 describe('PtahCliRegistry — off-thread spawn seam (TASK_2026_367 B8)', () => {
   it('supplies spawnClaudeCodeProcess on the Options object passed to queryFn', async () => {
@@ -216,7 +268,7 @@ describe('PtahCliRegistry — off-thread spawn seam (TASK_2026_367 B8)', () => {
   it('passes onStderr hook that classifies benign stderr to logger.debug and never calls logger.error', async () => {
     const { registry, logger, spawner, getCapturedOptions } =
       buildHarness(BASE_CONFIG);
-    await registry.spawnAgent(BASE_CONFIG.id, 'test prompt');
+    await registry.spawnAgent(BASE_CONFIG.id, 'test prompt', { permission: 'yolo' });
 
     const options = getCapturedOptions();
     const spawnClaudeCodeProcess = options?.spawnClaudeCodeProcess;

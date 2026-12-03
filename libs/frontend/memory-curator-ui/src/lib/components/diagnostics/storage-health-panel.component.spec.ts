@@ -24,8 +24,11 @@ function makeStorage(
       processedBytesEstimate: 1_500_000,
       measuredAt: NOW - 3_600_000,
       quarantineLedgerRows: 7,
+      bootScanFailuresPending: 0,
+      bootScanFailuresGivenUp: 0,
     },
     retention: {
+      healthVerdict: 'healthy',
       enabled: true,
       processedDays: 14,
       stuckDays: 30,
@@ -86,6 +89,72 @@ describe('StorageHealthPanelComponent', () => {
     const root = render(null);
     expect(root.querySelector('[data-testid="storage-empty"]')).not.toBeNull();
     expect(root.textContent ?? '').toContain('No storage data yet.');
+    expect(
+      root.querySelector('[data-testid="storage-retention-warning"]'),
+    ).toBeNull();
+  });
+
+  it.each([
+    ['never-completed', 'never completed'],
+    ['stalled', 'has stalled'],
+  ] as const)('renders the %s warning banner', (healthVerdict, text) => {
+    const storage = makeStorage();
+    const root = render({
+      ...storage,
+      retention: { ...storage.retention, healthVerdict },
+    });
+    const banner = root.querySelector(
+      '[data-testid="storage-retention-warning"]',
+    );
+    expect(normalizedText(banner)).toContain(text);
+    expect(banner?.className).toContain('border-warning/40');
+    expect(banner?.getAttribute('role')).toBe('status');
+  });
+
+  it.each(['healthy', 'disabled', 'unknown'] as const)(
+    'omits the banner for %s',
+    (healthVerdict) => {
+      const storage = makeStorage();
+      const root = render({
+        ...storage,
+        retention: { ...storage.retention, healthVerdict },
+      });
+      expect(
+        root.querySelector('[data-testid="storage-retention-warning"]'),
+      ).toBeNull();
+    },
+  );
+
+  it('updates the computed banner when the input changes or is cleared', () => {
+    const fixture = TestBed.createComponent(StorageHealthPanelComponent);
+    const storage = makeStorage();
+    const root = fixture.nativeElement as HTMLElement;
+    for (const healthVerdict of [
+      'never-completed',
+      'stalled',
+      'healthy',
+      'unknown',
+    ] as const) {
+      fixture.componentRef.setInput('storage', {
+        ...storage,
+        retention: { ...storage.retention, healthVerdict },
+      });
+      fixture.detectChanges();
+      const banner = root.querySelector(
+        '[data-testid="storage-retention-warning"]',
+      );
+      if (healthVerdict === 'healthy' || healthVerdict === 'unknown')
+        expect(banner).toBeNull();
+      else
+        expect(normalizedText(banner)).toContain(
+          healthVerdict === 'stalled' ? 'has stalled' : 'never completed',
+        );
+    }
+    fixture.componentRef.setInput('storage', null);
+    fixture.detectChanges();
+    expect(
+      root.querySelector('[data-testid="storage-retention-warning"]'),
+    ).toBeNull();
   });
 
   it('marks the section with aria-label "Storage and retention"', () => {
@@ -109,10 +178,13 @@ describe('StorageHealthPanelComponent', () => {
           processedBytesEstimate: null,
           measuredAt: null,
           quarantineLedgerRows: null,
+          bootScanFailuresPending: null,
+          bootScanFailuresGivenUp: null,
         },
       }),
     );
     expect(root.textContent ?? '').toContain('—');
+    expect(root.textContent ?? '').toContain('Not measured');
     expect(
       root.querySelector('[data-testid="storage-db-size"]')?.textContent ?? '',
     ).toContain('—');
@@ -141,7 +213,7 @@ describe('StorageHealthPanelComponent', () => {
 
     const badge = root.querySelector('[data-testid="storage-run-badge"]');
     expect(badge?.textContent?.trim()).toBe('partial');
-    expect(badge?.className).toContain('badge-warning');
+    expect(badge?.getAttribute('data-tone')).toBe('warn');
     const detail = root.querySelector('[data-testid="storage-run-detail"]');
     expect(detail?.textContent ?? '').toContain('Reason');
     expect(detail?.textContent ?? '').toContain('row purge failed mid-batch');
@@ -167,7 +239,7 @@ describe('StorageHealthPanelComponent', () => {
 
     const badge = root.querySelector('[data-testid="storage-run-badge"]');
     expect(badge?.textContent?.trim()).toBe('failed');
-    expect(badge?.className).toContain('badge-error');
+    expect(badge?.getAttribute('data-tone')).toBe('err');
     const detail = root.querySelector('[data-testid="storage-run-detail"]');
     expect(detail?.textContent ?? '').toContain('Error');
     expect(detail?.textContent ?? '').toContain(
@@ -180,9 +252,9 @@ describe('StorageHealthPanelComponent', () => {
 
     const badge = root.querySelector('[data-testid="storage-run-badge"]');
     expect(badge?.textContent?.trim()).toBe('completed');
-    expect(badge?.className).toContain('badge-success');
-    expect(root.textContent ?? '').toContain('2 h ago');
-    expect(root.textContent ?? '').toContain('in 30 min');
+    expect(badge?.getAttribute('data-tone')).toBe('ok');
+    expect(root.textContent ?? '').toContain('1h ago');
+    expect(root.textContent ?? '').toContain('in 30m');
     expect(root.textContent ?? '').toContain('120');
     expect(root.textContent ?? '').toContain('64');
     expect(root.textContent ?? '').toContain('as of last retention run');
@@ -302,6 +374,7 @@ describe('StorageHealthPanelComponent', () => {
     const root = render(
       makeStorage({
         retention: {
+          healthVerdict: 'healthy',
           enabled: true,
           processedDays: 14,
           stuckDays: 30,
@@ -314,7 +387,7 @@ describe('StorageHealthPanelComponent', () => {
       }),
     );
 
-    expect(root.textContent ?? '').toContain('10 min ago');
+    expect(root.textContent ?? '').toContain('10m ago');
     expect(root.textContent ?? '').toContain(
       'another retention run is in progress',
     );
@@ -328,6 +401,7 @@ describe('StorageHealthPanelComponent', () => {
     const root = render(
       makeStorage({
         retention: {
+          healthVerdict: 'healthy',
           enabled: true,
           processedDays: 14,
           stuckDays: 30,
@@ -368,6 +442,7 @@ describe('StorageHealthPanelComponent', () => {
     const futureRoot = render(
       makeStorage({
         retention: {
+          healthVerdict: 'healthy',
           enabled: true,
           processedDays: 14,
           stuckDays: 30,
@@ -382,7 +457,7 @@ describe('StorageHealthPanelComponent', () => {
     expect(
       futureRoot.querySelector('[data-testid="storage-next-due"]')
         ?.textContent ?? '',
-    ).toContain('in 30 min');
+    ).toContain('in 30m');
   });
 
   it('formats bytes across scales via the pure formatter', () => {
@@ -405,6 +480,33 @@ describe('StorageHealthPanelComponent', () => {
     ).toContain('2 KB');
   });
 
+  it('renders the boot-scan failure ledger counts (TASK_2026_621)', () => {
+    const base = makeStorage();
+    const root = render(
+      makeStorage({
+        observations: {
+          ...base.observations,
+          bootScanFailuresPending: 2,
+          bootScanFailuresGivenUp: 5,
+        },
+      }),
+    );
+    expect(
+      normalizedText(
+        root.querySelector(
+          '[data-testid="storage-boot-scan-failures-pending"]',
+        ),
+      ),
+    ).toBe('2');
+    expect(
+      normalizedText(
+        root.querySelector(
+          '[data-testid="storage-boot-scan-failures-given-up"]',
+        ),
+      ),
+    ).toBe('5');
+  });
+
   it('renders "—" for pending size and lists readErrors when the backlog is too large to measure', () => {
     const root = render(
       makeStorage({
@@ -417,6 +519,8 @@ describe('StorageHealthPanelComponent', () => {
           processedBytesEstimate: 1_500_000,
           measuredAt: NOW - 3_600_000,
           quarantineLedgerRows: 7,
+          bootScanFailuresPending: 0,
+          bootScanFailuresGivenUp: 0,
         },
         readErrors: ['pendingBytes: not measured above 5000 pending rows'],
       }),
@@ -433,6 +537,6 @@ describe('StorageHealthPanelComponent', () => {
     );
     // The muted list also carries the other pending fields that DID read.
     expect(root.textContent ?? '').toContain('6,204');
-    expect(root.textContent ?? '').toContain('3 days ago');
+    expect(root.textContent ?? '').toContain('3d ago');
   });
 });

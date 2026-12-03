@@ -1,243 +1,231 @@
-/**
- * NativePopoverComponent - Native Popover with Focus Management
- *
- * Modal-like popover using Floating UI for positioning, replacing CDK Overlay + FocusTrap.
- * Provides native focus management: stores previous focus and restores on close.
- *
- * Key differences from CDK PopoverComponent:
- * - Uses Floating UI instead of CDK Overlay for positioning
- * - Native focus management instead of CDK FocusTrap
- * - No portal rendering (content stays in component DOM)
- * - Native backdrop element with dark/transparent options
- *
- * @example
- * ```typescript
- * <ptah-native-popover
- *   [isOpen]="isOpen()"
- *   [placement]="'bottom'"
- *   [hasBackdrop]="true"
- *   [backdropClass]="'dark'"
- *   (opened)="onOpen()"
- *   (closed)="onClose()">
- *
- *   <button trigger (click)="togglePopover()">
- *     Open Settings
- *   </button>
- *
- *   <div content class="popover-panel p-4">
- *     <h3>Settings</h3>
- *     <button (click)="save()">Save</button>
- *     <button (click)="cancel()">Cancel</button>
- *   </div>
- * </ptah-native-popover>
- * ```
- */
+import { CdkTrapFocus } from '@angular/cdk/a11y';
+import { CdkConnectedOverlay } from '@angular/cdk/overlay';
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
-  Component,
+  afterNextRender,
+  afterRenderEffect,
   ChangeDetectionStrategy,
-  input,
-  output,
-  viewChild,
+  Component,
+  computed,
   ElementRef,
   inject,
-  effect,
+  Injector,
+  input,
+  OnChanges,
   OnDestroy,
+  output,
+  untracked,
+  viewChild,
 } from '@angular/core';
-import { Placement } from '@floating-ui/dom';
-import { DEFAULT_OVERLAY_OFFSET, FloatingUIService } from '../shared';
+import type { Placement } from '@floating-ui/dom';
+import { DEFAULT_OVERLAY_OFFSET } from '../shared/floating-offsets';
+import {
+  registerOwnedOverlay,
+  watchAncestorScroll,
+  type OwnedOverlayRegistration,
+} from '../../overlays/shared/connected-overlay-watch';
+import { PtahOverlayFirstPaintDirective } from '../../overlays/shared/overlay-first-paint';
+import {
+  claimOverlayDismissal,
+  connectedPopoverPositions,
+  CONNECTED_OVERLAY_POLICY,
+  detachConnectedChildren,
+  registerConnectedChild,
+} from '../../overlays/shared/overlay-positions';
+import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus';
 
-/**
- * Native popover component using Floating UI for positioning.
- *
- * Unlike CDK PopoverComponent which uses CDK FocusTrap,
- * this component implements native focus management:
- * - Stores the previously focused element before opening
- * - Focuses the popover content on open
- * - Restores focus to the previous element on close
- *
- * This pattern:
- * - Avoids CDK A11y module dependency
- * - Works reliably in VS Code webview environment
- * - Maintains keyboard accessibility
- */
+/** Controlled popover with projected trigger and content slots. */
 @Component({
   selector: 'ptah-native-popover',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [FloatingUIService],
-  host: {
-    '(keydown)': 'handleHostKeyDown($event)',
-  },
+  imports: [CdkConnectedOverlay, CdkScrollable, CdkTrapFocus, PtahOverlayFirstPaintDirective],
   template: `
-    <!-- Trigger element (always rendered) -->
-    <div #triggerRef class="popover-trigger inline-block">
+    <div #trigger class="popover-trigger inline-block">
       <ng-content select="[trigger]" />
     </div>
 
-    <!-- Popover panel (conditionally rendered) -->
     @if (isOpen()) {
-      <!-- Backdrop (optional) -->
-      @if (hasBackdrop()) {
-        <div
-          class="fixed inset-0 z-40"
-          [class]="backdropClass() === 'dark' ? 'bg-black/50' : ''"
-          (click)="handleBackdropClick()"
-          tabindex="-1"
-          role="presentation"
-          aria-hidden="true"
-        ></div>
-      }
-
-      <!-- Floating content - starts hidden until positioned -->
-      <div
-        #floatingRef
-        class="popover-panel bg-base-200 border border-base-300 rounded-lg shadow-xl z-50"
-        style="visibility: hidden;"
-        tabindex="-1"
+      <ng-template
+        [cdkConnectedOverlay]="overlayPolicy"
+        [cdkConnectedOverlayOrigin]="connectedAnchor(trigger)"
+        [cdkConnectedOverlayOpen]="true"
+        [cdkConnectedOverlayPositions]="positions()"
+        [cdkConnectedOverlayPush]="keepInViewport() || capActive()"
+        [cdkConnectedOverlayMinHeight]="capActive() ? 48 : 0"
+        [cdkConnectedOverlayHasBackdrop]="hasBackdrop()"
+        [cdkConnectedOverlayBackdropClass]="backdropClass() === 'dark' ? 'cdk-overlay-dark-backdrop' : 'cdk-overlay-transparent-backdrop'"
+        (attach)="onAttach(trigger)"
+        (overlayKeydown)="onKeydown($event)"
+        (backdropClick)="onBackdropClick($event)"
       >
-        <ng-content select="[content]" />
-      </div>
+        <div
+          #panel
+          cdkScrollable
+          [cdkTrapFocus]="hasBackdrop()"
+          class="popover-panel surface-3 rounded-xl p-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+          [class.ptah-popover-capped]="capActive()"
+          tabindex="-1"
+        >
+          <ng-content select="[content]" />
+        </div>
+      </ng-template>
     }
   `,
-  styles: [
-    `
-      :host {
-        display: inline-block;
-      }
-    `,
-  ],
+  styles: `
+    :host {
+      display: inline-block;
+    }
+
+    .popover-panel {
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .ptah-popover-capped {
+      max-width: calc(100vw - 16px);
+      max-height: var(--ptah-popover-max-h, min(28rem, calc(100dvh - 16px)));
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+  `,
 })
-export class NativePopoverComponent implements OnDestroy {
-  private readonly floatingUI = inject(FloatingUIService);
-
-  /**
-   * Whether the popover is open.
-   * Parent controls this state.
-   */
+export class NativePopoverComponent implements OnChanges, OnDestroy {
   readonly isOpen = input.required<boolean>();
-
-  /**
-   * Placement of the popover relative to trigger.
-   * Uses Floating UI Placement type.
-   * @default 'bottom'
-   */
   readonly placement = input<Placement>('bottom');
-
-  /**
-   * Offset distance from trigger element in pixels.
-   * @default DEFAULT_OVERLAY_OFFSET
-   */
-  readonly offset = input<number>(DEFAULT_OVERLAY_OFFSET);
-
-  /**
-   * Whether to show a backdrop.
-   * Popover typically uses backdrop for modal-like behavior.
-   * @default true
-   */
-  readonly hasBackdrop = input<boolean>(true);
-
-  /**
-   * Backdrop appearance: 'transparent' or 'dark'.
-   * Popovers typically use dark backdrop for modal UX.
-   * @default 'dark'
-   */
+  /** Optional external positioning anchor. */
+  readonly anchor = input<HTMLElement | null>(null);
+  readonly offset = input(DEFAULT_OVERLAY_OFFSET);
+  readonly hasBackdrop = input(true);
+  /** Disable when the caller manages focus after closing. */
+  readonly restoreFocus = input(true);
   readonly backdropClass = input<'transparent' | 'dark'>('dark');
-
-  /**
-   * Emitted when popover opens and is positioned.
-   */
+  /** Allow the panel to shift over its anchor if neither preferred side fits. */
+  readonly keepInViewport = input(true);
+  /** Captured on open so a live change applies on the next open. */
+  readonly capToViewport = input(true);
   readonly opened = output<void>();
-
-  /**
-   * Emitted when popover should close.
-   * Parent should set isOpen to false.
-   */
   readonly closed = output<void>();
-
-  /**
-   * Emitted when backdrop is clicked.
-   */
   readonly backdropClicked = output<void>();
 
-  private readonly triggerRef =
-    viewChild<ElementRef<HTMLElement>>('triggerRef');
-  private readonly floatingRef =
-    viewChild<ElementRef<HTMLElement>>('floatingRef');
+  /** Present while the content is attached to the overlay. */
+  readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
 
-  /**
-   * Stores the element that had focus before popover opened.
-   * Used to restore focus when popover closes.
-   */
-  private previousActiveElement: HTMLElement | null = null;
+  protected readonly overlayPolicy = CONNECTED_OVERLAY_POLICY;
+  protected readonly positions = computed(() => connectedPopoverPositions(this.placement(), this.offset()));
+  protected readonly capActive = computed(() => {
+    this.isOpen();
+    return untracked(this.capToViewport);
+  });
+
+  private readonly overlay = viewChild(CdkConnectedOverlay);
+  private readonly trigger = viewChild<ElementRef<HTMLElement>>('trigger');
+  private readonly injector = inject(Injector);
+  private returnFocus: HTMLElement | null = null;
+  private attachedPanel?: HTMLElement;
+  private unregisterChild?: () => void;
+  private owned?: OwnedOverlayRegistration;
+  private stopPositionTracking?: () => void;
 
   constructor() {
-    effect(() => {
-      const isOpen = this.isOpen();
-      if (isOpen) {
-        queueMicrotask(() => this.openPopover());
-      } else {
-        this.closePopover();
-      }
+    afterRenderEffect((onCleanup) => {
+      const trigger = this.trigger()?.nativeElement;
+      const overlayRef = this.overlay()?.overlayRef;
+      const panel = this.panel()?.nativeElement;
+      if (!this.isOpen() || !trigger || !panel || !overlayRef?.hasAttached()) return;
+      const updatePosition = () => overlayRef.updatePosition();
+      const stopScroll = watchAncestorScroll(this.connectedAnchor(trigger), updatePosition);
+      const resizeObserver = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updatePosition);
+      resizeObserver?.observe(panel, { box: 'border-box' });
+      const stop = () => {
+        stopScroll();
+        resizeObserver?.disconnect();
+      };
+      this.stopPositionTracking = stop;
+      onCleanup(() => {
+        if (this.stopPositionTracking === stop) {
+          stop();
+          this.stopPositionTracking = undefined;
+        }
+      });
     });
   }
 
-  /**
-   * Open the popover: store focus, position content, focus popover.
-   */
-  private async openPopover(): Promise<void> {
-    this.previousActiveElement = document.activeElement as HTMLElement;
+  ngOnChanges(): void {
+    // Release focus before the conditional view detaches the CDK portal.
+    if (!this.isOpen()) this.releasePanel();
+  }
 
-    const trigger = this.triggerRef()?.nativeElement;
-    const floating = this.floatingRef()?.nativeElement;
+  protected connectedAnchor(trigger: HTMLElement): HTMLElement {
+    const anchor = this.anchor();
+    return anchor?.isConnected ? anchor : trigger;
+  }
 
-    if (trigger && floating) {
-      await this.floatingUI.position(trigger, floating, {
-        placement: this.placement(),
-        offset: this.offset(),
-        flip: true,
-        shift: true,
+  protected onAttach(trigger: HTMLElement): void {
+    const active = trigger.ownerDocument.activeElement;
+    this.returnFocus = active instanceof HTMLElement && trigger.contains(active)
+      ? active
+      : trigger.querySelector<HTMLElement>('button, a[href], [tabindex]') ?? this.connectedAnchor(trigger);
+    // Keep ownership tied to the trigger in the composer.
+    this.owned?.unregister();
+    this.owned = registerOwnedOverlay(trigger);
+    afterNextRender(() => {
+      const panel = this.panel()?.nativeElement;
+      if (!this.isOpen() || !panel?.isConnected) return;
+      this.attachedPanel = panel;
+      this.owned?.attachPanel(panel);
+      this.unregisterChild?.();
+      this.unregisterChild = registerConnectedChild(trigger, () => {
+        this.releasePanel();
+        this.overlay()?.overlayRef.detach();
+        this.closed.emit();
       });
-      floating.focus();
+      panel.focus({ preventScroll: true });
       this.opened.emit();
-    }
+    }, { injector: this.injector });
   }
 
-  /**
-   * Close the popover: cleanup positioning, restore focus.
-   */
-  private closePopover(): void {
-    this.floatingUI.cleanup();
-    if (this.previousActiveElement?.isConnected) {
-      this.previousActiveElement.focus();
-    }
-    this.previousActiveElement = null;
+  protected onKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    this.closed.emit();
   }
 
-  /**
-   * Handle backdrop click events.
-   * Emits backdropClicked and closed events.
-   */
-  handleBackdropClick(): void {
+  protected onBackdropClick(event: MouseEvent): void {
+    if (!claimOverlayDismissal(event)) return;
     this.backdropClicked.emit();
     this.closed.emit();
   }
 
-  /**
-   * Handle keyboard events on host element.
-   * Escape key closes the popover.
-   */
-  handleHostKeyDown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && this.isOpen()) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.closed.emit();
-    }
+  /** Recompute after caller content or anchor geometry changes. */
+  reposition(): void {
+    afterNextRender(() => this.overlay()?.overlayRef?.updatePosition(), {
+      injector: this.injector,
+    });
+  }
+
+  /** Reposition after the caller moves a row containing the trigger. */
+  reattach(): void {
+    this.reposition();
   }
 
   ngOnDestroy(): void {
-    this.floatingUI.cleanup();
-    if (this.previousActiveElement?.isConnected) {
-      this.previousActiveElement.focus();
-    }
-    this.previousActiveElement = null;
+    this.releasePanel();
+  }
+
+  private releasePanel(): void {
+    this.stopPositionTracking?.();
+    this.stopPositionTracking = undefined;
+    this.unregisterChild?.();
+    this.unregisterChild = undefined;
+    const panel = this.attachedPanel;
+    if (panel) detachConnectedChildren(panel);
+    this.attachedPanel = undefined;
+    // Restore focus while the panel is still owned, so a composer that treats
+    // the portaled panel as inside does not see a gap before the trigger.
+    const restore = this.returnFocus;
+    this.returnFocus = null;
+    if (this.restoreFocus()) restorePopoverFocus(restore, panel);
+    this.owned?.unregister();
+    this.owned = undefined;
   }
 }

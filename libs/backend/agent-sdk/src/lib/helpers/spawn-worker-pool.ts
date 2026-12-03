@@ -69,6 +69,13 @@ const DEGRADE_HARD_CAP = 'agent.spawn-worker.hard-cap-inline';
 /** Which stderr shape the caller asked for. See the worker source's header. */
 export type StderrMode = 'stream' | 'callback' | 'ignore';
 
+/**
+ * `'pipe'` pipes stdin and stdout (stderr follows {@link StderrMode});
+ * `'ignore'` gives the child three `ignore` slots and no pipe at all, for a
+ * user-console child whose input and output belong to the user alone.
+ */
+export type StdioMode = 'pipe' | 'ignore';
+
 /** Worker -> host messages. Mirrors the protocol in the worker source. */
 export type WorkerErrorMessage = {
   type: 'error';
@@ -81,9 +88,10 @@ export type WorkerErrorMessage = {
 
 /** Every worker message carries the id of the lease that produced it. */
 export type WorkerMessage = { readonly id: number } & (
-  | { type: 'spawned'; pid: number | null }
+  | { type: 'spawned'; pid: number | null; startedAt: number; job?: { ok: true } | { ok: false; message: string; stack?: string } }
   | { type: 'stdout'; chunk: Uint8Array }
   | { type: 'stderr'; text: string }
+  | { type: 'job-close-error'; message: string }
   | { type: 'stderr-chunk'; chunk: Uint8Array }
   | { type: 'stdout-end' }
   | { type: 'stderr-end' }
@@ -96,9 +104,12 @@ export type HostMessage =
   | {
       type: 'spawn';
       command: string;
+      windowsJobBinaryPath?: string;
+      windowsJobPolicy?: 'job';
       args: string[];
       cwd?: string;
       env: Record<string, string>;
+      stdioMode: StdioMode;
       stderrMode: StderrMode;
       detached: boolean;
       windowsHide: boolean;

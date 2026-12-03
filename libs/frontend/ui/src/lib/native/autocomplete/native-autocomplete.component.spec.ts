@@ -1,7 +1,16 @@
-import { Component, TemplateRef, ViewChild, signal } from '@angular/core';
+import {
+  Component,
+  TemplateRef,
+  ViewChild,
+  ViewChildren,
+  QueryList,
+  signal,
+  ChangeDetectionStrategy,
+} from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { fakeAsync, flushMicrotasks, tick } from '@angular/core/testing';
 import * as FloatingDom from '@floating-ui/dom';
-import { NativeAutocompleteComponent } from './native-autocomplete.component';
+import { AUTOCOMPLETE_POSITION_TIMEOUT_MS, NativeAutocompleteComponent } from './native-autocomplete.component';
 
 jest.mock('@floating-ui/dom', () => {
   const actual = jest.requireActual('@floating-ui/dom');
@@ -20,11 +29,13 @@ interface TestSuggestion {
 @Component({
   standalone: true,
   imports: [NativeAutocompleteComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <ptah-native-autocomplete
       [suggestions]="suggestions()"
       [isLoading]="isLoading()"
       [isOpen]="isOpen()"
+      [openActiveIndex]="openActiveIndex()"
       [headerTitle]="headerTitle()"
       [ariaLabel]="ariaLabel()"
       [emptyMessage]="emptyMessage()"
@@ -53,6 +64,7 @@ class HostComponent {
   ]);
   isLoading = signal(false);
   isOpen = signal(false);
+  openActiveIndex = signal<number | null>(null);
   headerTitle = signal('Suggestions');
   ariaLabel = signal('Autocomplete');
   emptyMessage = signal('Nothing found');
@@ -68,13 +80,55 @@ class HostComponent {
   }
 }
 
+@Component({
+  standalone: true,
+  imports: [NativeAutocompleteComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
+  template: `
+    <ptah-native-autocomplete
+      [suggestions]="firstSuggestions()"
+      [isOpen]="isOpen()"
+      [suggestionTemplate]="tpl"
+    >
+      <input type="text" autocompleteInput />
+    </ptah-native-autocomplete>
+    <ptah-native-autocomplete
+      [suggestions]="secondSuggestions()"
+      [isOpen]="isOpen()"
+      [suggestionTemplate]="tpl"
+    >
+      <input type="text" autocompleteInput />
+    </ptah-native-autocomplete>
+
+    <ng-template #tpl let-suggestion>
+      <span class="item-label">{{ suggestion.name }}</span>
+    </ng-template>
+  `,
+})
+class TwoAutocompleteHostComponent {
+  @ViewChildren(NativeAutocompleteComponent)
+  autocompletes!: QueryList<NativeAutocompleteComponent<TestSuggestion>>;
+  @ViewChild('tpl', { static: true })
+  tpl!: TemplateRef<{ $implicit: TestSuggestion }>;
+
+  firstSuggestions = signal<TestSuggestion[]>([
+    { id: 1, name: 'Alpha' },
+    { id: 2, name: 'Beta' },
+  ]);
+  secondSuggestions = signal<TestSuggestion[]>([
+    { id: 3, name: 'Gamma' },
+    { id: 4, name: 'Delta' },
+  ]);
+  isOpen = signal(false);
+}
+
 describe('NativeAutocompleteComponent', () => {
   let fixture: ComponentFixture<HostComponent>;
   let host: HostComponent;
   let scrollIntoViewMock: jest.Mock;
 
   beforeEach(async () => {
-    (FloatingDom.computePosition as unknown as jest.Mock).mockClear();
+    jest.mocked(FloatingDom.computePosition).mockClear();
 
     await TestBed.configureTestingModule({
       imports: [HostComponent],
@@ -91,6 +145,138 @@ describe('NativeAutocompleteComponent', () => {
     });
 
     fixture.detectChanges();
+  });
+
+  describe('top-layer suggestions', () => {
+    let previousShow: PropertyDescriptor | undefined;
+    let previousHide: PropertyDescriptor | undefined;
+    let show: jest.Mock;
+    let hide: jest.Mock;
+    const root = (): HTMLElement => fixture.nativeElement;
+    const layer = (): HTMLElement | null => root().querySelector('[popover="manual"]');
+    const panel = (): HTMLElement | null => root().querySelector('[role="listbox"]');
+
+    beforeEach(() => {
+      previousShow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'showPopover');
+      previousHide = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidePopover');
+      show = jest.fn();
+      hide = jest.fn();
+      Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: show });
+      Object.defineProperty(HTMLElement.prototype, 'hidePopover', { configurable: true, value: hide });
+    });
+
+    afterEach(() => {
+      fixture.destroy();
+      if (previousShow) Object.defineProperty(HTMLElement.prototype, 'showPopover', previousShow);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
+      if (previousHide) Object.defineProperty(HTMLElement.prototype, 'hidePopover', previousHide);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'hidePopover');
+      jest.mocked(FloatingDom.computePosition).mockReset().mockResolvedValue({
+        x: 0, y: 0, placement: 'bottom-start', strategy: 'fixed', middlewareData: {},
+      });
+    });
+
+    it('promotes before positioning, retains input focus, and hides on close', fakeAsync(() => {
+      const input = root().querySelector('input');
+      input?.focus();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(layer()?.style.display).toBe('');
+      expect(panel()?.style.visibility).toBe('visible');
+      expect(document.activeElement).toBe(input);
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      expect(hide).toHaveBeenCalledTimes(1);
+      expect(layer()).toBeNull();
+    }));
+
+    it('hides on destroy', fakeAsync(() => {
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      fixture.destroy();
+      expect(hide).toHaveBeenCalledTimes(1);
+    }));
+
+    it.each(['missing', 'throws'])('keeps the fallback visible when the API %s', (mode) => {
+      if (mode === 'missing') Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
+      else show.mockImplementation(() => { throw new DOMException('unavailable'); });
+      return (async () => {
+        host.isOpen.set(true);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(layer()?.style.display).toBe('block');
+        expect(panel()?.style.visibility).toBe('visible');
+      })();
+    });
+
+    it('preserves click containment, keyboard selection, and active descendant IDs', fakeAsync(() => {
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      root().querySelector<HTMLElement>('.item-label')?.click();
+      expect(host.selected?.name).toBe('Alpha');
+      expect(host.closedCount).toBe(0);
+      host.autocomplete.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      host.autocomplete.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(host.selected?.name).toBe('Beta');
+      expect(root().querySelector('[id="' + host.autocomplete.getActiveDescendantId() + '"]')).toBeTruthy();
+    }));
+
+    it('does not promote when closed before the opening microtask', fakeAsync(() => {
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      flushMicrotasks();
+      expect(show).not.toHaveBeenCalled();
+      expect(FloatingDom.computePosition).not.toHaveBeenCalled();
+    }));
+
+    it('reveals below the input when positioning rejects', fakeAsync(() => {
+      jest.mocked(FloatingDom.computePosition).mockRejectedValueOnce(new Error('position unavailable'));
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      expect(panel()?.style.visibility).toBe('visible');
+      expect(panel()?.style.position).toBe('fixed');
+    }));
+
+    it('bounds stalled positioning and cancels its timer on close', fakeAsync(() => {
+      jest.mocked(FloatingDom.computePosition).mockReturnValue(new Promise(() => undefined));
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      tick(AUTOCOMPLETE_POSITION_TIMEOUT_MS);
+      expect(panel()?.style.visibility).toBe('visible');
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      const stalePanel = panel();
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      tick(AUTOCOMPLETE_POSITION_TIMEOUT_MS);
+      expect(stalePanel?.style.visibility).toBe('hidden');
+    }));
+
+    it('drops a late position result after close', fakeAsync(() => {
+      let finish: ((value: Awaited<ReturnType<typeof FloatingDom.computePosition>>) => void) | undefined;
+      jest.mocked(FloatingDom.computePosition).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      flushMicrotasks();
+      const stalePanel = panel();
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      finish?.({ x: 120, y: 140, placement: 'bottom-start', strategy: 'fixed', middlewareData: {} });
+      flushMicrotasks();
+      expect(stalePanel?.style.visibility).toBe('hidden');
+      expect(FloatingDom.autoUpdate).not.toHaveBeenCalledWith(expect.anything(), stalePanel, expect.anything());
+    }));
   });
 
   it('should create', () => {
@@ -262,11 +448,185 @@ describe('NativeAutocompleteComponent', () => {
       expect(host.autocomplete.getActiveDescendantId()).toBeNull();
     });
 
-    it('should return suggestion-<index> when active', () => {
+    it('should return the prefixed option id when active', () => {
       host.isOpen.set(true);
       fixture.detectChanges();
-      // Default first-item active after configure
-      expect(host.autocomplete.getActiveDescendantId()).toBe('suggestion-0');
+      // Default first-item active after the open reset
+      expect(host.autocomplete.getActiveDescendantId()).toBe(
+        `${host.autocomplete.optionIdPrefix()}-0`,
+      );
+    });
+  });
+
+  describe('per-instance ids', () => {
+    it('should render the listbox with the listboxId input', () => {
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      const panel = (fixture.nativeElement as HTMLElement).querySelector(
+        '[role="listbox"]',
+      );
+      expect(panel?.getAttribute('id')).toBe(host.autocomplete.listboxId());
+    });
+
+    it('should render option ids from the optionIdPrefix input', () => {
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      const ids = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          '[role="option"]',
+        ),
+      ).map((o) => o.id);
+      expect(ids).toEqual(
+        [0, 1, 2].map((i) => `${host.autocomplete.optionIdPrefix()}-${i}`),
+      );
+    });
+
+    describe('two instances on one page', () => {
+      let twoFixture: ComponentFixture<TwoAutocompleteHostComponent>;
+      let twoHost: TwoAutocompleteHostComponent;
+      let panels: HTMLElement[];
+
+      beforeEach(() => {
+        twoFixture = TestBed.createComponent(TwoAutocompleteHostComponent);
+        twoHost = twoFixture.componentInstance;
+        twoHost.isOpen.set(true);
+        twoFixture.detectChanges();
+        panels = Array.from(
+          (twoFixture.nativeElement as HTMLElement).querySelectorAll(
+            '[role="listbox"]',
+          ),
+        );
+      });
+
+      it('should generate disjoint listbox and option ids', () => {
+        const [first, second] = twoHost.autocompletes.toArray();
+        expect(panels).toHaveLength(2);
+        expect(panels[0].id).toBe(first.listboxId());
+        expect(panels[1].id).toBe(second.listboxId());
+        expect(panels[0].id).not.toBe(panels[1].id);
+
+        const ids = Array.from(
+          (twoFixture.nativeElement as HTMLElement).querySelectorAll(
+            '[role="option"]',
+          ),
+        ).map((o) => o.id);
+        expect(ids).toHaveLength(4);
+        expect(new Set(ids).size).toBe(ids.length);
+      });
+
+      it('should point each activedescendant at its own panel only', () => {
+        const [first, second] = twoHost.autocompletes.toArray();
+        second.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+
+        const firstId = first.getActiveDescendantId();
+        const secondId = second.getActiveDescendantId();
+        expect(firstId).not.toBeNull();
+        expect(secondId).not.toBeNull();
+        expect(firstId).not.toBe(secondId);
+
+        expect(
+          panels[0].querySelector(`[id="${firstId}"]`),
+        ).not.toBeNull();
+        expect(panels[1].querySelector(`[id="${firstId}"]`)).toBeNull();
+        expect(
+          panels[1].querySelector(`[id="${secondId}"]`),
+        ).not.toBeNull();
+        expect(panels[0].querySelector(`[id="${secondId}"]`)).toBeNull();
+      });
+    });
+  });
+
+  describe('active index reset on reopen', () => {
+    it('should reset to the first row when no openActiveIndex is given', () => {
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      host.autocomplete.onKeyDown(
+        new KeyboardEvent('keydown', { key: 'ArrowDown' }),
+      );
+      expect(host.autocomplete.activeIndex()).toBe(1);
+
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      host.isOpen.set(true);
+      fixture.detectChanges();
+
+      expect(host.autocomplete.activeIndex()).toBe(0);
+      expect(host.autocomplete.getActiveDescendantId()).toBe(
+        `${host.autocomplete.optionIdPrefix()}-0`,
+      );
+    });
+
+    it('should mark the requested row active on open and on reopen', () => {
+      host.openActiveIndex.set(1);
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      expect(host.autocomplete.activeIndex()).toBe(1);
+
+      host.isOpen.set(false);
+      fixture.detectChanges();
+      host.autocomplete.handleHover(2); // a stale index from the last session
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      expect(host.autocomplete.activeIndex()).toBe(1);
+    });
+
+    it('should keep no row active on open when openActiveIndex is -1', () => {
+      host.openActiveIndex.set(-1);
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      expect(host.autocomplete.activeIndex()).toBe(-1);
+      expect(host.autocomplete.getActiveDescendantId()).toBeNull();
+
+      // Enter must not pick a row the user never navigated to.
+      host.autocomplete.onKeyDown(
+        new KeyboardEvent('keydown', { key: 'Enter' }),
+      );
+      expect(host.selected).toBeNull();
+
+      // Arrows enter from the ends of the list.
+      host.autocomplete.onKeyDown(
+        new KeyboardEvent('keydown', { key: 'ArrowDown' }),
+      );
+      expect(host.autocomplete.activeIndex()).toBe(0);
+    });
+
+    it('should activate the first match when suggestions change while suppressed', () => {
+      host.openActiveIndex.set(-1);
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      expect(host.autocomplete.activeIndex()).toBe(-1);
+
+      // The user typed and the list narrowed: the first match must become
+      // the active row, so Enter selects it.
+      host.suggestions.set([
+        { id: 2, name: 'Beta' },
+        { id: 3, name: 'Gamma' },
+      ]);
+      fixture.detectChanges();
+
+      expect(host.autocomplete.activeIndex()).toBe(0);
+      host.autocomplete.onKeyDown(
+        new KeyboardEvent('keydown', { key: 'Enter' }),
+      );
+      expect(host.selected?.name).toBe('Beta');
+    });
+
+    it('should hand the reopen highlight over to the first match when suggestions change', () => {
+      host.openActiveIndex.set(2);
+      host.isOpen.set(true);
+      fixture.detectChanges();
+      expect(host.autocomplete.activeIndex()).toBe(2);
+
+      // The highlight holds until the user types; a changed list re-targets
+      // the first match instead of staying sticky on the old row.
+      host.suggestions.set([{ id: 1, name: 'Alpha' }]);
+      fixture.detectChanges();
+
+      expect(host.autocomplete.activeIndex()).toBe(0);
+      host.autocomplete.onKeyDown(
+        new KeyboardEvent('keydown', { key: 'Enter' }),
+      );
+      expect(host.selected?.name).toBe('Alpha');
     });
   });
 

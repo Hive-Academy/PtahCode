@@ -63,6 +63,17 @@ describe('TabWorkspacePartitionService', () => {
     });
   });
 
+  it('finds an unpartitioned active tab by id and session id', () => {
+    const activeTabs = [makeTab('tab-1', 'session-1')];
+    expect(svc.activeWorkspacePath).toBeNull();
+    expect(svc.findTabByIdAcrossWorkspaces('tab-1', activeTabs)).toEqual({
+      tab: activeTabs[0], workspacePath: null,
+    });
+    expect(svc.findTabBySessionIdAcrossWorkspaces('session-1', activeTabs)).toEqual({
+      tab: activeTabs[0], workspacePath: null,
+    });
+  });
+
   describe('reverse index', () => {
     it('finds a tab in the active workspace by sessionId via fast path', () => {
       const tabs = [makeTab('t1', 'sess-1')];
@@ -96,6 +107,22 @@ describe('TabWorkspacePartitionService', () => {
     });
   });
 
+  describe('findTabByIdAcrossWorkspaces with no active workspace (TASK_2026_584 F1)', () => {
+    it('finds a tab in the caller-supplied tab set (the only set)', () => {
+      const tabs = [makeTab('parent'), makeTab('child', 'sess-child')];
+      const result = svc.findTabByIdAcrossWorkspaces('child', tabs);
+      expect(result?.tab.id).toBe('child');
+      expect(result?.workspacePath).toBeNull();
+    });
+
+    it('returns null when the id is in no set', () => {
+      expect(
+        svc.findTabByIdAcrossWorkspaces('missing', [makeTab('parent')]),
+      ).toBeNull();
+      expect(svc.findTabByIdAcrossWorkspaces('missing')).toBeNull();
+    });
+  });
+
   describe('updateBackgroundTab', () => {
     it('mutates a tab in the background workspace', () => {
       svc.switchWorkspace('/ws/a', [], null);
@@ -111,6 +138,91 @@ describe('TabWorkspacePartitionService', () => {
       expect(svc.updateBackgroundTab('missing', { status: 'loaded' })).toBe(
         false,
       );
+    });
+  });
+
+  describe('findBackgroundTabIds', () => {
+    it('lists matching tabs of background workspaces only', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace(
+        '/ws/b',
+        [makeTab('a-1', 'sess-a'), makeTab('a-2')],
+        'a-1',
+      );
+      expect(svc.findBackgroundTabIds((tab) => tab.id === 'a-2')).toEqual([
+        'a-2',
+      ]);
+      expect(svc.findBackgroundTabIds(() => true).sort()).toEqual([
+        'a-1',
+        'a-2',
+      ]);
+    });
+  });
+
+  describe('findBackgroundTabs', () => {
+    it('returns the matching tab objects of background workspaces only', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace(
+        '/ws/b',
+        [makeTab('a-1', 'sess-a'), makeTab('a-2')],
+        'a-1',
+      );
+      expect(
+        svc.findBackgroundTabs((tab) => tab.id === 'a-2').map((t) => t.id),
+      ).toEqual(['a-2']);
+      expect(svc.findBackgroundTabs(() => true).map((t) => t.id).sort()).toEqual(
+        ['a-1', 'a-2'],
+      );
+    });
+  });
+
+  describe('removeBackgroundTab', () => {
+    it('selects the adjacent tab when removing the background active tab', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace('/ws/b', [makeTab('a-1'), makeTab('a-2')], 'a-1');
+      svc.removeBackgroundTab('a-1', '/ws/a');
+      const restored = svc.switchWorkspace('/ws/a', [], null);
+      expect(restored?.activeTabId).toBe('a-2');
+      svc.switchWorkspace('/ws/b', restored?.tabs ?? [], restored?.activeTabId ?? null);
+      svc.removeBackgroundTab('a-2', '/ws/a');
+      expect(svc.switchWorkspace('/ws/a', [], null)?.activeTabId).toBeNull();
+    });
+    it('removes a background tab and drops its session index entry', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace(
+        '/ws/b',
+        [makeTab('a-1', 'sess-a'), makeTab('a-2', 'sess-b')],
+        'a-1',
+      );
+      expect(
+        svc.findTabBySessionIdAcrossWorkspaces('sess-a', [])?.tab.id,
+      ).toBe('a-1');
+
+      const removed = svc.removeBackgroundTab('a-1', '/ws/a');
+
+      expect(removed?.id).toBe('a-1');
+      expect(
+        svc.findBackgroundTabs((tab) => tab.id === 'a-1'),
+      ).toEqual([]);
+      expect(
+        svc.findBackgroundTabIds((tab) => true),
+      ).toEqual(['a-2']);
+      expect(svc.findTabBySessionIdAcrossWorkspaces('sess-a', [])).toBeNull();
+      expect(
+        svc.findTabBySessionIdAcrossWorkspaces('sess-b', [])?.tab.id,
+      ).toBe('a-2');
+    });
+
+    it('refuses the active workspace, an unknown workspace and a missing tab', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace('/ws/b', [makeTab('a-1', 'sess-a')], 'a-1');
+
+      // Active path: its tab set belongs to TabManagerService's signal.
+      expect(svc.removeBackgroundTab('a-1', '/ws/b')).toBeNull();
+      expect(svc.removeBackgroundTab('a-1', '/ws/none')).toBeNull();
+      expect(svc.removeBackgroundTab('a-missing', '/ws/a')).toBeNull();
+      // Nothing above touched the background set.
+      expect(svc.findBackgroundTabIds(() => true)).toEqual(['a-1']);
     });
   });
 
@@ -251,6 +363,135 @@ describe('TabWorkspacePartitionService', () => {
 
     it('returns empty array for unknown workspace', () => {
       expect(svc.getWorkspaceTabs('/ws/none')).toEqual([]);
+    });
+  });
+
+  describe('addTabToWorkspace (TASK_2026_584)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    function backgroundA(): void {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace(
+        '/ws/b',
+        [makeTab('p'), { ...makeTab('q'), order: 1 }],
+        'q',
+      );
+    }
+
+    it('inserts after the anchor in a background partition and renumbers order', () => {
+      backgroundA();
+
+      expect(
+        svc.addTabToWorkspace('/ws/a', makeTab('child', 'sess-child'), 'p'),
+      ).toBe(true);
+
+      const tabs = svc.getWorkspaceTabs('/ws/a');
+      expect(tabs.map((t) => t.id)).toEqual(['p', 'child', 'q']);
+      expect(tabs.map((t) => t.order)).toEqual([0, 1, 2]);
+      // The background partition's own active tab is untouched.
+      const back = svc.switchWorkspace('/ws/a', [], null);
+      expect(back?.activeTabId).toBe('q');
+    });
+
+    it('indexes the session and persists through the background save', () => {
+      backgroundA();
+      svc.addTabToWorkspace('/ws/a', makeTab('child', 'sess-child'), 'p');
+
+      expect(svc.findTabBySessionIdAcrossWorkspaces('sess-child')).toEqual(
+        expect.objectContaining({ workspacePath: '/ws/a' }),
+      );
+      jest.advanceTimersByTime(600);
+      const stored = JSON.parse(
+        localStorage.getItem(svc.getStorageKeyForWorkspace('/ws/a')) as string,
+      );
+      expect(stored.tabs.map((t: TabState) => t.id)).toEqual([
+        'p',
+        'child',
+        'q',
+      ]);
+    });
+
+    it('refuses the active workspace, an unloaded partition and a duplicate id', () => {
+      backgroundA();
+      expect(svc.addTabToWorkspace('/ws/b', makeTab('x'), 'p')).toBe(false);
+      expect(svc.addTabToWorkspace('/ws/none', makeTab('x'), 'p')).toBe(false);
+      expect(svc.addTabToWorkspace('/ws/a', makeTab('p'), 'q')).toBe(false);
+      expect(svc.getWorkspaceTabs('/ws/a').map((t) => t.id)).toEqual([
+        'p',
+        'q',
+      ]);
+    });
+
+    it('refuses a missing anchor without mutating the background partition', () => {
+      backgroundA();
+      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'missing')).toBe(
+        false,
+      );
+      expect(svc.getWorkspaceTabs('/ws/a').map((t) => t.id)).toEqual([
+        'p',
+        'q',
+      ]);
+    });
+  });
+
+  describe('backgroundRevision$', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    });
+
+    it('increments once per workspace switch and skips an already-active path', () => {
+      expect(svc.backgroundRevision$()).toBe(0);
+      svc.switchWorkspace('/ws/a', [], null);
+      expect(svc.backgroundRevision$()).toBe(1);
+      svc.switchWorkspace('/ws/a', [], null);
+      expect(svc.backgroundRevision$()).toBe(1);
+      svc.switchWorkspace('/ws/b', [makeTab('a-1')], 'a-1');
+      expect(svc.backgroundRevision$()).toBe(2);
+    });
+
+    it('increments once for a background update and skips non-mutating updates', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace('/ws/b', [makeTab('a-1')], 'a-1');
+      const before = svc.backgroundRevision$();
+
+      expect(svc.updateBackgroundTab('a-1', { status: 'streaming' })).toBe(true);
+      expect(svc.backgroundRevision$()).toBe(before + 1);
+      expect(svc.updateBackgroundTab('a-1', { streamingState: null })).toBe(true);
+      expect(svc.updateBackgroundTab('missing', { status: 'streaming' })).toBe(false);
+      expect(svc.backgroundRevision$()).toBe(before + 1);
+    });
+
+    it('increments once for a background insertion and skips refused insertions', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace('/ws/b', [makeTab('parent')], 'parent');
+      const before = svc.backgroundRevision$();
+
+      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'parent')).toBe(true);
+      expect(svc.backgroundRevision$()).toBe(before + 1);
+      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'parent')).toBe(false);
+      expect(svc.addTabToWorkspace('/ws/b', makeTab('other'), 'parent')).toBe(false);
+      expect(svc.backgroundRevision$()).toBe(before + 1);
+    });
+
+    it('increments once when removing stored state and skips an unknown path', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace('/ws/b', [makeTab('a-1')], 'a-1');
+      const before = svc.backgroundRevision$();
+
+      expect(svc.removeWorkspaceState('/ws/a')).toBe(false);
+      expect(svc.backgroundRevision$()).toBe(before + 1);
+      svc.removeWorkspaceState('/ws/a');
+      expect(svc.backgroundRevision$()).toBe(before + 1);
+    });
+
+    it('does not increment for active-only synchronization', () => {
+      svc.switchWorkspace('/ws/a', [], null);
+      const before = svc.backgroundRevision$();
+      svc.syncActiveWorkspaceState([makeTab('active')], 'active');
+      expect(svc.backgroundRevision$()).toBe(before);
     });
   });
 });

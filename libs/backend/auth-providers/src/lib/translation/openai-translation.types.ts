@@ -3,9 +3,7 @@
  *
  * Protocol-level types for Anthropic <-> OpenAI translation.
  * These types are provider-agnostic and shared across all translation proxies
- * (Copilot, Codex, etc.).
- *
- * Extracted from copilot-provider.types.ts to enable reuse.
+ * (such as LM Studio and OpenRouter).
  */
 
 /**
@@ -80,10 +78,7 @@ export interface OpenAIChatCompletionsRequest {
   /** Conversation messages */
   messages: OpenAIChatMessage[];
   /**
-   * Maximum tokens to generate (modern field).
-   * Newer OpenAI-compatible APIs (Copilot, GPT-4-turbo+) require this
-   * instead of `max_tokens`. The Copilot API rejects `max_tokens` with
-   * "Unsupported parameter: use 'max_completion_tokens' instead".
+   * Maximum tokens to generate for APIs that use `max_completion_tokens`.
    */
   max_completion_tokens?: number;
   /** Whether to stream the response */
@@ -192,16 +187,15 @@ export interface AnthropicToolResultBlock {
   is_error?: boolean;
 }
 
-/** A message in an Anthropic Messages request */
+/** A message in the SDK's Messages wire format, including api_system turns. */
 export interface AnthropicMessage {
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'system';
   content: string | AnthropicContentBlock[];
 }
 
 /** Anthropic system prompt — can be a string or array of content blocks */
 export type AnthropicSystemPrompt =
-  | string
-  | Array<{ type: 'text'; text: string; cache_control?: unknown }>;
+  string | Array<{ type: 'text'; text: string; cache_control?: unknown }>;
 
 /** Tool definition in Anthropic format */
 export interface AnthropicToolDefinition {
@@ -212,9 +206,7 @@ export interface AnthropicToolDefinition {
 
 /** Anthropic tool_choice specification */
 export type AnthropicToolChoice =
-  | { type: 'auto' }
-  | { type: 'any' }
-  | { type: 'tool'; name: string };
+  { type: 'auto' } | { type: 'any' } | { type: 'tool'; name: string };
 
 /** Anthropic Messages API request body (simplified — only fields we translate) */
 export interface AnthropicMessagesRequest {

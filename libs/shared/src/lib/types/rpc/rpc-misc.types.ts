@@ -1,7 +1,7 @@
 /**
  * Miscellaneous RPC Type Definitions
  *
- * Types for context:*, autocomplete:*, file:*, license:*, command:*,
+ * Types for context:*, autocomplete:*, file:*, command:*,
  * quality:*, plugins:* methods
  */
 
@@ -9,6 +9,7 @@ import type {
   ProjectIntelligence,
   QualityHistoryEntry,
 } from '../quality-assessment.types';
+import type { LibraryPassStatus } from './rpc-setup-decisions.types';
 
 /**
  * Workspace-scoping param shared by the `@` file picker (`context:*`) and the
@@ -111,7 +112,16 @@ export interface AutocompleteAgentsResult {
 export interface AutocompleteCommandInfo {
   name: string;
   description: string;
+  /**
+   * Describes WHO supplied the entry (scope) vs WHAT KIND of entry it is (source).
+   * The two are orthogonal and neither replaces the other.
+   */
   scope: 'builtin' | 'project' | 'user' | 'mcp' | 'plugin';
+  /**
+   * Describes WHAT KIND of entry it is: a hardcoded built-in command,
+   * a markdown command from `.claude/commands/`, or a skill from `.claude/skills/`.
+   */
+  source: 'builtin' | 'command' | 'skill';
   argumentHint?: string;
 }
 
@@ -190,6 +200,13 @@ export type FileViewContentResult =
       content: string;
       sizeBytes: number;
       encoding: 'utf-8' | 'utf-16le' | 'utf-16be';
+      /**
+       * Lowercase hex sha256 of the raw bytes on disk (BOM included). The
+       * spot editor sends it back as `expectedSha256` on `file:saveContent`.
+       */
+      sha256: string;
+      /** True when the file began with a byte-order mark (stripped from `content`). */
+      bom: boolean;
     }
   | {
       success: false;
@@ -216,80 +233,45 @@ export type FileViewContentResult =
  */
 export const FILE_VIEW_MAX_BYTES = 2 * 1024 * 1024;
 
-/** Parameters for license:getStatus RPC method */
-export type LicenseGetStatusParams = Record<string, never>;
-
 /**
- * License tier values for RPC communication.
+ * Why a `file:saveContent` was refused.
  *
- * Open-source + Builders model (exactly three values):
- * - 'community': FREE and open source - always valid, no license required
- * - 'builders': Active Ptah Builders membership (the only premium tier)
- * - 'expired': Revoked or payment failed only (NOT for unlicensed users)
+ * Every reason maps to one fixed, path-free sentence on the backend — the same
+ * rule as {@link FileViewFailureReason}.
  */
-export type LicenseTier = 'community' | 'builders' | 'expired';
+export type FileSaveFailureReason =
+  | 'conflict'
+  | 'outside-roots'
+  | 'not-found'
+  | 'not-a-file'
+  | 'too-large'
+  | 'invalid-request'
+  | 'unwritable';
 
-/**
- * Response from license:getStatus RPC method.
- *
- * Open-source + Builders model, plus a `reason` field for context-aware
- * welcome messaging. Freemium model uses `isCommunity` (previously `isBasic`).
- */
-export interface LicenseGetStatusResponse {
-  /** Whether the license is valid (Community = always true) */
-  valid: boolean;
-  /** License tier (community, builders, or expired) */
-  tier: LicenseTier;
-  /** Whether the user has premium features enabled (Builders tier) */
-  isPremium: boolean;
-  /** Whether the user has Community tier (convenience flag) */
-  isCommunity: boolean;
-  /** Days remaining before subscription expires (null if not applicable) */
-  daysRemaining: number | null;
-  /** Plan details (if has valid license) */
-  plan?: {
-    name: string;
-    description: string;
-    features: string[];
-  };
-  /** Reason for invalid license (for context-aware welcome messaging) */
-  reason?: 'expired' | 'no_license';
-  /** User profile data - only present for licensed users */
-  user?: {
-    email: string;
-    firstName: string | null;
-    lastName: string | null;
-  };
-  /**
-   * Defensive expiry warning surfaced when daysRemaining indicates an upcoming
-   * lapse. 'critical' = < 7 days, 'near_expiry' = < 14 days, null/undefined =
-   * no warning. Computed client-side in mapLicenseStatusToResponse so CLI/UI
-   * can render warnings even when the server omits expiry context.
-   */
-  expiryWarning?: 'near_expiry' | 'critical' | null;
+export interface FileSaveContentParams {
+  /** Decoded filesystem path, resolved exactly as `file:viewContent` resolves it. */
+  path: string;
+  /** Originating session's workspace (tab partition root). Base-selection hint only. */
+  workspaceRoot?: string;
+  /** Full new file text, UTF-8. Line separators are written as given. */
+  content: string;
+  /** `sha256` from the read this edit started from; a mismatch is a `conflict`. */
+  expectedSha256: string;
+  /** Skip the `expectedSha256` comparison (the user chose Overwrite). */
+  overwrite?: boolean;
 }
 
-/** Parameters for license:setKey RPC method */
-export interface LicenseSetKeyParams {
-  licenseKey: string;
-}
-
-/** Response from license:setKey RPC method */
-export interface LicenseSetKeyResponse {
-  success: boolean;
-  tier?: string;
-  plan?: { name: string };
-  error?: string;
-}
-
-/** Parameters for license:clearKey RPC method (empty - no params needed) */
-export type LicenseClearKeyParams = Record<string, never>;
-
-/** Response from license:clearKey RPC method */
-export interface LicenseClearKeyResponse {
-  success: boolean;
-  error?: string;
-}
+export type FileSaveContentResult =
+  | {
+      success: true;
+      /** Lowercase hex sha256 of the bytes now on disk (BOM included). */
+      sha256: string;
+    }
+  | {
+      success: false;
+      reason: FileSaveFailureReason;
+      error: string;
+    };
 
 /**
  * Parameters for command:execute RPC method.
@@ -468,6 +450,14 @@ export interface PluginInfo {
   status?: PluginHealthStatus;
   /** Populated exactly when `status` is `'broken'`. */
   issues?: PluginHealthIssue[];
+  /** Number of agents in this plugin. Absent on legacy payloads. */
+  agentCount?: number;
+  /** Skill names the plugin ships, for the Marketplace inspector. */
+  skillNames?: string[];
+  /** Agent names the plugin ships. */
+  agentNames?: string[];
+  /** Command names the plugin ships. */
+  commandNames?: string[];
 }
 
 /** Per-workspace plugin configuration state */
@@ -500,8 +490,97 @@ export interface PluginConfigState {
    * load unchanged and read as an empty denylist (no migration).
    */
   disabledAgentIds?: string[];
+  /**
+   * Skill directory names the user explicitly turned ON for this workspace
+   * while the global capability layer has them OFF (TASK_2026_560).
+   *
+   * Only an override of the global layer: with no global OFF a skill is
+   * already on, so listing it here changes nothing. `disabledSkillIds` wins
+   * when a name appears in both. Optional for the same reason
+   * {@link disabledPluginIds} is: configs persisted before this field existed
+   * load unchanged, and a writer that omits it preserves the stored list.
+   */
+  enabledSkillIds?: string[];
   /** ISO timestamp of last configuration change */
   lastUpdated?: string;
+}
+
+/**
+ * A folder under one harness root that carries its own saved plugin
+ * configuration (D14).
+ */
+export interface PluginConfigHomeCandidate {
+  /** Absolute folder path. */
+  folder: string;
+  /** ISO timestamp of that folder's last configuration change, when recorded. */
+  lastUpdated?: string;
+  enabledCount: number;
+  disabledCount: number;
+  /** True when its configuration differs from the harness root's. */
+  differsFromHome: boolean;
+}
+
+/**
+ * Where plugin configuration lives for one harness root, and whether a choice
+ * is needed.
+ *
+ * - `home`: the harness root's configuration governs; nothing to choose.
+ * - `imported`: a single sub-folder configuration was taken over as home.
+ * - `conflict`: several sub-folders disagree; `governingFolder` is the interim
+ *   source until the user adopts or dismisses.
+ * - `differs`: the home exists and a sub-folder's configuration differs.
+ */
+export interface PluginConfigHomeStatus {
+  harnessRoot: string;
+  state: 'home' | 'imported' | 'conflict' | 'differs';
+  /** Set only in `conflict`. */
+  governingFolder?: string;
+  candidates: PluginConfigHomeCandidate[];
+}
+
+/** Params for `plugins:get-config`. */
+export interface PluginsGetConfigParams {
+  /** The selected session (SDK id). Read-only hint; never changes which configuration is returned. */
+  sessionId?: string;
+}
+
+/** A plugin or skill choice recorded nearer to the session than the project. */
+export interface PluginSessionOverride {
+  kind: 'plugin' | 'skill';
+  id: string;
+  value: 'on' | 'off';
+  /** Harness root that records this id. */
+  root: string;
+}
+
+/** Read-only notice of the session's plugin and skill choices. */
+export interface PluginSessionNotice {
+  /** The session's own harness root. */
+  sessionRoot: string;
+  inheritsProjectSettings: boolean;
+  /** Choices recorded nearer than the project, sorted by kind then id. */
+  overrides: PluginSessionOverride[];
+  /** A nearer layer could not be read. */
+  incomplete: boolean;
+}
+
+/** Result of `plugins:get-config`. Optional notices are absent where they do not apply. */
+export type PluginConfigStateWithHome = PluginConfigState & {
+  configHome?: PluginConfigHomeStatus;
+  sessionNotice?: PluginSessionNotice;
+};
+
+/** Params for `plugins:resolve-config-home`. */
+export interface PluginsResolveConfigHomeParams {
+  action: 'adopt' | 'dismiss';
+  /** One of the status's candidate folders. */
+  folder: string;
+}
+
+/** Result of `plugins:resolve-config-home`. */
+export interface PluginsResolveConfigHomeResult {
+  configHome?: PluginConfigHomeStatus;
+  libraryPass?: LibraryPassStatus;
 }
 
 /**

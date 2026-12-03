@@ -25,6 +25,8 @@ env:
   # The publish-* workflows stay on 22 deliberately -- they match release targets.
   NODE_VERSION: 24
   NX_TUI: false
+  # nx.json caps local runs at one task. CI keeps its previous default of 2.
+  NX_PARALLEL: 2
 
 jobs:
   run-many-coverage:
@@ -55,17 +57,6 @@ jobs:
         run: |
           npm ci || npm install --no-audit --no-fund
           npm install @rollup/rollup-linux-x64-gnu --no-save --force
-
-      - name: Cache Prisma client
-        id: cache-prisma
-        uses: actions/cache@v4
-        with:
-          path: node_modules/.prisma
-          key: prisma-${{ runner.os }}-${{ hashFiles('apps/ptah-license-server/prisma/schema.prisma') }}
-
-      - name: Generate Prisma client
-        if: steps.cache-prisma.outputs.cache-hit != 'true'
-        run: npx nx run ptah-license-server:prisma:generate
 
       - name: Run all project tests with coverage
         run: npx nx run-many -t test --all --coverage --parallel=3

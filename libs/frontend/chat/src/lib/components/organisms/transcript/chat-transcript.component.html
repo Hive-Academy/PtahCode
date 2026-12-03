@@ -1,40 +1,175 @@
 <div
   class="flex-1 chat-scroll-container"
+  [class.ptah-pane-switch-enter]="entering() && workActive()"
+  [class.ptah-pane-switch-pending]="paneSwitching() && !entering()"
+  data-testid="chat-transcript-scroller"
   #messageContainer
-  (scroll)="onScroll($event)"
+  #motion="ptahTranscriptMotion"
+  [ptahTranscriptMotion]="vm().slots"
+  [suppressed]="replayMotionHold() || isFinalizingTransition()"
+  [paneSwitching]="paneSwitching()"
+  #prependAnchor="ptahTranscriptPrependAnchor"
+  [ptahTranscriptPrependAnchor]="vm().messages"
+  [tabId]="tabId()"
+  [sessionId]="sessionId()"
+  [active]="workActive()"
+  [historyReplaying]="historyReplaying()"
+  [pinnedToBottom]="isPinnedToBottom()"
+  [attr.inert]="subagentOpen() ? '' : null"
 >
   <div #messageContent class="chat-scroll-content">
-    @for (
-      msg of vm().messages;
-      track trackByMessageId($index, msg);
-      let i = $index
-    ) {
-      <!-- Persistent slot: stays observed while its bubble is unmounted, so a
-           scrolled-away message can be observed back into the render window. -->
-      <div class="chat-msg-slot" [ptahTranscriptSlot]="msg.id">
-        @if (renderWindow.isMounted(msg.id)) {
+    @if (vm().hasOlderHistory && !historyReplaying()) {
+      <!-- Auto-load path: the armed sentinel re-emits through the component output. -->
+      <div
+        class="flex justify-center px-2 py-3"
+        [ptahTranscriptOlderHistorySentinel]="messageContainer"
+        [disabled]="olderHistoryLoading()"
+        (olderHistoryRequested)="olderHistoryRequested.emit()"
+      >
+        <!-- Manual path: the button emits through the same component output. -->
+        <button
+          type="button"
+          ptahButton variant="ghost" [busy]="olderHistoryLoading()"
+          [disabled]="olderHistoryLoading()"
+          (click)="olderHistoryRequested.emit()"
+        >
+          Load earlier messages
+        </button>
+      </div>
+    }
+    @for (slot of vm().slots; track slot.id; let i = $index) {
+      <div
+        class="chat-msg-item"
+        [attr.data-ptah-msg-item]="slot.id"
+        [animate.enter]="motion.enterClass(slot.id)"
+        [style.--ptah-msg-i]="motion.index(slot.id)"
+        animate.leave="ptah-msg-leave"
+      >
+      <!-- Persistent slot: the session entrance marks this wrapper, which stays
+           observed even while its bubble is unmounted. -->
+      <div
+        class="chat-msg-slot"
+        [ptahTranscriptSlot]="slot.id"
+        [attr.data-ptah-transcript-message-id]="slot.id"
+      >
+        @if (
+          renderWindow.isMounted(slot.id) ||
+          prependAnchor.isForcedMounted(slot.id)
+        ) {
+          <!-- Turn facts per assistant message; a user message has none.
+               Only the live turn reads the clock: settled bubbles get a
+               constant and do not re-render each second. -->
+          @let turn = turnContexts().get(slot.id) ?? null;
+          @let turnLive = turn !== null && liveTurnIds().has(turn.turnId);
+          @if (laneSlots().get(slot.id); as laneSlot) {
+            @if (laneSlot.kind === 'row') {
+              <ptah-lane-event class="block pb-3" [row]="laneSlot.row" [monitorAgent]="laneMetricsForRow(laneSlot.row, newestLaneRows(), monitoredLaneAgents().get(laneSlot.row.agentId))" [monitorStatus]="monitoredLaneAgents().get(laneSlot.row.agentId)?.status ?? null" [outputLostAfter]="monitoredLaneAgents().get(laneSlot.row.agentId)?.outputLostAfter ?? null" [providerId]="monitoredLaneAgents().get(laneSlot.row.agentId)?.providerId ?? null" [laterCompleted]="laneRowsBeforeCompletion().has(laneSlot.row.rowKey)" [isSessionActive]="vm().isSessionActive"
+                (branchRequested)="branchRequested.emit($event)" (rewindRequested)="rewindRequested.emit($event)" />
+            }
+            <!-- A merged slot keeps its message anchor; its content appears in the preceding row. -->
+          } @else {
           <ptah-message-bubble
-            class="block px-2 pb-3"
-            [message]="msg"
-            [messageIndex]="i"
-            [totalMessages]="vm().totalCount"
-            [isStreaming]="i >= vm().finalizedCount"
-            [isFinalizing]="isFinalizingTransition()"
+            class="block pb-3"
+            [message]="slot.record()"
+            [agentTileMode]="true"
+            [ptahUiOrderKey]="ptahUiOrderKeys().get(slot.id) ?? 0"
+            [ptahUiSnapshot]="ptahUiSnapshots().get(slot.id) ?? null"
+            [isStreaming]="i >= vm().streamingBoundary"
+            [isFinalizing]="motionSuppressed()"
             [isSessionActive]="vm().isSessionActive"
+            [turn]="turn"
+            [viewMode]="viewMode()"
+            [logOpen]="logOpenFor(turn)"
+            [turnLive]="turnLive"
+            [now]="turnLive ? liveNow() : 0"
             (branchRequested)="branchRequested.emit($event)"
             (rewindRequested)="rewindRequested.emit($event)"
+            (logToggled)="onLogToggled($event)"
           />
+          }
         } @else {
           <div
             class="chat-msg-placeholder"
             aria-hidden="true"
-            [style.min-height.px]="renderWindow.placeholderHeight(msg.id)"
+            [style.min-height.px]="renderWindow.placeholderHeight(slot.id)"
           ></div>
         }
       </div>
+      @if (turnArtifacts.byEndMessage().get(slot.id); as published) {
+        <!-- Every host: the reply cards of the artifacts this turn published.
+             Open targets this transcript's own tab. Without a dock, or until
+             the record resolves, the card is a read-only title. `when` adds
+             no per-item observer. -->
+        @defer (when published.length > 0) {
+          @for (entry of published; track entry.id + ':' + $index) {
+            <div class="pl-11 pr-2 pb-3" data-testid="chat-turn-artifact">
+              @if (turnArtifacts.openable && turnArtifacts.record(entry.id); as record) {
+                <ptah-artifact-card
+                  [artifact]="record"
+                  (open)="turnArtifacts.open($event)"
+                  (fullscreen)="turnArtifacts.fullscreen($event)"
+                />
+              } @else {
+                <article
+                  class="flex items-center gap-2 rounded-box border border-base-content/15 bg-base-200/40 p-3"
+                  data-testid="chat-turn-artifact-readonly"
+                >
+                  <p class="truncate text-sm font-semibold" [title]="entry.title">
+                    {{ entry.title }}
+                  </p>
+                </article>
+              }
+            </div>
+          }
+        }
+      }
+      @if (display.enabled) {
+        <!-- Electron: the turn summary chip of the turn this message ends
+             stays lazy with no per-item observer. -->
+        @if (display.summaries.chips().get(slot.id); as summary) {
+          @defer (when summary) {
+            <div
+              class="mx-auto w-full max-w-3xl px-2 pb-3"
+              data-testid="chat-turn-summary"
+            >
+              <ptah-turn-summary-chip [summary]="summary.model" (openFile)="onTurnSummaryOpenFile(summary.model, $event)" (review)="onTurnSummaryReview(summary.model)" />
+              @if (summary.model.files && changeSetErrors().get(changeSetKey(summary.model.files.changeSet)); as error) {
+                <!-- Error ink is the anubis AA override (--ptah-error-ink);
+                     the icon keeps it readable as an error without colour. -->
+                <p role="alert" data-testid="chat-change-set-error" class="max-w-md pt-1 flex items-start gap-1 text-[11px] text-error">
+                  <lucide-angular [img]="ChangeSetErrorIcon" class="w-3 h-3 mt-px shrink-0" aria-hidden="true" />
+                  <span>{{ error }}</span>
+                </p>
+              }
+            </div>
+          }
+        }
+      }
+      </div>
+    }
+    <!-- Messages sent while a turn runs: queued cards at the end of the
+         transcript until a turn takes them (TASK_2026_884). -->
+    @if (hasQueuedFollowUps()) {
+      <ptah-queued-follow-ups [tabId]="tabId()" [sessionId]="sessionId()" />
     }
   </div>
 </div>
+
+@if (display.enabled) {
+  <!-- Headless display sync of this tab (component 5): segments the display
+       candidates and publishes surfaces to the dock. Mounted here so it sits
+       under this transcript's PTAH_UI_HOST_SOURCES provider (decisions #72,
+       #81). Loaded with the first candidate and kept mounted after, so a
+       session without displays later publishes an empty panel. -->
+  @defer (when display.candidates().length > 0) {
+    <ptah-display-surface-sync
+      class="hidden"
+      [tabId]="tabId()"
+      [candidates]="display.candidates()"
+      [snapshots]="ptahUiSnapshots()"
+    />
+  }
+}
 
 @if (vm().streamingCount === 0 && vm().isStreaming) {
   <div
@@ -60,6 +195,25 @@
     class="absolute inset-0 flex items-center justify-center"
     animate.enter="fade-enter"
     animate.leave="fade-leave"
+    [tabId]="tabId()"
     (promptSelected)="promptSelected.emit($event)"
+    (resumeRequested)="resumeRequested.emit($event)"
   />
 }
+
+<!-- Single chat view: a sub-agent tile opens the live agent in place. It
+     covers the transcript, which stays mounted (inert) so Back returns to the
+     same scroll position, and the composer outside keeps its draft. The view
+     and the inert flag exist only while the agent resolves in this
+     conversation (see `syncOpenSubagent`). -->
+@if (openSubagent(); as subagent) {
+  <ptah-single-chat-subagent-view
+    class="absolute inset-0 z-10"
+    [node]="subagent.node"
+    [isStreaming]="subagent.streaming"
+    (back)="closeSubagent()"
+  />
+}
+<p class="sr-only" role="status" data-testid="subagent-notice">
+  {{ subagentNotice() }}
+</p>

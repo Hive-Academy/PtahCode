@@ -50,9 +50,6 @@ export const BUFFER_LOW_WATER_SIZE = Math.floor(MAX_BUFFER_SIZE * 0.75);
  */
 export const DEFAULT_INACTIVITY_TIMEOUT = 60 * 60 * 1000;
 
-/** Grace period for SIGTERM before SIGKILL: 5 seconds */
-export const KILL_GRACE_PERIOD = 5000;
-
 /** TTL for completed agents before cleanup from map: 30 minutes */
 export const COMPLETED_AGENT_TTL = 30 * 60 * 1000;
 
@@ -165,16 +162,25 @@ export const LANDMARK_EVENT_TYPES = new Set<string>([
   'message_complete',
 ]);
 
-/** Buffered output deltas per agent, flushed every OUTPUT_FLUSH_INTERVAL */
+/**
+ * Buffered output deltas per agent, flushed every OUTPUT_FLUSH_INTERVAL.
+ *
+ * Segments are bucketed PER AGENT TURN: the first bucket is the turn in
+ * progress, and every later bucket begins at a turn boundary stamped by
+ * `AgentOutputBuffer.markTurnBoundary`. The flush-time merge runs WITHIN a
+ * bucket and never across one, so two turns that share a flush window reach
+ * the tile as two segments, never one (TASK_2026_466 defect 5).
+ */
 export interface PendingDelta {
   stdout: string;
   stderr: string;
-  segments: CliOutputSegment[];
+  /** One bucket per turn, in turn order. Always holds at least one bucket. */
+  segmentTurns: CliOutputSegment[][];
   streamEvents: FlatStreamEventUnion[];
 }
 
 export function createEmptyPendingDelta(): PendingDelta {
-  return { stdout: '', stderr: '', segments: [], streamEvents: [] };
+  return { stdout: '', stderr: '', segmentTurns: [[]], streamEvents: [] };
 }
 
 /**
@@ -293,6 +299,11 @@ export function capStreamEvents(
  * segments of the same type while preserving segment-type boundaries.
  *
  * Mergeable types: 'text', 'thinking' (both are content-only streaming types).
+ *
+ * The caller hands it ONE turn's segments — `PendingDelta.segmentTurns` buckets
+ * per turn for exactly this reason. The merge is correct within a turn and must
+ * never be fed a run that spans a turn boundary: it would fuse two turns into
+ * one segment, and no consumer downstream could separate them again.
  */
 export function mergeConsecutiveTextSegments(
   segments: CliOutputSegment[],
@@ -302,31 +313,40 @@ export function mergeConsecutiveTextSegments(
   const result: CliOutputSegment[] = [];
   let buffer = '';
   let bufferType: 'text' | 'thinking' | null = null;
+  // Segments of different provider messages never merge (messageId).
+  let bufferMessageId: string | undefined;
+  const flush = (): void => {
+    if (buffer && bufferType) {
+      result.push({
+        type: bufferType,
+        content: buffer,
+        ...(bufferMessageId !== undefined
+          ? { messageId: bufferMessageId }
+          : {}),
+      });
+    }
+  };
 
   for (const seg of segments) {
     if (seg.type === 'text' || seg.type === 'thinking') {
-      if (bufferType === seg.type) {
+      if (bufferType === seg.type && bufferMessageId === seg.messageId) {
         buffer += seg.content;
       } else {
-        if (buffer && bufferType) {
-          result.push({ type: bufferType, content: buffer });
-        }
+        flush();
         buffer = seg.content;
         bufferType = seg.type;
+        bufferMessageId = seg.messageId;
       }
     } else {
-      if (buffer && bufferType) {
-        result.push({ type: bufferType, content: buffer });
-        buffer = '';
-        bufferType = null;
-      }
+      flush();
+      buffer = '';
+      bufferType = null;
+      bufferMessageId = undefined;
       result.push(seg);
     }
   }
 
-  if (buffer && bufferType) {
-    result.push({ type: bufferType, content: buffer });
-  }
+  flush();
 
   return result;
 }

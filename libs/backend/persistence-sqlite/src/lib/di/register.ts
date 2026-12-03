@@ -12,13 +12,16 @@
  */
 import type { DependencyContainer } from 'tsyringe';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { SqliteBotRepository } from '../bots/sqlite-bot-repository';
 import { PERSISTENCE_TOKENS } from './tokens';
 import { SqliteConnectionService } from '../sqlite-connection.service';
 import { SqliteBackupService } from '../backup.service';
+import { SqliteTableSizeReportService } from '../table-size-report.service';
 import { VecStatusService } from '../vec-status.service';
 import { SqliteIntegrityService } from '../integrity/integrity-check.service';
 import { DbWorkerRunner } from '../integrity/db-worker-runner';
 import { SqlitePageReclaimer } from '../sqlite-page-reclaimer';
+import { WalCheckpointScheduler } from '../wal-checkpoint/wal-checkpoint-scheduler';
 
 /**
  * Register persistence-sqlite services in the supplied container.
@@ -37,6 +40,10 @@ export function registerPersistenceSqliteServices(
   logger: Logger,
 ): void {
   logger.info('[persistence-sqlite] registering services');
+  container.registerSingleton(
+    PERSISTENCE_TOKENS.BOT_REPOSITORY,
+    SqliteBotRepository,
+  );
   // The worker run loop, shared by the integrity check and the backup. A
   // singleton because it holds NO per-run state — every run's worker, timer and
   // settle latch live in the closure `run()` opens — so one instance serving
@@ -49,6 +56,12 @@ export function registerPersistenceSqliteServices(
   container.registerSingleton(
     PERSISTENCE_TOKENS.BACKUP_SERVICE,
     SqliteBackupService,
+  );
+  // Singleton: it logs its report once per process. Resolves the worker
+  // factory optionally, so a host without a worker is a silent no-op.
+  container.registerSingleton(
+    PERSISTENCE_TOKENS.SQLITE_TABLE_SIZE_REPORT,
+    SqliteTableSizeReportService,
   );
   container.registerSingleton(PERSISTENCE_TOKENS.VEC_STATUS, VecStatusService);
   // Stateless over the shared connection; a singleton so every consumer gets
@@ -65,6 +78,18 @@ export function registerPersistenceSqliteServices(
     PERSISTENCE_TOKENS.SQLITE_INTEGRITY_SERVICE,
     SqliteIntegrityService,
   );
+  // Singleton: one worker, one timer. It resolves
+  // `WAL_CHECKPOINT_WORKER_FACTORY` optionally, so a host without a worker
+  // (VS Code, the CLI benchmark) gets a scheduler whose `start()` changes
+  // nothing and keeps SQLite's auto-checkpoint.
+  container.registerSingleton(
+    PERSISTENCE_TOKENS.WAL_CHECKPOINT_SCHEDULER,
+    WalCheckpointScheduler,
+  );
+  // The same singleton, seen through the port `db:reset` depends on.
+  container.register(PERSISTENCE_TOKENS.SQLITE_EXCLUSIVE_ACCESS, {
+    useToken: PERSISTENCE_TOKENS.WAL_CHECKPOINT_SCHEDULER,
+  });
   const connection = container.resolve<SqliteConnectionService>(
     PERSISTENCE_TOKENS.SQLITE_CONNECTION,
   );

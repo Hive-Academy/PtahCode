@@ -1,3 +1,4 @@
+import type { CliWindowsJobDependencies } from './cli-windows-job';
 /**
  * opencode CLI Adapter (`opencode`)
  *
@@ -8,12 +9,19 @@
  * Codex adapter's structured mapping than to Antigravity's heuristic classifier.
  *
  * Non-interactive run:  opencode run --format json --auto --model <provider/model>
- *                                   --dir <cwd> [--session <id>] "<prompt>"
+ *                                   [--standalone] [--session <id>] "<prompt>"
  *
  * Notes:
+ * - **The working directory is the spawn's `cwd`, and there is no flag for it.**
+ *   This used to pass `--dir <cwd>`; opencode 2.0.11 rejects that with
+ *   `Unrecognized flag: --dir in command opencode run` and exits 1, so EVERY
+ *   lane failed at spawn with no output. The flag was redundant anyway — the
+ *   spawn already sets `cwd` — and `opencode run` honours it: measured on
+ *   2.0.11, a run started from this worktree reported that worktree as its
+ *   directory. Pinned by a spec asserting `--dir` never appears in argv.
  * - `run`'s prompt is a POSITIONAL arg (not a Go-style trailing string flag),
  *   so it is passed LAST but ordering is less brittle than Antigravity's.
- * - `--auto` maps to autoApprove: it auto-approves the two permission gaps
+ * - `--auto` is sent only for resolved yolo policy, paired with permission allow.
  *   (`doom_loop`, `external_directory`) that otherwise default to "ask". There
  *   is no single `--yolo`/`--dangerously-skip-permissions` switch in opencode.
  * - Every JSONL event carries a top-level `sessionID` (`ses_...`); we capture it
@@ -22,50 +30,88 @@
  *   `step_finish`, `error`. `tool_use` lines arrive already completed
  *   (`state.status === "completed"`), so each is emitted as call + result in one
  *   shot; `tool: "bash"` becomes a `command` segment with an exit code.
+ * - **Exit 1 does not mean the turn failed (2.x).** In the 2.0.12 bundle the
+ *   `run` command sets `process.exitCode = 1` on every `session.step.failed`
+ *   and never clears it, while `session.execution.succeeded` just returns. A
+ *   provider error that opencode retried past (seen: `provider.invalid-output`,
+ *   "stream ended without finish_reason") therefore exits 1 after a finished
+ *   turn. A non-zero exit whose last `error` event is followed by a final
+ *   `step_finish` (`reason: "stop"`) is reported as success with an `info`
+ *   segment naming the recovered error; anything else stays a failure.
+ * - Messaging is queue-next-turn: `continue(message)` spawns another
+ *   `run --session <id>` with the same flags and env once the turn has ended.
  * - MCP is configured per-process via the `OPENCODE_CONFIG_CONTENT` env var:
  *   an inline JSON string carrying the `mcp.ptah` remote entry, passed to the
- *   child at spawn time. opencode deep-merges it (remeda `mergeDeep`, highest
- *   precedence) on top of the untouched shared project config — so two agents in
- *   the same working dir never race over a shared file, and there is nothing to
- *   clean up after the run.
+ *   child at spawn time. It only reaches the session when that process runs the
+ *   session itself. opencode 2.x `run` instead attaches to ONE shared background
+ *   service (measured on 2.0.12: a single `role=server` in opencode.log served
+ *   every worktree), which never sees the child's env — so the lane had no
+ *   `ptah_*` tools and could not report. `--standalone` makes `run` start a
+ *   private server from the child's own env; we pass it whenever `run --help`
+ *   lists it (1.x has no such flag, and 2.x rejects unknown flags). With the env
+ *   honoured, opencode deep-merges it (highest precedence) over the untouched
+ *   project config, so agents in one working dir never race over a shared file.
  * - Windows: `resolveCliPath('opencode')` + cross-spawn (`.cmd` wrapper) is the
  *   primary path. Upstream issues report the generated `.ps1` wrapper shelling
  *   out to `/bin/sh.exe`; as a fallback we resolve the bundled native binary
  *   (`opencode-windows-x64/bin/opencode.exe`) directly, mirroring
- *   CodexCliAdapter.resolveCodexNativeBinary().
+ *   resolveOpencodeNativeBinary().
  *
  * See: https://opencode.ai/docs/cli/ , https://opencode.ai/docs/config/
  */
 import { existsSync } from 'fs';
-import { readFile } from 'fs/promises';
-import { homedir } from 'os';
-import path, { join } from 'path';
+import path from 'path';
+import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
+import { z } from 'zod';
+import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   CliDetectionResult,
   CliOutputSegment,
+  LaneTurnContent,
+  LaneTurnSettings,
 } from '@ptah-extension/shared';
-import type {
-  AgentMessagingCapabilities,
-  CliAdapter,
-  CliCommandOptions,
-  CliModelInfo,
-  SdkHandle,
+import {
+  LaneTurnSettingRefusal,
+  type CliAdapterManifest,
+  type CliAdapter,
+  type CliCommandOptions,
+  type CliModelInfo,
+  type ContinuationOutcome,
+  type LaneTurnOptionsCatalog,
+  type LaneTurnSettingsResult,
+  type SdkHandle,
 } from './cli-adapter.interface';
 import { bestMessagingCapability } from './cli-adapter.interface';
 import {
+  applyLaneArgvPolicy,
+  translateLaneSpawnPolicy,
+} from '../lane-spawn-policy';
+import {
   stripAnsiCodes,
-  buildTaskPrompt,
+  buildArgvTaskPrompt,
+  assertCommandLineWithinLimit,
   probeCliVersion,
   resolveCliPath,
   resolveDirectSpawn,
   spawnCli,
-  killProcessTree,
   createBufferedEmitter,
   withAsarUnpackedTwin,
 } from './cli-adapter.utils';
-import type { IProcessSpawner } from '@ptah-extension/platform-core';
+import {
+  killProcessTree,
+  type IProcessSpawner,
+} from '@ptah-extension/platform-core';
 import { ptahMcpServerUrl } from './ptah-mcp-url';
+import { laneMcpAuthUrl } from './lane-mcp-credentials';
 import { classifyCliStderr } from './cli-stderr-severity';
+import { UnverifiedLaneModel } from './lane-unverified-model';
+
+/**
+ * Refusal for a turn with more than one attached file (S2): `--file` is a
+ * single-value flag in `opencode run --help`, and repeating it is unconfirmed.
+ */
+export const OPENCODE_ONE_FILE_TEXT =
+  'OpenCode lanes take one attached file per message. The message was not sent.';
 
 /**
  * Provider API-key env vars treated as a "credentials present" signal when no
@@ -102,6 +148,8 @@ interface OpencodeToolState {
 /** Nested `part` object present on most opencode JSONL events. */
 interface OpencodePart {
   readonly id?: string;
+  readonly modelID?: string;
+  readonly providerID?: string;
   readonly type?: string;
   readonly text?: string;
   readonly tool?: string;
@@ -116,16 +164,77 @@ interface OpencodePart {
   };
 }
 
-/** A single line of `opencode run --format json` output. */
+/**
+ * A single line of `opencode run --format json` output.
+ *
+ * The `error` payload has two shapes. 1.x sends `{ name, data: { message } }`.
+ * 2.x forwards the session's error object as is — `{ type, message, ... }`,
+ * e.g. `{"type":"provider.invalid-output","message":"OpenAI Chat stream ended
+ * without finish_reason","status":200}` — and its own CLI failures as
+ * `{ type: "unknown", message }` (read from the 2.0.12 bundle).
+ */
 interface OpencodeEvent {
   readonly type?: string;
   readonly sessionID?: string;
+  readonly modelID?: string;
+  readonly providerID?: string;
   readonly timestamp?: number;
   readonly part?: OpencodePart;
+  readonly message?: string;
   readonly error?: {
     readonly name?: string;
+    readonly type?: string;
+    readonly message?: string;
     readonly data?: { readonly message?: string; readonly statusCode?: number };
   };
+}
+
+/** Parse state for one `opencode run` turn, read again when the child exits. */
+interface OpencodeTurnState {
+  /** Last-seen full text per `part.id`, so repeated `text` lines emit deltas. */
+  readonly textTracker: Map<string, string>;
+  /** Message of the most recent `error` event in this turn. */
+  lastErrorMessage?: string;
+  /** A final `step_finish` (`reason: "stop"`) arrived after that error. */
+  stoppedAfterLastError: boolean;
+  /** Error-classified stderr received after that final `step_finish`. */
+  stderrErrorAfterStop?: string;
+  readonly stepUsages: Array<{ part: OpencodePart; modelId?: string }>;
+  turnId?: string;
+  observedModelId?: string;
+}
+
+/** Everything one `opencode run` spawn needs; see `runTurn`. */
+interface OpencodeTurnLaunch {
+  readonly windowsJobPolicy: 'job' | 'no-job';
+  readonly turnNumber: number;
+  readonly runId?: string;
+  readonly requestedModelId?: string;
+  readonly command: string;
+  readonly args: string[];
+  readonly workingDirectory: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly signal: AbortSignal;
+  readonly emitOutput: (data: string) => void;
+  readonly emitSegment: (segment: CliOutputSegment) => void;
+  readonly onSpawned: (child: ReturnType<typeof spawnCli>) => void;
+  /** The child closed or failed to start; its PID must no longer be used. */
+  readonly onExited: (child: ReturnType<typeof spawnCli>) => void;
+  readonly onSessionId: (sessionId: string) => void;
+  readonly onNativeModel: (model: string) => void;
+  readonly expectedSessionId?: string;
+}
+
+/** The readable message of an `error` event, whichever shape it has. */
+function describeOpencodeError(event: OpencodeEvent): string {
+  return (
+    event.error?.message ??
+    event.error?.data?.message ??
+    event.message ??
+    event.error?.name ??
+    event.error?.type ??
+    'Unknown error'
+  );
 }
 
 /** Resolves a module request to its on-disk path (`require.resolve`). */
@@ -136,17 +245,12 @@ const requireResolveModulePath: ModulePathResolver = (request) =>
   require.resolve(request);
 
 /**
- * Resolve the opencode native binary inside its Windows platform package.
- *
- * The npm `.ps1` wrapper opencode generates has been reported to invoke
- * `/bin/sh.exe`, which does not exist on stock Windows. When that path breaks,
- * spawning the bundled `.exe` directly bypasses the wrapper entirely. Mirrors
- * the resolution-order strategy of CodexCliAdapter.resolveCodexNativeBinary(),
- * including the `app.asar` → `app.asar.unpacked` twin for module-resolved
- * candidates, which a packaged Electron build needs to reach a spawnable file.
- *
- * Returns `undefined` off-Windows, on unsupported arches, or when no candidate
- * exists (e.g. the tool was installed via Homebrew/Scoop/curl rather than npm).
+ * Resolve a Windows native binary only from the detected CLI's directory or
+ * its nested `node_modules/opencode-ai`; return `undefined` for an already-native
+ * `.exe` (case-insensitive) or missing candidates so the caller keeps that CLI.
+ * Without a detected path, try Electron resources, module-resolved packages
+ * (including their `app.asar.unpacked` twins), then APPDATA npm packages.
+ * Returns `undefined` off-Windows, on unsupported arches, or if no candidate exists.
  *
  * @internal Exported for unit tests only. `resolveModulePath` is a seam: Jest's
  * `require.resolve` can never yield an `app.asar` path, so the asar branch is
@@ -164,6 +268,16 @@ export function resolveOpencodeNativeBinary(
   const relFromBin = path.join('node_modules', relFromNodeModules);
 
   const candidates: string[] = [];
+  if (detectedCliPath) {
+    if (/\.exe$/i.test(detectedCliPath)) return undefined;
+    const cliDir = path.dirname(detectedCliPath);
+    candidates.push(path.join(cliDir, relFromBin));
+    candidates.push(
+      path.join(cliDir, 'node_modules', 'opencode-ai', relFromBin),
+    );
+    return candidates.find((candidate) => existsSync(candidate));
+  }
+
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string })
     .resourcesPath;
   if (resourcesPath) {
@@ -201,14 +315,6 @@ export function resolveOpencodeNativeBinary(
     );
   }
 
-  if (detectedCliPath) {
-    const cliDir = path.dirname(detectedCliPath);
-    candidates.push(path.join(cliDir, relFromBin));
-    candidates.push(
-      path.join(cliDir, 'node_modules', 'opencode-ai', relFromBin),
-    );
-  }
-
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
@@ -229,9 +335,21 @@ export class OpencodeCliAdapter implements CliAdapter {
    *   synchronous `CreateProcessW` that cost 300-900 ms of event-loop lag per
    *   rival-CLI launch (TASK_2026_367).
    */
-  constructor(private readonly spawner?: IProcessSpawner) {}
+  constructor(
+    private readonly spawner?: IProcessSpawner,
+    private readonly logger?: Pick<Logger, 'error'>,
+    private readonly windowsJob?: CliWindowsJobDependencies,
+  ) {}
+
+  /** `run --help` probe result per binary; see `supportsStandalone`. */
+  private readonly standaloneSupport = new Map<
+    string,
+    Promise<boolean | undefined>
+  >();
 
   async detect(): Promise<CliDetectionResult> {
+    // A re-detect may follow an upgrade (1.x → 2.x); probe `run --help` again.
+    this.standaloneSupport.clear();
     try {
       const binaryPath = await resolveCliPath('opencode');
       if (!binaryPath) {
@@ -265,16 +383,102 @@ export class OpencodeCliAdapter implements CliAdapter {
   }
 
   /**
-   * One-shot `opencode run` per turn with stdin closed immediately, and the
-   * handle carries no `continue`: there is no server session to address between
-   * turns. Nothing can be delivered.
+   * One-shot `opencode run` per turn with stdin closed immediately, so nothing
+   * reaches a turn in flight. A message is delivered as the NEXT turn instead:
+   * the handle's `continue` spawns `run --session <id>` on the same session
+   * (the router queues it until the current turn ends).
    */
-  capabilities(): AgentMessagingCapabilities {
-    return { steer: false, interrupt: false, continuation: false };
+  capabilities(): CliAdapterManifest {
+    return {
+      messaging: {
+        steer: {
+          state: 'unsupported',
+          reason: 'OpenCode resumes on the next turn.',
+        },
+        interrupt: {
+          state: 'unsupported',
+          reason: 'No run-scoped interrupt is exposed.',
+        },
+        continuation: { state: 'supported' },
+        resume: { state: 'supported' },
+      },
+      roleChannel: this.roleChannel,
+      permissionModes: {
+        plan: {
+          state: 'supported',
+          nativeMode: '--agent plan',
+          networkModes: ['allow'],
+        },
+        ask: {
+          state: 'unsupported',
+          reason: 'No verified native approval route.',
+          networkModes: [],
+        },
+        'auto-edit': {
+          state: 'unsupported',
+          reason: 'No verified native scoped edit mode.',
+          networkModes: [],
+        },
+        yolo: {
+          state: 'supported',
+          nativeMode: '--auto with permission allow',
+          networkModes: ['allow'],
+        },
+      },
+      networkModes: {
+        allow: { state: 'supported' },
+        deny: {
+          state: 'unsupported',
+          reason: 'No verified general network sandbox exists.',
+        },
+      },
+      limitReader: { state: 'available', source: 'opencode-go' },
+      mcp: { state: 'supported' },
+      turnInput: {
+        // `--model` is a spawn flag: each `opencode run` turn takes the latest one.
+        model: { state: 'supported', appliesAt: 'next-spawn' },
+        effort: {
+          state: 'unsupported',
+          reason:
+            'OpenCode model variants for reasoning effort are not known to Ptah.',
+        },
+        images: {
+          state: 'unsupported',
+          reason: 'OpenCode image input through --file is not confirmed.',
+        },
+        // One file per turn (S2): `opencode run --help` (v2.3.2) lists
+        // `--file, -f string`, a single value like `--model`; whether it
+        // repeats is not confirmed, so a second file is refused at send.
+        files: { state: 'supported', delivery: 'reference' },
+        commands: {
+          state: 'unsupported',
+          reason: 'OpenCode lanes take no slash commands in run mode.',
+        },
+        skills: {
+          state: 'unsupported',
+          reason: 'OpenCode lanes do not expose skills to the composer.',
+        },
+      },
+      usage: { timing: 'live' },
+      prompts: {
+        approvals: {
+          state: 'unsupported',
+          reason: 'No verified native approval route.',
+        },
+        questions: {
+          state: 'unsupported',
+          reason: 'No verified native question route.',
+        },
+      },
+    };
   }
 
   parseOutput(raw: string): string {
     return stripAnsiCodes(raw);
+  }
+
+  laneEfforts(): readonly string[] {
+    return [];
   }
 
   /**
@@ -297,79 +501,221 @@ export class OpencodeCliAdapter implements CliAdapter {
   }
 
   /**
-   * Run `opencode models` and capture stdout. Never throws — resolves undefined
-   * on timeout/error/no output.
+   * Execute a single CLI probe command and capture its stdout and exit outcome.
+   * Never throws — settles cleanly with status flags on timeout, error, or exit.
    */
-  private probeModels(
+  private probeCommandOnce(
     binary: string,
+    args: string[],
     timeoutMs = 8000,
-  ): Promise<string | undefined> {
+  ): Promise<{
+    readonly stdout: string;
+    readonly exitCode: number | null;
+    readonly timedOut: boolean;
+    readonly errored: boolean;
+  }> {
     return new Promise((resolve) => {
       let stdout = '';
-      const child = spawnCli(binary, ['models'], { spawner: this.spawner });
+      let settled = false;
+      let childClosed = false;
+      const child = spawnCli(binary, args, {
+        spawner: this.spawner,
+        detached: true,
+      });
+
+      const finish = (outcome: {
+        stdout: string;
+        exitCode: number | null;
+        timedOut: boolean;
+        errored: boolean;
+      }): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(outcome);
+      };
+
       const timer = setTimeout(() => {
-        child.kill();
-        resolve(undefined);
+        void child.whenSpawned.then((pid) => {
+          if (pid && !childClosed && !child.killed) {
+            void killProcessTree(pid, 'SIGTERM', undefined, {
+              groupOnly: process.platform !== 'win32',
+            });
+          }
+        });
+        finish({ stdout: '', exitCode: null, timedOut: true, errored: false });
       }, timeoutMs);
 
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (data: string) => {
         stdout += data;
       });
-      child.on('close', () => {
-        clearTimeout(timer);
-        resolve(stdout.trim() || undefined);
+      child.on('close', (code) => {
+        childClosed = true;
+        finish({
+          stdout: stdout.trim(),
+          exitCode: code,
+          timedOut: false,
+          errored: false,
+        });
       });
       child.on('error', () => {
-        clearTimeout(timer);
-        resolve(undefined);
+        finish({ stdout: '', exitCode: null, timedOut: false, errored: true });
       });
     });
   }
 
   /**
-   * Candidate `auth.json` locations, in priority order.
+   * Run `opencode models` and capture stdout. Never throws — resolves undefined
+   * on timeout/error/no output.
    *
-   * XDG data-home (`~/.local/share/opencode/`) is the documented location, but
-   * Windows path conventions for opencode's data dir are inconsistent upstream,
-   * so `%APPDATA%\opencode\` is checked as a fallback. Prefers $HOME /
-   * $USERPROFILE over os.homedir() so tests that reassign HOME are honoured.
+   * Measured 2026-09-22 on opencode 2.x (win32, TASK_2026_525):
+   * `opencode models` in v2 queries an internal background HTTP server. When that
+   * server is down (cold start), the command launches it in the background, exits
+   * 0 immediately, and prints NOTHING to stdout and nothing to stderr. The model
+   * list appears only on the next call once the background server is up:
+   *   cycle 1: first=0 lines, second=103 lines
+   *   cycle 2: first=0 lines, second=73 lines
+   *   cycle 3: first=0 lines, second=73 lines
+   *
+   * Fix: when the probe exits 0 with empty stdout, run it a second time. One
+   * retry covered every measured cycle. We explicitly keep the 8000 ms timeout per
+   * attempt, and do NOT retry on a spawn error, non-zero exit, or timeout — only on
+   * the "clean exit 0, no output" case, because that is the only signature that
+   * indicates the background server was cold.
+   *
+   * The retry is the SECOND line of defence, and both are needed. `ensureTokensFresh`
+   * below runs `opencode auth list`, which was measured to start the background
+   * server as a side effect, and `CliDetectionService.refreshCliTokens` calls it at
+   * host activation — long before anything asks for models. So in the normal boot
+   * order the server is already warm here. The retry covers the orders that are not
+   * normal: a model probe that beats activation, or a server that died mid-session.
+   * Removing either one reintroduces TASK_2026_525.
    */
-  private static authPaths(): string[] {
-    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    const paths = [join(home, '.local', 'share', 'opencode', 'auth.json')];
-    if (process.platform === 'win32') {
-      const appData = process.env['APPDATA'];
-      if (appData) {
-        paths.push(join(appData, 'opencode', 'auth.json'));
-      }
+  private async probeModels(
+    binary: string,
+    timeoutMs = 8000,
+  ): Promise<string | undefined> {
+    const first = await this.probeCommandOnce(binary, ['models'], timeoutMs);
+
+    if (
+      first.exitCode === 0 &&
+      !first.timedOut &&
+      !first.errored &&
+      first.stdout
+    ) {
+      return first.stdout;
     }
-    return paths;
+
+    const isColdDaemonStart =
+      first.exitCode === 0 &&
+      !first.timedOut &&
+      !first.errored &&
+      first.stdout === '';
+
+    if (!isColdDaemonStart) {
+      return undefined;
+    }
+
+    const second = await this.probeCommandOnce(binary, ['models'], timeoutMs);
+    if (
+      second.exitCode === 0 &&
+      !second.timedOut &&
+      !second.errored &&
+      second.stdout
+    ) {
+      return second.stdout;
+    }
+    return undefined;
+  }
+
+  /**
+   * Probe `opencode auth list` to verify if any credentials are stored.
+   * Never throws — resolves stdout or undefined on error/timeout/non-zero exit.
+   */
+  private async probeAuthList(
+    binary: string,
+    timeoutMs = 8000,
+  ): Promise<string | undefined> {
+    const outcome = await this.probeCommandOnce(
+      binary,
+      ['auth', 'list'],
+      timeoutMs,
+    );
+    if (
+      outcome.exitCode === 0 &&
+      !outcome.errored &&
+      !outcome.timedOut &&
+      outcome.stdout
+    ) {
+      return outcome.stdout;
+    }
+    return undefined;
   }
 
   /**
    * Check whether opencode credentials are available.
-   * Returns true if any auth.json parses with at least one provider entry, or a
-   * known provider API-key env var is set. No active refresh is attempted —
-   * opencode manages its own token lifecycle.
+   *
+   * opencode 2.x stores credentials in `~/.local/share/opencode/opencode.db` (SQLite)
+   * rather than the legacy `auth.json` paths (TASK_2026_525). Probes `opencode auth list`
+   * through `spawnCli` with the injected spawner.
+   *
+   * Measured output:
+   * - Signed-in account: `OpenCode  Default  stored`
+   * - No authenticated account: `No authenticated integrations`
+   *
+   * Measured twice more, and both properties matter: `opencode auth list` answers
+   * CORRECTLY with the background server stopped (exit 0, credentials reported), and
+   * it STARTS that server as a side effect. Since `refreshCliTokens` calls this at
+   * host activation, it is what leaves the server warm for `probeModels`. A future
+   * rewrite that reads the credential store directly would keep the verdict and lose
+   * the warm-up — see the note on `probeModels` before making that trade.
+   *
+   * Returns true if `opencode auth list` returns non-empty output that does not match
+   * "no authenticated integrations", or if a known provider API-key env var is set
+   * as the fallback signal.
    */
   async ensureTokensFresh(): Promise<boolean> {
-    for (const authPath of OpencodeCliAdapter.authPaths()) {
-      try {
-        const raw = await readFile(authPath, 'utf8');
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (
-          parsed &&
-          typeof parsed === 'object' &&
-          Object.keys(parsed).length > 0
-        ) {
-          return true;
-        }
-      } catch {
-        // Missing/malformed at this path — try the next.
+    const binaryPath = (await resolveCliPath('opencode')) ?? 'opencode';
+    const raw = await this.probeAuthList(binaryPath);
+    if (raw) {
+      const cleaned = stripAnsiCodes(raw).trim();
+      if (
+        cleaned.length > 0 &&
+        !/no authenticated integrations/i.test(cleaned)
+      ) {
+        return true;
       }
     }
     return OPENCODE_PROVIDER_ENV_KEYS.some((key) => !!process.env[key]);
+  }
+
+  /**
+   * Whether this binary's `opencode run` accepts `--standalone` (see the header).
+   * Probed from `run --help` (stdout, ~2.7 s on 2.0.12) rather than the version,
+   * because an unknown flag makes 2.x exit 1 before any output. Only a clean
+   * exit-0 answer is cached (per binary, until the next `detect()`); a timeout,
+   * spawn failure or non-zero exit resolves `undefined` — unknown — and the next
+   * run probes again.
+   */
+  private supportsStandalone(binary: string): Promise<boolean | undefined> {
+    let probe = this.standaloneSupport.get(binary);
+    if (!probe) {
+      probe = this.probeCommandOnce(binary, ['run', '--help'])
+        .then((outcome) => {
+          if (outcome.exitCode !== 0 || outcome.timedOut || outcome.errored) {
+            this.standaloneSupport.delete(binary);
+            return undefined;
+          }
+          return /^\s*--standalone\b/m.test(stripAnsiCodes(outcome.stdout));
+        })
+        .catch(() => {
+          this.standaloneSupport.delete(binary);
+          return undefined;
+        });
+      this.standaloneSupport.set(binary, probe);
+    }
+    return probe;
   }
 
   /**
@@ -378,62 +724,91 @@ export class OpencodeCliAdapter implements CliAdapter {
    * highest precedence, so it never touches the shared project config on disk.
    */
   private buildMcpConfigContent(
+    inherited: Record<string, unknown>,
     port: number,
     workingDirectory: string,
+    token: string,
     agentId?: string,
+    permission?: 'allow',
   ): string {
+    const mcp = z
+      .record(z.string(), z.unknown())
+      .safeParse(inherited['mcp'] ?? {});
+    if (!mcp.success) {
+      this.logger?.error(
+        'OpenCode inherited MCP config is invalid',
+        new Error('Invalid OPENCODE_CONFIG_CONTENT mcp object'),
+      );
+      throw new Error(
+        'OpenCode requires a valid OPENCODE_CONFIG_CONTENT mcp object',
+      );
+    }
     return JSON.stringify({
+      ...inherited,
+      ...(permission ? { permission } : {}),
       mcp: {
+        ...mcp.data,
         ptah: {
           type: 'remote',
           // Scoped to the spawn's working directory so the server attributes
           // this agent's calls to the right workspace (TASK_2026_364).
-          url: ptahMcpServerUrl(port, workingDirectory, agentId),
+          url: laneMcpAuthUrl(
+            ptahMcpServerUrl(port, workingDirectory, agentId),
+            token,
+          ),
           enabled: true,
         },
       },
     });
   }
 
+  private parseInheritedConfigContent(): Record<string, unknown> {
+    const inherited = process.env['OPENCODE_CONFIG_CONTENT'];
+    if (inherited === undefined) return {};
+    try {
+      const parsed: unknown = JSON.parse(inherited);
+      return z.record(z.string(), z.unknown()).parse(parsed);
+    } catch {
+      this.logger?.error(
+        'OpenCode inherited config is invalid; refusing spawn',
+        new Error(
+          'Inherited OPENCODE_CONFIG_CONTENT is not a valid JSON object; refusing OpenCode lane spawn',
+        ),
+      );
+      throw new Error(
+        'OpenCode requires a valid OPENCODE_CONFIG_CONTENT JSON object',
+      );
+    }
+  }
+
   /**
    * Run the task via `opencode run --format json`.
    *
-   * Spawns opencode with the prompt as a trailing positional arg, buffers stdout
-   * by line, JSON.parses each line defensively, and dispatches to structured
-   * `CliOutputSegment`s. The session id is captured from the first parseable
-   * event. stderr and non-zero exit surface as `error` segments.
+   * Spawns opencode with the prompt as a trailing positional arg (see
+   * `runTurn` for the stream handling). The returned handle can `continue` the
+   * same opencode session with a further `run --session <id>` turn, built from
+   * the same flags, env and binary as the first one.
+   *
+   * No session id yet (no event parsed and none to resume): there is nothing
+   * to address, so `supportsContinuation()` answers false — the router then
+   * refuses the message with its reason — and `continue` rejects rather than
+   * starting a fresh session that would lose the conversation (as Pi does).
    */
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
-    const taskPrompt = buildTaskPrompt(options, this.name);
+    const policy = translateLaneSpawnPolicy(
+      this.name,
+      this.capabilities(),
+      options,
+    );
+    const taskPrompt = buildArgvTaskPrompt(options, this.name);
     const abortController = new AbortController();
     let capturedSessionId: string | undefined;
-    // Tracks last-seen full text per part.id so repeated `text` lines emit only
-    // the newly-appended delta (mirrors Codex's emitTextDelta).
-    const textTracker = new Map<string, string>();
-
-    const args: string[] = ['run', '--format', 'json'];
-    if (options.autoApprove !== false) {
-      args.push('--auto');
-    }
-    if (options.model) {
-      args.push('--model', options.model);
-    }
-    if (options.workingDirectory) {
-      args.push('--dir', options.workingDirectory);
-    }
-    if (options.resumeSessionId) {
-      args.push('--session', options.resumeSessionId);
-    }
-    // Prompt is a positional arg; keep it LAST.
-    args.push(taskPrompt);
-
-    const output = createBufferedEmitter<string>();
-    const segment = createBufferedEmitter<CliOutputSegment>();
+    let activeChild: ReturnType<typeof spawnCli> | undefined;
 
     // Primary: detected binary path (the `.cmd` shim on Windows). We always
     // attempt native-binary resolution (passing the detected path as a hint) and
     // prefer the bundled native `.exe` when it exists — mirroring
-    // CodexCliAdapter.resolveCodexNativeBinary(). On Windows the wrapper's target
+    // resolveOpencodeNativeBinary(). On Windows the wrapper's target
     // binary can be wrong/missing/corrupt (open upstream #28920/#36737), so the
     // native `.exe` bypasses it entirely. No-op off-Windows / when absent.
     let binary = options.binaryPath ?? 'opencode';
@@ -442,13 +817,61 @@ export class OpencodeCliAdapter implements CliAdapter {
       binary = native;
     }
 
+    // Flags shared by the first turn and every `continue()` turn. `--auto`
+    // for a yolo permission is NOT pushed here: `startTurn` already applies
+    // it through `applyLaneArgvPolicy`/`opencodeArgv` below (same `policy`,
+    // same `permission === 'yolo'` check). Pushing it here too duplicated the
+    // flag on every spawn — opencode rejects a repeated `--auto` with
+    // "Invalid value for flag --auto: ... Expected: at most 1 value".
+    const baseArgs: string[] = ['run', '--format', 'json'];
+    /** The model of the next spawned turn (`applyTurnSettings`, next-spawn). */
+    let turnModel = options.model;
+    const unverifiedModel = new UnverifiedLaneModel('OpenCode', (item) =>
+      segment.emit(item),
+    );
+    const standalone = await this.supportsStandalone(binary);
+    const legacyAutoFallback =
+      policy.requested.permission === 'yolo' &&
+      options.permissionSource === 'built-in' &&
+      !standalone;
+    if (policy.requested.permission && !standalone && !legacyAutoFallback) {
+      throw new Error(
+        `OpenCode ${options.permissionSource ?? 'explicit'} ${policy.requested.permission} lane policy requires opencode run --standalone`,
+      );
+    }
+    if (standalone) {
+      baseArgs.push('--standalone');
+    }
+    // No working-directory flag: `opencode run` takes it from the spawn's cwd.
+    // See the note at the top of this file.
+
+    const output = createBufferedEmitter<string>();
+    const segment = createBufferedEmitter<CliOutputSegment>();
+    if (standalone === undefined) {
+      segment.emit({
+        type: 'info',
+        content:
+          '`opencode run --help` did not answer, so this run omits --standalone. ' +
+          'On opencode 2.x the lane may then have no Ptah MCP tools.',
+      });
+    }
+
     const env: NodeJS.ProcessEnv = {};
-    if (options.mcpPort) {
+    const inheritedConfig = this.parseInheritedConfigContent();
+    if (options.mcpPort && options.mcpToken) {
       env['OPENCODE_CONFIG_CONTENT'] = this.buildMcpConfigContent(
+        inheritedConfig,
         options.mcpPort,
         options.workingDirectory,
+        options.mcpToken,
         options.agentId,
+        policy.requested.permission === 'yolo' ? 'allow' : undefined,
       );
+    } else if (policy.requested.permission === 'yolo') {
+      env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({
+        ...inheritedConfig,
+        permission: 'allow',
+      });
     }
 
     // `binary` is already the native `.exe` (from resolveOpencodeNativeBinary) or
@@ -457,16 +880,181 @@ export class OpencodeCliAdapter implements CliAdapter {
     // process taskkill /T should walk from (not the cmd.exe shim). No-op
     // off-Windows / for a resolved `.exe`.
     const spawnDescriptor = await resolveDirectSpawn(binary);
-    const child = spawnCli(
-      spawnDescriptor.command,
-      [...spawnDescriptor.prefixArgs, ...args],
-      {
-        cwd: options.workingDirectory,
+
+    let turnSequence = 0;
+    let reportedModel: string | null = null;
+    const startTurn = (
+      prompt: string,
+      sessionId: string | undefined,
+      files: readonly string[] = [],
+    ): Promise<number> => {
+      const model = turnModel;
+      const args = [
+        ...spawnDescriptor.prefixArgs,
+        ...applyLaneArgvPolicy(
+          model ? [...baseArgs, '--model', model] : baseArgs,
+          policy.cli === 'opencode'
+            ? policy.argv
+            : { addArgs: [], removeArgs: [] },
+        ),
+      ];
+      if (sessionId) {
+        args.push('--session', sessionId);
+      }
+      // At most one `--file` (S2), its own argv entry; `continue` refuses more.
+      const [file] = files;
+      if (file !== undefined) args.push('--file', file);
+      // Prompt is a positional arg; keep it LAST.
+      args.push(prompt);
+      assertCommandLineWithinLimit(spawnDescriptor.command, args);
+      const settleModel = (code: number): number => {
+        // A failed turn drops its unchecked model (M3); an aborted one proves nothing.
+        if (
+          !abortController.signal.aborted &&
+          unverifiedModel.settle(model, code === 0)
+        )
+          turnModel = options.model;
+        return code;
+      };
+      const turnNumber = ++turnSequence;
+      reportedModel = null;
+      return this.runTurn({
+        windowsJobPolicy: standalone === true ? 'job' : 'no-job',
+        turnNumber,
+        runId: options.agentId,
+        requestedModelId: model,
+        command: spawnDescriptor.command,
+        args,
+        workingDirectory: options.workingDirectory,
         env,
-        detached: true,
-        spawner: this.spawner,
+        signal: abortController.signal,
+        emitOutput: output.emit,
+        emitSegment: segment.emit,
+        onNativeModel: (modelId) => {
+          if (turnNumber === turnSequence) reportedModel = modelId;
+        },
+        onSpawned: (child) => {
+          activeChild = child;
+        },
+        onExited: (child) => {
+          // An exited PID can be reused by an unrelated process; the
+          // manager tree-kills whatever `getPid()` returns on stop/release.
+          // Only the newest turn's child clears the slot.
+          if (activeChild === child) {
+            activeChild = undefined;
+          }
+        },
+        onSessionId: (reported) => {
+          if (!capturedSessionId) {
+            capturedSessionId = reported;
+          }
+        },
+        expectedSessionId: sessionId,
+      }).then(settleModel);
+    };
+
+    const resumableSessionId = (): string | undefined =>
+      capturedSessionId ?? options.resumeSessionId;
+
+    const done = startTurn(taskPrompt, options.resumeSessionId);
+
+    return {
+      outcomeUsageIsTurnTotal: true,
+      usageScope: 'turn',
+      ...(legacyAutoFallback
+        ? {
+            effectivePolicy: {
+              nativeDescription:
+                'legacy opencode run --auto (standalone unavailable)',
+            },
+          }
+        : {}),
+      abort: abortController,
+      done,
+      onOutput: output.subscribe,
+      onSegment: segment.subscribe,
+      // The resumed id counts before (or without) any reported `sessionID`,
+      // so the manager can still record which session the lane ran on.
+      getSessionId: resumableSessionId,
+      reportedSession: () => ({
+        model: reportedModel,
+        effort: null,
+        efforts: { provenance: 'unknown' },
+      }),
+      getPid: () => activeChild?.pid,
+      supportsContinuation: () => resumableSessionId() !== undefined,
+      continue: (
+        message: string,
+        content?: LaneTurnContent,
+      ): Promise<ContinuationOutcome> => {
+        const sessionId = resumableSessionId();
+        if (!sessionId) {
+          return Promise.reject(
+            new Error(
+              'opencode has not reported a session id yet, so there is no ' +
+                'session to continue. The message was not delivered.',
+            ),
+          );
+        }
+        if ((content?.files?.length ?? 0) > 1)
+          return Promise.reject(new Error(OPENCODE_ONE_FILE_TEXT));
+        // The session already holds the task and its context; the message is
+        // the whole prompt of the new turn.
+        return Promise.resolve({
+          done: startTurn(message, sessionId, content?.files),
+        });
       },
-    );
+      applyTurnSettings: async (
+        settings: LaneTurnSettings,
+      ): Promise<LaneTurnSettingsResult> => {
+        if (settings.reasoningEffort !== undefined)
+          throw new LaneTurnSettingRefusal(
+            'reasoningEffort',
+            'OpenCode model variants for reasoning effort are not known to Ptah.',
+          );
+        const { model } = settings;
+        if (model !== undefined) {
+          // An empty list (failed probe) takes the model unchecked and says so (M3).
+          unverifiedModel.accept(model, await this.listModels());
+          turnModel = model;
+        }
+        return {
+          ...(model !== undefined ? { model } : {}),
+          appliesAt: 'next-spawn',
+        };
+      },
+      listTurnOptions: async (): Promise<LaneTurnOptionsCatalog> => ({
+        models: await this.listModels(),
+        efforts: [],
+        ...(turnModel ? { currentModel: turnModel } : {}),
+        commands: [],
+      }),
+    };
+  }
+
+  /**
+   * Spawn one `opencode run` turn and stream it into the handle's emitters.
+   *
+   * stdout is buffered by line and each line JSON.parsed defensively; stderr
+   * surfaces as classified segments. The child is tree-killed when the handle
+   * aborts (and never spawned if it already has). Resolves the turn's exit
+   * code, with a recovered error mapped to 0 — see `settleExitCode`.
+   */
+  private runTurn(launch: OpencodeTurnLaunch): Promise<number> {
+    if (launch.signal.aborted) {
+      return Promise.resolve(1);
+    }
+    const { emitOutput, emitSegment, signal } = launch;
+    const child = spawnCli(launch.command, launch.args, {
+      cwd: launch.workingDirectory,
+      env: launch.env,
+      detached: true,
+      cleanupOrphanDescendants: true,
+      windowsJobPolicy: launch.windowsJobPolicy,
+      windowsJob: this.windowsJob,
+      spawner: this.spawner,
+    });
+    launch.onSpawned(child);
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     // Prompt is passed via argv; nothing is written to stdin.
@@ -485,13 +1073,87 @@ export class OpencodeCliAdapter implements CliAdapter {
         }
       });
     };
-    abortController.signal.addEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort);
 
-    const setSessionId = (event: OpencodeEvent): void => {
-      if (!capturedSessionId && event.sessionID) {
-        capturedSessionId = event.sessionID;
-      }
+    const state: OpencodeTurnState = {
+      textTracker: new Map<string, string>(),
+      stepUsages: [],
+      stoppedAfterLastError: false,
+      observedModelId: launch.requestedModelId,
     };
+    let boundSessionId = launch.expectedSessionId;
+    let firstSessionEvent = true;
+    let sessionMismatch = false;
+    let childClosed = false;
+    const parseLine = (line: string): void =>
+      this.handleLine(
+        line,
+        emitOutput,
+        emitSegment,
+        state,
+        (event) => {
+          if (event.type === 'error') {
+            if (
+              !boundSessionId ||
+              !event.sessionID ||
+              event.sessionID === boundSessionId
+            )
+              return true;
+            emitSegment({
+              type: 'info',
+              content: 'Ignored OpenCode event from another session',
+            });
+            return false;
+          }
+          if (!event.sessionID) {
+            emitSegment({
+              type: 'info',
+              content: 'Ignored OpenCode event without session identity',
+            });
+            return false;
+          }
+          if (firstSessionEvent) {
+            if (!launch.expectedSessionId && event.type !== 'step_start') {
+              emitSegment({
+                type: 'info',
+                content: 'Ignored OpenCode event before lane session start',
+              });
+              return false;
+            }
+            firstSessionEvent = false;
+            if (
+              launch.expectedSessionId &&
+              event.sessionID !== launch.expectedSessionId
+            ) {
+              sessionMismatch = true;
+              emitSegment({
+                type: 'error',
+                content:
+                  'session-mismatch: OpenCode resumed a different session',
+              });
+              void child.whenSpawned.then((pid) => {
+                if (pid && !childClosed && !child.killed) {
+                  void killProcessTree(pid, 'SIGTERM', undefined, {
+                    groupOnly: process.platform !== 'win32',
+                  });
+                }
+              });
+              return false;
+            }
+            boundSessionId = event.sessionID;
+            launch.onSessionId(event.sessionID);
+          }
+          if (sessionMismatch || event.sessionID !== boundSessionId) {
+            emitSegment({
+              type: 'info',
+              content: 'Ignored OpenCode event from another session',
+            });
+            return false;
+          }
+          return true;
+        },
+        launch.onNativeModel,
+      );
 
     let lineBuf = '';
     child.stdout?.on('data', (data: string) => {
@@ -500,72 +1162,165 @@ export class OpencodeCliAdapter implements CliAdapter {
       lineBuf = lines.pop() ?? '';
       const LINE_BUF_CAP = 1024 * 1024;
       if (lineBuf.length > LINE_BUF_CAP) {
-        segment.emit({
+        emitSegment({
           type: 'info',
           content: `Line buffer exceeded ${LINE_BUF_CAP} bytes without a newline; resetting.`,
         });
         lineBuf = '';
       }
       for (const line of lines) {
-        this.handleLine(
-          line,
-          output.emit,
-          segment.emit,
-          textTracker,
-          setSessionId,
-        );
+        parseLine(line);
       }
     });
 
     child.stderr?.on('data', (data: string) => {
       const cleaned = stripAnsiCodes(data).trim();
       if (!cleaned) return;
-      output.emit(`[stderr] ${cleaned}\n`);
-      segment.emit({ type: classifyCliStderr(cleaned), content: cleaned });
+      const severity = classifyCliStderr(cleaned);
+      if (severity === 'error' && state.stoppedAfterLastError) {
+        state.stderrErrorAfterStop = cleaned;
+      }
+      emitOutput(`[stderr] ${cleaned}\n`);
+      emitSegment({ type: severity, content: cleaned });
     });
 
-    const done = new Promise<number>((resolve) => {
-      child.on('close', (code, signal) => {
-        abortController.signal.removeEventListener('abort', onAbort);
+    return new Promise<number>((resolve) => {
+      child.on('close', (code, exitSignal) => {
+        childClosed = true;
+        signal.removeEventListener('abort', onAbort);
+        launch.onExited(child);
         if (lineBuf.trim()) {
-          this.handleLine(
-            lineBuf,
-            output.emit,
-            segment.emit,
-            textTracker,
-            setSessionId,
-          );
+          parseLine(lineBuf);
           lineBuf = '';
         }
-        const exitCode = code ?? (signal ? 1 : 0);
-        if (exitCode !== 0 && !abortController.signal.aborted) {
-          segment.emit({
-            type: 'error',
-            content: `opencode CLI exited with code ${exitCode}`,
+        const exitCode = code ?? (exitSignal ? 1 : 0);
+        const settled = sessionMismatch
+          ? 1
+          : this.settleExitCode(exitCode, state, signal.aborted, launch);
+        if (settled === 0 && !signal.aborted) {
+          const steps = state.stepUsages;
+          const complete =
+            steps.length > 0 &&
+            steps.every(
+              ({ part }) =>
+                Number.isSafeInteger(part.tokens?.input) &&
+                Number.isSafeInteger(part.tokens?.output) &&
+                (part.tokens?.input ?? -1) >= 0 &&
+                (part.tokens?.output ?? -1) >= 0,
+            );
+          const usage = complete
+            ? {
+                inputTokens: steps.reduce(
+                  (sum, { part }) => sum + (part.tokens?.input ?? 0),
+                  0,
+                ),
+                outputTokens: steps.reduce(
+                  (sum, { part }) => sum + (part.tokens?.output ?? 0),
+                  0,
+                ),
+                ...(steps.every(
+                  ({ part }) =>
+                    part.cost !== undefined &&
+                    Number.isFinite(part.cost) &&
+                    part.cost >= 0,
+                )
+                  ? {
+                      costUsd: steps.reduce(
+                        (sum, { part }) => sum + (part.cost ?? 0),
+                        0,
+                      ),
+                    }
+                  : {}),
+                models: steps.map(({ part, modelId }) => ({
+                  modelId: modelId ?? 'opencode/unknown',
+                  inputTokens: part.tokens?.input ?? 0,
+                  outputTokens: part.tokens?.output ?? 0,
+                  cacheReadTokens: 0,
+                  cacheWriteTokens: 0,
+                })),
+              }
+            : undefined;
+          emitSegment({
+            type: 'info',
+            content: 'OpenCode turn telemetry',
+            ...(usage ? { usage, usageScope: 'turn' as const } : {}),
+            turnTelemetry: completedTurnTelemetry({
+              ...turnIdentity({
+                provider: 'opencode',
+                turnId: state.turnId,
+                sessionId:
+                  boundSessionId ??
+                  launch.expectedSessionId ??
+                  `opencode:${child.pid ?? 'unknown'}`,
+                runId: launch.runId,
+                sequence: launch.turnNumber,
+                modelId: state.observedModelId,
+                source: 'stream',
+              }),
+              usage,
+            }),
           });
         }
-        resolve(exitCode);
+        resolve(settled);
       });
 
       child.on('error', (err) => {
-        abortController.signal.removeEventListener('abort', onAbort);
-        output.emit(`\n[opencode CLI Error] ${err.message}\n`);
-        segment.emit({
+        signal.removeEventListener('abort', onAbort);
+        launch.onExited(child);
+        emitOutput(`\n[opencode CLI Error] ${err.message}\n`);
+        emitSegment({
           type: 'error',
           content: `opencode CLI Error: ${err.message}`,
         });
         resolve(1);
       });
     });
+  }
 
-    return {
-      abort: abortController,
-      done,
-      onOutput: output.subscribe,
-      onSegment: segment.subscribe,
-      getSessionId: () => capturedSessionId,
-      getPid: () => child.pid,
-    };
+  /**
+   * Turn a finished child's exit code into the turn's outcome.
+   *
+   * opencode 2.x exits 1 after ANY failed step, including one it retried past
+   * (see the header). When the last `error` event was followed by a final
+   * `step_finish` with `reason: "stop"`, the turn completed: report 0 and name
+   * the recovered error. A non-zero exit without that stays a failure and
+   * carries the last error's message. An aborted turn keeps its code silently.
+   */
+  private settleExitCode(
+    exitCode: number,
+    state: OpencodeTurnState,
+    aborted: boolean,
+    launch: Pick<OpencodeTurnLaunch, 'emitOutput' | 'emitSegment'>,
+  ): number {
+    if (exitCode === 0 || aborted) {
+      return exitCode;
+    }
+    if (
+      state.lastErrorMessage !== undefined &&
+      state.stoppedAfterLastError &&
+      state.stderrErrorAfterStop === undefined
+    ) {
+      const notice =
+        `opencode recovered from an error and finished the turn, but exited ` +
+        `with code ${exitCode}; the turn is treated as complete. Recovered ` +
+        `error: ${state.lastErrorMessage}`;
+      launch.emitOutput(`[Warning] ${notice}\n`);
+      launch.emitSegment({ type: 'info', content: notice });
+      return 0;
+    }
+    const errorMessages = [
+      state.lastErrorMessage,
+      state.stderrErrorAfterStop,
+    ].filter((message): message is string => message !== undefined);
+    const cause =
+      errorMessages.length > 0
+        ? ` after error: ${errorMessages.join('; ')}`
+        : '';
+    launch.emitSegment({
+      type: 'error',
+      content: `opencode CLI exited with code ${exitCode}${cause}`,
+    });
+    return exitCode;
   }
 
   /**
@@ -577,8 +1332,9 @@ export class OpencodeCliAdapter implements CliAdapter {
     line: string,
     emitOutput: (data: string) => void,
     emitSegment: (segment: CliOutputSegment) => void,
-    textTracker: Map<string, string>,
-    setSessionId: (event: OpencodeEvent) => void,
+    turn: OpencodeTurnState,
+    acceptSession: (event: OpencodeEvent) => boolean,
+    onNativeModel: (model: string) => void,
   ): void {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -594,24 +1350,44 @@ export class OpencodeCliAdapter implements CliAdapter {
       return;
     }
 
-    setSessionId(event);
+    if (!acceptSession(event)) return;
+    const frame = event.modelID && event.providerID ? event : event.part;
+    if (
+      typeof frame?.modelID === 'string' &&
+      frame.modelID &&
+      typeof frame.providerID === 'string' &&
+      frame.providerID
+    ) {
+      turn.observedModelId = `${frame.providerID}/${frame.modelID}`;
+      onNativeModel(turn.observedModelId);
+    }
 
     switch (event.type) {
       case 'step_start':
         // Structural marker only — no segment.
         break;
       case 'text':
-        this.handleTextEvent(event, emitOutput, emitSegment, textTracker);
+        this.handleTextEvent(event, emitOutput, emitSegment, turn.textTracker);
         break;
       case 'tool_use':
         this.handleToolUse(event, emitOutput, emitSegment);
         break;
       case 'step_finish':
+        if (event.part)
+          turn.stepUsages.push({
+            part: event.part,
+            modelId: turn.observedModelId,
+          });
+        if (event.part?.reason === 'stop') {
+          turn.stoppedAfterLastError = true;
+          turn.turnId = event.part.id;
+        }
         this.handleStepFinish(event, emitOutput, emitSegment);
         break;
       case 'error': {
-        const message =
-          event.error?.data?.message ?? event.error?.name ?? 'Unknown error';
+        const message = describeOpencodeError(event);
+        turn.lastErrorMessage = message;
+        turn.stoppedAfterLastError = false;
         emitOutput(`[Error] ${message}\n`);
         emitSegment({ type: 'error', content: message });
         break;
@@ -717,14 +1493,29 @@ export class OpencodeCliAdapter implements CliAdapter {
     emitSegment: (segment: CliOutputSegment) => void,
   ): void {
     const part = event.part;
-    if (part?.reason !== 'stop') return;
+    if (!part) return;
 
     const tokens = part.tokens;
-    if (!tokens) return;
-    const usageStr = `Usage: ${tokens.input ?? 0} input, ${
-      tokens.output ?? 0
-    } output tokens`;
+    if (
+      !tokens ||
+      !Number.isSafeInteger(tokens.input) ||
+      tokens.input === undefined ||
+      tokens.input < 0 ||
+      !Number.isSafeInteger(tokens.output) ||
+      tokens.output === undefined ||
+      tokens.output < 0
+    ) {
+      return;
+    }
+    const usageStr = `Usage: ${tokens.input} input, ${tokens.output} output tokens`;
     emitOutput(`\n[${usageStr}]\n`);
-    emitSegment({ type: 'info', content: usageStr });
+    // Live: each step's own usage is a `message` increment; the turn
+    // telemetry total corrects the running sum (B4).
+    emitSegment({
+      type: 'info',
+      content: usageStr,
+      usageScope: 'message',
+      usage: { inputTokens: tokens.input, outputTokens: tokens.output },
+    });
   }
 }

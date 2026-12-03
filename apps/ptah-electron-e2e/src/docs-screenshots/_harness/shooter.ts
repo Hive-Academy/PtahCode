@@ -5,12 +5,12 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 /**
  * Shooter — writes documentation screenshots straight into the docs site.
  *
- * `apps/ptah-docs/SCREENSHOTS.md` is the shot list and the spec: PNG, 1600px
- * wide for full-window shots, dark theme, no OS chrome, nothing real redacted
- * (these runs use mocked RPC, so no real key ever reaches a frame).
+ * `apps/ptah-docs/SCREENSHOTS.md` is the shot list and the spec: WebP, 1600px
+ * wide for full-window shots, dark theme, no OS chrome. Inspect each output
+ * for private data before publishing; these runs use the real Electron app.
  *
- * Every capture lands in `apps/ptah-docs/public/screenshots/<name>.png`, which
- * is exactly the path `/screenshots/<name>.png` the markdown references, so a
+ * Every capture lands in `apps/ptah-docs/public/screenshots/<name>.webp`, which
+ * is exactly the path `/screenshots/<name>.webp` the markdown references, so a
  * capture run is what makes `check-screenshot-refs.mjs` pass.
  */
 
@@ -34,7 +34,7 @@ export const WINDOW_SIZE = { width: 1600, height: 1000 };
 /**
  * Force the window to the documented capture size. Playwright screenshots the
  * renderer, not the screen, so this only has to fit the CSS viewport — no
- * display-placement dance like the showcase launcher needs for video.
+ * display-placement dance.
  */
 export async function sizeForCapture(
   app: ElectronApplication,
@@ -96,6 +96,8 @@ export interface ShootOptions {
    * half of the SCREENSHOTS.md spec. The element is scrolled into view first.
    */
   crop?: Locator;
+  /** Regions containing account identities or other private data. */
+  mask?: Locator[];
   /** Extra settle time before the shutter, ms. Default 400. */
   settleMs?: number;
 }
@@ -117,11 +119,18 @@ export async function shoot(
   if (target) await target.scrollIntoViewIfNeeded().catch(() => undefined);
 
   const buffer = target
-    ? await target.screenshot({ scale: 'css' })
-    : await page.screenshot({ scale: 'css' });
+    ? await target.screenshot({ scale: 'css', mask: opts.mask })
+    : await page.screenshot({ scale: 'css', mask: opts.mask });
 
-  const file = path.join(SHOT_DIR, `${name}.png`);
-  fs.writeFileSync(file, buffer);
-  console.log(`[docs-shot] ${name}.png (${buffer.length} bytes) -> ${file}`);
+  const file = path.join(SHOT_DIR, `${name}.webp`);
+  let sharp: typeof import('sharp');
+  try {
+    sharp = (await import('sharp')).default;
+  } catch (error: unknown) {
+    throw new Error('Screenshot capture requires the sharp package', { cause: error });
+  }
+  const webp = await sharp(buffer).webp({ quality: 90, effort: 6 }).toBuffer();
+  fs.writeFileSync(file, webp);
+  console.log(`[docs-shot] ${name}.webp (${webp.length} bytes) -> ${file}`);
   return file;
 }

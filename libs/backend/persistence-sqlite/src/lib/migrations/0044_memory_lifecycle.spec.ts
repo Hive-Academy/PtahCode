@@ -59,13 +59,33 @@ describe('migration 0044_memory_lifecycle — registry and static SQL', () => {
       name: '0044_memory_lifecycle',
       sql: sql0044MemoryLifecycle,
     });
-    expect(MIGRATIONS.filter((migration) => migration.version === 44)).toHaveLength(
-      1,
-    );
+    expect(
+      MIGRATIONS.filter((migration) => migration.version === 44),
+    ).toHaveLength(1);
     // 45 since TASK_2026_461 appended 0045_skill_backlog_cleanup.
-    expect(Math.max(...MIGRATIONS.map((migration) => migration.version))).toBe(
-      45,
-    );
+    // 46 since TASK_2026_473 appended 0046_memory_merge_subject_index.
+    // 48 and 49 since TASK_2026_563 appended 0048_memory_quarantine and 0049_memory_sediment_quarantine.
+    // 51 since TASK_2026_578 appended 0051_skill_lifecycle.
+    // 52 and 53 since TASK_2026_621 appended 0052_memory_boot_scan_failures and 0053_memory_boot_scan_failure_generation.
+    // 56 since TASK_2026_662 appended 0056_skill_nullable_grades.
+    // 57 since TASK_2026_662 appended 0057_drop_skill_pipeline.
+    // 58 since TASK_2026_712 appended 0058_provider_accounts.
+    // 59 since TASK_2026_712 appended 0059_provider_account_session_links.
+    // 60 since TASK_2026_719 appended 0060_provider_account_lease_epoch.
+    // 61 since 0061_provider_account_lease_host (named-account lease recovery).
+    // 62 since 0062_provider_account_operation_host (auth operation recovery).
+    // 63 since TASK_2026_854 appended 0063_session_auto_links.
+    // 64 since TASK_2026_857 appended 0064_lane_outcome_task_kind_source.
+    // 65 since TASK_2026_873 appended 0065_ptah_review.
+    // 66 since TASK_2026_873 P2 appended 0066_review_publication.
+    // 67 since TASK_2026_873 appended 0067_review_failure_records.
+    // 68 since TASK_2026_873 appended the failed-head backoff migration.
+    // 69 since TASK_2026_873 appended 0069_review_attempt_dry_run.
+    // 70 since TASK_2026_878 appended 0070_indexing_last_run.
+    // 71 since TASK_2026_878 appended 0071_skill_inv_events_task_unreconciled.
+    // 72 since TASK_2026_886 appended 0072_task_end_hook.
+    // 73 since TASK_2026_898 appended 0073_task_close_out.
+    expect(MIGRATIONS.findIndex((m) => m.version === 44)).toBe(43);
     expect(entry?.vecSql).toBeUndefined();
     expect(entry?.requiresVec).toBeUndefined();
     expect(entry?.run).toBeUndefined();
@@ -262,7 +282,9 @@ describe('migration 0044_memory_lifecycle — behaviour', () => {
     const db = openAtVersion43();
     try {
       db.exec(sql0044MemoryLifecycle);
-      const memoryIndexes = db.prepare("PRAGMA index_list('memories')").all() as Array<{
+      const memoryIndexes = db
+        .prepare("PRAGMA index_list('memories')")
+        .all() as Array<{
         name: string;
       }>;
       const corpusIndexes = db

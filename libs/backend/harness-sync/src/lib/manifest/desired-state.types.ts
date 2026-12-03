@@ -7,10 +7,9 @@
  */
 
 import type {
+  AgentModelProvider,
   HarnessCollision,
   HarnessSourcesStatus,
-  HarnessTargetId,
-  McpServerConfig,
 } from '@ptah-extension/shared';
 
 /** A skill directory that should reach every detected target. */
@@ -42,34 +41,22 @@ export interface HarnessDesiredCommand {
 export interface HarnessDesiredAgent {
   slug: string;
   sourceFile: string;
+  /** {@link hashFile} over `sourceFile`. Never includes a model. */
   contentHash: string;
-}
-
-/**
- * An MCP server that should appear in a target's config file.
- *
- * Unlike a skill or a command, this artifact has no source FILE — its source is
- * the user's recorded intent (`~/.ptah/mcp-installed.json`). The hash is
- * therefore computed from the transport config itself, which is what lets an
- * unchanged intent produce a byte-identical config file on every reconcile.
- */
-export interface HarnessDesiredMcpServer {
-  /** Config key, e.g. `github`. */
-  serverKey: string;
-  /** Registry name for display, e.g. `io.github.user/server`. */
-  registryName: string;
-  config: McpServerConfig;
-  /** Targets the user asked for. A target not listed here must not write it. */
-  targets: HarnessTargetId[];
-  /** {@link hashMcpConfig} over `config`. */
-  contentHash: string;
+  /**
+   * The effective model per rival provider, already resolved across the
+   * workspace and machine layers and checked by `isAgentModelEmittable`.
+   * Absent when no rival provider has one, so an agent without models is
+   * exactly the object it was before models existed. Claude is never a key:
+   * the Claude target writes no agents.
+   */
+  models?: Partial<Record<AgentModelProvider, string>>;
 }
 
 export interface HarnessDesiredState {
   skills: HarnessDesiredSkill[];
   commands: HarnessDesiredCommand[];
   agents: HarnessDesiredAgent[];
-  mcp: HarnessDesiredMcpServer[];
   /** Sources that lost a name/case/reserved-name contest. Reported, not renamed. */
   collisions: HarnessCollision[];
   sources: HarnessSourcesStatus;

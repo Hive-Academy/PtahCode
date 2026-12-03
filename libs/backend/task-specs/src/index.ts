@@ -23,6 +23,7 @@ export {
 export { allocateTaskId } from './lib/id-allocator';
 export { randomIdSuffix, TASK_ID_SUFFIX_RE } from './lib/id-suffix';
 export { normalizeWorkspaceRoot } from './lib/normalize-workspace-root';
+export { effectiveTaskStatus, type TaskStatusOverlay } from './lib/task-status-overlay';
 
 // Services.
 export {
@@ -39,11 +40,10 @@ export {
   type UpdateMetadataResult,
   type AdoptFolderInput,
   type AdoptFolderResult,
+  type TaskWritesSettledEvent,
 } from './lib/task-writer.service';
-export {
-  TaskSweepService,
-  type ISweepGitProbe,
-} from './lib/task-sweep.service';
+export { TaskSweepService } from './lib/task-sweep.service';
+export { TaskStatusTransitionRegistry, type TaskStatusTransition } from './lib/task-status-transition.registry';
 export {
   TaskDoctorService,
   type AdoptAction,
@@ -101,3 +101,5 @@ export { GitTaskFolderVisibility } from './lib/git-task-folder-visibility.servic
 export { TASK_SPECS_TOKENS, type TaskSpecsDIToken } from './lib/di/tokens';
 export { registerTaskSpecsServices } from './lib/di/register';
 export { startTaskSpecsIndex } from './lib/di/start-index';
+
+export { TaskDigestService } from './lib/task-digest/task-digest.service';

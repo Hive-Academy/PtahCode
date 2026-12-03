@@ -7,6 +7,8 @@
  */
 
 import type { SessionId } from '../branded.types';
+import type { SessionOrganizationSummary } from '../session-organization.types';
+import type { SessionTurnPhase } from './stream-background';
 
 /**
  * ExecutionNodeType - Discriminated union for node classification
@@ -150,6 +152,8 @@ export interface ExecutionNode {
   readonly toolInput?: Record<string, unknown>;
   /** Tool execution output/result */
   readonly toolOutput?: unknown;
+  /** The tool result's error flag. */
+  readonly isError?: boolean;
   /** Tool call ID (for linking tool_use to tool_result) */
   readonly toolCallId?: string;
   /**
@@ -177,12 +181,6 @@ export interface ExecutionNode {
    * between hook (UUID format) and complete message (toolu_* format).
    */
   readonly agentId?: string;
-  /**
-   * Summary content for agent nodes - Real-time text updates from agent session.
-   * This is populated during streaming by the AgentSessionWatcherService,
-   * which tails the agent's JSONL file for text blocks.
-   */
-  readonly summaryContent?: string;
   /** Execution start timestamp (Unix epoch ms) */
   readonly startTime?: number;
   /** Execution end timestamp (Unix epoch ms) */
@@ -191,8 +189,8 @@ export interface ExecutionNode {
   readonly duration?: number;
   /** Token usage for this node (aligned with Claude SDK) */
   readonly tokenUsage?: MessageTokenUsage;
-  /** Cost in USD calculated from token usage */
-  readonly cost?: number;
+  /** Cost in USD calculated from token usage, or null when pricing is unknown */
+  readonly cost?: number | null;
   /** Model ID used for this execution (e.g., 'claude-opus-4-5-20251101') */
   readonly model?: string;
   /** Tool execution count (for agents) */
@@ -225,6 +223,8 @@ export interface ExecutionNode {
 export interface ChatSessionSummary {
   /** Session identifier */
   readonly id: SessionId;
+  /** Stored canonical provider of the latest root turn, when known. */
+  readonly providerId?: string;
   /** Session display name */
   readonly name: string;
   /** Number of messages in session */
@@ -250,6 +250,18 @@ export interface ChatSessionSummary {
    * be resolved). Consumers must treat only an explicit `false` as expired.
    */
   readonly hasTranscript?: boolean;
+  /**
+   * Organization record (TASK_2026_580). Set by `session:list` only when the
+   * host serves organization; absent otherwise.
+   */
+  readonly organization?: SessionOrganizationSummary;
+  /** Live turn phase when the session is loaded in this host; absent otherwise. */
+  readonly livePhase?: SessionTurnPhase;
+  /**
+   * Opaque id of the named account profile bound to this session. Absent
+   * means the default (ambient) route or that no binding is known.
+   */
+  readonly accountProfileId?: string;
 }
 
 /**

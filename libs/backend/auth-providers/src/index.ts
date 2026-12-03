@@ -1,10 +1,23 @@
 export { AUTH_PROVIDERS_TOKENS } from './lib/di/tokens';
 export type { AuthProvidersDIToken } from './lib/di/tokens';
+export { ProviderAccountService } from './lib/accounts/provider-account.service';
+export { UsageProfileRootsAdapter } from './lib/accounts/usage-profile-roots.adapter';
+export { ClaudeAmbientLoginStatusReader } from './lib/accounts/claude-ambient-login-status';
+export { ClaudeNamedAccountPersistence } from './lib/accounts/claude-named-account-persistence';
+export type {
+  ProviderAccountAdmissionPort,
+  ProviderAccountActionPort,
+} from '@ptah-extension/auth-providers-tokens';
 export {
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from './lib/di/register';
 export { ProviderAuthResolver } from './lib/auth/provider-auth-resolver';
+export {
+  DraftVerificationService,
+  classifyDraftProbeFailure,
+  type DraftProbeFailureInput,
+} from './lib/auth/draft-verification.service';
 export {
   CuratorProxyManager,
   type CuratorProxyHandle,
@@ -31,7 +44,13 @@ export {
   ActiveProviderResolver,
   type ActiveAuth,
 } from './lib/auth/active-provider-resolver';
+export type {
+  ExecutionProfileRequest,
+  ResolvedExecutionProfile,
+} from './lib/auth/workspace-provider-profile-resolver';
 export { WorkspaceProviderProfileResolver } from './lib/auth/workspace-provider-profile-resolver';
+export { CodexHomeAuthService } from './lib/providers/codex/codex-home-auth.service';
+export { WorkspaceLlmResolver } from './lib/auth/workspace-llm-resolver';
 export {
   ProviderProxyPool,
   type AcquiredProxy,
@@ -57,7 +76,12 @@ export {
 export {
   ProviderModelsService,
   type DynamicModelFetcher,
+  type ProviderModelList,
 } from './lib/provider-models.service';
+export {
+  ModelListError,
+  classifyModelListFailure,
+} from './lib/model-list-error';
 export {
   OpenAIResponseTranslator,
   TranslationProxyBase,
@@ -68,38 +92,20 @@ export type {
   TranslationProxyConfig,
 } from './lib/translation';
 export {
-  CopilotAuthService,
-  VscodeCopilotAuthService,
-  CopilotTranslationProxy,
-  COPILOT_PROVIDER_ENTRY,
-  COPILOT_DEFAULT_TIERS,
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
-  readCopilotToken,
-  readCopilotUsername,
-  getCopilotHostsPath,
-  getCopilotAppsPath,
-  writeCopilotToken,
-} from './lib/providers/copilot';
-export type {
-  ICopilotAuthService,
-  ICopilotTranslationProxy,
-  CopilotAuthState,
-  CopilotDeviceLoginInfo,
-  CopilotHostsFile,
-  CopilotLoginOptions,
-} from './lib/providers/copilot';
-export {
   CodexAuthService,
-  CodexTranslationProxy,
   CodexHomeResolver,
   CodexAccountUsageService,
+  CodexLoginService,
+  CodexReadinessReader,
+  isCodexHomeExplicitlyEmpty,
   CODEX_PROVIDER_ENTRY,
   CODEX_DEFAULT_TIERS,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
 } from './lib/providers/codex';
 export type {
   ICodexAuthService,
-  CodexAuthFile,
+  ICodexLoginService,
+  ICodexReadinessReader,
   ICodexAccountUsageService,
   CodexAccountUsageResult,
   CodexAccountUsageStatus,
@@ -109,10 +115,8 @@ export {
   OpenRouterTranslationProxy,
   OpenRouterPricingService,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
-} from './lib/providers/openrouter';
-export type {
-  IOpenRouterAuthService,
-  OpenRouterModel,
+  type IOpenRouterAuthService,
+  type OpenRouterModel,
 } from './lib/providers/openrouter';
 export {
   SakanaAuthService,
@@ -121,6 +125,10 @@ export {
   SAKANA_PROXY_TOKEN_PLACEHOLDER,
 } from './lib/providers/sakana';
 export type { ISakanaAuthService } from './lib/providers/sakana';
+export {
+  createOpenCodeProxyForKey,
+  OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+} from './lib/providers/opencode';
 export {
   CustomOpenAiTranslationProxy,
   createCustomOpenAiProxy,
@@ -139,3 +147,4 @@ export {
   isLocalProviderId,
   isOllamaProviderId,
 } from './lib/providers/local';
+export * from './lib/quota';

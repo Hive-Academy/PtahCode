@@ -19,7 +19,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { GIT_ROOT_PROBE_FAILED_MESSAGE, GIT_ROOT_MISSING_MESSAGE, GIT_ROOT_UNAVAILABLE_MESSAGE, MESSAGE_TYPES } from '@ptah-extension/shared';
 import { GitBranchesService } from './git-branches.service';
 
 // ---------------------------------------------------------------------------
@@ -114,6 +114,190 @@ describe('GitBranchesService (TASK_2026_111)', () => {
     // Clean up any message listeners added during the test
     service.stopListening();
     TestBed.resetTestingModule();
+  });
+
+  it.each(['RPC timeout: git:branches', GIT_ROOT_PROBE_FAILED_MESSAGE])('joins concurrent branch reads and backs off after %s', async (failure) => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      mockRpcCall.mockImplementation(async (_service, method: string) =>
+        method === 'git:branches'
+          ? { success: false, error: failure }
+          : { success: true, data: method === 'git:stashList' ? EMPTY_STASH : EMPTY_COMMIT });
+      const first = service.refreshBranches();
+      const second = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await Promise.all([first, second]);
+      const branchCalls = () => mockRpcCall.mock.calls.filter((call) => call[1] === 'git:branches');
+      expect(branchCalls()).toHaveLength(1);
+      const suppressed = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await suppressed;
+      expect(branchCalls()).toHaveLength(1);
+      await jest.advanceTimersByTimeAsync(GitBranchesService.READ_TIMEOUT_BACKOFF_MS);
+      const recovered = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await recovered;
+      expect(branchCalls()).toHaveLength(2);
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('stops reads and logs once for a removed root until an explicit refresh or root change', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      mockRpcCall.mockResolvedValue({ success: false, error: GIT_ROOT_MISSING_MESSAGE });
+      const first = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(service.branches()).toEqual(EMPTY_BRANCHES);
+      const event = service.refreshForCauses(['initial']);
+      await jest.advanceTimersByTimeAsync(1_000);
+      await event;
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      const manual = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await manual;
+      expect(mockRpcCall).toHaveBeenCalledTimes(6);
+      service.switchWorkspace('/another-root');
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(mockRpcCall).toHaveBeenCalledTimes(9);
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('resumes a stopped root on a matching status push', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      mockRpcCall.mockResolvedValue({ success: false, error: GIT_ROOT_MISSING_MESSAGE });
+      const first = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      service.startListening();
+      service.handleMessage({ type: MESSAGE_TYPES.GIT_STATUS_UPDATE, payload: { workspaceRoot: '/test-workspace', causes: ['initial'] } });
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(mockRpcCall).toHaveBeenCalledTimes(6);
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('refills every slice when a stopped root resumes on a workspace-only push (PR #1012 F4)', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      mockRpcCall.mockResolvedValue({ success: false, error: GIT_ROOT_MISSING_MESSAGE });
+      const first = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      // The refusal cleared every slice for the stopped root.
+      expect(service.branches()).toEqual(EMPTY_BRANCHES);
+      expect(service.stashCount()).toBe(0);
+      expect(service.lastCommit()).toBeNull();
+
+      service.startListening();
+      mockRpcCall.mockClear();
+      mockRpcCall.mockImplementation((_v: unknown, method: string) => {
+        if (method === 'git:stashList') return makeRpcSuccess({ count: 2, entries: [] });
+        if (method === 'git:lastCommit') return makeRpcSuccess({ ...EMPTY_COMMIT, subject: 'root back' });
+        return makeRpcSuccess({ current: 'feature/back', local: [], remote: [] });
+      });
+      service.handleMessage({
+        type: MESSAGE_TYPES.GIT_STATUS_UPDATE,
+        payload: { workspaceRoot: '/test-workspace', causes: ['workspace'] },
+      });
+      await jest.advanceTimersByTimeAsync(1_000);
+
+      // A resumed root reads ALL slices, even though the push's own causes
+      // ('workspace' only) would have selected none.
+      const methods = mockRpcCall.mock.calls.map(([, m]: [unknown, string]) => m);
+      expect(methods).toEqual(
+        expect.arrayContaining(['git:branches', 'git:stashList', 'git:lastCommit']),
+      );
+      expect(service.currentBranch()).toBe('feature/back');
+      expect(service.stashCount()).toBe(2);
+      expect(service.lastCommit()?.subject).toBe('root back');
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the cause-based refresh for a root that was never stopped (PR #1012 F4)', async () => {
+    jest.useFakeTimers();
+    try {
+      service.startListening();
+      mockRpcCall.mockClear();
+      service.handleMessage({
+        type: MESSAGE_TYPES.GIT_STATUS_UPDATE,
+        payload: { workspaceRoot: '/test-workspace', causes: ['workspace'] },
+      });
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(mockRpcCall).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores an old missing reply after Retry and starts fresh reads', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      let releaseOld!: () => void;
+      const oldReply = new Promise<void>((resolve) => { releaseOld = resolve; });
+      let stashCalls = 0;
+      mockRpcCall.mockImplementation(async (_service: unknown, method: string) => {
+        if (method === 'git:stashList' && ++stashCalls === 1) {
+          await oldReply;
+          return { success: false, error: GIT_ROOT_MISSING_MESSAGE };
+        }
+        return { success: true, data: method === 'git:stashList' ? EMPTY_STASH : method === 'git:lastCommit' ? EMPTY_COMMIT : EMPTY_BRANCHES };
+      });
+      const first = service.refreshBranches();
+      await jest.advanceTimersByTimeAsync(1_000);
+      const retry = service.refreshBranches();
+      releaseOld();
+      await Promise.all([first, retry]);
+      expect(mockRpcCall.mock.calls.filter((call) => call[1] === 'git:branches')).toHaveLength(2);
+      expect(warn).not.toHaveBeenCalledWith(`[GitBranchesService] ${GIT_ROOT_MISSING_MESSAGE}`);
+      const next = service.refreshForCauses(['initial']);
+      await jest.advanceTimersByTimeAsync(1_000);
+      await next;
+      expect(mockRpcCall.mock.calls.filter((call) => call[1] === 'git:branches')).toHaveLength(3);
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('retries a present but unregistered root on the next event', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      mockRpcCall.mockResolvedValue({ success: false, error: GIT_ROOT_UNAVAILABLE_MESSAGE });
+      const first = service.refreshForCauses(['initial']);
+      await jest.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      const second = service.refreshForCauses(['initial']);
+      await jest.advanceTimersByTimeAsync(1_000);
+      await second;
+      expect(mockRpcCall).toHaveBeenCalledTimes(6);
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   // ==========================================================================
@@ -368,6 +552,22 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       expect(result.success).toBe(true);
     });
 
+    it('calls git:checkout with the hook timeout plus the renderer margin (RC8)', async () => {
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { success: true },
+      });
+
+      await service.checkout({ branch: 'main' });
+
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        expect.anything(),
+        'git:checkout',
+        expect.objectContaining({ branch: 'main' }),
+        615_000,
+      );
+    });
+
     it('passes dirty:true through from backend without throwing', async () => {
       mockRpcCall.mockResolvedValueOnce({
         success: true,
@@ -387,6 +587,199 @@ describe('GitBranchesService (TASK_2026_111)', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('Connection refused');
+    });
+  });
+
+  // ==========================================================================
+  // push / pull / fetch
+  // ==========================================================================
+
+  // Renderer timeouts outlive the backend's git timeout by the 15 s margin
+  // (TASK_2026_576 RC8): hook commands 600 s, fetch 300 s.
+  describe.each([
+    ['push', 'git:push', 615_000],
+    ['pull', 'git:pull', 615_000],
+    ['fetch', 'git:fetch', 315_000],
+  ] as const)('%s()', (action, method, timeoutMs) => {
+    it(`calls ${method} scoped to the workspace with a ${timeoutMs} ms timeout and passes the result through`, async () => {
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { success: false, error: 'Not possible to fast-forward.' },
+      });
+
+      const result = await service[action]();
+
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        expect.anything(),
+        method,
+        { workspaceRoot: '/test-workspace' },
+        timeoutMs,
+      );
+      expect(result).toEqual({
+        success: false,
+        error: 'Not possible to fast-forward.',
+      });
+    });
+
+    it('refreshes the branch list after success', async () => {
+      jest.useFakeTimers();
+      try {
+        mockRpcCall.mockResolvedValueOnce({
+          success: true,
+          data: { success: true },
+        });
+        await service[action]();
+        mockRpcCall.mockClear();
+        await jest.advanceTimersByTimeAsync(250);
+        expect(mockRpcCall).toHaveBeenCalledWith(
+          expect.anything(),
+          'git:branches',
+          expect.anything(),
+          expect.any(Number),
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('folds a transport failure into { success: false, error }', async () => {
+      mockRpcCall.mockRejectedValueOnce(new Error('offline'));
+      const spy = jest.spyOn(console, 'error').mockImplementation(() => {
+        /* silence expected log */
+      });
+      const result = await service[action]();
+      spy.mockRestore();
+      expect(result).toEqual({ success: false, error: 'offline' });
+    });
+
+    it('leaves caller-specific fallback copy to the caller when the RPC has no error', async () => {
+      mockRpcCall.mockResolvedValueOnce({ success: false });
+
+      await expect(service[action]()).resolves.toEqual({ success: false });
+    });
+  });
+
+  describe('pushCompletions', () => {
+    it('counts successful pushes only', async () => {
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { success: true },
+      });
+      await service.push();
+      expect(service.pushCompletions()).toBe(1);
+
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { success: false, error: 'rejected' },
+      });
+      await service.push();
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { success: true },
+      });
+      await service.fetch();
+
+      expect(service.pushCompletions()).toBe(1);
+    });
+  });
+
+  // ==========================================================================
+  // refreshRemotes (TASK_2026_576 Batch 54)
+  // ==========================================================================
+
+  describe('refreshRemotes()', () => {
+    const origin = {
+      name: 'origin',
+      fetchUrl: 'https://example.com/r.git',
+      pushUrl: 'https://example.com/r.git',
+    };
+
+    it('stores the remotes of a well-formed reply', async () => {
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { remotes: [origin] },
+      });
+
+      await service.refreshRemotes();
+
+      expect(service.remotes()).toEqual([origin]);
+    });
+
+    it.each([
+      ['no remotes field', {}],
+      ['a non-array remotes field', { remotes: 'origin' }],
+      ['a null remotes field', { remotes: null }],
+    ])('reads a reply with %s as no remotes', async (_label, data) => {
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { remotes: [origin] },
+      });
+      await service.refreshRemotes();
+      mockRpcCall.mockResolvedValueOnce({ success: true, data });
+
+      await service.refreshRemotes();
+
+      expect(service.remotes()).toEqual([]);
+    });
+  });
+
+  // ==========================================================================
+  // readPrStatus (TASK_2026_576 Batch 50)
+  // ==========================================================================
+
+  describe('readPrStatus()', () => {
+    it('calls git:prStatus for the given workspace and passes the result through', async () => {
+      const ok = {
+        status: 'ok',
+        pr: { number: 7, title: 'T', state: 'OPEN', isDraft: false },
+        checks: { passing: 1, failing: 0, pending: 0, total: 1 },
+      };
+      mockRpcCall.mockResolvedValueOnce({ success: true, data: ok });
+
+      await expect(service.readPrStatus('/ws/b')).resolves.toEqual(ok);
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        expect.anything(),
+        'git:prStatus',
+        { workspaceRoot: '/ws/b' },
+        30_000,
+      );
+    });
+
+    it('passes an unavailable reason through', async () => {
+      mockRpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { status: 'unavailable', reason: 'gh-missing' },
+      });
+
+      await expect(service.readPrStatus('/ws/b')).resolves.toEqual({
+        status: 'unavailable',
+        reason: 'gh-missing',
+      });
+    });
+
+    it.each([
+      ['an RPC failure', { success: false, error: 'boom' }],
+      ['a malformed reply', { success: true, data: { pr: 1 } }],
+    ])('reads %s as unavailable: failed', async (_label, response) => {
+      mockRpcCall.mockResolvedValueOnce(response);
+
+      await expect(service.readPrStatus('/ws/b')).resolves.toEqual({
+        status: 'unavailable',
+        reason: 'failed',
+      });
+    });
+
+    it('reads a thrown transport error as unavailable: failed', async () => {
+      mockRpcCall.mockRejectedValueOnce(new Error('offline'));
+      const spy = jest.spyOn(console, 'error').mockImplementation(() => {
+        /* silence expected log */
+      });
+
+      await expect(service.readPrStatus('/ws/b')).resolves.toEqual({
+        status: 'unavailable',
+        reason: 'failed',
+      });
+      spy.mockRestore();
     });
   });
 
@@ -434,6 +827,33 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       expect(refreshSpy).toHaveBeenCalledWith(['head']);
     });
 
+    it('keeps an in-flight branch read after a workspace-only push', async () => {
+      jest.useFakeTimers();
+      try {
+        const branchData = { current: 'feature/ready', local: [], remote: [] };
+        let resolveBranches!: (value: { success: boolean; data: typeof branchData }) => void;
+        const branchesReply = new Promise<{ success: boolean; data: typeof branchData }>((resolve) => {
+          resolveBranches = resolve;
+        });
+        mockRpcCall.mockImplementation((_vscode: unknown, method: string) => {
+          if (method === 'git:branches') return branchesReply;
+          return makeRpcSuccess(method === 'git:stashList' ? EMPTY_STASH : EMPTY_COMMIT);
+        });
+
+        service.startListening();
+        const refresh = service.refreshBranches();
+        await jest.advanceTimersByTimeAsync(201);
+        expect(mockRpcCall.mock.calls.some((call) => call[1] === 'git:branches')).toBe(true);
+        push({ causes: ['workspace'] });
+        resolveBranches({ success: true, data: branchData });
+        await refresh;
+
+        expect(service.branches()).toEqual(branchData);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('drops a push that arrives BEFORE startListening()', async () => {
       const refreshSpy = jest
         .spyOn(service, 'refreshForCauses')
@@ -470,6 +890,21 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       await Promise.resolve();
 
       expect(refreshSpy).not.toHaveBeenCalled();
+    });
+
+    it('refreshes for a push whose root spells the active root differently (TASK_2026_855)', async () => {
+      const refreshSpy = jest
+        .spyOn(service, 'refreshForCauses')
+        .mockResolvedValue();
+      service.switchWorkspace('C:\\Repo\\wt');
+      refreshSpy.mockClear();
+
+      service.startListening();
+      push({ causes: ['head'], workspaceRoot: 'c:/repo/wt/' });
+
+      await Promise.resolve();
+
+      expect(refreshSpy).toHaveBeenCalledWith(['head']);
     });
 
     it('is idempotent: calling startListening() twice does not double-handle', async () => {

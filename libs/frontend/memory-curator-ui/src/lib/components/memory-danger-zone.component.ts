@@ -7,6 +7,13 @@ import {
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import {
+  PtahButtonDirective,
+  PtahFieldComponent,
+  PtahInputDirective,
+  PtahRichSelectComponent,
+  type PtahSelectOption,
+} from '@ptah-extension/ui';
 
 export type MemoryPurgeMode = 'substring' | 'like';
 
@@ -19,9 +26,15 @@ export interface MemoryPurgeRequest {
   selector: 'ptah-memory-danger-zone',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule],
+  imports: [
+    PtahButtonDirective,
+    PtahFieldComponent,
+    PtahInputDirective,
+    PtahRichSelectComponent,
+    CommonModule,
+  ],
   template: `
-    <div class="rounded-xl border border-error/40 p-4">
+    <div class="rounded-xl border border-error/40 p-[var(--ptah-surface-pad)]">
       <h2 class="text-sm font-semibold text-error">Danger zone</h2>
       <p class="mt-0.5 text-xs text-base-content-muted">
         Permanently delete memory entries whose subject matches a pattern. This
@@ -29,51 +42,42 @@ export interface MemoryPurgeRequest {
       </p>
 
       <section
-        class="mt-3 flex flex-col gap-3 md:flex-row md:items-end"
+        class="mt-[var(--ptah-gap-group)] flex flex-col gap-[var(--ptah-gap-field)] md:flex-row md:items-end"
         aria-label="Purge memory entries by subject pattern"
       >
-        <div class="flex flex-1 flex-col gap-1">
-          <label
-            for="memory-purge-pattern"
-            class="text-xs text-base-content-muted"
-          >
-            Purge by subject pattern
-          </label>
+        <ptah-field
+          label="Purge by subject pattern"
+          hint="Match memory subjects in this workspace"
+          class="flex-1"
+        >
           <input
+            ptahInput
+            size="md"
             id="memory-purge-pattern"
             type="text"
-            class="input input-sm input-bordered w-full"
+            class="w-full"
             placeholder="e.g. preferences  (substring)  or  alice@%  (like)"
             [value]="pattern()"
             (input)="onPatternInput($event)"
             [disabled]="purging()"
             aria-label="Pattern to match against memory subject"
           />
-        </div>
-        <div class="flex flex-col gap-1">
-          <label
-            for="memory-purge-mode"
-            class="text-xs text-base-content-muted"
-          >
-            Mode
-          </label>
-          <select
+        </ptah-field>
+        <ptah-field label="Mode" hint="Substring or SQL LIKE pattern">
+          <ptah-select
             id="memory-purge-mode"
-            class="select select-sm select-bordered"
-            [value]="mode()"
-            (change)="onModeChange($event)"
-            [disabled]="purging()"
             aria-label="Pattern match mode"
-          >
-            <option value="substring" [selected]="mode() === 'substring'">
-              substring
-            </option>
-            <option value="like" [selected]="mode() === 'like'">like</option>
-          </select>
-        </div>
+            [options]="modeOptions"
+            [value]="mode()"
+            (valueChange)="onModeChange($event)"
+            [disabled]="purging()"
+          />
+        </ptah-field>
         <button
           type="button"
-          class="btn btn-sm btn-error md:self-end"
+          ptahButton
+          variant="danger"
+          class="md:self-end"
           [disabled]="purgeDisabled()"
           [attr.title]="
             !hasWorkspace() ? 'Open a workspace to purge memory.' : null
@@ -97,7 +101,9 @@ export interface MemoryPurgeRequest {
           Switch to 'This workspace' to purge.
           <button
             type="button"
-            class="btn btn-xs btn-link p-0"
+            ptahButton
+            variant="link"
+            size="xs"
             (click)="switchScope.emit()"
           >
             Switch
@@ -107,7 +113,7 @@ export interface MemoryPurgeRequest {
 
       @if (error()) {
         <div
-          class="mt-3 rounded-xl border border-error/40 bg-error/5 px-4 py-2"
+          class="mt-[var(--ptah-gap-field)] rounded-xl border border-error/40 bg-error/5 p-[var(--ptah-surface-pad)]"
           role="alert"
         >
           <span class="text-sm text-error">{{ error() }}</span>
@@ -137,6 +143,11 @@ export class MemoryDangerZoneComponent {
 
   protected readonly pattern = signal<string>('');
   protected readonly mode = signal<MemoryPurgeMode>('substring');
+  protected readonly modeOptions: readonly PtahSelectOption<MemoryPurgeMode>[] =
+    [
+      { value: 'substring', label: 'substring' },
+      { value: 'like', label: 'like' },
+    ];
 
   protected readonly purgeDisabled = computed(
     () =>
@@ -155,11 +166,8 @@ export class MemoryDangerZoneComponent {
     this.inputChanged.emit();
   }
 
-  protected onModeChange(event: Event): void {
-    const value = (event.target as HTMLSelectElement).value;
-    if (value === 'substring' || value === 'like') {
-      this.mode.set(value);
-    }
+  protected onModeChange(value: MemoryPurgeMode | null): void {
+    if (value === 'substring' || value === 'like') this.mode.set(value);
     this.inputChanged.emit();
   }
 

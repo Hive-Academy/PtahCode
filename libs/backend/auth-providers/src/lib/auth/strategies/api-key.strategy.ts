@@ -3,13 +3,13 @@
  *
  * Handles authentication via direct API key for:
  * - Anthropic direct (ANTHROPIC_API_KEY from SecretStorage or env)
- * - Anthropic-compatible providers (OpenRouter, Moonshot, Z.AI) using per-provider keys
+ * - Anthropic-compatible providers (OpenRouter, Z.AI) using per-provider keys
  * - User-defined provider entries from `provider.custom.entries`
  *
  * Custom entries take one of two existing paths, chosen by the registry's
  * `requiresProxy` flag (itself derived from the entry's `lane`):
  * - `lane: 'anthropic'` -> `requiresProxy: false` -> the direct-passthrough
- *   path, identical to Moonshot/Z.AI (base URL + per-provider auth token).
+ *   path, identical to Z.AI (base URL + per-provider key).
  * - `lane: 'openai'` -> `requiresProxy: true` -> a `CustomOpenAiTranslationProxy`
  *   built for that id on demand, alongside the built-in OpenRouter/Sakana
  *   proxy singletons.
@@ -29,29 +29,27 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import type { AuthEnv, AnthropicProvider } from '@ptah-extension/shared';
 import type {
   IAuthStrategy,
+  ApiKeyProxyBinding,
   AuthConfigureResult,
   AuthConfigureContext,
 } from '../auth-strategy.types';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
+import { unavailableProviderMessage } from '../provider-auth.error';
+import { API_KEY_RECOVERY_HINT } from '../auth-method.utils';
 import type { ProviderModelsService } from '../../provider-models.service';
 import {
   isCustomProviderId,
+  isOpenCodeProviderId,
   getAnthropicProvider,
   getProviderBaseUrl,
   getProviderAuthEnvVar,
-  seedStaticModelPricing,
   ANTHROPIC_DIRECT_PROVIDER_ID,
 } from '@ptah-extension/shared';
 import type { ITranslationProxy } from '../../translation';
-import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from '../../providers/openrouter';
-import { SAKANA_PROXY_TOKEN_PLACEHOLDER } from '../../providers/sakana';
 import {
   createCustomOpenAiProxy,
   CUSTOM_PROXY_TOKEN_PLACEHOLDER,
 } from '../../providers/custom';
-
-/** Provider ID for OpenRouter — matches ANTHROPIC_PROVIDERS registry entry */
-const OPENROUTER_PROVIDER_ID = 'openrouter';
 
 /**
  * Outcome of resolving a proxy instance for a `requiresProxy` provider.
@@ -88,10 +86,8 @@ export class ApiKeyStrategy implements IAuthStrategy {
     private readonly providerModels: ProviderModelsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
     private readonly authEnv: AuthEnv,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PROXY)
-    private readonly openRouterProxy: ITranslationProxy,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_SAKANA_PROXY)
-    private readonly sakanaProxy: ITranslationProxy,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_API_KEY_PROXY_BINDINGS)
+    private readonly builtInProxyProviders: readonly ApiKeyProxyBinding[],
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
   ) {}
@@ -103,31 +99,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
    * provider reuses its already-listening proxy instead of leaking a new one.
    */
   private readonly customProxies = new Map<string, CustomProxyEntry>();
-
-  /**
-   * Translation proxy + placeholder token for each BUILT-IN apiKey provider
-   * that requires a local proxy (`requiresProxy: true`). These are DI
-   * singletons; user-defined entries are resolved separately in
-   * {@link resolveProxyForProvider}.
-   */
-  private get builtInProxyProviders(): ReadonlyArray<{
-    providerId: string;
-    proxy: ITranslationProxy;
-    placeholder: string;
-  }> {
-    return [
-      {
-        providerId: OPENROUTER_PROVIDER_ID,
-        proxy: this.openRouterProxy,
-        placeholder: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
-      },
-      {
-        providerId: 'sakana',
-        proxy: this.sakanaProxy,
-        placeholder: SAKANA_PROXY_TOKEN_PLACEHOLDER,
-      },
-    ];
-  }
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
     const { providerId, authEnv, envSnapshot } = context;
@@ -200,9 +171,14 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
     // Only user-defined entries get a dynamically-built proxy. A BUILT-IN that
     // requires a proxy but has no singleton above is owned by a different
-    // strategy (Copilot/Codex -> OAuthProxyStrategy, LM Studio ->
-    // LocalProxyStrategy), so return undefined and let the caller fall through
+    // strategy (LM Studio -> LocalProxyStrategy), so return undefined and let the caller fall through
     // exactly as it did before this path existed.
+    if (isOpenCodeProviderId(providerId)) {
+      return {
+        kind: 'unavailable',
+        errorMessage: `${this.providerDisplayName(providerId)} translation proxy is unavailable. Try restarting.`,
+      };
+    }
     if (!isCustomProviderId(providerId)) {
       return undefined;
     }
@@ -385,7 +361,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return {
         configured: false,
         details: [],
-        errorMessage: `No ${providerName} API key configured. Add one in Settings, or choose a different provider.`,
+        errorMessage: isOpenCodeProviderId(providerId)
+          ? `No ${providerName} API key configured. Add one in Settings.`
+          : `No ${providerName} API key configured. Add one in Settings, or choose a different provider.`,
       };
     }
 
@@ -428,7 +406,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
           `[${this.name}] ${providerName} translation proxy started at ${proxyUrl}`,
         );
       }
-    } catch (error) {
+    } catch (error: unknown) {
       this.sentryService.captureException(
         error instanceof Error ? error : new Error(String(error)),
         {
@@ -460,7 +438,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
     this.providerModels.switchActiveProvider(providerId, {
       apiKey: providerKey.trim(),
     });
-    seedStaticModelPricing(providerId);
 
     this.logger.info(
       `[${this.name}] Using ${providerName} via translation proxy (${proxyUrl})`,
@@ -553,14 +530,18 @@ export class ApiKeyStrategy implements IAuthStrategy {
     return {
       configured: false,
       details: [],
-      errorMessage:
-        'No Anthropic API key configured. Add an API key in Settings, or switch to Claude CLI.',
+      errorMessage: `No Anthropic API key configured. ${API_KEY_RECOVERY_HINT}`,
     };
   }
 
   /**
    * Configure a third-party Anthropic-compatible provider via per-provider API key.
-   * Supports: OpenRouter, Moonshot (Kimi), Z.AI (GLM).
+   * Supports OpenRouter and Z.AI (GLM).
+   *
+   * An id the registry does not know (for example a provider removed in an
+   * earlier release) fails closed: no key is read and no env is set, because
+   * `getProviderBaseUrl` would otherwise route that key to the default
+   * provider's host.
    */
   private async configureProviderApiKey(
     providerId: string,
@@ -572,11 +553,37 @@ export class ApiKeyStrategy implements IAuthStrategy {
     },
   ): Promise<AuthConfigureResult> {
     const provider = getAnthropicProvider(providerId);
-    const providerName = provider?.name ?? providerId;
+    if (!provider) {
+      this.logger.warn(
+        `[${this.name}] Provider '${providerId}' is not in the registry; refusing to configure it`,
+      );
+      return {
+        configured: false,
+        details: [],
+        errorMessage: unavailableProviderMessage(providerId),
+      };
+    }
+    const providerName = provider.name;
     const baseUrl = this.resolveProviderBaseUrl(providerId);
     const authEnvVar = getProviderAuthEnvVar(providerId);
 
     const providerKey = await this.authSecrets.getProviderKey(providerId);
+
+    if (!providerKey?.trim() && authEnvVar === 'ANTHROPIC_API_KEY') {
+      // No env fallback for a provider whose key lives in ANTHROPIC_API_KEY.
+      // That variable is the direct-Anthropic credential every
+      // developer shell already carries, so a value found there cannot be
+      // attributed to this provider, and taking it would send an Anthropic
+      // key to a third-party host. Only a stored key configures it.
+      this.logger.debug(
+        `[${this.name}] No provider key in SecretStorage for ${providerId}; environment fallback is disabled for providers keyed by ANTHROPIC_API_KEY`,
+      );
+      return {
+        configured: false,
+        details: [],
+        errorMessage: `No API key configured for ${providerName}. Add one in Settings, or choose a different provider.`,
+      };
+    }
 
     if (!providerKey?.trim()) {
       const envProviderKey =
@@ -597,7 +604,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
         this.providerModels.switchActiveProvider(providerId, {
           apiKey: trimmed,
         });
-        seedStaticModelPricing(providerId);
 
         this.logger.info(
           `[${this.name}] Using ${providerName} via environment fallback (routing via ${baseUrl})`,
@@ -643,7 +649,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
     this.providerModels.switchActiveProvider(providerId, {
       apiKey: providerKey.trim(),
     });
-    seedStaticModelPricing(providerId);
 
     this.logger.info(
       `[${this.name}] Using ${providerName} (routing via ${baseUrl})`,
@@ -668,7 +673,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
    * Returns the user-supplied override stored at
    * `provider.<id>.baseUrl` in `~/.ptah/settings.json` when present, otherwise
    * the static registry default from `getProviderBaseUrl()`. Used by both the
-   * direct-passthrough flow (Moonshot, Z-AI, Ollama, etc.) and the OpenRouter
+   * direct-passthrough flow (Z-AI, Ollama, etc.) and the OpenRouter
    * proxy flow (CLI parity: `provider base-url set ...` and `provider ollama
    * set-endpoint ...`).
    *

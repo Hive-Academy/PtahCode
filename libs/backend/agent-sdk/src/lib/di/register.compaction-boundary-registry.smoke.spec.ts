@@ -28,6 +28,9 @@
  */
 
 import 'reflect-metadata';
+import { SubagentStopNotices } from '../helpers/compaction/subagent-stop-notices';
+import { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
+import { ToolOutputCapper } from '../helpers/compaction/tool-output-capper';
 
 import { container as rootContainer } from 'tsyringe';
 import type { DependencyContainer } from 'tsyringe';
@@ -45,6 +48,10 @@ import {
   SessionHistoryReaderService,
   SessionTurnStateRegistry,
   InternalQueryService,
+  McpServerBackoffService,
+  SessionBudgetService,
+  SessionLifecycleManager,
+  CompactionHookHandler,
   // Relative, not `@ptah-extension/agent-sdk`: a project may not import itself
   // by alias (`@nx/enforce-module-boundaries`). This is still the public
   // barrel, so the smoke test proves the same surface.
@@ -81,11 +88,21 @@ function createMockLogger(): Logger {
 
 function buildSmokeContainer(
   governor?: BackgroundWorkGovernor,
+  stubSessionManager = true,
 ): DependencyContainer {
   const c = rootContainer.createChildContainer();
   const logger = createMockLogger();
 
   c.register(TOKENS.LOGGER, { useValue: logger });
+  c.register(PLATFORM_TOKENS.HOST_ATTENTION_NOTIFICATIONS, {
+    useValue: {
+      present: jest.fn(),
+      resolve: jest.fn(),
+      isEligible: jest.fn(() => false),
+      open: jest.fn(),
+      dispose: jest.fn(),
+    },
+  });
   if (governor !== undefined) {
     c.register(TOKENS.BACKGROUND_WORK_GOVERNOR, { useValue: governor });
   }
@@ -177,16 +194,96 @@ function buildSmokeContainer(
   // platform stacks. Stub it after registerSdkServices, same as
   // cli-agent-runtime's smoke spec, to isolate resolution of the transformer
   // and history reader under test — neither exercises session lifecycle here.
-  c.register(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { useValue: {} });
+  if (stubSessionManager) {
+    c.register(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { useValue: {} });
+  }
 
   return c;
 }
+
+describe('registerSdkServices — optional idle compaction', () => {
+  it('caches construction failure and lets both consumers resolve', () => {
+    const c = buildSmokeContainer(undefined, false);
+    const logger = c.resolve<Logger>(TOKENS.LOGGER);
+    const failure = new Error('workspace listener unavailable');
+    const onDidChangeConfiguration = jest.fn(() => {
+      throw failure;
+    });
+    c.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      useValue: { onDidChangeConfiguration },
+    });
+
+    expect(c.resolve(SDK_TOKENS.SDK_IDLE_COMPACTION)).toBeUndefined();
+    expect(c.resolve(SDK_TOKENS.SDK_IDLE_COMPACTION)).toBeUndefined();
+    expect(onDidChangeConfiguration).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      '[IdleCompaction] Optional service unavailable',
+      failure,
+    );
+    // Keep the consumer's DI chain real while isolating unrelated SDK adapters.
+    for (const token of [
+      SDK_TOKENS.SDK_PERMISSION_HANDLER,
+      SDK_TOKENS.SDK_MODULE_LOADER,
+      SDK_TOKENS.SDK_QUERY_OPTIONS_BUILDER,
+      SDK_TOKENS.SDK_MESSAGE_FACTORY,
+      SDK_TOKENS.SDK_QUERY_RUNNER,
+      SDK_TOKENS.SDK_HARNESS_POLICY_SYNC,
+      SDK_TOKENS.SDK_CONTEXT_USAGE_PORT,
+      SDK_TOKENS.SDK_SUBAGENT_BUDGET_MONITOR,
+      SDK_TOKENS.SDK_SESSION_BUDGET,
+      SDK_TOKENS.SDK_LIVE_USAGE_TRACKER,
+    ]) {
+      c.register(token, { useValue: {} });
+    }
+    const manager = c.resolve<SessionLifecycleManager>(
+      SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+    );
+    expect(manager).toBeInstanceOf(SessionLifecycleManager);
+    expect(
+      c.resolve<CompactionHookHandler>(SDK_TOKENS.SDK_COMPACTION_HOOK_HANDLER),
+    ).toBeInstanceOf(CompactionHookHandler);
+    manager.dispose();
+  });
+});
 
 describe('registerSdkServices — CompactionBoundaryGenerationRegistry DI smoke', () => {
   let container: DependencyContainer;
 
   beforeEach(() => {
     container = buildSmokeContainer();
+  });
+
+  it('rekeys only the resolved Codex tab turn state', () => {
+    const turns = container.resolve<SessionTurnStateRegistry>(
+      SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    );
+    const resolved = container.resolve<SessionIdResolvedCallbackRegistry>(
+      SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+    );
+    const codex = turns.markGenerating('codex-tab');
+    const claude = turns.markGenerating('claude-tab');
+    resolved.notifyAll({
+      tabId: 'codex-tab',
+      realSessionId: 'codex-thread',
+      isNewSession: true,
+      timestamp: 1,
+    });
+    expect(turns.get('codex-thread')).toBe(codex);
+    expect(turns.get('claude-tab')).toBe(claude);
+  });
+
+  it('resolves the same stop notice store for SDK services', () => {
+    const notices = container.resolve<SubagentStopNotices>(
+      SDK_TOKENS.SDK_SUBAGENT_STOP_NOTICES,
+    );
+    expect(notices).toBeInstanceOf(SubagentStopNotices);
+    expect(container.resolve(SDK_TOKENS.SDK_SUBAGENT_STOP_NOTICES)).toBe(
+      notices,
+    );
+    expect(
+      container.resolve(SDK_TOKENS.SDK_MESSAGE_TRANSFORMER),
+    ).toBeInstanceOf(SdkMessageTransformer);
   });
 
   it('resolves SDK_TOKENS.SDK_COMPACTION_BOUNDARY_GENERATION_REGISTRY', () => {
@@ -236,6 +333,31 @@ describe('registerSdkServices — CompactionBoundaryGenerationRegistry DI smoke'
 });
 
 /**
+ * TASK_2026_560 regression — `McpServerBackoffService` has an untokened
+ * `options?: McpServerBackoffOptions` constructor parameter, which emits
+ * `Object` in `design:paramtypes`; registered as `useClass` it threw
+ * "TypeInfo not known for \"Object\"" on resolution. The factory registration
+ * must resolve it, wired to the real callback registries.
+ */
+describe('registerSdkServices — McpServerBackoffService DI smoke', () => {
+  it('resolves SDK_TOKENS.SDK_MCP_SERVER_BACKOFF_SERVICE as a singleton', () => {
+    const container = buildSmokeContainer();
+
+    const service = container.resolve<McpServerBackoffService>(
+      SDK_TOKENS.SDK_MCP_SERVER_BACKOFF_SERVICE,
+    );
+
+    expect(service).toBeInstanceOf(McpServerBackoffService);
+    expect(container.resolve(SDK_TOKENS.SDK_MCP_SERVER_BACKOFF_SERVICE)).toBe(
+      service,
+    );
+    expect((service as unknown as { mcpStatus: unknown }).mcpStatus).toBe(
+      container.resolve(SDK_TOKENS.SDK_SESSION_MCP_STATUS_CALLBACK_REGISTRY),
+    );
+  });
+});
+
+/**
  * TASK_2026_437 C14 — `registerSdkServices` hands the turn-state registry to
  * the background-work governor as its foreground source, and the internal
  * query service is constructed with that same governor. Every host registers
@@ -274,5 +396,74 @@ describe('registerSdkServices — background-work governor foreground source', (
 
   it('registers without a governor (no foreground source, no throw)', () => {
     expect(() => buildSmokeContainer()).not.toThrow();
+  });
+});
+
+/**
+ * TASK_2026_597 N7 — `SessionBudgetService` injects its config provider,
+ * rotation advisor and notice queue by class token; an unregistered
+ * collaborator fails at the first resolve.
+ */
+describe('registerSdkServices — session budget DI smoke', () => {
+  it('resolves SDK_TOKENS.SDK_SESSION_BUDGET as a singleton', () => {
+    const container = buildSmokeContainer();
+
+    const service = container.resolve<SessionBudgetService>(
+      SDK_TOKENS.SDK_SESSION_BUDGET,
+    );
+
+    expect(service).toBeInstanceOf(SessionBudgetService);
+    expect(container.resolve(SDK_TOKENS.SDK_SESSION_BUDGET)).toBe(service);
+  });
+});
+
+/**
+ * TASK_2026_979 — the capper factory passes the optional gateway's
+ * `isGatewayTool` as its predicate, so a third-party tool served through
+ * `ptah` is capped, while Ptah's own tools and a gateway-less host keep
+ * every `mcp__ptah__*` tool exempt.
+ */
+describe('registerSdkServices — tool output capper gateway predicate', () => {
+  const GATEWAY_TOOL = 'mcp__ptah__zernio__create_post';
+  const HOST_TOOL = 'mcp__ptah__ptah_search_files';
+
+  function injectedPredicate(
+    capper: ToolOutputCapper,
+  ): ((toolName: string) => boolean) | undefined {
+    return (
+      capper as unknown as {
+        isGatewayTool?: (toolName: string) => boolean;
+      }
+    ).isGatewayTool;
+  }
+
+  it('caps a gateway tool when a gateway is bound', () => {
+    const container = buildSmokeContainer();
+    const isGatewayTool = jest.fn((name: string) => name !== HOST_TOOL);
+    container.register(PLATFORM_TOKENS.MCP_GATEWAY, {
+      useValue: { isGatewayTool },
+    });
+
+    const capper = container.resolve<ToolOutputCapper>(
+      SDK_TOKENS.SDK_TOOL_OUTPUT_CAPPER,
+    );
+    const predicate = injectedPredicate(capper);
+
+    expect(capper).toBeInstanceOf(ToolOutputCapper);
+    expect(ToolOutputCapper.appliesTo(GATEWAY_TOOL, predicate)).toBe(true);
+    expect(ToolOutputCapper.appliesTo(HOST_TOOL, predicate)).toBe(false);
+    expect(isGatewayTool).toHaveBeenCalledWith(GATEWAY_TOOL);
+  });
+
+  it('leaves every ptah tool exempt when no gateway is bound', () => {
+    const container = buildSmokeContainer();
+
+    const capper = container.resolve<ToolOutputCapper>(
+      SDK_TOKENS.SDK_TOOL_OUTPUT_CAPPER,
+    );
+    const predicate = injectedPredicate(capper);
+
+    expect(predicate).toBeUndefined();
+    expect(ToolOutputCapper.appliesTo(GATEWAY_TOOL, predicate)).toBe(false);
   });
 });

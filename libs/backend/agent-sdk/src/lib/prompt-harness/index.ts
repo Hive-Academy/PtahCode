@@ -9,5 +9,14 @@
 export {
   PTAH_CORE_SYSTEM_PROMPT,
   PTAH_CORE_SYSTEM_PROMPT_TOKENS,
-  PTAH_MCP_MANDATE_PROMPT,
+  PTAH_MCP_SUBSTITUTION_SECTION,
 } from './ptah-core-prompt';
+export {
+  PTAH_UI_HINT,
+  PTAH_UI_HINT_CODEX,
+  routeSurfaceRequest,
+  surfaceHookGuidance,
+  type SurfaceRequestKind,
+  type SurfaceRoute,
+  type SurfaceRouteOptions,
+} from './ptah-ui-hint';

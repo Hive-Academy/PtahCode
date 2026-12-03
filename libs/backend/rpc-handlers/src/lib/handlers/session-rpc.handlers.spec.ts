@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /**
  * SessionRpcHandlers — unit specs.
  *
@@ -48,6 +51,7 @@
 import 'reflect-metadata';
 
 import * as fs from 'fs/promises';
+import type { PathLike } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -60,14 +64,39 @@ jest.mock('fs/promises', () => ({
   ...jest.requireActual('fs/promises'),
   access: jest.fn(),
   readdir: jest.fn(),
+  copyFile: jest.fn(),
+  stat: jest.fn(),
+  unlink: jest.fn(),
+  rmdir: jest.fn(),
+  rename: jest.fn(),
 }));
 
+// The handler injects one runtime token. The runtime barrel is not loaded:
+// nothing else in this handler's import chain needs it.
+jest.mock('@ptah-extension/cli-agent-runtime', () => ({
+  CLI_AGENT_RUNTIME_TOKENS: { PARENT_SESSION_PURGE: Symbol.for('ParentSessionPurge') },
+}));
+
+const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-policy-fixture-'));
+afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
+mkdirSync(join(TEST_ROOT, 'workspace'), { recursive: true });
+mkdirSync(join(TEST_ROOT, 'other-project'), { recursive: true });
 const mockAccess = fs.access as jest.MockedFunction<typeof fs.access>;
 const mockReaddir = fs.readdir as jest.MockedFunction<typeof fs.readdir>;
+const mockCopyFile = fs.copyFile as jest.MockedFunction<typeof fs.copyFile>;
+const mockStat = fs.stat as jest.MockedFunction<typeof fs.stat>;
+const mockUnlink = fs.unlink as jest.MockedFunction<typeof fs.unlink>;
+const mockRmdir = fs.rmdir as jest.MockedFunction<typeof fs.rmdir>;
+const mockRename = fs.rename as jest.MockedFunction<typeof fs.rename>;
 
 beforeEach(() => {
   mockAccess.mockReset().mockRejectedValue(new Error('ENOENT'));
   mockReaddir.mockReset().mockRejectedValue(new Error('ENOENT'));
+  mockCopyFile.mockReset().mockResolvedValue(undefined);
+  mockStat.mockReset().mockRejectedValue(new Error('ENOENT'));
+  mockUnlink.mockReset().mockResolvedValue(undefined);
+  mockRmdir.mockReset().mockResolvedValue(undefined);
+  mockRename.mockReset().mockResolvedValue(undefined);
 });
 
 import type {
@@ -84,13 +113,19 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 import {
   StateStorageValueTooLargeError,
+  type IFileSystemProvider,
+  type IPlatformInfo,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
+  createMockFileSystemProvider,
   createMockWorkspaceProvider,
+  type MockFileSystemProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
 import type {
+  JsonlReaderService,
+  SessionMetadata,
   SessionMetadataStore,
   SessionStatsReaderService,
   SessionStatsReadEntry,
@@ -102,15 +137,27 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type {
   CliSessionReference,
-  SessionId,
+  ProviderAccountBinding,
   SessionTurnState,
 } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, SessionId } from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
+import type {
+  SessionOrganizationService,
+  StoredOrganization,
+} from '@ptah-extension/session-organization';
+import type { TaskIndexService } from '@ptah-extension/task-specs';
+import type {
+  ParentSessionPurge,
+  ParentSessionPurgeOutcome,
+} from '@ptah-extension/cli-agent-runtime';
+
 import { SessionRpcHandlers } from './session-rpc.handlers';
+import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { SessionMcpStatusRecord } from '../chat/session/session-mcp-status.registry';
 
 // ---------------------------------------------------------------------------
@@ -183,11 +230,19 @@ function createMockSdkAdapter(): MockSdkAdapter {
 }
 
 type MockChatSession = {
+  recordSessionStop: jest.MockedFunction<ChatSessionService['recordSessionStop']>;
+  gateSessionAccount: jest.MockedFunction<
+    ChatSessionService['gateSessionAccount']
+  >;
   ensureSessionActiveForRewind: jest.Mock;
 };
 
 function createMockChatSession(): MockChatSession {
   return {
+    recordSessionStop: jest.fn(),
+    gateSessionAccount: jest
+      .fn<Promise<void>, [SessionId]>()
+      .mockResolvedValue(undefined),
     ensureSessionActiveForRewind: jest
       .fn()
       .mockResolvedValue({ alreadyActive: true }),
@@ -242,6 +297,8 @@ interface MetadataFixture {
   totalCost: number;
   totalTokens: { input: number; output: number };
   cliSessions?: CliSessionReference[];
+  workingDirectory?: string;
+  accountBinding?: ProviderAccountBinding;
 }
 
 function makeMetadata(
@@ -253,7 +310,7 @@ function makeMetadata(
     // which rejects anything that does not match the shared `UUID_REGEX`.
     sessionId: '11111111-2222-4333-8444-555555555555',
     name: 'My Session',
-    workspaceId: '/fake/workspace',
+    workspaceId: `${TEST_ROOT}/workspace`,
     createdAt: 1_700_000_000_000,
     lastActiveAt: 1_700_000_500_000,
     totalCost: 0,
@@ -266,7 +323,7 @@ function makeMetadata(
 // Harness
 // ---------------------------------------------------------------------------
 
-const WORKSPACE = '/fake/workspace';
+const WORKSPACE = `${TEST_ROOT}/workspace`;
 /** Valid UUID-shaped session id passing the handler's `/^[0-9a-f-]{36}$/i` guard. */
 const VALID_SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 /**
@@ -288,15 +345,82 @@ interface Harness {
   metadataStore: MockMetadataStore;
   statsReader: MockStatsReader;
   workspace: MockWorkspaceProvider;
+  fileSystem: MockFileSystemProvider;
   sentry: MockSentryService;
   sdkAdapter: MockSdkAdapter;
   chatSession: MockChatSession;
   turnState: MockTurnState;
   mcpStatus: MockMcpStatus;
   sessionTitle: { retitle: jest.Mock };
+  turnChangeSets: { remove: jest.Mock<Promise<void>, [string]> };
+  jsonlReader: MockJsonlReader;
+  purge: MockPurge;
 }
 
-function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
+type MockPurge = {
+  [K in Exclude<keyof ParentSessionPurge, 'resumePendingPurges' | 'completeDelete'>]: jest.Mock<
+    Promise<void>,
+    [string]
+  >;
+} & {
+  completeDelete: jest.Mock<Promise<ParentSessionPurgeOutcome>, [string]>;
+  resumePendingPurges: jest.Mock<Promise<void>, []>;
+};
+
+/** Parent-session purge (Component 10); every phase resolves by default. */
+function createMockPurge(): MockPurge {
+  const step = () => jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined);
+  return {
+    beginDelete: step(),
+    markMetadataDeleted: step(),
+    completeDelete: jest.fn<Promise<ParentSessionPurgeOutcome>, [string]>()
+      .mockResolvedValue('purged'),
+    abortDelete: step(),
+    resumePendingPurges: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
+  };
+}
+
+type MockJsonlReader = jest.Mocked<
+  Pick<JsonlReaderService, 'projectJsonlLines'>
+>;
+
+/** Feeds `lines` to the visitor, as `projectJsonlLines` does for a file. */
+function createMockJsonlReader(lines: string[] = []): MockJsonlReader {
+  return {
+    projectJsonlLines: jest.fn<
+      ReturnType<JsonlReaderService['projectJsonlLines']>,
+      Parameters<JsonlReaderService['projectJsonlLines']>
+    >(async (_filePath, visit) => {
+      lines.forEach((line) => visit(line));
+      return { lines: lines.length, yields: 0 };
+    }),
+  };
+}
+
+/** The `SessionOrganizationService` surface `session:list` reads. */
+type FakeOrganization = Pick<
+  SessionOrganizationService,
+  'isAvailable' | 'queryWorkspace' | 'countChildren'
+>;
+
+/** The `TaskIndexService` surface `session:list` reads. */
+type FakeTaskIndex = Pick<TaskIndexService, 'list'>;
+
+function makeHarness(
+  opts: {
+    workspaceFolders?: string[];
+    organization?: FakeOrganization;
+    taskIndex?: FakeTaskIndex;
+    agentProcessManager?: {
+      restoreAgents: jest.Mock;
+      awaitRecoveredOutput?: jest.Mock;
+      findAgentInfo?: jest.Mock;
+    };
+    transcriptLines?: string[];
+    webviewManager?: { broadcastMessage: jest.Mock };
+    providerSessionRelease?: { release: jest.Mock };
+  } = {},
+): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
   const metadataStore = createMockMetadataStore();
@@ -304,6 +428,11 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
   const workspace = createMockWorkspaceProvider({
     folders: opts.workspaceFolders ?? [WORKSPACE],
   });
+  const fileSystem = createMockFileSystemProvider();
+  const platformInfo = {
+    extensionPath: '/ptah-app',
+    globalStoragePath: '/ptah-storage',
+  } as IPlatformInfo;
   const sentry = createMockSentryService();
   const sdkAdapter = createMockSdkAdapter();
   const chatSession = createMockChatSession();
@@ -312,6 +441,11 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
   // The SDK-side half of a rename. `retitle` never rejects in production — it
   // logs and swallows — so the default mock resolves.
   const sessionTitle = { retitle: jest.fn().mockResolvedValue(true) };
+  const turnChangeSets = {
+    remove: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+  };
+  const jsonlReader = createMockJsonlReader(opts.transcriptLines);
+  const purge = createMockPurge();
 
   const handlers = new SessionRpcHandlers(
     logger as unknown as Logger,
@@ -320,11 +454,23 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
     statsReader as unknown as SessionStatsReaderService,
     sentry as unknown as SentryService,
     workspace as unknown as IWorkspaceProvider,
+    fileSystem as unknown as IFileSystemProvider,
+    platformInfo,
     sdkAdapter as unknown as SdkAgentAdapter,
     chatSession as never,
     turnState as never,
     mcpStatus as never,
     sessionTitle as never,
+    turnChangeSets as never,
+    jsonlReader as never,
+    purge,
+    (opts.agentProcessManager ?? null) as never,
+    (opts.organization ?? null) as SessionOrganizationService | null,
+    (opts.taskIndex ?? null) as TaskIndexService | null,
+    (opts.webviewManager ?? null) as never,
+    null,
+    null,
+    (opts.providerSessionRelease ?? null) as never,
   );
 
   return {
@@ -334,12 +480,16 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
     metadataStore,
     statsReader,
     workspace,
+    fileSystem,
     sentry,
     sdkAdapter,
     chatSession,
     turnState,
     mcpStatus,
     sessionTitle,
+    turnChangeSets,
+    jsonlReader,
+    purge,
   };
 }
 
@@ -381,6 +531,62 @@ async function callRaw(
 // ---------------------------------------------------------------------------
 
 describe('SessionRpcHandlers', () => {
+  it('validates handoff close results and rejects an unknown request', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    await expect(call<{ accepted: boolean }>(h, 'session:handoffCloseResult', {
+      requestId: 'f6154596-2e31-4a32-96e3-287635c042e7', outcome: 'closed',
+    })).resolves.toEqual({ accepted: false });
+    const invalid = await callRaw(h, 'session:handoffCloseResult', { requestId: 'bad', outcome: 'closed' });
+    expect(invalid.success).toBe(false);
+    expect(invalid.errorCode).toBe('INVALID_PARAMS');
+    const invalidCode = await callRaw(h, 'session:handoffCloseResult', {
+      requestId: 'f6154596-2e31-4a32-96e3-287635c042e7', outcome: 'blocked', blockerCode: 'renderer-provided-text',
+    });
+    expect(invalidCode.errorCode).toBe('INVALID_PARAMS');
+  });
+  describe('anchor hint sanitization', () => {
+    const sanitize = (value: unknown) => {
+      const harness = makeHarness();
+      return (
+        harness.handlers as unknown as {
+          sanitizeAnchorHint(hint: unknown):
+            | {
+                text: string;
+                occurrence: number;
+                occurrenceFromEnd?: number;
+              }
+            | undefined;
+        }
+      ).sanitizeAnchorHint(value);
+    };
+
+    it.each([0, 1])('keeps occurrenceFromEnd %s', (occurrenceFromEnd) => {
+      expect(sanitize({ text: 'repeat', occurrenceFromEnd })).toEqual({
+        text: 'repeat',
+        occurrence: 0,
+        occurrenceFromEnd,
+      });
+    });
+
+    it.each([-1, 1.5, '2'])(
+      'drops invalid occurrenceFromEnd %s',
+      (occurrenceFromEnd) => {
+        expect(sanitize({ text: 'repeat', occurrenceFromEnd })).toEqual({
+          text: 'repeat',
+          occurrence: 0,
+        });
+      },
+    );
+
+    it('preserves the legacy occurrence field', () => {
+      expect(sanitize({ text: 'repeat', occurrence: 2 })).toEqual({
+        text: 'repeat',
+        occurrence: 2,
+      });
+    });
+  });
+
   describe('register()', () => {
     it('registers all session RPC methods (incl. fork + rewind)', () => {
       const h = makeHarness();
@@ -392,6 +598,7 @@ describe('SessionRpcHandlers', () => {
           'session:cli-sessions',
           'session:delete',
           'session:forkSession',
+          'session:handoffCloseResult',
           'session:list',
           'session:load',
           'session:rename',
@@ -489,6 +696,7 @@ describe('SessionRpcHandlers', () => {
         makeMetadata({
           sessionId: uuidForRow(i),
           name: `Session ${i}`,
+          ...(i === 0 ? { providerId: 'openrouter' } : {}),
           lastActiveAt: 1_700_000_000_000 + i,
         }),
       );
@@ -496,7 +704,7 @@ describe('SessionRpcHandlers', () => {
       h.handlers.register();
 
       const page1 = await call<{
-        sessions: Array<{ id: string; name: string }>;
+        sessions: Array<{ id: string; name: string; providerId?: string }>;
         total: number;
         hasMore: boolean;
       }>(h, 'session:list', {
@@ -509,6 +717,8 @@ describe('SessionRpcHandlers', () => {
       expect(page1.hasMore).toBe(true);
       expect(page1.sessions).toHaveLength(2);
       expect(page1.sessions[0].id).toBe(uuidForRow(0));
+      expect(page1.sessions[0].providerId).toBe('openrouter');
+      expect(page1.sessions[1].providerId).toBeUndefined();
 
       const lastPage = await call<{
         sessions: Array<{ id: string }>;
@@ -523,6 +733,39 @@ describe('SessionRpcHandlers', () => {
       expect(lastPage.total).toBe(5);
       expect(lastPage.hasMore).toBe(false);
       expect(lastPage.sessions).toHaveLength(1);
+    });
+
+    it('reports only the bound profile id as accountProfileId', async () => {
+      const h = makeHarness();
+      const binding: ProviderAccountBinding = {
+        version: 1,
+        provider: 'claude',
+        profileId: 'profile-aaaa1111',
+        runId: 'run-00000001',
+        routeFingerprint: 'f'.repeat(64),
+        routeRevision: 0,
+        authEpoch: 0,
+        identity: { kind: 'known', ownerKey: 'o'.repeat(32) },
+      };
+      h.metadataStore.getForWorkspace.mockResolvedValue([
+        makeMetadata({ sessionId: uuidForRow(0), accountBinding: binding }),
+        makeMetadata({ sessionId: uuidForRow(1) }),
+      ]);
+      h.handlers.register();
+
+      const page = await call<{
+        sessions: Array<{ id: string; accountProfileId?: string }>;
+      }>(h, 'session:list', { workspacePath: WORKSPACE, limit: 10, offset: 0 });
+
+      const bound = page.sessions.find((s) => s.id === uuidForRow(0));
+      const ambient = page.sessions.find((s) => s.id === uuidForRow(1));
+      expect(bound?.accountProfileId).toBe('profile-aaaa1111');
+      expect(ambient).toBeDefined();
+      expect(ambient).not.toHaveProperty('accountProfileId');
+      const wire = JSON.stringify(page.sessions);
+      expect(wire).not.toContain('run-00000001');
+      expect(wire).not.toContain('f'.repeat(64));
+      expect(wire).not.toContain('o'.repeat(32));
     });
 
     it('uses default limit=10 / offset=0 when params omit them', async () => {
@@ -623,6 +866,95 @@ describe('SessionRpcHandlers', () => {
         ).toBe(false);
       });
 
+      it('indexes child transcripts from their recorded worktree while normal sessions stay in the workspace directory', async () => {
+        const h = makeHarness({
+          workspaceFolders: [WORKSPACE, '/child-root'],
+        });
+        const childId = uuidForRow(32);
+        const normalId = uuidForRow(33);
+        const worktreePath = '/child-root/child';
+        const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
+        const childSessionsDir = path.join(PROJECTS_DIR, escapedWorktreeDir);
+        const workspaceSessionsDir = path.join(
+          PROJECTS_DIR,
+          ESCAPED_WORKSPACE_DIR,
+        );
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({
+            sessionId: childId,
+            workingDirectory: worktreePath,
+          }),
+          makeMetadata({ sessionId: normalId }),
+        ]);
+        await h.fileSystem.createDirectory(worktreePath);
+        mockAccess.mockResolvedValue(undefined);
+        mockReaddir.mockImplementation((async (target: unknown) => {
+          const directory = String(target);
+          if (directory === PROJECTS_DIR) {
+            return [ESCAPED_WORKSPACE_DIR, escapedWorktreeDir];
+          }
+          if (directory === childSessionsDir) return [`${childId}.jsonl`];
+          if (directory === workspaceSessionsDir) return [];
+          return [];
+        }) as unknown as typeof fs.readdir);
+        h.handlers.register();
+
+        const result = await call<{
+          sessions: Array<{ id: string; hasTranscript?: boolean }>;
+        }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+        expect(
+          result.sessions.find((session) => session.id === childId)
+            ?.hasTranscript,
+        ).toBe(true);
+        expect(
+          result.sessions.find((session) => session.id === normalId)
+            ?.hasTranscript,
+        ).toBe(false);
+        expect(mockReaddir).toHaveBeenCalledWith(childSessionsDir);
+        expect(mockReaddir).toHaveBeenCalledWith(workspaceSessionsDir);
+      });
+
+      it('falls back to the workspace transcript directory when a child worktree was deleted', async () => {
+        const h = makeHarness({
+          workspaceFolders: [WORKSPACE, '/child-root'],
+        });
+        const childId = uuidForRow(34);
+        const worktreePath = '/child-root/deleted-child';
+        const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
+        const childSessionsDir = path.join(PROJECTS_DIR, escapedWorktreeDir);
+        const workspaceSessionsDir = path.join(
+          PROJECTS_DIR,
+          ESCAPED_WORKSPACE_DIR,
+        );
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({
+            sessionId: childId,
+            workingDirectory: worktreePath,
+          }),
+        ]);
+        mockAccess.mockResolvedValue(undefined);
+        mockReaddir.mockImplementation((async (target: unknown) => {
+          const directory = String(target);
+          if (directory === PROJECTS_DIR) {
+            return [ESCAPED_WORKSPACE_DIR, escapedWorktreeDir];
+          }
+          if (directory === childSessionsDir) return [`${childId}.jsonl`];
+          if (directory === workspaceSessionsDir) return [];
+          return [];
+        }) as unknown as typeof fs.readdir);
+        h.handlers.register();
+
+        const result = await call<{
+          sessions: Array<{ id: string; hasTranscript?: boolean }>;
+        }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+        expect(result.sessions[0].hasTranscript).toBe(false);
+        expect(h.fileSystem.exists).toHaveBeenCalledWith(worktreePath);
+        expect(mockReaddir).not.toHaveBeenCalledWith(childSessionsDir);
+        expect(mockReaddir).toHaveBeenCalledWith(workspaceSessionsDir);
+      });
+
       it('reads the sessions directory once regardless of row count', async () => {
         const h = makeHarness();
         const ids = Array.from({ length: 5 }, (_, i) => uuidForRow(40 + i));
@@ -677,6 +1009,326 @@ describe('SessionRpcHandlers', () => {
         expect(result.sessions[0].hasTranscript).toBeUndefined();
       });
 
+      describe('messageCount (FU-13)', () => {
+        const line = (record: Record<string, unknown>): string =>
+          JSON.stringify(record);
+        const userPrompt = (text: string) =>
+          line({ type: 'user', message: { role: 'user', content: text } });
+        const assistant = (text: string) =>
+          line({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text }],
+            },
+          });
+        const fileStats = {
+          isFile: () => true,
+          size: 4_096,
+          mtimeMs: 1_700_000_000_000,
+        };
+
+        /** Let the background warm (stat, stream, cache write) settle. */
+        const settleWarm = async (): Promise<void> => {
+          for (let i = 0; i < 5; i++) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        };
+        type ListResult = {
+          sessions: Array<{
+            id: string;
+            messageCount: number;
+            hasTranscript?: boolean;
+          }>;
+        };
+        const countOf = (result: ListResult, id: string) =>
+          result.sessions.find((s) => s.id === id)?.messageCount;
+
+        it('uses stored native count while Claude still uses the transcript counter', async () => {
+          const nativeId = uuidForRow(86);
+          const claudeId = uuidForRow(87);
+          const h = makeHarness({
+            transcriptLines: [userPrompt('hi'), assistant('hello')],
+          });
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            {
+              ...makeMetadata({ sessionId: nativeId }),
+              codexMessageCount: 6,
+              codexExecution: {
+                version: 1,
+                sessionId: SessionId.from(nativeId),
+                runtime: 'codex-app-server',
+                providerId: 'openai-codex',
+                workspaceId: WORKSPACE,
+                codex: { normalizedHome: '/home/codex' },
+              },
+            },
+            makeMetadata({ sessionId: claudeId }),
+          ]);
+          stubProjectsDir([nativeId, claudeId]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.handlers.register();
+          const cold = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(cold, nativeId)).toBe(6);
+          await settleWarm();
+          const warm = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(warm, nativeId)).toBe(6);
+          expect(countOf(warm, claudeId)).toBe(2);
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledWith(
+            expect.stringContaining(`${claudeId}.jsonl`),
+            expect.any(Function),
+            expect.any(Object),
+          );
+        });
+
+        it('lists a provider session without a transcript scan and with no stored count', async () => {
+          const providerId = uuidForRow(88);
+          const claudeId = uuidForRow(89);
+          const h = makeHarness({
+            transcriptLines: [userPrompt('hi'), assistant('hello')],
+          });
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            {
+              ...makeMetadata({ sessionId: providerId }),
+              // Only a Codex row reads this field; it never counts here.
+              codexMessageCount: 6,
+              providerSessionExecution: {
+                version: 1,
+                sessionId: SessionId.from(providerId),
+                runtime: 'provider-session',
+                providerId: 'antigravity-cli',
+                workspaceId: WORKSPACE,
+                providerSession: { profile: 'antigravity' },
+              },
+            },
+            makeMetadata({ sessionId: claudeId }),
+          ]);
+          stubProjectsDir([providerId, claudeId]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.handlers.register();
+          await call<ListResult>(h, 'session:list', { workspacePath: WORKSPACE });
+          await settleWarm();
+          const warm = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(warm, providerId)).toBe(0);
+          expect(countOf(warm, claudeId)).toBe(2);
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+          expect(h.jsonlReader.projectJsonlLines).not.toHaveBeenCalledWith(
+            expect.stringContaining(`${providerId}.jsonl`),
+            expect.any(Function),
+            expect.any(Object),
+          );
+        });
+
+        it('returns a cold page at once with 0 and never waits for the reader', async () => {
+          const h = makeHarness();
+          const id = uuidForRow(83);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            makeMetadata({ sessionId: id }),
+          ]);
+          stubProjectsDir([id]);
+          mockStat.mockResolvedValue(fileStats as never);
+          // A transcript read that never finishes must not hold the list.
+          h.jsonlReader.projectJsonlLines.mockImplementation(
+            () => new Promise(() => undefined),
+          );
+          h.handlers.register();
+
+          const result = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+
+          expect(countOf(result, id)).toBe(0);
+          expect(result.sessions[0].hasTranscript).toBe(true);
+          await settleWarm();
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+        });
+
+        it('shows the visible prompts and replies on the list after the warm', async () => {
+          // What a loaded chat shows: each visible prompt is one message and
+          // each run of assistant records between prompts is one reply.
+          const h = makeHarness({
+            transcriptLines: [
+              userPrompt('before compaction'),
+              assistant('dropped by the compaction boundary'),
+              line({ type: 'system', subtype: 'compact_boundary' }),
+              userPrompt('first prompt'),
+              assistant('thinking'),
+              line({
+                type: 'user',
+                message: {
+                  role: 'user',
+                  content: [{ type: 'tool_result', tool_use_id: 't1' }],
+                },
+              }),
+              assistant('same reply after the tool result'),
+              line({
+                type: 'user',
+                isMeta: true,
+                message: { role: 'user', content: 'meta' },
+              }),
+              line({
+                type: 'user',
+                message: {
+                  role: 'user',
+                  content: '<command-name>/clear</command-name>',
+                },
+              }),
+              '{not json',
+              userPrompt('second prompt'),
+              assistant('second reply'),
+            ],
+          });
+          const liveId = uuidForRow(80);
+          const prunedId = uuidForRow(81);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            makeMetadata({ sessionId: liveId }),
+            makeMetadata({ sessionId: prunedId }),
+          ]);
+          stubProjectsDir([liveId]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.handlers.register();
+
+          const cold = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(cold, liveId)).toBe(0);
+          await settleWarm();
+
+          const warm = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(warm, liveId)).toBe(4);
+          expect(countOf(warm, prunedId)).toBe(0);
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledWith(
+            path.join(PROJECTS_DIR, ESCAPED_WORKSPACE_DIR, `${liveId}.jsonl`),
+            expect.any(Function),
+            expect.objectContaining({
+              byteLength: fileStats.size,
+              signal: expect.any(AbortSignal),
+            }),
+          );
+
+          // An unchanged file (same size and mtime) is not read again.
+          await settleWarm();
+          const again = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(again, liveId)).toBe(4);
+          await settleWarm();
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+        });
+
+        it('pushes one session:metadataChanged per page warm that changed a count, none when unchanged', async () => {
+          // The open list refreshes itself: the webview answers this push with
+          // one loadSessions() that keeps its loaded pages.
+          const webviewManager = {
+            broadcastMessage: jest.fn().mockResolvedValue(undefined),
+          };
+          const h = makeHarness({
+            webviewManager,
+            transcriptLines: [userPrompt('hi'), assistant('hello')],
+          });
+          const firstId = uuidForRow(84);
+          const secondId = uuidForRow(85);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            makeMetadata({ sessionId: firstId }),
+            makeMetadata({ sessionId: secondId }),
+          ]);
+          stubProjectsDir([firstId, secondId]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.handlers.register();
+
+          await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(webviewManager.broadcastMessage).not.toHaveBeenCalled();
+          await settleWarm();
+
+          // Two rows changed, one coalesced push.
+          expect(webviewManager.broadcastMessage).toHaveBeenCalledTimes(1);
+          expect(webviewManager.broadcastMessage).toHaveBeenCalledWith(
+            MESSAGE_TYPES.SESSION_METADATA_CHANGED,
+            {
+              kind: 'updated',
+              sessionId: expect.stringMatching(
+                new RegExp(`^(${firstId}|${secondId})$`),
+              ),
+              workspaceId: WORKSPACE,
+            },
+          );
+
+          // The refresh that push triggers finds nothing new: no second push.
+          const refreshed = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(refreshed, firstId)).toBe(2);
+          expect(countOf(refreshed, secondId)).toBe(2);
+          await settleWarm();
+          expect(webviewManager.broadcastMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not push when a warm leaves every count at 0', async () => {
+          const webviewManager = {
+            broadcastMessage: jest.fn().mockResolvedValue(undefined),
+          };
+          const h = makeHarness({ webviewManager, transcriptLines: [] });
+          const id = uuidForRow(86);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            makeMetadata({ sessionId: id }),
+          ]);
+          stubProjectsDir([id]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.handlers.register();
+
+          await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          await settleWarm();
+
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+          expect(webviewManager.broadcastMessage).not.toHaveBeenCalled();
+        });
+
+        it('keeps messageCount 0 when the transcript cannot be read', async () => {
+          const h = makeHarness({ transcriptLines: [userPrompt('hello')] });
+          const id = uuidForRow(82);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            makeMetadata({ sessionId: id }),
+          ]);
+          stubProjectsDir([id]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.jsonlReader.projectJsonlLines.mockRejectedValue(
+            new Error('EACCES'),
+          );
+          h.handlers.register();
+
+          await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          await settleWarm();
+          const response = await callRaw(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+
+          expect(response.success).toBe(true);
+          const { sessions } = response.data as ListResult;
+          expect(sessions[0].messageCount).toBe(0);
+          expect(sessions[0].hasTranscript).toBe(true);
+          expect(h.logger.debug).toHaveBeenCalledWith(
+            'RPC: session:list could not count transcript messages',
+            { sessionId: id, error: 'EACCES' },
+          );
+        });
+      });
+
       it('omits hasTranscript when the sessions directory read throws', async () => {
         const h = makeHarness();
         const id = uuidForRow(70);
@@ -721,15 +1373,23 @@ describe('SessionRpcHandlers', () => {
       expect(result.total).toBe(2);
       expect(result.sessions).toHaveLength(1);
       expect(result.sessions[0].id).toBe(okId);
-      // The corrupt row is logged at error-level for observability.
-      const errorMessages = (h.logger.error as jest.Mock).mock.calls.map(
-        ([msg]) => msg as string,
-      );
-      expect(
-        errorMessages.some((m) =>
-          m.includes('session:list skipping row with corrupt sessionId'),
+      // Reported once per id at warn level, not on every list call.
+      await call(h, 'session:list', { workspacePath: WORKSPACE });
+      const warns = (h.logger.warn as jest.Mock).mock.calls.filter(([msg]) =>
+        String(msg).includes(
+          'session:list skipping row with an invalid sessionId',
         ),
-      ).toBe(true);
+      );
+      expect(warns).toEqual([
+        [
+          'RPC: session:list skipping row with an invalid sessionId',
+          {
+            sessionId: 'tab_legacy_format',
+            reason: 'Invalid SessionId format: tab_legacy_format',
+          },
+        ],
+      ]);
+      expect(h.logger.error).not.toHaveBeenCalled();
     });
 
     it('wraps metadataStore errors with "Failed to list sessions:" and reports to Sentry', async () => {
@@ -745,6 +1405,317 @@ describe('SessionRpcHandlers', () => {
       expect(response.error).toMatch(/Failed to list sessions/);
       expect(response.error).toMatch(/disk gone/);
       expect(h.sentry.captureException).toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // Organization query + enrichment (TASK_2026_580 A4.1)
+    // -----------------------------------------------------------------------
+
+    describe('organization (TASK_2026_580)', () => {
+      const ARCHIVED = uuidForRow(100);
+      const PINNED = uuidForRow(101);
+      const LINKED = uuidForRow(102);
+
+      function storedOrg(
+        sessionId: string,
+        overrides: Partial<StoredOrganization> = {},
+      ): StoredOrganization {
+        return {
+          sessionId,
+          priority: 'normal',
+          status: 'active',
+          pinned: false,
+          worktreePath: null,
+          branch: null,
+          parentSessionId: null,
+          forkOfSessionId: null,
+          startedBy: 'user',
+          updatedAt: 1,
+          tasks: [],
+          prLinks: [],
+          todos: null,
+          ...overrides,
+        };
+      }
+
+      /** Newest first, as `getForWorkspace` returns them. */
+      function seedRows(h: Harness): void {
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({ sessionId: LINKED, lastActiveAt: 300 }),
+          makeMetadata({ sessionId: ARCHIVED, lastActiveAt: 200 }),
+          makeMetadata({ sessionId: PINNED, lastActiveAt: 100 }),
+        ]);
+      }
+
+      function fakeOrganization(available = true): {
+        organization: jest.Mocked<FakeOrganization>;
+      } {
+        const map = new Map<string, StoredOrganization>([
+          [ARCHIVED, storedOrg(ARCHIVED, { status: 'archived' })],
+          [PINNED, storedOrg(PINNED, { pinned: true, priority: 'urgent' })],
+          [
+            LINKED,
+            storedOrg(LINKED, {
+              tasks: [
+                {
+                  taskId: 'TASK_2026_001',
+                  role: 'primary',
+                  source: 'user',
+                  createdAt: 1,
+                  autoRule: null,
+                  autoEvidence: null,
+                },
+                {
+                  taskId: 'TASK_2026_GONE',
+                  role: 'related',
+                  source: 'agent',
+                  createdAt: 2,
+                  autoRule: null,
+                  autoEvidence: null,
+                },
+              ],
+            }),
+          ],
+        ]);
+        return {
+          organization: {
+            isAvailable: jest.fn().mockReturnValue(available),
+            queryWorkspace: jest.fn().mockReturnValue(map),
+            countChildren: jest.fn().mockReturnValue(new Map([[LINKED, 2]])),
+          },
+        };
+      }
+
+      function fakeTaskIndex(): jest.Mocked<FakeTaskIndex> {
+        return {
+          list: jest.fn().mockResolvedValue({
+            tasks: [{ id: 'TASK_2026_001' }],
+            excluded: [],
+            excludedCount: 0,
+            specsDirExists: true,
+          }),
+        } as unknown as jest.Mocked<FakeTaskIndex>;
+      }
+
+      type ListResult = {
+        sessions: Array<{
+          id: string;
+          organization?: {
+            pinned: boolean;
+            status: string;
+            childCount: number;
+            tasks: Array<{ taskId: string; missing: boolean }>;
+          };
+          livePhase?: string;
+        }>;
+        total: number;
+        organizationAvailable?: boolean;
+      };
+
+      it('VS Code shape (no service): params ignored, flag false, rows unchanged', async () => {
+        const h = makeHarness();
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+          sort: 'lastActive',
+          status: ['archived'],
+        });
+
+        expect(result.organizationAvailable).toBe(false);
+        expect(result.total).toBe(3);
+        expect(result.sessions.map((s) => s.id)).toEqual([
+          LINKED,
+          ARCHIVED,
+          PINNED,
+        ]);
+        expect(result.sessions.every((s) => s.organization === undefined)).toBe(
+          true,
+        );
+      });
+
+      it('service present but store not open: flag false and no organization read', async () => {
+        const { organization } = fakeOrganization(false);
+        const h = makeHarness({ organization });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(result.organizationAvailable).toBe(false);
+        expect(organization.queryWorkspace).not.toHaveBeenCalled();
+      });
+
+      it('Electron shape without query params: same rows, order and total, enriched', async () => {
+        const { organization } = fakeOrganization();
+        const h = makeHarness({ organization, taskIndex: fakeTaskIndex() });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(result.organizationAvailable).toBe(true);
+        expect(result.total).toBe(3);
+        expect(result.sessions.map((s) => s.id)).toEqual([
+          LINKED,
+          ARCHIVED,
+          PINNED,
+        ]);
+        const linked = result.sessions[0].organization;
+        expect(linked?.childCount).toBe(2);
+        expect(result.sessions[1].organization?.status).toBe('archived');
+        expect(result.sessions[2].organization?.pinned).toBe(true);
+      });
+
+      it('Electron shape in query mode: archived hidden, pinned first', async () => {
+        const { organization } = fakeOrganization();
+        const h = makeHarness({ organization, taskIndex: fakeTaskIndex() });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+          sort: 'lastActive',
+        });
+
+        expect(result.total).toBe(2);
+        expect(result.sessions.map((s) => s.id)).toEqual([PINNED, LINKED]);
+      });
+
+      it('flags a linked task missing from the task index (one index read)', async () => {
+        const { organization } = fakeOrganization();
+        const taskIndex = fakeTaskIndex();
+        const h = makeHarness({ organization, taskIndex });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(taskIndex.list).toHaveBeenCalledTimes(1);
+        expect(result.sessions[0].organization?.tasks).toEqual([
+          expect.objectContaining({ taskId: 'TASK_2026_001', missing: false }),
+          expect.objectContaining({ taskId: 'TASK_2026_GONE', missing: true }),
+        ]);
+      });
+
+      it('does not read the task index when no page row has links', async () => {
+        const { organization } = fakeOrganization();
+        const taskIndex = fakeTaskIndex();
+        const h = makeHarness({ organization, taskIndex });
+        seedRows(h);
+        h.handlers.register();
+
+        await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+          offset: 1,
+          limit: 2,
+        });
+
+        expect(taskIndex.list).not.toHaveBeenCalled();
+      });
+
+      it('a failing task index marks nothing missing instead of failing the list', async () => {
+        const { organization } = fakeOrganization();
+        const taskIndex = fakeTaskIndex();
+        taskIndex.list.mockRejectedValue(new Error('index gone'));
+        const h = makeHarness({ organization, taskIndex });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(
+          result.sessions[0].organization?.tasks.every((t) => !t.missing),
+        ).toBe(true);
+      });
+
+      it('a failing organization read degrades to today’s list with the flag false', async () => {
+        const { organization } = fakeOrganization();
+        organization.queryWorkspace.mockImplementation(() => {
+          throw new Error('SQLITE_CORRUPT');
+        });
+        const h = makeHarness({ organization });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+          sort: 'lastActive',
+        });
+
+        expect(result.organizationAvailable).toBe(false);
+        expect(result.total).toBe(3);
+        expect(h.sentry.captureException).toHaveBeenCalled();
+      });
+
+      it('adds livePhase from the turn-state registry', async () => {
+        const h = makeHarness();
+        seedRows(h);
+        h.turnState.get.mockImplementation((id: string) =>
+          id === PINNED ? makeTurnState({ phase: 'generating' }) : undefined,
+        );
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(result.sessions.find((s) => s.id === PINNED)?.livePhase).toBe(
+          'generating',
+        );
+        expect(
+          result.sessions.find((s) => s.id === LINKED)?.livePhase,
+        ).toBeUndefined();
+      });
+
+      it.each([
+        { status: ['paused'] },
+        { sort: 'random' },
+        { taskId: '../x' },
+        { text: 42 },
+      ])('rejects invalid query params %o with INVALID_PARAMS', async (bad) => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        const response = await callRaw(h, 'session:list', {
+          workspacePath: WORKSPACE,
+          ...bad,
+        });
+
+        expect(response.success).toBe(false);
+        expect(response.errorCode).toBe('INVALID_PARAMS');
+        expect(h.metadataStore.getForWorkspace).not.toHaveBeenCalled();
+      });
+
+      it('logs one [SessionOrganization] warn line when the call exceeds 200 ms', async () => {
+        const h = makeHarness();
+        seedRows(h);
+        const now = jest.spyOn(Date, 'now');
+        now.mockReturnValueOnce(1_000).mockReturnValue(1_250);
+        h.handlers.register();
+
+        try {
+          await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+        } finally {
+          now.mockRestore();
+        }
+
+        const slow = (h.logger.warn as jest.Mock).mock.calls.filter(([msg]) =>
+          String(msg).startsWith('[SessionOrganization] session:list took'),
+        );
+        expect(slow).toHaveLength(1);
+      });
     });
   });
 
@@ -1062,7 +2033,7 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:delete', () => {
-    it('returns success=true after deleting metadata (file deletion is best-effort)', async () => {
+    it('returns success=true after deleting metadata when no transcript exists', async () => {
       const h = makeHarness();
       // Workspace-authorized metadata: delete proceeds; the file branch is
       // exercised via findSessionFile() which best-effort no-ops when the
@@ -1080,7 +2051,160 @@ describe('SessionRpcHandlers', () => {
       });
 
       expect(result.success).toBe(true);
+      expect(h.chatSession.recordSessionStop).toHaveBeenCalledWith(VALID_SESSION_ID);
       expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+    });
+
+    it('stops a provider session before its metadata is deleted; Claude rows skip it', async () => {
+      const order: string[] = [];
+      const providerSessionRelease = {
+        release: jest.fn(async () => {
+          order.push('release');
+        }),
+      };
+      const h = makeHarness({ providerSessionRelease });
+      h.metadataStore.delete.mockImplementation(async () => {
+        order.push('delete');
+      });
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+          providerSessionExecution: {
+            version: 1,
+            runtime: 'provider-session',
+            sessionId: VALID_SESSION_ID,
+            providerId: 'antigravity-cli',
+            workspaceId: WORKSPACE,
+            providerSession: { profile: 'antigravity' },
+          },
+        } as never) as never,
+      );
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+      expect(result.success).toBe(true);
+      expect(providerSessionRelease.release).toHaveBeenCalledWith(VALID_SESSION_ID);
+      expect(order).toEqual(['release', 'delete']);
+
+      providerSessionRelease.release.mockClear();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: WORKSPACE }) as never,
+      );
+      await call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+      expect(providerSessionRelease.release).not.toHaveBeenCalled();
+    });
+
+    it('still deletes a provider session whose release failed', async () => {
+      const failure = new Error('agent close failed');
+      const providerSessionRelease = { release: jest.fn(async () => { throw failure; }) };
+      const h = makeHarness({ providerSessionRelease });
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+          providerSessionExecution: { runtime: 'provider-session' },
+        } as never) as never,
+      );
+      h.handlers.register();
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+      expect(result.success).toBe(true);
+      expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+      expect(h.logger.error).toHaveBeenCalledWith(
+        'RPC: session:delete - provider session not released',
+        failure,
+      );
+    });
+
+    it("removes the session's turn change sets alongside its metadata", async () => {
+      const h = makeHarness();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+        }) as never,
+      );
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.turnChangeSets.remove).toHaveBeenCalledWith(VALID_SESSION_ID);
+    });
+
+    it('deletes a child transcript from its recorded worktree directory after the worktree was removed', async () => {
+      const worktreePath = '/child-root/deleted-child';
+      const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const childSessionsDir = path.join(projectsDir, escapedWorktreeDir);
+      const expectedFilePath = path.join(
+        childSessionsDir,
+        `${VALID_SESSION_ID}.jsonl`,
+      );
+      const h = makeHarness({
+        workspaceFolders: [WORKSPACE],
+      });
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+          workingDirectory: worktreePath,
+        }) as never,
+      );
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (
+          String(target) === projectsDir ||
+          String(target) === expectedFilePath
+        ) {
+          return;
+        }
+        throw new Error('ENOENT');
+      });
+      mockReaddir.mockImplementation((async (target: unknown) =>
+        String(target) === projectsDir
+          ? [escapedWorktreeDir]
+          : []) as unknown as typeof fs.readdir);
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+
+      expect(result.success).toBe(true);
+      expect(mockRename).toHaveBeenCalledWith(
+        expectedFilePath,
+        `${expectedFilePath}.ptah-deleting`,
+      );
+      expect(mockUnlink).toHaveBeenCalledWith(`${expectedFilePath}.ptah-deleting`);
+    });
+
+    it('still succeeds and warns when removing the turn change sets fails', async () => {
+      const h = makeHarness();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+        }) as never,
+      );
+      h.turnChangeSets.remove.mockRejectedValue(new Error('disk full'));
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        'RPC: session:delete - failed to remove turn change sets',
+        expect.objectContaining({ sessionId: VALID_SESSION_ID }),
+      );
     });
 
     it('rejects delete with non-UUID sessionId (invalid-session-id code) — SEC-001 guard', async () => {
@@ -1118,6 +2242,7 @@ describe('SessionRpcHandlers', () => {
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/unauthorized-workspace/);
       expect(h.metadataStore.delete).not.toHaveBeenCalled();
+      expect(h.turnChangeSets.remove).not.toHaveBeenCalled();
     });
 
     it('rejects delete when metadata is missing — SEC-001 session-not-found guard', async () => {
@@ -1151,6 +2276,227 @@ describe('SessionRpcHandlers', () => {
       expect(result.error).toBe('disk gone');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
+
+    describe('messaging purge order (Component 10)', () => {
+      /** A harness whose session is authorized and whose steps record their order. */
+      function purgeHarness(): { h: Harness; order: string[]; file: string } {
+        const h = makeHarness();
+        const order: string[] = [];
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: WORKSPACE }) as never,
+        );
+        const record = (name: string) => async () => {
+          order.push(name);
+        };
+        h.purge.beginDelete.mockImplementation(record('beginDelete'));
+        h.purge.markMetadataDeleted.mockImplementation(record('markMetadataDeleted'));
+        h.purge.completeDelete.mockImplementation(async () => {
+          order.push('completeDelete');
+          return 'purged';
+        });
+        h.purge.abortDelete.mockImplementation(record('abortDelete'));
+        h.metadataStore.delete.mockImplementation(record('metadataDelete'));
+        h.turnChangeSets.remove.mockImplementation(record('removeTurnChangeSets'));
+        // The projects dir exists and holds the session file, so the file step runs.
+        const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+        const dirName = WORKSPACE.replace(/[:\\/]/g, '-');
+        const file = path.join(projectsDir, dirName, `${VALID_SESSION_ID}.jsonl`);
+        mockAccess.mockImplementation(async (target: PathLike) => {
+          if (String(target) === projectsDir || String(target) === file) return;
+          throw new Error('ENOENT');
+        });
+        // The file step starts by listing the projects directory.
+        mockReaddir.mockImplementation((async (target: unknown) => {
+          if (String(target) !== projectsDir) return [];
+          order.push('deleteFiles');
+          return [dirName];
+        }) as unknown as typeof fs.readdir);
+        mockUnlink.mockResolvedValue(undefined);
+        h.handlers.register();
+        return { h, order, file };
+      }
+
+      afterEach(() => {
+        mockAccess.mockReset();
+        mockReaddir.mockReset();
+        mockUnlink.mockReset();
+        mockRename.mockReset().mockResolvedValue(undefined);
+      });
+
+      it('freezes, deletes files, then metadata, records it and purges before change sets', async () => {
+        const { h, order } = purgeHarness();
+
+        const result = await callRaw(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(result).toMatchObject({ success: true, data: { success: true } });
+        expect(result.data).not.toHaveProperty('messagingCleanup');
+        expect(order).toEqual([
+          'beginDelete',
+          'deleteFiles',
+          'metadataDelete',
+          'markMetadataDeleted',
+          'completeDelete',
+          'removeTurnChangeSets',
+        ]);
+        expect(h.purge.abortDelete).not.toHaveBeenCalled();
+      });
+
+      it('fails the RPC and keeps the metadata when the delete intent cannot be saved', async () => {
+        const { h } = purgeHarness();
+        h.purge.beginDelete.mockRejectedValue(new Error('disk full'));
+
+        const result = await callRaw(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(result).toMatchObject({ success: false, errorCode: 'PERSISTENCE_UNAVAILABLE' });
+        expect(h.metadataStore.delete).not.toHaveBeenCalled();
+        expect(h.turnChangeSets.remove).not.toHaveBeenCalled();
+        expect(mockUnlink).not.toHaveBeenCalled();
+      });
+
+      it('restores the staged transcript and aborts the purge when the metadata delete fails', async () => {
+        const { h, order, file } = purgeHarness();
+        h.metadataStore.delete.mockRejectedValue(new Error('locked'));
+
+        const result = await call<{ success: boolean; error?: string }>(h, 'session:delete', {
+          sessionId: VALID_SESSION_ID,
+        });
+
+        expect(result).toEqual({ success: false, error: 'locked' });
+        expect(order).toEqual(['beginDelete', 'deleteFiles', 'abortDelete']);
+        expect(mockRename.mock.calls).toEqual([
+          [file, `${file}.ptah-deleting`],
+          [`${file}.ptah-deleting`, file],
+        ]);
+        expect(mockUnlink).not.toHaveBeenCalled();
+        expect(h.purge.completeDelete).not.toHaveBeenCalled();
+        expect(h.turnChangeSets.remove).not.toHaveBeenCalled();
+      });
+
+      it('logs and still reports the metadata error when the transcript cannot be restored', async () => {
+        const { h } = purgeHarness();
+        h.metadataStore.delete.mockRejectedValue(new Error('locked'));
+        mockRename
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }));
+
+        const result = await call<{ success: boolean; error?: string }>(h, 'session:delete', {
+          sessionId: VALID_SESSION_ID,
+        });
+
+        expect(result).toEqual({ success: false, error: 'locked' });
+        expect(h.purge.abortDelete).toHaveBeenCalledWith(VALID_SESSION_ID);
+        expect(h.logger.error).toHaveBeenCalledWith(
+          expect.stringContaining('staged transcripts not restored'),
+          expect.any(Error),
+        );
+      });
+
+      it('reports incomplete transcript cleanup when a staged file cannot be removed after the metadata is gone', async () => {
+        const { h, file } = purgeHarness();
+        mockUnlink.mockRejectedValueOnce(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }));
+
+        const result = await call<{ success: boolean; transcriptCleanup?: string }>(h, 'session:delete', {
+          sessionId: VALID_SESSION_ID,
+        });
+
+        expect(result).toEqual({ success: true, transcriptCleanup: 'incomplete' });
+        expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+        expect(h.logger.error).toHaveBeenCalledWith(
+          'RPC: session:delete - staged transcript files not removed',
+          expect.objectContaining({ message: expect.stringContaining(`${file}.ptah-deleting`) }),
+        );
+      });
+
+      it('reports pending-retry when the purge does not complete, and still deletes', async () => {
+        const { h, order } = purgeHarness();
+        h.purge.completeDelete.mockRejectedValue(new Error('index unreadable'));
+
+        const result = await call<{ success: boolean; messagingCleanup?: string }>(h, 'session:delete', {
+          sessionId: VALID_SESSION_ID,
+        });
+
+        expect(result).toEqual({ success: true, messagingCleanup: 'pending-retry' });
+        expect(order).toEqual(['beginDelete', 'deleteFiles', 'metadataDelete', 'markMetadataDeleted', 'removeTurnChangeSets']);
+        expect(h.logger.error).toHaveBeenCalledWith(
+          'RPC: session:delete - messaging purge left for recovery',
+          expect.any(Error),
+        );
+      });
+
+      it('reports pending-retry when completeDelete resolves with an unfinished purge', async () => {
+        const { h } = purgeHarness();
+        h.purge.completeDelete.mockResolvedValue('pending-retry');
+
+        const result = await call<{ success: boolean; messagingCleanup?: string }>(h, 'session:delete', {
+          sessionId: VALID_SESSION_ID,
+        });
+
+        expect(result).toEqual({ success: true, messagingCleanup: 'pending-retry' });
+      });
+
+      it('continues the delete when the metadata-deleted mark fails', async () => {
+        const { h } = purgeHarness();
+        h.purge.markMetadataDeleted.mockRejectedValue(new Error('flaky'));
+
+        const result = await call<{ success: boolean }>(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(result).toEqual({ success: true });
+        expect(h.purge.completeDelete).toHaveBeenCalledWith(VALID_SESSION_ID);
+      });
+
+      it('fails visibly, keeps the metadata and unfreezes messaging when the file lookup fails', async () => {
+        const { h, order } = purgeHarness();
+        mockReaddir.mockRejectedValue(new Error('EPERM'));
+
+        const result = await callRaw(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(result).toMatchObject({ success: false, errorCode: 'PERSISTENCE_UNAVAILABLE' });
+        expect(order).toEqual(['beginDelete', 'abortDelete']);
+        expect(h.metadataStore.delete).not.toHaveBeenCalled();
+        expect(h.purge.completeDelete).not.toHaveBeenCalled();
+        expect(h.turnChangeSets.remove).not.toHaveBeenCalled();
+        expect(h.logger.error).toHaveBeenCalledWith(
+          'RPC: session:delete - session files not staged',
+          expect.any(Error),
+        );
+      });
+
+      it('never reports success while the transcript remains, and a retry completes the delete', async () => {
+        const { h, order } = purgeHarness();
+        mockRename.mockRejectedValueOnce(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }));
+
+        const first = await callRaw(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(first).toMatchObject({ success: false, errorCode: 'PERSISTENCE_UNAVAILABLE' });
+        expect(h.metadataStore.delete).not.toHaveBeenCalled();
+        expect(mockUnlink).not.toHaveBeenCalled();
+        expect(h.purge.abortDelete).toHaveBeenCalledWith(VALID_SESSION_ID);
+
+        order.length = 0;
+        const second = await callRaw(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(second).toMatchObject({ success: true, data: { success: true } });
+        expect(order).toEqual([
+          'beginDelete',
+          'deleteFiles',
+          'metadataDelete',
+          'markMetadataDeleted',
+          'completeDelete',
+          'removeTurnChangeSets',
+        ]);
+      });
+
+      it('treats a transcript that is already gone as removed', async () => {
+        const { h } = purgeHarness();
+        mockRename.mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+
+        const result = await call<{ success: boolean }>(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+
+        expect(result).toEqual({ success: true });
+        expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+        expect(mockUnlink).not.toHaveBeenCalled();
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1158,6 +2504,309 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:validate', () => {
+    it('finds a dotted Windows workspace transcript before a basename decoy', async () => {
+      const workspace = 'D:\\projects\\ptah-extension\\.claude-worktrees\\x\\.ptah\\live-test-ws';
+      const encodedDir = 'D--projects-ptah-extension--claude-worktrees-x--ptah-live-test-ws';
+      const decoyDir = 'C--Temp-ptah-live-test-ws-claude';
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const expectedFilePath = path.join(projectsDir, encodedDir, `${VALID_SESSION_ID}.jsonl`);
+      const h = makeHarness({ workspaceFolders: [workspace] });
+      mockReaddir.mockImplementation(async () => [decoyDir, encodedDir] as never);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (String(target) === projectsDir || String(target) === expectedFilePath) return;
+        throw new Error('ENOENT');
+      });
+      h.handlers.register();
+
+      expect(await call<{ exists: boolean; filePath?: string }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID, workspacePath: workspace,
+      })).toEqual({ exists: true, filePath: expectedFilePath });
+      expect(await call<{ exists: boolean }>(h, 'session:validate', {
+        sessionId: 'missing-session-id', workspacePath: workspace,
+      })).toEqual({ exists: false });
+    });
+
+    it('checks every basename candidate for a known session id', async () => {
+      const workspace = '/projects/live-test-ws';
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const realDir = 'Z--archive-live-test-ws';
+      const expectedFilePath = path.join(projectsDir, realDir, `${VALID_SESSION_ID}.jsonl`);
+      const h = makeHarness({ workspaceFolders: [workspace] });
+      mockReaddir.mockImplementation(async () => ['A--decoy-live-test-ws', realDir] as never);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (String(target) === projectsDir || String(target) === expectedFilePath) return;
+        throw new Error('ENOENT');
+      });
+      h.handlers.register();
+      expect(await call<{ exists: boolean; filePath?: string }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID, workspacePath: workspace,
+      })).toEqual({ exists: true, filePath: expectedFilePath });
+    });
+
+    it.each(['/ws', 'C:\\'])('skips basename guesses for short or root workspace %s', async (workspace) => {
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const h = makeHarness({ workspaceFolders: [workspace] });
+      mockReaddir.mockImplementation(async () => ['A--unrelated-ws', 'B--another-project'] as never);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (String(target) === projectsDir) return;
+        throw new Error('ENOENT');
+      });
+      h.handlers.register();
+      expect(await call<{ exists: boolean }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID, workspacePath: workspace,
+      })).toEqual({ exists: false });
+      expect(mockAccess).toHaveBeenCalledWith(projectsDir);
+      expect(mockAccess).not.toHaveBeenCalledWith(
+        path.join(projectsDir, 'A--unrelated-ws', `${VALID_SESSION_ID}.jsonl`),
+      );
+    });
+
+    it('sorts basename guesses and probes at most 20 candidate files', async () => {
+      const workspace = '/projects/live-test-ws';
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const dirs = Array.from({ length: 25 }, (_, i) =>
+        `A${String(i).padStart(2, '0')}-live-test-ws`).reverse();
+      const h = makeHarness({ workspaceFolders: [workspace] });
+      mockReaddir.mockImplementation(async () => dirs as never);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (String(target) === projectsDir) return;
+        throw new Error('ENOENT');
+      });
+      h.handlers.register();
+      expect(await call<{ exists: boolean }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID, workspacePath: workspace,
+      })).toEqual({ exists: false });
+      const probes = mockAccess.mock.calls.map(([target]) => String(target))
+        .filter((target) => target.endsWith(`${VALID_SESSION_ID}.jsonl`));
+      expect(probes).toHaveLength(20);
+      expect(probes[1]).toBe(path.join(projectsDir, 'A00-live-test-ws', `${VALID_SESSION_ID}.jsonl`));
+      expect(probes).not.toContain(path.join(projectsDir, 'A19-live-test-ws', `${VALID_SESSION_ID}.jsonl`));
+    });
+
+    it.each(['exact', 'older'] as const)('recovers only the %s workspace directory, not basename guesses', async (variant) => {
+      const workspace = '/projects/.ptah/live-test-ws';
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const exactKey = '-projects--ptah-live-test-ws';
+      const olderKey = '-projects-.ptah-live-test-ws';
+      const selectedKey = variant === 'exact' ? exactKey : olderKey;
+      const decoyKey = 'A--decoy-live-test-ws';
+      const decoyFile = path.join(projectsDir, decoyKey, `${VALID_SESSION_ID}.jsonl`);
+      const h = makeHarness({ workspaceFolders: [workspace] });
+      h.metadataStore.get.mockResolvedValue(makeMetadata({
+        sessionId: VALID_SESSION_ID, workspaceId: workspace,
+        workingDirectory: workspace,
+      }) as never);
+      mockReaddir.mockImplementation(async (target: unknown) =>
+        (String(target) === projectsDir ? [decoyKey, selectedKey] : []) as never);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (String(target) === projectsDir || String(target) === decoyFile) return;
+        throw new Error('ENOENT');
+      });
+      h.handlers.register();
+      expect(await call<{ exists: boolean; filePath?: string }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID, workspacePath: workspace,
+      })).toEqual({ exists: true, filePath: decoyFile });
+      expect(mockReaddir).toHaveBeenCalledWith(path.join(projectsDir, selectedKey));
+      expect(mockReaddir).not.toHaveBeenCalledWith(path.join(projectsDir, decoyKey));
+    });
+
+    it('recovers a staged transcript from a case-variant exact directory', async () => {
+      const workspace = 'D:\\projects\\.ptah\\live-test-ws';
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const caseVariantKey = 'd--projects--ptah-live-test-ws';
+      const sessionDir = path.join(projectsDir, caseVariantKey);
+      const sessionFile = path.join(sessionDir, `${VALID_SESSION_ID}.jsonl`);
+      const stagedFile = `${sessionFile}.ptah-deleting`;
+      let restored = false;
+      const h = makeHarness({ workspaceFolders: [workspace] });
+      h.metadataStore.get.mockResolvedValue(makeMetadata({
+        sessionId: VALID_SESSION_ID, workspaceId: workspace,
+        workingDirectory: workspace,
+      }) as never);
+      mockReaddir.mockImplementation(async (target: unknown) =>
+        (String(target) === projectsDir ? [caseVariantKey] : []) as never);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (String(target) === projectsDir || String(target) === stagedFile ||
+            (String(target) === sessionFile && restored)) return;
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      mockCopyFile.mockImplementation(async (source, target) => {
+        expect(String(source)).toBe(stagedFile);
+        expect(String(target)).toBe(sessionFile);
+        restored = true;
+      });
+      h.handlers.register();
+
+      expect(await call<{ exists: boolean; filePath?: string }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID, workspacePath: workspace,
+      })).toEqual({ exists: true, filePath: sessionFile });
+      expect(mockCopyFile).toHaveBeenCalledWith(stagedFile, sessionFile, expect.any(Number));
+      expect(mockUnlink).toHaveBeenCalledWith(stagedFile);
+    });
+
+    function nativeMetadata(): SessionMetadata {
+      return {
+        ...makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+        }),
+        codexExecution: {
+          version: 1,
+          sessionId: VALID_SESSION_ID as SessionId,
+          runtime: 'codex-app-server',
+          providerId: 'openai-codex',
+          workspaceId: WORKSPACE,
+          codex: { normalizedHome: '/home/codex' },
+        },
+        codexThread: {
+          version: 1,
+          contextId: 'native-context',
+          processGeneration: 1,
+          workspaceId: WORKSPACE,
+          profileFingerprint: 'native-profile',
+          state: 'inactive',
+        },
+      };
+    }
+
+    it('accepts a native Codex session without looking for a Claude JSONL', async () => {
+      const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+      h.metadataStore.get.mockResolvedValue(nativeMetadata());
+      h.handlers.register();
+      const result = await call<{ exists: boolean; filePath?: string }>(
+        h,
+        'session:validate',
+        { sessionId: VALID_SESSION_ID, workspacePath: WORKSPACE },
+      );
+      expect(result).toEqual({ exists: true });
+      expect(mockAccess).not.toHaveBeenCalled();
+      expect(mockReaddir).not.toHaveBeenCalled();
+    });
+
+    it.each(['missing', 'invalid'] as const)(
+      'falls through without a valid native thread (%s)',
+      async (thread) => {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+        const metadata = nativeMetadata();
+        h.metadataStore.get.mockResolvedValue({
+          ...metadata,
+          codexThread:
+            thread === 'missing'
+              ? undefined
+              : {
+                  version: 1,
+                  contextId: '',
+                  processGeneration: 0,
+                  workspaceId: WORKSPACE,
+                  profileFingerprint: 'native-profile',
+                  state: 'inactive',
+                },
+        });
+        h.handlers.register();
+        const result = await call<{ exists: boolean }>(h, 'session:validate', {
+          sessionId: VALID_SESSION_ID,
+          workspacePath: WORKSPACE,
+        });
+        expect(result).toEqual({ exists: false });
+        expect(mockAccess).toHaveBeenCalled();
+      },
+    );
+
+    const providerSessionExecution: NonNullable<
+      SessionMetadata['providerSessionExecution']
+    > = {
+      version: 1,
+      sessionId: VALID_SESSION_ID as SessionId,
+      runtime: 'provider-session',
+      providerId: 'antigravity-cli',
+      workspaceId: WORKSPACE,
+      providerSession: { profile: 'antigravity' },
+    };
+
+    function providerSessionMetadata(): SessionMetadata {
+      return {
+        ...makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+        }),
+        providerSessionExecution,
+        providerSessionThread: {
+          nativeSessionId: 'agy-native-session',
+          processGeneration: 1,
+        },
+      };
+    }
+
+    it('accepts a provider session with a stored native id without looking for a Claude JSONL', async () => {
+      const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+      h.metadataStore.get.mockResolvedValue(providerSessionMetadata());
+      h.handlers.register();
+      const result = await call<{ exists: boolean; filePath?: string }>(
+        h,
+        'session:validate',
+        { sessionId: VALID_SESSION_ID, workspacePath: WORKSPACE },
+      );
+      expect(result).toEqual({ exists: true });
+      expect(mockAccess).not.toHaveBeenCalled();
+      expect(mockReaddir).not.toHaveBeenCalled();
+    });
+
+    it.each(['missing thread', 'empty native id', 'foreign session binding', 'malformed binding'] as const)(
+      'falls through to the JSONL lookup for a provider session with a %s',
+      async (variant) => {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+        const metadata = providerSessionMetadata();
+        h.metadataStore.get.mockResolvedValue({
+          ...metadata,
+          ...(variant === 'missing thread'
+            ? { providerSessionThread: undefined }
+            : variant === 'empty native id'
+              ? {
+                  providerSessionThread: {
+                    nativeSessionId: '',
+                    processGeneration: 1,
+                  },
+                }
+              : variant === 'foreign session binding'
+                ? {
+                    providerSessionExecution: {
+                      ...providerSessionExecution,
+                      sessionId: uuidForRow(5) as SessionId,
+                    },
+                  }
+                : {
+                    providerSessionExecution: {
+                      ...providerSessionExecution,
+                      providerSession: { profile: 'not-a-profile' },
+                    } as unknown as SessionMetadata['providerSessionExecution'],
+                  }),
+        });
+        h.handlers.register();
+        const result = await call<{ exists: boolean }>(h, 'session:validate', {
+          sessionId: VALID_SESSION_ID,
+          workspacePath: WORKSPACE,
+        });
+        expect(result).toEqual({ exists: false });
+        expect(mockAccess).toHaveBeenCalled();
+      },
+    );
+
+    it('keeps the Claude JSONL lookup when native execution is absent', async () => {
+      const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+      h.metadataStore.get.mockResolvedValue({
+        ...nativeMetadata(),
+        codexExecution: undefined,
+      });
+      h.handlers.register();
+      const result = await call<{ exists: boolean; filePath?: string }>(
+        h,
+        'session:validate',
+        { sessionId: VALID_SESSION_ID, workspacePath: WORKSPACE },
+      );
+      expect(result).toEqual({ exists: false });
+      expect(mockAccess).toHaveBeenCalled();
+    });
+
     it('rejects unauthorized workspace paths with exists=false (no throw)', async () => {
       const h = makeHarness({ workspaceFolders: [WORKSPACE] });
       h.handlers.register();
@@ -1183,6 +2832,78 @@ describe('SessionRpcHandlers', () => {
       });
 
       expect(result.exists).toBe(false);
+    });
+
+    it('finds a child session transcript in its recorded worktree directory', async () => {
+      const worktreePath = '/child-root/.ptah/child';
+      const h = makeHarness({
+        workspaceFolders: [WORKSPACE, '/child-root'],
+      });
+      const escapedWorktreeDir = '-child-root--ptah-child';
+      const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+      const expectedFilePath = path.join(
+        projectsDir,
+        escapedWorktreeDir,
+        `${VALID_SESSION_ID}.jsonl`,
+      );
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workingDirectory: worktreePath,
+        }) as never,
+      );
+      await h.fileSystem.createDirectory(worktreePath);
+      mockAccess.mockImplementation(async (target: PathLike) => {
+        if (
+          String(target) === projectsDir ||
+          String(target) === expectedFilePath
+        ) {
+          return;
+        }
+        throw new Error('ENOENT');
+      });
+      mockReaddir.mockImplementation((async (target: unknown) =>
+        String(target) === projectsDir
+          ? [escapedWorktreeDir]
+          : []) as unknown as typeof fs.readdir);
+      h.handlers.register();
+
+      const result = await call<{ exists: boolean; filePath?: string }>(
+        h,
+        'session:validate',
+        { sessionId: VALID_SESSION_ID, workspacePath: WORKSPACE },
+      );
+
+      expect(result).toEqual({ exists: true, filePath: expectedFilePath });
+      expect(mockAccess).not.toHaveBeenCalledWith(
+        path.join(
+          projectsDir,
+          WORKSPACE.replace(/[:\\/]/g, '-'),
+          `${VALID_SESSION_ID}.jsonl`,
+        ),
+      );
+    });
+
+    it('rejects a child transcript when its recorded worktree no longer exists', async () => {
+      const worktreePath = '/child-root/deleted-child';
+      const h = makeHarness({
+        workspaceFolders: [WORKSPACE, '/child-root'],
+      });
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workingDirectory: worktreePath,
+        }) as never,
+      );
+      h.handlers.register();
+
+      const result = await call<{ exists: boolean }>(h, 'session:validate', {
+        sessionId: VALID_SESSION_ID,
+        workspacePath: WORKSPACE,
+      });
+
+      expect(result).toEqual({ exists: false });
+      expect(h.fileSystem.exists).toHaveBeenCalledWith(worktreePath);
     });
   });
 
@@ -1302,6 +3023,109 @@ describe('SessionRpcHandlers', () => {
       expect(result.cliSessions).toEqual([realCli, mcpSpawned, codex]);
     });
 
+    describe("agent records go under the session's own folder (PTAH-37)", () => {
+      const OTHER_PROJECT = `${TEST_ROOT}/other-project`;
+      const refs = [{ cli: 'codex', agentId: 'agent-1' }] as never[];
+
+      function restoreHarness(): {
+        h: Harness;
+        restoreAgents: jest.Mock;
+      } {
+        const restoreAgents = jest.fn().mockReturnValue(1);
+        // WORKSPACE is the active folder; the session belongs to OTHER_PROJECT.
+        const h = makeHarness({
+          workspaceFolders: [WORKSPACE, OTHER_PROJECT],
+          agentProcessManager: { restoreAgents },
+        });
+        h.workspace.getWorkspaceRoot.mockReturnValue(WORKSPACE);
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({
+            sessionId: VALID_SESSION_ID,
+            workspaceId: OTHER_PROJECT,
+          }) as never,
+        );
+        h.metadataStore.getCliSessionsForRestore.mockResolvedValue(refs);
+        h.handlers.register();
+        return { h, restoreAgents };
+      }
+
+      it('files restored agents under the session project, not the active one', async () => {
+        const { h, restoreAgents } = restoreHarness();
+        h.fileSystem.exists.mockResolvedValue(true);
+
+        const result = await call<{ cliSessions: CliSessionReference[] }>(
+          h,
+          'session:cli-sessions',
+          { sessionId: VALID_SESSION_ID },
+        );
+
+        expect(result.cliSessions).toEqual(refs);
+        expect(restoreAgents).toHaveBeenCalledWith(refs, OTHER_PROJECT, VALID_SESSION_ID);
+      });
+
+      it('keeps the cards but skips the registry when the folder is gone', async () => {
+        const { h, restoreAgents } = restoreHarness();
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({
+            sessionId: VALID_SESSION_ID,
+            workspaceId: OTHER_PROJECT,
+            workingDirectory: join(OTHER_PROJECT, 'removed-child'),
+          }) as never,
+        );
+
+        const result = await call<{ cliSessions: CliSessionReference[] }>(
+          h,
+          'session:cli-sessions',
+          { sessionId: VALID_SESSION_ID },
+        );
+
+        expect(result.cliSessions).toEqual(refs);
+        expect(restoreAgents).not.toHaveBeenCalled();
+      });
+
+      it('returns the cards only after the recovered output write settled', async () => {
+        let land = (): void => undefined;
+        let markWaiting = (): void => undefined;
+        const waiting = new Promise<void>((resolve) => { markWaiting = resolve; });
+        const awaitRecoveredOutput = jest.fn(
+          () => new Promise<void>((resolve) => { land = resolve; markWaiting(); }),
+        );
+        const restoreAgents = jest.fn().mockReturnValue(1);
+        const h = makeHarness({
+          workspaceFolders: [WORKSPACE, OTHER_PROJECT],
+          agentProcessManager: {
+            restoreAgents,
+            awaitRecoveredOutput,
+            findAgentInfo: jest.fn().mockReturnValue(undefined),
+          },
+        });
+        h.workspace.getWorkspaceRoot.mockReturnValue(WORKSPACE);
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: OTHER_PROJECT }) as never,
+        );
+        h.metadataStore.getCliSessionsForRestore.mockResolvedValue(refs);
+        h.fileSystem.exists.mockResolvedValue(true);
+        h.handlers.register();
+
+        let answered = false;
+        const pending = call<{ cliSessions: CliSessionReference[] }>(
+          h,
+          'session:cli-sessions',
+          { sessionId: VALID_SESSION_ID },
+        ).then((result) => {
+          answered = true;
+          return result;
+        });
+        // The handler is now parked on the recovered-output wait.
+        await waiting;
+        expect(awaitRecoveredOutput).toHaveBeenCalledWith(['agent-1']);
+        expect(answered).toBe(false);
+        land();
+        const result = await pending;
+        expect(result.cliSessions).toEqual(refs);
+      });
+    });
+
     it('returns [] and captures to Sentry when the store throws (never bubbles)', async () => {
       const h = makeHarness();
       h.metadataStore.getCliSessionsForRestore.mockRejectedValue(
@@ -1357,6 +3181,7 @@ describe('SessionRpcHandlers', () => {
         AGENT_ID,
         'cursor-1',
         32 * 1024,
+        VALID_SESSION_ID,
       );
       expect(result).toEqual({ items: [], nextCursor: 'next-2', done: false });
     });
@@ -1608,7 +3433,14 @@ describe('SessionRpcHandlers', () => {
         }),
       );
       expect(result).toEqual({
-        sessionStats: [],
+        sessionStats: [
+          expect.objectContaining({
+            sessionId: VALID_SESSION_ID,
+            status: 'error',
+            coverage: 'partial',
+            scope: 'range',
+          }),
+        ],
         scope: 'range',
         since: 1_000,
         until: 2_000,
@@ -1767,7 +3599,74 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:forkSession', () => {
-    it('delegates to SdkAgentAdapter.forkSession and remaps sessionId → newSessionId', async () => {
+    it.each(['release-held', 'identity-unproved', 'invalid-bound'])(
+      'preserves the source and returns a typed %s refusal before forking',
+      async (code) => {
+        const h = makeHarness();
+        const source = makeMetadata({ sessionId: VALID_SESSION_ID });
+        const original = { ...source };
+        h.metadataStore.get.mockResolvedValue(source as never);
+        const refusal = {
+          code,
+          summary: 'The session account could not be verified.',
+        };
+        h.chatSession.gateSessionAccount.mockRejectedValue(refusal);
+        h.handlers.register();
+
+        const result = await call(h, 'session:forkSession', {
+          sessionId: VALID_SESSION_ID,
+        });
+
+        expect(result).toEqual({
+          success: false,
+          error: refusal.summary,
+          accountRefusal: refusal,
+        });
+        expect(h.chatSession.gateSessionAccount).toHaveBeenCalledWith(
+          VALID_SESSION_ID,
+        );
+        expect(h.sdkAdapter.forkSession).not.toHaveBeenCalled();
+        expect(
+          h.chatSession.ensureSessionActiveForRewind,
+        ).not.toHaveBeenCalled();
+        expect(h.metadataStore.delete).not.toHaveBeenCalled();
+        expect(h.metadataStore.rename).not.toHaveBeenCalled();
+        expect(source).toEqual(original);
+        expect(h.logger.error).not.toHaveBeenCalled();
+        expect(h.sentry.captureException).not.toHaveBeenCalled();
+      },
+    );
+
+    it('uses the safe account summary without exposing the rejected error', async () => {
+      const h = makeHarness();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({ sessionId: VALID_SESSION_ID }) as never,
+      );
+      h.chatSession.gateSessionAccount.mockRejectedValue(
+        Object.assign(
+          new Error('Credential failure at /private/accounts/source'),
+          { code: 'release-held' },
+        ),
+      );
+      h.handlers.register();
+
+      const result = await call(h, 'session:forkSession', {
+        sessionId: VALID_SESSION_ID,
+      });
+
+      const summary =
+        'The session account could not be verified. The conversation was preserved.';
+      expect(result).toEqual({
+        success: false,
+        error: summary,
+        accountRefusal: { code: 'release-held', summary },
+      });
+      expect(h.sdkAdapter.forkSession).not.toHaveBeenCalled();
+      expect(h.logger.error).not.toHaveBeenCalled();
+      expect(h.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('keeps ambient fork arguments and the newSessionId result unchanged', async () => {
       const h = makeHarness();
       h.metadataStore.get.mockResolvedValue(
         makeMetadata({
@@ -1798,6 +3697,15 @@ describe('SessionRpcHandlers', () => {
         undefined,
       );
       expect(result.newSessionId).toBe('forked-uuid');
+      expect(h.chatSession.gateSessionAccount).toHaveBeenCalledTimes(1);
+      expect(h.chatSession.gateSessionAccount).toHaveBeenCalledWith(
+        VALID_SESSION_ID,
+      );
+      expect(
+        h.chatSession.gateSessionAccount.mock.invocationCallOrder[0],
+      ).toBeLessThan(h.sdkAdapter.forkSession.mock.invocationCallOrder[0]);
+      expect(h.metadataStore.get).toHaveBeenCalledTimes(1);
+      expect(h.chatSession.ensureSessionActiveForRewind).not.toHaveBeenCalled();
     });
 
     it('forwards undefined upToMessageId / title (optional params)', async () => {
@@ -2010,7 +3918,80 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:rewindFiles', () => {
-    it('delegates to SdkAgentAdapter.rewindFiles and returns the SDK result shape', async () => {
+    it.each([true, false])(
+      'returns a typed account refusal before checking or rewinding an active=%s session',
+      async (active) => {
+        const h = makeHarness();
+        const source = makeMetadata({ sessionId: VALID_SESSION_ID });
+        const original = { ...source };
+        h.metadataStore.get.mockResolvedValue(source as never);
+        h.sdkAdapter.isSessionActive.mockReturnValue(active);
+        const refusal = {
+          code: 'release-held',
+          summary: 'Named account admission is release held.',
+        };
+        h.chatSession.gateSessionAccount.mockRejectedValue(refusal);
+        h.handlers.register();
+
+        const result = await call(h, 'session:rewindFiles', {
+          sessionId: VALID_SESSION_ID,
+          userMessageId: VALID_USER_MESSAGE_ID,
+        });
+
+        expect(result).toEqual({
+          success: false,
+          error: refusal.summary,
+          accountRefusal: refusal,
+        });
+        expect(h.chatSession.gateSessionAccount).toHaveBeenCalledWith(
+          VALID_SESSION_ID,
+        );
+        expect(h.sdkAdapter.isSessionActive).not.toHaveBeenCalled();
+        expect(
+          h.chatSession.ensureSessionActiveForRewind,
+        ).not.toHaveBeenCalled();
+        expect(h.sdkAdapter.rewindFiles).not.toHaveBeenCalled();
+        expect(h.turnChangeSets.remove).not.toHaveBeenCalled();
+        expect(h.metadataStore.delete).not.toHaveBeenCalled();
+        expect(source).toEqual(original);
+        expect(h.logger.error).not.toHaveBeenCalled();
+        expect(h.sentry.captureException).not.toHaveBeenCalled();
+      },
+    );
+
+    it('preserves a typed refusal returned by the inactive resume gate', async () => {
+      const h = makeHarness();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({ sessionId: VALID_SESSION_ID }) as never,
+      );
+      h.sdkAdapter.isSessionActive.mockReturnValue(false);
+      const refusal = {
+        code: 'identity-unproved',
+        summary: 'The session account could not be verified.',
+      };
+      h.chatSession.ensureSessionActiveForRewind.mockResolvedValue({
+        resumed: false,
+        error: refusal.summary,
+        accountRefusal: refusal,
+      });
+      h.handlers.register();
+
+      const result = await call(h, 'session:rewindFiles', {
+        sessionId: VALID_SESSION_ID,
+        userMessageId: VALID_USER_MESSAGE_ID,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        error: refusal.summary,
+        accountRefusal: refusal,
+      });
+      expect(h.sdkAdapter.rewindFiles).not.toHaveBeenCalled();
+      expect(h.logger.error).not.toHaveBeenCalled();
+      expect(h.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('keeps ambient active rewind arguments and the SDK result unchanged', async () => {
       const h = makeHarness();
       h.metadataStore.get.mockResolvedValue(
         makeMetadata({
@@ -2047,6 +4028,15 @@ describe('SessionRpcHandlers', () => {
       expect(result.filesChanged).toEqual(['/a.ts', '/b.ts']);
       expect(result.insertions).toBe(10);
       expect(result.deletions).toBe(4);
+      expect(h.chatSession.gateSessionAccount).toHaveBeenCalledTimes(1);
+      expect(h.chatSession.gateSessionAccount).toHaveBeenCalledWith(
+        VALID_SESSION_ID,
+      );
+      expect(
+        h.chatSession.gateSessionAccount.mock.invocationCallOrder[0],
+      ).toBeLessThan(h.sdkAdapter.isSessionActive.mock.invocationCallOrder[0]);
+      expect(h.metadataStore.get).toHaveBeenCalledTimes(1);
+      expect(h.chatSession.ensureSessionActiveForRewind).not.toHaveBeenCalled();
     });
 
     it('returns canRewind=false + error verbatim when checkpointing is disabled', async () => {
@@ -2140,7 +4130,7 @@ describe('SessionRpcHandlers', () => {
       expect(h.sdkAdapter.rewindFiles).not.toHaveBeenCalled();
     });
 
-    it('auto-resumes the session when inactive and then delegates to SdkAgentAdapter.rewindFiles', async () => {
+    it('keeps ambient inactive rewind auto-resume and SDK arguments unchanged', async () => {
       const h = makeHarness();
       h.metadataStore.get.mockResolvedValue(
         makeMetadata({
@@ -2175,9 +4165,20 @@ describe('SessionRpcHandlers', () => {
         VALID_SESSION_ID,
         VALID_SESSION_ID,
         WORKSPACE,
+        undefined,
       );
       expect(h.sdkAdapter.rewindFiles).toHaveBeenCalled();
       expect(result.canRewind).toBe(true);
+      expect(h.chatSession.gateSessionAccount).toHaveBeenCalledTimes(1);
+      expect(h.chatSession.gateSessionAccount).toHaveBeenCalledWith(
+        VALID_SESSION_ID,
+      );
+      expect(
+        h.chatSession.gateSessionAccount.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        h.chatSession.ensureSessionActiveForRewind.mock.invocationCallOrder[0],
+      );
+      expect(h.metadataStore.get).toHaveBeenCalledTimes(2);
     });
 
     it('surfaces a session-not-active error when auto-resume fails (no recursion)', async () => {
@@ -2207,6 +4208,33 @@ describe('SessionRpcHandlers', () => {
         1,
       );
       // SDK rewindFiles is never reached when auto-resume fails.
+      expect(h.sdkAdapter.rewindFiles).not.toHaveBeenCalled();
+    });
+
+    it('preserves a driver-lock refusal from inactive rewind admission', async () => {
+      const h = makeHarness();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+        }) as never,
+      );
+      h.sdkAdapter.isSessionActive.mockReturnValue(false);
+      h.chatSession.ensureSessionActiveForRewind.mockRejectedValue(
+        new RpcUserError(
+          'Session is being driven by worker A.',
+          'SESSION_DRIVEN_ELSEWHERE',
+        ),
+      );
+      h.handlers.register();
+
+      const response = await callRaw(h, 'session:rewindFiles', {
+        sessionId: VALID_SESSION_ID,
+        userMessageId: VALID_USER_MESSAGE_ID,
+      });
+
+      expect(response.success).toBe(false);
+      expect(response.error).toContain('worker A');
       expect(h.sdkAdapter.rewindFiles).not.toHaveBeenCalled();
     });
 
@@ -2542,10 +4570,13 @@ describe('SessionRpcHandlers', () => {
       });
 
       expect(response.success).toBe(true);
+      // `organizationAvailable` is always set (TASK_2026_580); false here
+      // because this harness registers no organization service.
       expect(response.data).toEqual({
         sessions: [],
         total: 0,
         hasMore: false,
+        organizationAvailable: false,
       });
     });
 

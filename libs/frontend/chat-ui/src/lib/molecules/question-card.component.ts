@@ -1,13 +1,14 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  OnInit,
-  OnDestroy,
   computed,
+  inject,
   input,
   output,
   signal,
 } from '@angular/core';
+import { injectWallClock, WallClockService } from '@ptah-extension/core';
+import { PtahBadgeDirective, PtahButtonDirective, PtahCheckboxDirective, PtahInputDirective } from '@ptah-extension/ui';
 import { FormsModule } from '@angular/forms';
 import {
   LucideAngularModule,
@@ -45,7 +46,7 @@ import type {
 @Component({
   selector: 'ptah-question-card',
   standalone: true,
-  imports: [FormsModule, LucideAngularModule],
+  imports: [FormsModule, LucideAngularModule, PtahBadgeDirective, PtahButtonDirective, PtahCheckboxDirective, PtahInputDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
@@ -62,10 +63,32 @@ import type {
           aria-hidden="true"
         />
         <span class="font-semibold text-info">Input needed</span>
+        @if (laneLabelText(); as lane) {
         <span
-          class="badge badge-xs font-mono px-1.5 gap-0.5 ml-auto flex-shrink-0"
-          [class.badge-warning]="timeRemaining() < 0 || timeRemaining() > 10"
-          [class.badge-error]="timeRemaining() >= 0 && timeRemaining() <= 10"
+          ptahBadge size="xs" tone="accent" appearance="outline"
+          class="px-1.5 max-w-[12rem] flex-shrink-0"
+          data-testid="lane-label"
+          [attr.title]="'Lane: ' + lane"
+        >
+          <span class="sr-only">Lane: </span>
+          <span class="ptah-badge-text">{{ lane }}</span>
+        </span>
+        }
+        @if (childLabelText(); as childLabel) {
+        <span
+          ptahBadge size="xs" tone="accent" appearance="outline"
+          class="px-1.5 max-w-[12rem] flex-shrink-0"
+          data-testid="child-label"
+          [attr.title]="'From child session: ' + childLabel"
+        >
+          <span class="sr-only">From child session: </span>
+          <span class="ptah-badge-text">{{ childLabel }}</span>
+        </span>
+        }
+        <span
+          ptahBadge size="xs"
+          [tone]="timeRemaining() >= 0 && timeRemaining() <= 10 ? 'err' : 'warn'"
+          class="font-mono px-1.5 gap-0.5 ml-auto flex-shrink-0"
         >
           <lucide-angular [img]="ClockIcon" class="w-2.5 h-2.5" />
           {{ timeRemaining() < 0 ? 'No timeout' : timeRemaining() + 's' }}
@@ -92,11 +115,11 @@ import type {
       }
 
       <!-- Current question -->
-      <div class="py-2 px-2">
+      <fieldset class="py-2 px-2">
         @if (currentQuestion(); as question) {
-          <p class="text-[11px] font-medium text-base-content-muted mb-1.5">
+          <legend class="text-[11px] font-medium text-base-content-muted mb-1.5">
             {{ question.question }}
-          </p>
+          </legend>
 
           <!-- Options list - single column for clarity -->
           <div class="space-y-0.5">
@@ -114,6 +137,8 @@ import type {
                 >
                   <input
                     type="checkbox"
+                    ptahCheckbox
+                    size="xs"
                     [value]="option.label"
                     [checked]="
                       isOptionSelected(question.question, option.label)
@@ -121,7 +146,7 @@ import type {
                     (change)="
                       onOptionToggle(question.question, option.label, $event)
                     "
-                    class="checkbox checkbox-xs checkbox-info mt-0.5"
+                    class="mt-0.5"
                   />
                   <div class="flex-1 min-w-0">
                     <span class="font-medium">{{ option.label }}</span>
@@ -201,12 +226,16 @@ import type {
               <div class="flex gap-1 mt-1 px-1.5">
                 <input
                   type="text"
+                  ptahInput
+                  size="xs"
+                  label="Custom response"
                   [value]="customText()"
                   (input)="onCustomTextInput($event)"
                   (keydown.enter)="onCustomTextConfirm(question.question)"
                   placeholder="Type your response..."
-                  class="input input-xs input-bordered input-info flex-1 text-[10px] bg-base-100/50"
+                  class="flex-1 text-[10px] bg-base-100/50"
                 />
+                <!-- Named raw exception: btn-info has no color-equivalent ptahButton variant. -->
                 <button
                   (click)="onCustomTextConfirm(question.question)"
                   [disabled]="!customText().trim()"
@@ -220,7 +249,7 @@ import type {
             }
           </div>
         }
-      </div>
+      </fieldset>
 
       <!-- Navigation buttons -->
       <div
@@ -231,7 +260,9 @@ import type {
           <button
             (click)="prevStep()"
             [disabled]="currentStep() === 0"
-            class="btn btn-xs btn-ghost gap-0.5 px-1.5"
+            ptahButton
+            variant="ghost"
+            size="xs"
             type="button"
           >
             <lucide-angular [img]="ChevronLeftIcon" class="w-3 h-3" />
@@ -246,6 +277,7 @@ import type {
 
         <!-- Next or Submit button -->
         @if (isLastStep()) {
+          <!-- Named raw exception: keep the info tone for the submit action. -->
           <button
             (click)="onSubmit()"
             [disabled]="!canSubmit()"
@@ -256,6 +288,7 @@ import type {
             Submit
           </button>
         } @else {
+          <!-- Named raw exception: keep the info tone for step navigation. -->
           <button
             (click)="nextStep()"
             [disabled]="!isCurrentStepAnswered()"
@@ -270,7 +303,7 @@ import type {
     </div>
   `,
 })
-export class QuestionCardComponent implements OnInit, OnDestroy {
+export class QuestionCardComponent {
   /** Lucide icon references */
   protected readonly HelpCircleIcon = HelpCircle;
   protected readonly ChevronLeftIcon = ChevronLeft;
@@ -281,6 +314,22 @@ export class QuestionCardComponent implements OnInit, OnDestroy {
 
   /** The question request containing questions to display */
   readonly request = input.required<AskUserQuestionRequest>();
+
+  /**
+   * Display name of the lane that raised this prompt. Lane surfaces set it;
+   * main chat leaves it unset and the card renders exactly as before.
+   */
+  readonly laneLabel = input<string | null | undefined>(undefined);
+  protected readonly laneLabelText = computed(() => this.laneLabel()?.trim() || null);
+
+  /**
+   * Display label of the child session that asked, when this question was
+   * routed to its parent's tab. Read from the request itself (set by the
+   * backend), not an external input: the card always names its own asker.
+   */
+  protected readonly childLabelText = computed(
+    () => this.request().childLabel?.trim() || null,
+  );
 
   /** Emits when user submits their answers */
   readonly answered = output<AskUserQuestionResponse>();
@@ -297,11 +346,17 @@ export class QuestionCardComponent implements OnInit, OnDestroy {
   /** Current step index (0-based) */
   protected readonly currentStep = signal(0);
 
-  /** Countdown timer showing seconds remaining until timeout */
-  protected readonly timeRemaining = signal(30);
+  private readonly clockNow = inject(WallClockService).now('second');
+  protected readonly expired = computed(() => {
+    const timeout = this.request().timeoutAt;
+    return timeout > 0 && this.clockNow() >= timeout;
+  });
 
-  /** Timer interval reference for cleanup */
-  private timerInterval?: ReturnType<typeof setInterval>;
+  /** Countdown timer showing seconds remaining until the host deadline. */
+  protected readonly timeRemaining = computed(() => {
+    const timeout = this.request().timeoutAt;
+    return timeout <= 0 ? -1 : Math.max(0, Math.floor((timeout - this.clockNow()) / 1000));
+  });
 
   /** Whether there are multiple questions */
   protected readonly hasMultipleQuestions = computed(
@@ -333,23 +388,8 @@ export class QuestionCardComponent implements OnInit, OnDestroy {
     return answer !== undefined && answer.length > 0;
   });
 
-  ngOnInit(): void {
-    if (this.request().timeoutAt <= 0) {
-      this.timeRemaining.set(-1); // Sentinel: no timeout
-      return;
-    }
-
-    this.updateTimeRemaining();
-    this.timerInterval = setInterval(() => {
-      const remaining = this.updateTimeRemaining();
-      if (remaining <= 0) {
-        this.clearTimer();
-      }
-    }, 1000);
-  }
-
-  ngOnDestroy(): void {
-    this.clearTimer();
+  constructor() {
+    injectWallClock('second', () => this.request().timeoutAt > 0 && !this.expired());
   }
 
   /** Get count of answered questions */
@@ -387,22 +427,6 @@ export class QuestionCardComponent implements OnInit, OnDestroy {
   private resetCustomState(): void {
     this.isCustomMode.set(false);
     this.customText.set('');
-  }
-
-  private updateTimeRemaining(): number {
-    const remaining = Math.max(
-      0,
-      Math.floor((this.request().timeoutAt - Date.now()) / 1000),
-    );
-    this.timeRemaining.set(remaining);
-    return remaining;
-  }
-
-  private clearTimer(): void {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = undefined;
-    }
   }
 
   /** Check if an option is currently selected (for multi-select checkboxes) */

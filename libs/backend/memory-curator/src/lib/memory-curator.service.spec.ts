@@ -8,10 +8,26 @@ import type {
   ICompactionCallbackRegistry,
   ITranscriptReader,
 } from '@ptah-extension/memory-contracts';
-import { MemoryCuratorService } from './memory-curator.service';
-import type { MemoryStore } from './memory.store';
+import type {
+  IEmbedder,
+  VecStatusService,
+} from '@ptah-extension/persistence-sqlite';
+import {
+  CURATOR_PRECOMPACT_MIN_INTERVAL_MS,
+  MemoryCuratorService,
+} from './memory-curator.service';
+import { MemoryStore } from './memory.store';
+import type { MemorySearchService } from './memory-search.service';
+import { memoryId, type MemorySearchHit } from './memory.types';
+import {
+  openRetentionTestDb,
+  removeRetentionTempDirs,
+  seedMemories,
+  type RetentionTestDb,
+} from './retention/retention-sqlite.test-support';
 import type { ICuratorLLM } from './curator-llm/curator-llm.interface';
 import { CURATOR_TRANSCRIPT_MAX_CHARS } from './curator-llm/clamp-transcript';
+import { curatorRunMessage } from './curator-llm/curator-activity-log';
 import { CURATOR_MAX_WINDOWS } from './curator-llm/transcript-windows';
 import { CURATOR_QUEUE_WAIT_CEILING_MS } from './curator-llm/curator-job-queue';
 import type { MemoryCuratorEvent } from './diagnostics.types';
@@ -56,6 +72,7 @@ function buildService(opts?: {
   } as unknown as ICompactionCallbackRegistry;
   const store = {
     list: jest.fn(() => ({ memories: [], total: 0 })),
+    findMergeCandidates: jest.fn(() => []),
     insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
     appendChunks: jest.fn().mockResolvedValue(undefined),
     getById: jest.fn(),
@@ -253,6 +270,7 @@ describe('MemoryCuratorService — placeholder skip event', () => {
     } as unknown as ICompactionCallbackRegistry;
     const store = {
       list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
       insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
@@ -345,6 +363,7 @@ describe('MemoryCuratorService — real-fixture integration (Critical Verificati
     const insertMemoryWithChunks = jest.fn().mockResolvedValue(undefined);
     const store = {
       list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
       insertMemoryWithChunks,
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
@@ -374,6 +393,7 @@ describe('MemoryCuratorService — real-fixture integration (Critical Verificati
 
     expect(extract).toHaveBeenCalledWith(recordedTranscript, undefined, {
       userInitiated: undefined,
+      workspaceRoot: '/ws',
     });
     expect(insertMemoryWithChunks).toHaveBeenCalledTimes(1);
 
@@ -419,6 +439,7 @@ describe('MemoryCuratorService — corpus auto-rebuild trigger (Batch C1)', () =
     } as unknown as ICompactionCallbackRegistry;
     const store = {
       list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
       insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
@@ -560,11 +581,13 @@ describe('MemoryCuratorService — curator-error on LLM failure', () => {
     });
 
     expect(stats).toEqual({
-      outcome: 'ran',
+      outcome: 'failed',
       extracted: 0,
       merged: 0,
       created: 0,
       skipped: 0,
+      reason: 'curator-error',
+      error: curatorRunMessage('curator-error'),
     });
     expect(resolve).not.toHaveBeenCalled();
     const evt = svc.recentEvents(5).find((e) => e.kind === 'curator-error');
@@ -573,15 +596,17 @@ describe('MemoryCuratorService — curator-error on LLM failure', () => {
     expect(typeof evt?.error).toBe('string');
     const info = svc.lastRunInfo();
     expect(info.stats).toEqual({
-      outcome: 'ran',
+      outcome: 'failed',
       extracted: 0,
       merged: 0,
       created: 0,
       skipped: 0,
+      reason: 'curator-error',
+      error: curatorRunMessage('curator-error'),
     });
   });
 
-  it('extract rejection attributes the failure to the extract stage in the message', async () => {
+  it('extract rejection pushes the fixed sentence and keeps the raw message out of the event', async () => {
     const extract = jest.fn().mockRejectedValue(new Error('auth expired'));
     const resolve = jest.fn().mockResolvedValue([]);
     const llm = { extract, resolve } as unknown as ICuratorLLM;
@@ -593,8 +618,9 @@ describe('MemoryCuratorService — curator-error on LLM failure', () => {
     });
 
     const evt = svc.recentEvents(5).find((e) => e.kind === 'curator-error');
-    expect(evt?.error).toContain('memory extraction failed');
-    expect(evt?.error).toContain('auth expired');
+    expect(evt?.error).toBe(curatorRunMessage('curator-error'));
+    expect(evt?.stats).toMatchObject({ stage: 'extract' });
+    expect(JSON.stringify(evt)).not.toContain('auth expired');
   });
 
   it('resolve rejection pushes curator-error, zeroes stats, attributes the resolve stage, preserves the extracted count, and does not throw out of curate()', async () => {
@@ -623,27 +649,31 @@ describe('MemoryCuratorService — curator-error on LLM failure', () => {
     });
 
     expect(stats).toEqual({
-      outcome: 'ran',
+      outcome: 'failed',
       extracted: 0,
       merged: 0,
       created: 0,
       skipped: 0,
+      reason: 'curator-error',
+      error: curatorRunMessage('curator-error'),
     });
     expect(extract).toHaveBeenCalledTimes(1);
     expect(resolve).toHaveBeenCalledTimes(1);
     const evt = svc.recentEvents(5).find((e) => e.kind === 'curator-error');
     expect(evt).toBeDefined();
     expect(evt?.sessionId).toBe('err-2');
-    expect(evt?.error).toContain('memory resolution failed');
-    expect(evt?.error).toContain('2 extracted');
-    expect(evt?.error).toContain('transport down');
+    expect(evt?.error).toBe(curatorRunMessage('curator-error'));
+    expect(evt?.stats).toMatchObject({ stage: 'resolve', extracted: 2 });
+    expect(JSON.stringify(evt)).not.toContain('transport down');
     const info = svc.lastRunInfo();
     expect(info.stats).toEqual({
-      outcome: 'ran',
+      outcome: 'failed',
       extracted: 0,
       merged: 0,
       created: 0,
       skipped: 0,
+      reason: 'curator-error',
+      error: curatorRunMessage('curator-error'),
     });
   });
 });
@@ -659,6 +689,7 @@ describe('MemoryCuratorService — tracing instrumentation', () => {
     } as unknown as ICompactionCallbackRegistry;
     const store = {
       list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
       insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
@@ -1148,8 +1179,8 @@ describe('MemoryCuratorService — the chunked curation budget (TASK_2026_367)',
     expect(resolve).not.toHaveBeenCalled();
     expect(stats.extracted).toBe(0);
     const evt = svc.recentEvents(5).find((e) => e.kind === 'curator-error');
-    expect(evt?.error).toContain('memory extraction failed');
-    expect(evt?.error).toContain('window 3 exploded');
+    expect(evt?.error).toBe(curatorRunMessage('curator-error'));
+    expect(JSON.stringify(evt)).not.toContain('window 3 exploded');
   });
 
   it('an abort signalled after window 2 stops the loop', async () => {
@@ -1174,7 +1205,11 @@ describe('MemoryCuratorService — the chunked curation budget (TASK_2026_367)',
     expect(extract).toHaveBeenCalledTimes(2);
     expect(resolve).not.toHaveBeenCalled();
     const evt = svc.recentEvents(5).find((e) => e.kind === 'curator-error');
-    expect(evt?.error).toContain('aborted after 2');
+    expect(evt?.error).toBe(curatorRunMessage('curator-error'));
+    expect(evt?.stats).toMatchObject({
+      reason: 'curator-error',
+      stage: 'extract',
+    });
   });
 
   it('a stalled window stops the loop and takes the stall path', async () => {
@@ -1282,6 +1317,7 @@ describe('MemoryCuratorService — manual PreCompact window budget', () => {
     } as unknown as ICompactionCallbackRegistry;
     const store = {
       list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
       insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
@@ -1397,6 +1433,382 @@ describe('MemoryCuratorService — manual PreCompact window budget', () => {
     });
 
     expect(extract).toHaveBeenCalledTimes(CURATOR_MAX_WINDOWS);
+  });
+});
+
+describe('MemoryCuratorService — PreCompact master gate', () => {
+  it('does not start a PreCompact curate while memory is paused', async () => {
+    type Data = Parameters<
+      Parameters<ICompactionCallbackRegistry['register']>[0]
+    >[0];
+    const handler: { current: ((data: Data) => void) | null } = {
+      current: null,
+    };
+    const extract = jest
+      .fn()
+      .mockResolvedValue({ status: 'extracted', drafts: [] });
+    const service = new MemoryCuratorService(
+      makeLogger(),
+      {
+        register: jest.fn((callback: (data: Data) => void) => {
+          handler.current = callback;
+          return () => undefined;
+        }),
+      } as unknown as ICompactionCallbackRegistry,
+      {
+        list: jest.fn(() => ({ memories: [], total: 0 })),
+        findMergeCandidates: jest.fn(() => []),
+      } as unknown as MemoryStore,
+      {
+        read: jest.fn().mockResolvedValue('USER: remembered detail'),
+      } as unknown as ITranscriptReader,
+      {
+        extract,
+        resolve: jest.fn().mockResolvedValue([]),
+      } as unknown as ICuratorLLM,
+      null,
+      null,
+      {
+        getConfiguration: jest.fn(() => false),
+      } as unknown as IWorkspaceProvider,
+    );
+    service.start();
+
+    if (!handler.current) throw new Error('curator did not subscribe');
+    handler.current({
+      sessionId: 'paused-session',
+      trigger: 'auto',
+      timestamp: Date.now(),
+      preTokens: 1,
+      cwd: '/ws',
+    });
+    await service.drain();
+
+    expect(extract).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * TASK_2026_597 A7 (R5.5) — PreCompact curations of one session are coalesced
+ * to at most one per {@link CURATOR_PRECOMPACT_MIN_INTERVAL_MS}.
+ */
+describe('MemoryCuratorService — PreCompact coalescing (TASK_2026_597 A7)', () => {
+  type PreCompactData = Parameters<
+    Parameters<ICompactionCallbackRegistry['register']>[0]
+  >[0];
+
+  let now: number;
+  beforeEach(() => {
+    now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function buildHarness(): {
+    svc: MemoryCuratorService;
+    fire: (sessionId?: string, trigger?: string) => Promise<void>;
+    read: jest.Mock;
+    register: jest.Mock;
+    dispose: jest.Mock;
+    logger: { info: jest.Mock };
+    extract: jest.Mock;
+  } {
+    let handler: ((data: PreCompactData) => void) | null = null;
+    const dispose = jest.fn();
+    const extract = jest
+      .fn()
+      .mockResolvedValue({ status: 'extracted', drafts: [] });
+    const register = jest.fn((cb: (data: PreCompactData) => void) => {
+      handler = cb;
+      return dispose;
+    });
+    const registry = { register } as unknown as ICompactionCallbackRegistry;
+    const store = {
+      list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
+      insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
+      appendChunks: jest.fn().mockResolvedValue(undefined),
+      getById: jest.fn(),
+    } as unknown as MemoryStore;
+    const read = jest.fn().mockResolvedValue('USER: hello\n\nASSISTANT: hi');
+    const logger = makeLogger();
+    const svc = new MemoryCuratorService(
+      logger,
+      registry,
+      store,
+      { read } as unknown as ITranscriptReader,
+      {
+        extract,
+        resolve: jest.fn().mockResolvedValue([]),
+      } as unknown as ICuratorLLM,
+    );
+    svc.start();
+    return {
+      svc,
+      read,
+      register,
+      dispose,
+      extract,
+      logger: logger as unknown as { info: jest.Mock },
+      fire: async (sessionId = 's-compact', trigger = 'auto') => {
+        if (!handler)
+          throw new Error('curator did not subscribe to PreCompact');
+        handler({
+          sessionId,
+          trigger: trigger as PreCompactData['trigger'],
+          timestamp: now,
+          preTokens: 150_000,
+          cwd: '/ws',
+        });
+        await svc.drain();
+      },
+    };
+  }
+
+  function skipLogs(logger: { info: jest.Mock }): unknown[][] {
+    return logger.info.mock.calls.filter((c: unknown[]) =>
+      String(c[0]).includes('skipping a PreCompact curation'),
+    );
+  }
+
+  it('fires once for two PreCompacts within the interval, logs the skip, and stays registered', async () => {
+    const h = buildHarness();
+
+    await h.fire();
+    now += CURATOR_PRECOMPACT_MIN_INTERVAL_MS - 1;
+    await h.fire();
+
+    expect(h.read).toHaveBeenCalledTimes(1);
+    const skips = skipLogs(h.logger);
+    expect(skips).toHaveLength(1);
+    expect(skips[0][1]).toMatchObject({
+      sessionId: 's-compact',
+      trigger: 'auto',
+      sinceLastMs: CURATOR_PRECOMPACT_MIN_INTERVAL_MS - 1,
+      minIntervalMs: CURATOR_PRECOMPACT_MIN_INTERVAL_MS,
+    });
+    expect(h.register).toHaveBeenCalledTimes(1);
+    expect(h.dispose).not.toHaveBeenCalled();
+  });
+
+  it('fires again once the interval has passed', async () => {
+    const h = buildHarness();
+
+    await h.fire();
+    now += CURATOR_PRECOMPACT_MIN_INTERVAL_MS;
+    await h.fire();
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(0);
+  });
+
+  it('measures the interval from the last PreCompact that fired, not the last one skipped', async () => {
+    const h = buildHarness();
+
+    await h.fire();
+    now += CURATOR_PRECOMPACT_MIN_INTERVAL_MS / 2;
+    await h.fire();
+    now += CURATOR_PRECOMPACT_MIN_INTERVAL_MS / 2;
+    await h.fire();
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps one watermark per session', async () => {
+    const h = buildHarness();
+
+    await h.fire('s-a');
+    await h.fire('s-b');
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('forgets the watermark when the session ends', async () => {
+    const h = buildHarness();
+
+    await h.fire();
+    h.svc.forgetSession('s-compact');
+    await h.fire();
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not stamp the watermark when the pass fails, so the next PreCompact retries', async () => {
+    const h = buildHarness();
+    h.extract.mockResolvedValueOnce({
+      status: 'stalled',
+      reason: 'provider-unreachable',
+      providerId: 'openai-codex',
+    });
+
+    await h.fire();
+    now += 1_000;
+    await h.fire();
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(0);
+  });
+
+  it('a thrown PreCompact curate pushes the fixed sentence, never the raw text', async () => {
+    const SENTINEL =
+      'upstream 401 key=sk-SENTINEL-7f3a https://internal.example';
+    const h = buildHarness();
+    jest.spyOn(h.svc, 'curate').mockRejectedValueOnce(new Error(SENTINEL));
+    const logger = h.logger as unknown as { error: jest.Mock };
+
+    await h.fire();
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const errors = h.svc.recentEvents(10).filter((e) => e.kind === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].error).toBe(curatorRunMessage('curator-error'));
+    expect(JSON.stringify(h.svc.recentEvents(10))).not.toContain(
+      'sk-SENTINEL',
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      '[memory-curator] curate() failed',
+      expect.objectContaining({ message: SENTINEL }),
+    );
+  });
+
+  it('an unsupported-provider stall stays stalled and records the sentence as the last run', async () => {
+    const h = buildHarness();
+    h.extract.mockResolvedValueOnce({
+      status: 'stalled',
+      reason: 'provider-unsupported',
+      providerId: 'openai-codex',
+    });
+
+    const stats = await h.svc.curate({
+      sessionId: 's-codex',
+      transcript: 'USER: hello\n\nASSISTANT: hi',
+    });
+
+    expect(stats.outcome).toBe('stalled');
+    expect(stats.reason).toBe('provider-unsupported');
+    expect(stats.error).toBe(curatorRunMessage('provider-unsupported'));
+    expect(h.svc.lastRunInfo().stats).toEqual(stats);
+    const evt = h.svc.recentEvents(5).find((e) => e.kind === 'curator-error');
+    expect(evt?.error).toBe(curatorRunMessage('provider-unsupported'));
+    expect(evt?.stats).toMatchObject({ providerId: 'openai-codex' });
+  });
+
+  it('does not skip a manual compaction inside the interval', async () => {
+    const h = buildHarness();
+
+    await h.fire('s-compact', 'auto');
+    now += 1_000;
+    await h.fire('s-compact', 'manual');
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(0);
+  });
+
+  it('carries the watermark across rekeySession', async () => {
+    const h = buildHarness();
+
+    await h.fire('tab-1');
+    h.svc.rekeySession('tab-1', 'real-1');
+    await h.fire('real-1');
+    await h.fire('tab-1');
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(1);
+  });
+
+  /** Holds the next transcript read open until `release()` is called. */
+  function holdNextRead(read: jest.Mock): () => void {
+    let release: () => void = () => undefined;
+    read.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve('USER: hello\n\nASSISTANT: hi');
+        }),
+    );
+    return () => release();
+  }
+
+  it('skips a second auto PreCompact that arrives while the first pass is still pending', async () => {
+    const h = buildHarness();
+    const release = holdNextRead(h.read);
+
+    const first = h.fire();
+    const second = h.fire();
+    release();
+    await Promise.all([first, second]);
+
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(
+      skipLogs(h.logger).some((c) =>
+        String(c[0]).includes('already in flight'),
+      ),
+    ).toBe(true);
+
+    // The settled reservation became the watermark.
+    now += 1_000;
+    await h.fire();
+    expect(h.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not stamp the watermark after a manual compaction', async () => {
+    const h = buildHarness();
+
+    await h.fire('s-compact', 'manual');
+    now += 1_000;
+    await h.fire('s-compact', 'auto');
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(0);
+  });
+
+  it('stamps the CURRENT session id when the session is rekeyed while its pass is pending', async () => {
+    const h = buildHarness();
+    const release = holdNextRead(h.read);
+
+    const first = h.fire('tab-1');
+    h.svc.rekeySession('tab-1', 'real-1');
+    release();
+    await first;
+    now += 1_000;
+    await h.fire('real-1');
+    await h.fire('tab-1');
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(1);
+    expect(skipLogs(h.logger)[0][1]).toMatchObject({ sessionId: 'real-1' });
+  });
+
+  it('does not restore the watermark of a session forgotten while its pass was pending', async () => {
+    const h = buildHarness();
+    const release = holdNextRead(h.read);
+
+    const first = h.fire();
+    h.svc.forgetSession('s-compact');
+    release();
+    await first;
+    now += 1_000;
+    await h.fire();
+
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(0);
+  });
+
+  it('keeps the later watermark when both rekeyed ids have one', async () => {
+    const h = buildHarness();
+    const halfInterval = CURATOR_PRECOMPACT_MIN_INTERVAL_MS / 2;
+
+    await h.fire('real-1');
+    now += halfInterval + 1;
+    await h.fire('tab-1');
+    h.svc.rekeySession('tab-1', 'real-1');
+    now += halfInterval;
+    await h.fire('real-1');
+
+    // Measured from tab-1's later pass, real-1 is still inside the interval.
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(skipLogs(h.logger)).toHaveLength(1);
   });
 });
 
@@ -1569,7 +1981,7 @@ describe('MemoryCuratorService — concurrency-slot loss (TASK_2026_376 F4)', ()
     expect(svc.lastRunInfo().stats).toBeNull();
   });
 
-  it('still reports a dispatched failure as a run', async () => {
+  it('reports a dispatched failure as failed, not as a run (TASK_2026_621)', async () => {
     const llm = {
       extract: jest.fn().mockRejectedValue(new Error('provider returned 500')),
       resolve: jest.fn(),
@@ -1581,7 +1993,8 @@ describe('MemoryCuratorService — concurrency-slot loss (TASK_2026_376 F4)', ()
       transcript: 'USER: something worth curating',
     });
 
-    expect(stats.outcome).toBe('ran');
+    // `'ran'` would let the trigger mark the drained observations processed.
+    expect(stats.outcome).toBe('failed');
   });
 });
 
@@ -1612,6 +2025,7 @@ describe('MemoryCuratorService — a pass that never read its input reports STAL
     } as unknown as ICompactionCallbackRegistry;
     const store = {
       list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
       insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
       appendChunks: jest.fn().mockResolvedValue(undefined),
       getById: jest.fn(),
@@ -1809,6 +2223,7 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
       } as unknown as ICompactionCallbackRegistry,
       {
         list: jest.fn(() => ({ memories: [], total: 0 })),
+        findMergeCandidates: jest.fn(() => []),
         insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
         appendChunks: jest.fn().mockResolvedValue(undefined),
         getById: jest.fn(),
@@ -1831,10 +2246,13 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
 
     expect(extract).toHaveBeenCalled();
     for (const call of extract.mock.calls) {
-      expect(call[2]).toEqual({ userInitiated: true });
+      expect(call[2]).toEqual({ userInitiated: true, workspaceRoot: '/ws' });
     }
     expect(resolve).toHaveBeenCalledTimes(1);
-    expect(resolve.mock.calls[0][3]).toEqual({ userInitiated: true });
+    expect(resolve.mock.calls[0][3]).toEqual({
+      userInitiated: true,
+      workspaceRoot: '/ws',
+    });
   });
 
   it('logs once when a user-initiated curate joins an in-flight pass, and changes nothing else', async () => {
@@ -1876,7 +2294,10 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
     // that pass ran on its own (background) options.
     expect(manualStats).toEqual(backgroundStats);
     expect(extract).toHaveBeenCalledTimes(1);
-    expect(extract.mock.calls[0][2]).toEqual({ userInitiated: undefined });
+    expect(extract.mock.calls[0][2]).toEqual({
+      userInitiated: undefined,
+      workspaceRoot: '/ws',
+    });
   });
 
   it('leaves userInitiated unset for a pass nobody is waiting on', async () => {
@@ -1888,7 +2309,318 @@ describe('MemoryCuratorService — userInitiated reaches every curator LLM call'
       transcript: '{"type":"user","content":"remember the lanes"}',
     });
 
-    expect(extract.mock.calls[0][2]).toEqual({ userInitiated: undefined });
-    expect(resolve.mock.calls[0][3]).toEqual({ userInitiated: undefined });
+    expect(extract.mock.calls[0][2]).toEqual({
+      userInitiated: undefined,
+      workspaceRoot: '/ws',
+    });
+    expect(resolve.mock.calls[0][3]).toEqual({
+      userInitiated: undefined,
+      workspaceRoot: '/ws',
+    });
+  });
+});
+
+/**
+ * TASK_2026_563 M3 + M5 criterion 8: the resolve candidates are tier 1 plus a
+ * scoped tier 2 of semantic hits, and a resolver-chosen merge target is used
+ * only when it was in that list and is still an active row in this workspace.
+ * Real SQLite store, so the guard reads the actual `quarantined_at` and
+ * `workspace_root` columns.
+ */
+describe('MemoryCuratorService — tier-2 merge candidates and the merge guard', () => {
+  const WS = '/ws/guard';
+  const TRANSCRIPT = '{"type":"user","content":"remember the alpha decision"}';
+  const zeroEmbedder = {
+    dim: 384,
+    embed: async (texts: readonly string[]) =>
+      texts.map(() => new Float32Array(384)),
+  } as unknown as IEmbedder;
+
+  let t: RetentionTestDb;
+  let store: MemoryStore;
+
+  beforeEach(() => {
+    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    store = new MemoryStore(makeLogger(), t.connection, zeroEmbedder, {
+      available: true,
+    } as VecStatusService);
+    seedMemories(t.raw, [
+      { id: 'tier1-row', workspaceRoot: WS, salience: 0.7 },
+      { id: 'quarantine-me', workspaceRoot: WS, salience: 0.4 },
+      { id: 'semantic-row', workspaceRoot: WS, salience: 0.5 },
+      { id: 'foreign-row', workspaceRoot: '/ws/other', salience: 0.5 },
+    ]);
+    const setSubject = t.raw.prepare(
+      'UPDATE memories SET subject = ? WHERE id = ?',
+    );
+    setSubject.run('alpha', 'tier1-row');
+    setSubject.run('alpha', 'quarantine-me');
+    setSubject.run('unrelated topic', 'semantic-row');
+    setSubject.run('alpha', 'foreign-row');
+  });
+  afterEach(() => t.close());
+  afterAll(() => removeRetentionTempDirs());
+
+  const draft = {
+    kind: 'fact' as const,
+    subject: 'alpha',
+    content: 'alpha decision recorded',
+    salienceHint: 0.5,
+  };
+
+  function searchReturning(ids: readonly string[]): {
+    search: MemorySearchService;
+    searchRich: jest.Mock;
+  } {
+    const searchRich = jest.fn(async () => ({
+      hits: ids.map((id) => {
+        const memory = store.getById(memoryId(id));
+        if (!memory) throw new Error(`seed row ${id} missing`);
+        return { memory } as unknown as MemorySearchHit;
+      }),
+      bm25Only: false,
+    }));
+    return {
+      search: { searchRich } as unknown as MemorySearchService,
+      searchRich,
+    };
+  }
+
+  function build(
+    resolve: jest.Mock,
+    search: MemorySearchService | null,
+    logger: Logger = makeLogger(),
+  ): MemoryCuratorService {
+    return new MemoryCuratorService(
+      logger,
+      {
+        register: jest.fn(() => () => undefined),
+      } as unknown as ICompactionCallbackRegistry,
+      store,
+      { read: jest.fn() } as unknown as ITranscriptReader,
+      {
+        extract: jest
+          .fn()
+          .mockResolvedValue({ status: 'extracted', drafts: [draft] }),
+        resolve,
+      } as unknown as ICuratorLLM,
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      search,
+    );
+  }
+
+  const chunkCount = (id: string): number =>
+    Number(
+      (
+        t.raw
+          .prepare(
+            'SELECT COUNT(*) AS n FROM memory_chunks WHERE memory_id = ?',
+          )
+          .get(id) as { n: number | bigint }
+      ).n,
+    );
+  const memoryCount = (): number =>
+    Number(
+      (
+        t.raw.prepare('SELECT COUNT(*) AS n FROM memories').get() as {
+          n: number | bigint;
+        }
+      ).n,
+    );
+  const refusals = (logger: Logger): unknown[] =>
+    (logger.info as jest.Mock).mock.calls
+      .filter((c) => String(c[0]).includes('merge target refused'))
+      .map((c) => (c[1] as { reason: string }).reason);
+
+  it('sends tier 1 then scoped tier-2 hits to resolve and merges into a tier-2 candidate', async () => {
+    const { search, searchRich } = searchReturning(['semantic-row']);
+    const resolve = jest
+      .fn()
+      .mockResolvedValue([{ ...draft, mergeTargetId: 'semantic-row' }]);
+    const svc = build(resolve, search);
+
+    const stats = await svc.curate({
+      sessionId: 's-tier2',
+      workspaceRoot: WS,
+      transcript: TRANSCRIPT,
+    });
+
+    expect(searchRich).toHaveBeenCalledWith(
+      'alpha alpha decision recorded',
+      5,
+      WS,
+    );
+    const related = resolve.mock.calls[0][1] as ReadonlyArray<{ id: string }>;
+    expect(
+      related
+        .slice(0, 2)
+        .map((c) => c.id)
+        .sort(),
+    ).toEqual(['quarantine-me', 'tier1-row']);
+    expect(related.map((c) => c.id)[2]).toBe('semantic-row');
+    expect(related).toHaveLength(3);
+    expect(stats.merged).toBe(1);
+    expect(stats.created).toBe(0);
+    expect(chunkCount('semantic-row')).toBe(2);
+  });
+
+  it('inserts as new when the merge target is outside the candidate list (another workspace)', async () => {
+    const { search } = searchReturning([]);
+    const logger = makeLogger();
+    const resolve = jest
+      .fn()
+      .mockResolvedValue([{ ...draft, mergeTargetId: 'foreign-row' }]);
+    const before = memoryCount();
+
+    const stats = await build(resolve, search, logger).curate({
+      sessionId: 's-foreign',
+      workspaceRoot: WS,
+      transcript: TRANSCRIPT,
+    });
+
+    expect(stats.merged).toBe(0);
+    expect(stats.created).toBe(1);
+    expect(chunkCount('foreign-row')).toBe(1);
+    expect(memoryCount()).toBe(before + 1);
+    expect(refusals(logger)).toEqual(['not-in-candidates']);
+  });
+
+  it('inserts as new when the merge target is a candidate from another workspace scope', async () => {
+    // The pass is unscoped (null), so tier 1 is the NULL-workspace rows; the
+    // resolver still names a '/ws/guard' id, which getMergeTarget refuses even
+    // when forced into the candidate set.
+    t.raw
+      .prepare('UPDATE memories SET workspace_root = NULL WHERE id = ?')
+      .run('quarantine-me');
+    const logger = makeLogger();
+    const resolve = jest.fn(
+      async (_d: unknown, related: ReadonlyArray<{ id: string }>) => {
+        expect(related.map((c) => c.id)).toContain('quarantine-me');
+        // Simulate the row moving scope between collection and write.
+        t.raw
+          .prepare('UPDATE memories SET workspace_root = ? WHERE id = ?')
+          .run(WS, 'quarantine-me');
+        return [{ ...draft, mergeTargetId: 'quarantine-me' }];
+      },
+    );
+
+    const stats = await build(resolve, null, logger).curate({
+      sessionId: 's-scope',
+      workspaceRoot: null,
+      transcript: TRANSCRIPT,
+    });
+
+    expect(stats.merged).toBe(0);
+    expect(stats.created).toBe(1);
+    expect(chunkCount('quarantine-me')).toBe(1);
+    expect(refusals(logger)).toEqual(['ineligible']);
+  });
+
+  it('inserts as new when the merge target was quarantined after the candidates were collected', async () => {
+    const { search } = searchReturning([]);
+    const logger = makeLogger();
+    const resolve = jest.fn(
+      async (_d: unknown, related: ReadonlyArray<{ id: string }>) => {
+        expect(related.map((c) => c.id)).toContain('quarantine-me');
+        t.raw
+          .prepare(
+            `UPDATE memories SET quarantined_at = 5000, quarantine_reason = 'rule:test' WHERE id = ?`,
+          )
+          .run('quarantine-me');
+        return [{ ...draft, mergeTargetId: 'quarantine-me' }];
+      },
+    );
+
+    const stats = await build(resolve, search, logger).curate({
+      sessionId: 's-quarantined',
+      workspaceRoot: WS,
+      transcript: TRANSCRIPT,
+    });
+
+    expect(stats.merged).toBe(0);
+    expect(stats.created).toBe(1);
+    expect(chunkCount('quarantine-me')).toBe(1);
+    expect(refusals(logger)).toEqual(['ineligible']);
+  });
+
+  it('inserts once, without counting a merge, when the target is quarantined while its chunk is embedded', async () => {
+    // Gate the FIRST embed (the append's) and quarantine the target while it
+    // is held: after the pre-resolve guard passed, before the append commits.
+    let releaseEmbed: () => void = () => undefined;
+    const embedGate = new Promise<void>((resolve) => {
+      releaseEmbed = resolve;
+    });
+    let embedCalls = 0;
+    const gatedEmbedder = {
+      dim: 384,
+      embed: async (texts: readonly string[]) => {
+        embedCalls++;
+        if (embedCalls === 1) await embedGate;
+        return texts.map(() => new Float32Array(384));
+      },
+    } as unknown as IEmbedder;
+    store = new MemoryStore(makeLogger(), t.connection, gatedEmbedder, {
+      available: true,
+    } as VecStatusService);
+    const getMergeTarget = jest.spyOn(store, 'getMergeTarget');
+    const insert = jest.spyOn(store, 'insertMemoryWithChunks');
+    const logger = makeLogger();
+    const resolve = jest
+      .fn()
+      .mockResolvedValue([{ ...draft, mergeTargetId: 'tier1-row' }]);
+    const before = memoryCount();
+
+    const pass = build(resolve, null, logger).curate({
+      sessionId: 's-commit-race',
+      workspaceRoot: WS,
+      transcript: TRANSCRIPT,
+    });
+    while (embedCalls === 0) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(getMergeTarget).toHaveReturnedWith(memoryId('tier1-row'));
+    t.raw
+      .prepare(
+        `UPDATE memories SET quarantined_at = 5000, quarantine_reason = 'rule:test' WHERE id = ?`,
+      )
+      .run('tier1-row');
+    releaseEmbed();
+    const stats = await pass;
+
+    expect(stats.merged).toBe(0);
+    expect(stats.created).toBe(1);
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(memoryCount()).toBe(before + 1);
+    expect(chunkCount('tier1-row')).toBe(1);
+    expect(refusals(logger)).toEqual(['ineligible-at-commit']);
+  });
+
+  it('leaves salience, hits and last_used_at of every candidate unchanged after a pass without a merge', async () => {
+    const { search } = searchReturning(['semantic-row']);
+    const resolve = jest
+      .fn()
+      .mockResolvedValue([{ ...draft, mergeTargetId: null }]);
+    const snapshot = () =>
+      t.raw
+        .prepare(
+          `SELECT id, salience, hits, last_used_at FROM memories
+           WHERE id IN ('tier1-row', 'quarantine-me', 'semantic-row') ORDER BY id`,
+        )
+        .all();
+    const before = snapshot();
+
+    const stats = await build(resolve, search).curate({
+      sessionId: 's-readonly',
+      workspaceRoot: WS,
+      transcript: TRANSCRIPT,
+    });
+
+    expect(stats.created).toBe(1);
+    expect((resolve.mock.calls[0][1] as unknown[]).length).toBe(3);
+    expect(snapshot()).toEqual(before);
   });
 });

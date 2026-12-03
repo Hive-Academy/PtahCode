@@ -25,6 +25,10 @@ import {
 import {
   SqliteBackupService,
   BACKUP_WORKER_BUDGET_MS,
+  DAILY_BACKUP_MAX_DEFER_MS,
+  DAILY_BACKUP_MIN_DEFER_MS,
+  DAILY_BACKUP_WRITE_QUIET_MS,
+  DAILY_BACKUP_PACING,
   KEEP_BY_KIND,
 } from './backup.service';
 import { PERSISTENCE_TOKENS } from './di/tokens';
@@ -62,6 +66,20 @@ function makeTempDir(): string {
 /** Let every pending microtask and I/O callback drain. Real timers only. */
 function flush(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Wait until a daily backup is parked on the governor. A daily backup writes
+ * its owed marker (real file I/O) before it waits, so one `flush()` is not
+ * enough to reach `whenClear`. The bound is time, not turns: on a loaded
+ * machine the marker write can outlast 200 event-loop turns.
+ */
+async function untilHeld(governor: { whenClear: jest.Mock }): Promise<void> {
+  const giveUpAt = Date.now() + 5_000;
+  while (governor.whenClear.mock.calls.length === 0 && Date.now() < giveUpAt) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 2));
+  }
+  expect(governor.whenClear).toHaveBeenCalled();
 }
 
 /**
@@ -117,6 +135,7 @@ interface Harness {
   reports: DegradationLike[];
   requests: BackupRequest[];
   spawnCount: () => number;
+  factory: IIntegrityWorkerProcessFactory;
 }
 
 function makeHarness(opts?: {
@@ -198,6 +217,7 @@ function makeHarness(opts?: {
     reports,
     requests,
     spawnCount: () => spawnCount,
+    factory,
   };
 }
 
@@ -223,7 +243,7 @@ describe('SqliteBackupService.backup — a clean verdict', () => {
     const h = makeHarness();
 
     const result = await h.service.backup('pre-migration');
-    h.service.rotate('pre-migration', 3);
+    await h.service.rotate('pre-migration', 3);
 
     expect(fs.existsSync(result as string)).toBe(true);
   });
@@ -613,7 +633,7 @@ describe('SqliteBackupService.backup — the worker never answers', () => {
     fs.writeFileSync(good, 'good-backup');
 
     await h.service.backup('pre-migration');
-    h.service.rotate('pre-migration', 1);
+    await h.service.rotate('pre-migration', 1);
 
     expect(fs.existsSync(good)).toBe(true);
   });
@@ -753,7 +773,11 @@ describe('SqliteBackupService.backup — overlapping calls', () => {
     expect(release).toHaveLength(1);
 
     release[0]();
-    await flush();
+    await first;
+    // The daily call first persists its due marker using asynchronous I/O.
+    for (let i = 0; i < 100 && h.spawnCount() < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     expect(h.spawnCount()).toBe(2);
     expect(release).toHaveLength(2);
 
@@ -812,6 +836,7 @@ describe('SqliteBackupService.backup — never throws', () => {
 
 describe('SqliteBackupService.backup — background-work governor', () => {
   function makeGovernor(clear = false) {
+    let currentClear = clear;
     let settle:
       | {
           resolve: (outcome: 'clear' | 'timeout') => void;
@@ -819,15 +844,17 @@ describe('SqliteBackupService.backup — background-work governor', () => {
         }
       | undefined;
     return {
-      isClear: jest.fn(() => clear),
+      isClear: jest.fn(() => currentClear),
       whenClear: jest.fn(
-        () =>
+        (_options: { lane: string; maxDeferMs: number }) =>
           new Promise<'clear' | 'timeout'>((resolve, reject) => {
             settle = { resolve, reject };
           }),
       ),
-      release: (outcome: 'clear' | 'timeout' = 'clear') =>
-        settle?.resolve(outcome),
+      release: (outcome: 'clear' | 'timeout' = 'clear') => {
+        if (outcome === 'clear') currentClear = true;
+        settle?.resolve(outcome);
+      },
       reject: (error: Error) => settle?.reject(error),
     };
   }
@@ -838,14 +865,28 @@ describe('SqliteBackupService.backup — background-work governor', () => {
     return error;
   }
 
+  it('waits for recent WAL writes to go quiet before starting a daily copy', async () => {
+    const h = makeHarness();
+    const walPath = `${h.dbPath}-wal`;
+    fs.writeFileSync(walPath, 'recent write');
+    const pending = h.service.backup('daily');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(h.spawnCount()).toBe(0);
+    const old = new Date(Date.now() - DAILY_BACKUP_WRITE_QUIET_MS - 1_000);
+    fs.utimesSync(walPath, old, old);
+    await expect(pending).resolves.not.toBeNull();
+    expect(h.spawnCount()).toBe(1);
+  }, 5_000);
+
   it('holds a scheduled daily backup until the governor clears, then takes it', async () => {
     const governor = makeGovernor();
     const h = makeHarness({ governor });
 
     const pending = h.service.backup('daily');
-    await flush();
+    await untilHeld(governor);
     expect(governor.whenClear).toHaveBeenCalledWith({
       lane: 'sqlite-daily-backup',
+      maxDeferMs: expect.any(Number),
     });
     expect(h.spawnCount()).toBe(0);
 
@@ -859,7 +900,7 @@ describe('SqliteBackupService.backup — background-work governor', () => {
     const h = makeHarness({ governor });
 
     const pending = h.service.backup('daily');
-    await flush();
+    await untilHeld(governor);
     governor.release('timeout');
 
     await expect(pending).resolves.not.toBeNull();
@@ -897,7 +938,7 @@ describe('SqliteBackupService.backup — background-work governor', () => {
     const h = makeHarness({ governor });
 
     const pending = h.service.backup('daily');
-    await flush();
+    await untilHeld(governor);
     governor.reject(abortError());
 
     await expect(pending).resolves.toBeNull();
@@ -917,7 +958,7 @@ describe('SqliteBackupService.backup — background-work governor', () => {
     const h = makeHarness({ governor });
 
     const pending = h.service.backup('daily');
-    await flush();
+    await untilHeld(governor);
     governor.reject(new Error('unexpected'));
 
     await expect(pending).resolves.not.toBeNull();
@@ -931,14 +972,179 @@ describe('SqliteBackupService.backup — background-work governor', () => {
     await expect(h.service.backup('daily')).resolves.not.toBeNull();
     expect(governor.whenClear).not.toHaveBeenCalled();
   });
+
+  // ── fix-12: deferral ceiling, pacing, owed marker ─────────────────────────
+
+  function markerPath(h: Harness): string {
+    return path.join(h.tmpDir, 'ptah.daily-backup-pending.json');
+  }
+
+  function deferredLogs(h: Harness) {
+    return h.logger.entries.filter(
+      (e) => e.message === '[persistence-sqlite] daily backup deferred — the host is busy',
+    );
+  }
+
+  it('defers a fresh daily backup for up to two hours after it is due, logged once at info', async () => {
+    const governor = makeGovernor();
+    const h = makeHarness({ governor });
+
+    const pending = h.service.backup('daily');
+    await untilHeld(governor);
+
+    const [{ maxDeferMs }] = governor.whenClear.mock.calls[0];
+    expect(maxDeferMs).toBeLessThanOrEqual(DAILY_BACKUP_MAX_DEFER_MS);
+    expect(maxDeferMs).toBeGreaterThan(DAILY_BACKUP_MAX_DEFER_MS - 60_000);
+    expect(deferredLogs(h)).toEqual([
+      expect.objectContaining({ level: 'info', context: { kind: 'daily', maxDeferMs } }),
+    ]);
+
+    governor.release('clear');
+    await expect(pending).resolves.not.toBeNull();
+    expect(deferredLogs(h)).toHaveLength(1);
+  });
+
+  it('sends daily pacing to the worker, and none for pre-migration or reset', async () => {
+    const h = makeHarness();
+
+    await h.service.backup('daily');
+    await h.service.backup('pre-migration');
+    await h.service.backup('reset');
+
+    expect(h.requests.map((r) => r.pacing)).toEqual([
+      DAILY_BACKUP_PACING,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('records the owed daily backup while deferred and clears the record once it ran', async () => {
+    const governor = makeGovernor();
+    const h = makeHarness({ governor });
+
+    const pending = h.service.backup('daily');
+    await untilHeld(governor);
+    expect(fs.existsSync(markerPath(h))).toBe(true);
+
+    governor.release('clear');
+    await expect(pending).resolves.not.toBeNull();
+    expect(fs.existsSync(markerPath(h))).toBe(false);
+  });
+
+  it('keeps the owed record when the host quits while the backup is deferred', async () => {
+    const governor = makeGovernor();
+    const h = makeHarness({ governor });
+
+    const pending = h.service.backup('daily');
+    await untilHeld(governor);
+    governor.reject(abortError());
+
+    await expect(pending).resolves.toBeNull();
+    expect(fs.existsSync(markerPath(h))).toBe(true);
+  });
+
+  it('never writes the owed record for pre-migration or reset backups', async () => {
+    const h = makeHarness();
+    await h.service.backup('pre-migration');
+    await h.service.backup('reset');
+    expect(fs.existsSync(markerPath(h))).toBe(false);
+  });
+
+  it('quit while deferred → the next start resumes the backup, rotates, and clears the record', async () => {
+    const first = makeGovernor();
+    const h = makeHarness({ governor: first });
+    const pending = h.service.backup('daily');
+    await untilHeld(first);
+    first.reject(abortError());
+    await pending;
+
+    // The "next start": a new service over the same database directory.
+    const next = new SqliteBackupService(
+      h.dbPath,
+      h.logger,
+      new DbWorkerRunner(h.logger),
+      h.factory,
+    );
+    const rotate = jest.spyOn(next, 'rotate');
+
+    const dest = await next.resumeInterruptedDaily();
+
+    expect(dest).not.toBeNull();
+    expect(fs.existsSync(dest as string)).toBe(true);
+    expect(rotate).toHaveBeenCalledWith('daily', KEEP_BY_KIND.daily);
+    expect(fs.existsSync(markerPath(h))).toBe(false);
+  });
+
+  it('resume is a no-op when no daily backup is owed', async () => {
+    const h = makeHarness();
+    await expect(h.service.resumeInterruptedDaily()).resolves.toBeNull();
+    expect(h.spawnCount()).toBe(0);
+  });
+
+  it('a resumed backup whose two hours ran out still waits the short floor', async () => {
+    const governor = makeGovernor();
+    const h = makeHarness({ governor });
+    const dueAt = Date.now() - 3 * DAILY_BACKUP_MAX_DEFER_MS;
+    fs.writeFileSync(markerPath(h), JSON.stringify({ dueAt }));
+
+    const pending = h.service.resumeInterruptedDaily();
+    await untilHeld(governor);
+    expect(h.spawnCount()).toBe(0);
+    const [{ maxDeferMs }] = governor.whenClear.mock.calls[0];
+    expect(maxDeferMs).toBeLessThanOrEqual(DAILY_BACKUP_MIN_DEFER_MS);
+    expect(maxDeferMs).toBeGreaterThan(DAILY_BACKUP_MIN_DEFER_MS - 60_000);
+
+    governor.release('clear');
+    await expect(pending).resolves.not.toBeNull();
+    expect(h.spawnCount()).toBe(1);
+  });
+
+  it('keeps the owed record when the daily copy fails', async () => {
+    const h = makeHarness({ spawnThrows: true });
+    fs.writeFileSync(markerPath(h), JSON.stringify({ dueAt: Date.now() }));
+
+    await expect(h.service.resumeInterruptedDaily()).resolves.toBeNull();
+    expect(fs.existsSync(markerPath(h))).toBe(true);
+  });
+
+  it('an earlier owed record keeps its due time when the next daily backup fires', async () => {
+    const governor = makeGovernor();
+    const h = makeHarness({ governor });
+    const dueAt = Date.now() - DAILY_BACKUP_MAX_DEFER_MS / 2;
+    fs.writeFileSync(markerPath(h), JSON.stringify({ dueAt }));
+
+    const pending = h.service.backup('daily');
+    await untilHeld(governor);
+
+    const [{ maxDeferMs }] = governor.whenClear.mock.calls[0];
+    expect(maxDeferMs).toBeLessThanOrEqual(DAILY_BACKUP_MAX_DEFER_MS / 2);
+    expect(JSON.parse(fs.readFileSync(markerPath(h), 'utf8'))).toEqual({ dueAt });
+    governor.release('clear');
+    await pending;
+  });
+
+  it('treats a malformed owed record as owed now, with a warning', async () => {
+    const h = makeHarness();
+    fs.writeFileSync(markerPath(h), '{not json');
+
+    await expect(h.service.resumeInterruptedDaily()).resolves.not.toBeNull();
+    expect(h.spawnCount()).toBe(1);
+    expect(h.logger.entries).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        message:
+          '[persistence-sqlite] daily backup marker malformed — treating the backup as owed',
+      }),
+    );
+  });
 });
 
 // ── rotation ────────────────────────────────────────────────────────────────
 
 describe('KEEP_BY_KIND', () => {
-  it('is the one keep policy: pre-migration 1, daily 7, reset bounded', () => {
+  it('is the one keep policy: pre-migration 1, daily 3, reset bounded', () => {
     expect(KEEP_BY_KIND['pre-migration']).toBe(1);
-    expect(KEEP_BY_KIND.daily).toBe(7);
+    expect(KEEP_BY_KIND.daily).toBe(3);
     expect(KEEP_BY_KIND.reset).toBe(2);
     // No kind is unbounded.
     for (const keep of Object.values(KEEP_BY_KIND)) {
@@ -954,7 +1160,7 @@ describe('SqliteBackupService.rotate', () => {
     }
   }
 
-  it('keeps the 3 newest pre-migration files and deletes the rest', () => {
+  it('keeps the 3 newest pre-migration files and deletes the rest', async () => {
     const h = makeHarness();
     const names = [
       'ptah.pre-migration-20250101T120000Z.sqlite',
@@ -965,7 +1171,7 @@ describe('SqliteBackupService.rotate', () => {
     ];
     seed(h.tmpDir, names);
 
-    h.service.rotate('pre-migration', 3);
+    await h.service.rotate('pre-migration', 3);
 
     const remaining = fs
       .readdirSync(h.tmpDir)
@@ -973,7 +1179,7 @@ describe('SqliteBackupService.rotate', () => {
     expect(remaining.sort()).toEqual(names.slice(2).sort());
   });
 
-  it('never counts a -wal or -shm sidecar as a backup', () => {
+  it('never counts a -wal or -shm sidecar as a backup', async () => {
     // A read-write validation connection can leave `<file>-wal` / `-shm`
     // beside the artifact. They carry the backup's own prefix and sort AFTER
     // it, so if rotation counted them they would take keep slots and evict
@@ -989,14 +1195,14 @@ describe('SqliteBackupService.rotate', () => {
       'ptah.pre-migration-20250102T120000Z.sqlite-shm',
     ]);
 
-    h.service.rotate('pre-migration', 2);
+    await h.service.rotate('pre-migration', 2);
 
     for (const name of real) {
       expect(fs.existsSync(path.join(h.tmpDir, name))).toBe(true);
     }
   });
 
-  it('keeps the newest N across mixed old/new seconds and excludes sidecars', () => {
+  it('keeps the newest N across mixed old/new seconds and excludes sidecars', async () => {
     const h = makeHarness();
     const oldest = 'ptah.pre-migration-20250101T120000Z.sqlite';
     const middle =
@@ -1011,7 +1217,7 @@ describe('SqliteBackupService.rotate', () => {
       `${newest}-shm`,
     ]);
 
-    h.service.rotate('pre-migration', 2);
+    await h.service.rotate('pre-migration', 2);
 
     expect(fs.existsSync(path.join(h.tmpDir, oldest))).toBe(false);
     expect(fs.existsSync(path.join(h.tmpDir, middle))).toBe(true);
@@ -1020,19 +1226,19 @@ describe('SqliteBackupService.rotate', () => {
     expect(fs.existsSync(path.join(h.tmpDir, `${newest}-shm`))).toBe(true);
   });
 
-  it('ignores a young staging file without sweeping or counting it', () => {
+  it('ignores a young staging file without sweeping or counting it', async () => {
     const h = makeHarness();
     const final = 'ptah.pre-migration-20250101T120000Z.sqlite';
     const staging = `${final}.11111111.tmp`;
     seed(h.tmpDir, [final, staging]);
 
-    h.service.rotate('pre-migration', 1);
+    await h.service.rotate('pre-migration', 1);
 
     expect(fs.existsSync(path.join(h.tmpDir, final))).toBe(true);
     expect(fs.existsSync(path.join(h.tmpDir, staging))).toBe(true);
   });
 
-  it('sweeps an old staging file and its sidecars', () => {
+  it('sweeps an old staging file and its sidecars', async () => {
     const h = makeHarness();
     const staging =
       'ptah.pre-migration-20250101T120000Z.sqlite.22222222.tmp';
@@ -1043,12 +1249,28 @@ describe('SqliteBackupService.rotate', () => {
     const old = new Date(Date.now() - 2 * BACKUP_WORKER_BUDGET_MS - 1);
     for (const target of paths) fs.utimesSync(target, old, old);
 
-    h.service.rotate('pre-migration', 1);
+    await h.service.rotate('pre-migration', 1);
 
     for (const target of paths) expect(fs.existsSync(target)).toBe(false);
   });
 
-  it('is a no-op when keep=0', () => {
+  it('sweeps only own stale staging names and logs each deletion by name and size', async () => {
+    const h = makeHarness();
+    const own = 'ptah.pre-migration-20250101T120000Z.sqlite.22222222.tmp';
+    const foreign = 'ptah.pre-migration-garbage.12345678.tmp';
+    seed(h.tmpDir, [own, foreign]);
+    const old = new Date(Date.now() - 2 * BACKUP_WORKER_BUDGET_MS - 60_000);
+    for (const name of [own, foreign]) fs.utimesSync(path.join(h.tmpDir, name), old, old);
+    await h.service.rotate('pre-migration', 1);
+    expect(fs.existsSync(path.join(h.tmpDir, own))).toBe(false);
+    expect(fs.existsSync(path.join(h.tmpDir, foreign))).toBe(true);
+    const removed = h.logger.entries.filter((entry) => entry.message.includes('backup artifact discarded'));
+    expect(removed).toHaveLength(1);
+    expect(removed[0].context).toMatchObject({ file: own, sizeBytes: expect.any(Number) });
+    expect(JSON.stringify(removed)).not.toContain(h.tmpDir);
+  });
+
+  it('is a no-op when keep=0', async () => {
     // No kind maps to 0 in KEEP_BY_KIND any more; this pins the guard itself
     // so a caller passing a non-positive keep can never delete every backup.
     const h = makeHarness();
@@ -1059,14 +1281,14 @@ describe('SqliteBackupService.rotate', () => {
     ];
     seed(h.tmpDir, names);
 
-    h.service.rotate('pre-migration', 0);
+    await h.service.rotate('pre-migration', 0);
 
     for (const name of names) {
       expect(fs.existsSync(path.join(h.tmpDir, name))).toBe(true);
     }
   });
 
-  it('rotate(reset, KEEP_BY_KIND.reset) keeps the newest 2 reset backups', () => {
+  it('rotate(reset, KEEP_BY_KIND.reset) keeps the newest 2 reset backups', async () => {
     const h = makeHarness();
     const names = [
       'ptah.reset-20250101T120000Z.sqlite',
@@ -1079,7 +1301,7 @@ describe('SqliteBackupService.rotate', () => {
     const other = 'ptah.pre-migration-20250101T120000Z.sqlite';
     seed(h.tmpDir, [...names, other]);
 
-    h.service.rotate('reset', KEEP_BY_KIND.reset);
+    await h.service.rotate('reset', KEEP_BY_KIND.reset);
 
     const remaining = fs
       .readdirSync(h.tmpDir)
@@ -1088,7 +1310,7 @@ describe('SqliteBackupService.rotate', () => {
     expect(fs.existsSync(path.join(h.tmpDir, other))).toBe(true);
   });
 
-  it('is a no-op when the file count is within the keep limit', () => {
+  it('is a no-op when the file count is within the keep limit', async () => {
     const h = makeHarness();
     const names = [
       'ptah.pre-migration-20250101T120000Z.sqlite',
@@ -1096,16 +1318,70 @@ describe('SqliteBackupService.rotate', () => {
     ];
     seed(h.tmpDir, names);
 
-    h.service.rotate('pre-migration', 3);
+    await h.service.rotate('pre-migration', 3);
 
     for (const name of names) {
       expect(fs.existsSync(path.join(h.tmpDir, name))).toBe(true);
     }
   });
 
-  it('is non-fatal when the backup directory does not exist', () => {
+  it('daily rotation keeps newest 3, spares foreign files and the live DB, logs name+size', async () => {
     const h = makeHarness();
-    expect(() => h.service.rotate('daily', 7)).not.toThrow();
+    const dir = path.join(h.tmpDir, 'backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const daily = [1, 2, 3, 4, 5].map((d) => `ptah-2025-01-0${d}.sqlite`);
+    const foreign = ['ptah-notes.sqlite', 'ptah-2025-01-01.sqlite-wal', 'other.txt'];
+    for (const name of [...daily, ...foreign]) {
+      fs.writeFileSync(path.join(dir, name), 'twelve bytes');
+    }
+
+    await h.service.rotate('daily', KEEP_BY_KIND.daily);
+
+    expect(fs.readdirSync(dir).sort()).toEqual(
+      [...daily.slice(2), ...foreign].sort(),
+    );
+    expect(fs.existsSync(path.join(h.tmpDir, 'ptah.sqlite'))).toBe(true);
+    const logged = h.logger.entries.filter((e) =>
+      e.message.includes('backup rotated (deleted)'),
+    );
+    expect(logged.map((e) => e.context)).toEqual([
+      { file: 'ptah-2025-01-02.sqlite', sizeBytes: 12, kind: 'daily' },
+      { file: 'ptah-2025-01-01.sqlite', sizeBytes: 12, kind: 'daily' },
+    ]);
+    expect(JSON.stringify(logged)).not.toContain(h.tmpDir);
+  });
+
+  it('rotation never deletes the live database even with a look-alike prefix', async () => {
+    const h = makeHarness();
+    fs.writeFileSync(path.join(h.tmpDir, 'ptah.reset-20250101T120000Z.sqlite'), 'x');
+    await h.service.rotate('reset', 1);
+    await h.service.rotate('pre-migration', 1);
+    expect(fs.readFileSync(path.join(h.tmpDir, 'ptah.sqlite'), 'utf8')).toBe(
+      'source-database-placeholder',
+    );
+  });
+
+  it('is non-fatal when the backup directory does not exist', async () => {
+    const h = makeHarness();
+    await expect(h.service.rotate('daily', 7)).resolves.toBeUndefined();
+  });
+
+  it('rotates without synchronous filesystem calls', async () => {
+    const h = makeHarness();
+    const old = 'ptah.pre-migration-20250101T120000Z.sqlite';
+    const newest = 'ptah.pre-migration-20250102T120000Z.sqlite';
+    fs.writeFileSync(path.join(h.tmpDir, old), 'old');
+    fs.writeFileSync(path.join(h.tmpDir, newest), 'new');
+    const nativeFs = jest.requireActual<typeof import('node:fs')>('node:fs');
+    const syncCalls = ['readdirSync', 'existsSync', 'statSync', 'unlinkSync'] as const;
+    const spies = syncCalls.map((name) => jest.spyOn(nativeFs, name));
+    try {
+      await h.service.rotate('pre-migration', 1);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    expect(fs.existsSync(path.join(h.tmpDir, old))).toBe(false);
   });
 });
 

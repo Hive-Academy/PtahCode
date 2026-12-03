@@ -10,24 +10,36 @@ import {
   OnDestroy,
   DestroyRef,
 } from '@angular/core';
-import {
-  LucideAngularModule,
-  Search,
-  Check,
-  ShieldCheck,
-  BadgeCheck,
-  KeyRound,
-  Sparkles,
-  Trash2,
-} from 'lucide-angular';
+import { LucideAngularModule, Search, KeyRound, Trash2 } from 'lucide-angular';
+import { MARKETPLACE_RPC_TIMEOUTS } from '@ptah-extension/chat-ui';
 import { ClaudeRpcService } from '@ptah-extension/core';
-import { JsonSchemaFormComponent, JsonSchemaObject } from '@ptah-extension/ui';
+import {
+  BrandMarkComponent,
+  CatalogCardComponent,
+  CatalogCardSkeletonComponent,
+  CatalogGridComponent,
+  JsonSchemaFormComponent,
+  JsonSchemaObject,
+  MonogramTileComponent,
+  StorefrontPanelComponent,
+  resolveListingBrandSlug,
+  type CatalogCardBadge,
+  PtahAlertComponent,
+  PtahButtonDirective,
+  PtahBadgeDirective,
+  PtahInputDirective,
+} from '@ptah-extension/ui';
 import type {
   McpRegistryEntry,
   McpRegistryConnection,
   SmitheryConnectionStatus,
   SmitheryConnectionSummary,
 } from '@ptah-extension/shared';
+import type { ProviderStatus } from './data/provider-row';
+import {
+  StatusPillComponent,
+  statusPresentation,
+} from './ui/status-pill.component';
 
 /**
  * Phase of the in-flight setup for the currently expanded server.
@@ -61,6 +73,39 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
   { label: 'Productivity', query: 'productivity' },
   { label: 'Data', query: 'database' },
 ] as const;
+
+/** One browse entry as the catalog card renders it. */
+interface SmitheryServerCard {
+  readonly server: McpRegistryEntry;
+  readonly title: string;
+  readonly meta: readonly string[];
+  readonly badge: CatalogCardBadge | null;
+  /** From `resolveListingBrandSlug`; `null` renders a monogram. */
+  readonly brandSlug: string | null;
+}
+
+/** The three connection states this surface distinguishes. */
+type ConnectionState = 'connected' | 'needs-auth' | 'error';
+
+/** Fold a Smithery connection status into the states this surface shows. */
+function connectionState(status: SmitheryConnectionStatus): ConnectionState {
+  if (status === 'connected') return 'connected';
+  if (status === 'error') return 'error';
+  return 'needs-auth';
+}
+
+/** The `statusPresentation()` status that words each connection state. */
+const PILL_STATUS: Readonly<Record<ConnectionState, ProviderStatus>> = {
+  connected: 'connected',
+  'needs-auth': 'needs-auth',
+  error: 'failed',
+};
+
+const INSTALLED_BADGE: CatalogCardBadge = {
+  label: 'Installed',
+  tone: 'success',
+};
+const VERIFIED_BADGE: CatalogCardBadge = { label: 'Verified', tone: 'info' };
 
 /**
  * SmitherySurfaceComponent — the Smithery provider surface mounted by the
@@ -99,12 +144,31 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
  *
  * Complexity Level: 3 — key-gate state machine + paginated browse + category
  * chips + per-server config form + validate→install→installed flow. Patterns:
- * signal state, debounced search, cursor pagination, DaisyUI cards.
+ * signal state, debounced search, cursor pagination, storefront catalog cards.
+ *
+ * Marks come from `resolveListingBrandSlug` (a vendor mark only for a
+ * catalogue endpoint or an allowlisted namespace, else a monogram); remote
+ * listing icons are never rendered. Status words come from
+ * `statusPresentation()`.
  */
 @Component({
   selector: 'ptah-smithery-surface',
   standalone: true,
-  imports: [LucideAngularModule, JsonSchemaFormComponent],
+  imports: [
+    PtahAlertComponent,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahInputDirective,
+    LucideAngularModule,
+    JsonSchemaFormComponent,
+    BrandMarkComponent,
+    CatalogCardComponent,
+    CatalogCardSkeletonComponent,
+    CatalogGridComponent,
+    MonogramTileComponent,
+    StorefrontPanelComponent,
+    StatusPillComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-3">
@@ -113,44 +177,49 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
         <div class="flex items-center justify-center py-8">
           <span class="loading loading-spinner loading-md"></span>
         </div>
+      } @else if (keyStatus() === 'error') {
+        <!-- Status check failed: the key may be saved, so no key form here. -->
+        <ptah-alert
+          tone="error"
+          [compact]="true"
+          live="assertive"
+          data-testid="smithery-key-status-error"
+        >
+          <span>{{ keyStatusError() }}</span>
+          <button
+            alertAction
+            ptahButton
+            variant="ghost"
+            size="xs"
+            (click)="retryKeyStatus()"
+            type="button"
+          >
+            Retry
+          </button>
+        </ptah-alert>
       } @else {
         @if (keyStatus() === 'not-configured' || showKeyForm()) {
           <!-- Connect prompt: enter an API key before any browse RPC fires. -->
-          <div
-            class="rounded-lg border border-base-300 bg-base-200/40 p-4 space-y-3"
+          <ptah-storefront-panel
+            heading="Connect Smithery"
+            subtitle="Enter a Smithery API key to browse and install hosted MCP servers."
+            [headingLevel]="2"
           >
-            <div class="flex items-center gap-2">
-              <div
-                class="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0"
-              >
-                <lucide-angular
-                  [img]="KeyRoundIcon"
-                  class="w-4 h-4 text-primary"
-                  aria-hidden="true"
-                />
-              </div>
-              <div>
-                <h3 class="text-sm font-semibold text-base-content">
-                  Connect Smithery
-                </h3>
-                <p class="text-[11px] text-base-content-muted">
-                  Enter a Smithery API key to browse and install hosted MCP
-                  servers.
-                </p>
-              </div>
-            </div>
-
+            <span panel-mark [class]="keyTileClass" aria-hidden="true">
+              <lucide-angular [img]="KeyRoundIcon" class="w-4 h-4" />
+            </span>
             @if (keyError()) {
-              <div class="alert alert-error alert-sm py-1 px-2">
+              <div class="alert alert-error alert-sm py-1 px-2 mb-3">
                 <span class="text-xs">{{ keyError() }}</span>
               </div>
             }
-
             <form class="space-y-2" (submit)="saveKey($event)">
               <input
+                ptahInput
+                size="sm"
                 type="password"
                 autocomplete="off"
-                class="input input-bordered input-sm w-full text-xs"
+                class="w-full text-xs"
                 placeholder="Smithery API key"
                 [value]="keyInput()"
                 (input)="onKeyInput($event)"
@@ -158,7 +227,9 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
               />
               <button
                 type="submit"
-                class="btn btn-primary btn-sm w-full"
+                ptahButton
+                variant="primary"
+                class="w-full"
                 [disabled]="isSavingKey() || keyInput().trim().length === 0"
               >
                 @if (isSavingKey()) {
@@ -169,73 +240,48 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                 }
               </button>
             </form>
-            <p class="text-[10px] text-base-content-muted text-center">
+            <p class="text-[10px] text-base-content-muted text-center mt-2">
               Your key is stored encrypted by Ptah and never leaves your
               machine.
             </p>
-          </div>
+          </ptah-storefront-panel>
         }
 
         @if (keyStatus() === 'configured') {
-          <!-- Account: the namespace every Ptah install lands in. -->
-          <div
-            class="rounded-lg border border-base-300 bg-base-200/40 p-3 flex items-center gap-2"
-          >
-            <div
-              class="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0"
-            >
-              <lucide-angular
-                [img]="KeyRoundIcon"
-                class="w-4 h-4 text-primary"
-                aria-hidden="true"
-              />
-            </div>
-            <div class="flex-1 min-w-0">
-              <div
-                class="text-[10px] text-base-content-muted uppercase tracking-wide font-medium"
-              >
-                Smithery account
+          <!-- Account: the namespace every Ptah install lands in, and its connections. -->
+          <ptah-storefront-panel heading="Smithery account" [headingLevel]="2">
+            <span panel-mark [class]="keyTileClass" aria-hidden="true">
+              <lucide-angular [img]="KeyRoundIcon" class="w-4 h-4" />
+            </span>
+            @if (activeNamespace(); as namespace) {
+              <div class="text-xs font-medium text-base-content truncate">
+                {{ namespace }}
               </div>
-              @if (activeNamespace(); as namespace) {
-                <div class="text-xs font-medium text-base-content truncate">
-                  {{ namespace }}
-                </div>
-                @if (namespaces().length > 1) {
-                  <div class="text-[10px] text-base-content-muted">
-                    {{ namespaces().length }} namespaces — Ptah installs into
-                    the first.
-                  </div>
-                }
-              } @else {
-                <div class="text-xs text-warning">
-                  {{ accountError() ?? 'No namespace found for this API key.' }}
+              @if (namespaces().length > 1) {
+                <div class="text-[10px] text-base-content-muted">
+                  {{ namespaces().length }} namespaces — Ptah installs into the
+                  first.
                 </div>
               }
-            </div>
-            <button
-              class="btn btn-ghost btn-xs border border-base-300 shrink-0"
-              type="button"
-              (click)="toggleKeyForm()"
-            >
-              {{ showKeyForm() ? 'Cancel' : 'Change key' }}
-            </button>
-          </div>
+            } @else {
+              <div class="text-xs text-warning">
+                {{ accountError() ?? 'No namespace found for this API key.' }}
+              </div>
+            }
 
-          <!-- Connections in the active namespace. -->
-          @if (connections().length > 0) {
-            <div>
-              <div
-                class="text-[11px] text-base-content-muted uppercase tracking-wide mb-1.5 font-medium"
+            @if (connections().length > 0) {
+              <h3
+                class="text-[11px] text-base-content-muted uppercase tracking-wide mt-3 mb-1.5 font-medium"
               >
                 Connections
-              </div>
-              <div class="space-y-1.5">
+              </h3>
+              <ul class="space-y-1.5">
                 @for (
                   connection of connections();
                   track connection.connectionId
                 ) {
-                  <div
-                    class="rounded-lg border border-base-300 bg-base-200/30 flex items-start gap-2 p-2"
+                  <li
+                    class="rounded-lg border border-base-300 bg-base-100 flex items-start gap-2 p-2"
                   >
                     <div class="flex-1 min-w-0">
                       <div class="flex items-center gap-1.5 flex-wrap">
@@ -243,37 +289,12 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                           class="text-xs font-medium text-base-content truncate"
                           >{{ connection.name }}</span
                         >
-                        @switch (connection.status) {
-                          @case ('connected') {
-                            <span
-                              class="badge badge-xs badge-success text-[10px] gap-0.5"
-                            >
-                              <lucide-angular
-                                [img]="CheckIcon"
-                                class="w-2 h-2"
-                                aria-hidden="true"
-                              />
-                              Connected
-                            </span>
-                          }
-                          @case ('error') {
-                            <span
-                              class="badge badge-xs badge-error text-[10px]"
-                            >
-                              Error
-                            </span>
-                          }
-                          @default {
-                            <span
-                              class="badge badge-xs badge-warning text-[10px]"
-                            >
-                              Needs authorization
-                            </span>
-                          }
-                        }
+                        <ptah-status-pill
+                          [status]="connectionPillStatus(connection)"
+                        />
                         @if (connection.managedByPtah) {
                           <span
-                            class="badge badge-xs badge-neutral text-[10px]"
+                            ptahBadge size="xs"
                           >
                             Managed by Ptah
                           </span>
@@ -292,7 +313,8 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                         connection.status !== 'connected'
                       ) {
                         <button
-                          class="btn btn-ghost btn-xs border border-base-300"
+                          ptahButton
+                          size="xs"
                           type="button"
                           [disabled]="isConnectionBusy(connection)"
                           (click)="authorizeConnection(connection)"
@@ -309,7 +331,10 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                       }
                       @if (connection.managedByPtah && connection.serverKey) {
                         <button
-                          class="btn btn-ghost btn-xs text-error"
+                          ptahButton
+                          variant="ghost"
+                          size="xs"
+                          tone="danger"
                           type="button"
                           [disabled]="isConnectionBusy(connection)"
                           (click)="removeConnection(connection)"
@@ -324,29 +349,42 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                         </button>
                       }
                     </div>
-                  </div>
+                  </li>
                 }
-              </div>
+              </ul>
               @if (connectionsError(); as error) {
                 <p class="text-[10px] text-warning mt-1">{{ error }}</p>
               }
+            } @else if (connectionsError(); as error) {
+              <div class="alert alert-warning alert-sm py-1 px-2 mt-3">
+                <span class="text-xs">{{ error }}</span>
+              </div>
+            }
+            <div panel-footer>
+              <button
+                ptahButton
+                size="xs"
+                type="button"
+                (click)="toggleKeyForm()"
+              >
+                {{ showKeyForm() ? 'Cancel' : 'Change key' }}
+              </button>
             </div>
-          } @else if (connectionsError(); as error) {
-            <div class="alert alert-warning alert-sm py-1 px-2">
-              <span class="text-xs">{{ error }}</span>
-            </div>
-          }
+          </ptah-storefront-panel>
 
           <!-- Configured: browse Smithery servers. -->
           <div class="relative">
-            <lucide-angular
-              [img]="SearchIcon"
-              class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-base-content-muted"
+            <span
+              class="absolute left-2.5 top-1/2 -translate-y-1/2 flex text-base-content-muted"
               aria-hidden="true"
-            />
+            >
+              <lucide-angular [img]="SearchIcon" class="w-3.5 h-3.5" />
+            </span>
             <input
+              ptahInput
+              size="sm"
               type="text"
-              class="input input-bordered input-sm w-full pl-8 text-xs"
+              class="w-full pl-8 text-xs"
               placeholder="Search Smithery servers..."
               [value]="searchQuery()"
               (input)="onSearchInput($event)"
@@ -360,15 +398,19 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
           </div>
 
           <!-- Category chips: curated search queries (Smithery has no category field). -->
-          <div class="flex gap-1 flex-wrap">
+          <div
+            class="flex gap-1 flex-wrap"
+            role="group"
+            aria-label="Filter by category"
+          >
             @for (cat of categories; track cat.label) {
               <button
                 type="button"
-                class="btn btn-xs rounded-full normal-case font-medium"
-                [class.btn-primary]="isCategoryActive(cat)"
-                [class.btn-ghost]="!isCategoryActive(cat)"
-                [class.border-base-300]="!isCategoryActive(cat)"
-                [attr.aria-pressed]="isCategoryActive(cat)"
+                ptahButton
+                size="xs"
+                shape="pill"
+                [variant]="isCategoryActive(cat) ? 'primary' : 'ghost'"
+                [selected]="isCategoryActive(cat)"
                 (click)="selectCategory(cat)"
               >
                 {{ cat.label }}
@@ -380,7 +422,9 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
             <div class="alert alert-error alert-sm py-1 px-2">
               <span class="text-xs">{{ browseError() }}</span>
               <button
-                class="btn btn-ghost btn-xs"
+                ptahButton
+                variant="ghost"
+                size="xs"
                 (click)="browseError.set(null)"
                 type="button"
               >
@@ -391,168 +435,57 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
 
           <div>
             @if (isLoadingInitial()) {
-              @for (i of [1, 2, 3, 4, 5]; track i) {
-                <div class="skeleton h-16 w-full rounded-lg mb-1.5"></div>
-              }
+              <ptah-catalog-grid ariaLabel="Loading Smithery servers">
+                @for (i of [1, 2, 3, 4]; track i) {
+                  <ptah-catalog-card-skeleton role="listitem" />
+                }
+              </ptah-catalog-grid>
             } @else {
-              <div
+              <h2
                 class="text-[11px] text-base-content-muted uppercase tracking-wide mb-1.5 font-medium"
               >
                 {{ listHeading() }}
-              </div>
-              @if (servers().length === 0) {
+              </h2>
+              @if (serverCards().length === 0) {
                 <div class="text-xs text-base-content-muted text-center py-4">
                   {{ emptyMessage() }}
                 </div>
-              }
-              <div class="space-y-1.5">
-                @for (server of servers(); track server.name) {
-                  <div
-                    class="rounded-lg border border-base-300 bg-base-200/30 hover:bg-base-200/60 transition-colors"
-                  >
-                    <div class="flex items-start gap-2 p-2">
-                      <!-- Logo / lettered fallback avatar -->
-                      @if (iconSrc(server); as src) {
-                        <!-- eslint-disable @angular-eslint/template/prefer-ngsrc -- remote logos have unknown dimensions and need an (error) fallback; NgOptimizedImage is unsuitable -->
-                        <img
-                          [attr.src]="src"
-                          [attr.alt]="cardTitle(server) + ' logo'"
-                          class="w-8 h-8 rounded-lg object-cover bg-base-300 shrink-0"
-                          loading="lazy"
-                          (error)="onIconError(src)"
+              } @else {
+                <ptah-catalog-grid>
+                  @for (card of serverCards(); track card.server.name) {
+                    <ptah-catalog-card
+                      role="listitem"
+                      [heading]="card.title"
+                      [description]="
+                        card.server.description || 'No description available'
+                      "
+                      [meta]="card.meta"
+                      [badge]="card.badge"
+                    >
+                      @if (card.brandSlug; as slug) {
+                        <ptah-brand-mark
+                          card-mark
+                          size="lg"
+                          [brandSlug]="slug"
+                          [label]="card.title"
                         />
-                        <!-- eslint-enable @angular-eslint/template/prefer-ngsrc -->
                       } @else {
-                        <div
-                          class="w-8 h-8 rounded-lg bg-base-300 border border-base-300 flex items-center justify-center shrink-0"
-                          aria-hidden="true"
-                        >
-                          <span
-                            class="text-sm font-semibold text-base-content-muted"
-                          >
-                            {{ avatarLetter(server) }}
-                          </span>
-                        </div>
+                        <ptah-monogram-tile
+                          card-mark
+                          size="lg"
+                          [label]="card.title"
+                        />
                       }
-
-                      <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            class="text-xs font-medium text-base-content truncate"
-                            >{{ cardTitle(server) }}</span
-                          >
-                          @if (server.verified) {
-                            <span
-                              class="badge badge-xs badge-info text-[10px] gap-0.5"
-                            >
-                              <lucide-angular
-                                [img]="BadgeCheckIcon"
-                                class="w-2 h-2"
-                                aria-hidden="true"
-                              />
-                              Verified
-                            </span>
-                          }
-                          @if (server.scanPassed) {
-                            <span
-                              class="badge badge-xs badge-success text-[10px] gap-0.5"
-                            >
-                              <lucide-angular
-                                [img]="ShieldCheckIcon"
-                                class="w-2 h-2"
-                                aria-hidden="true"
-                              />
-                              Scan passed
-                            </span>
-                          }
-                          @if (server.bySmithery) {
-                            <span
-                              class="badge badge-xs badge-neutral text-[10px] gap-0.5"
-                            >
-                              <lucide-angular
-                                [img]="SparklesIcon"
-                                class="w-2 h-2"
-                                aria-hidden="true"
-                              />
-                              Managed
-                            </span>
-                          }
-                          @if (isInstalled(server.name)) {
-                            <!-- The badge reports the CONNECTION, not the
-                               manifest: an installed server whose upstream
-                               authorization never completed is not usable. -->
-                            @switch (installedBadge(server.name)) {
-                              @case ('connected') {
-                                <span
-                                  class="badge badge-xs badge-success text-[10px] gap-0.5"
-                                >
-                                  <lucide-angular
-                                    [img]="CheckIcon"
-                                    class="w-2 h-2"
-                                    aria-hidden="true"
-                                  />
-                                  Connected
-                                </span>
-                              }
-                              @case ('needs-auth') {
-                                <span
-                                  class="badge badge-xs badge-warning text-[10px]"
-                                >
-                                  Needs authorization
-                                </span>
-                              }
-                              @case ('error') {
-                                <span
-                                  class="badge badge-xs badge-error text-[10px]"
-                                >
-                                  Error
-                                </span>
-                              }
-                              @default {
-                                <span
-                                  class="badge badge-xs badge-primary text-[10px] gap-0.5"
-                                >
-                                  <lucide-angular
-                                    [img]="CheckIcon"
-                                    class="w-2 h-2"
-                                    aria-hidden="true"
-                                  />
-                                  Installed
-                                </span>
-                              }
-                            }
-                          }
-                        </div>
-                        <div
-                          class="flex items-center gap-1 text-[10px] text-base-content-muted font-mono mt-0.5 truncate"
-                        >
-                          <span class="truncate">{{ server.name }}</span>
-                          @if (hasUseCount(server)) {
-                            <span aria-hidden="true">·</span>
-                            <span class="whitespace-nowrap"
-                              >{{
-                                formatUseCount(server.useCount ?? 0)
-                              }}
-                              uses</span
-                            >
-                          }
-                        </div>
-                        <p
-                          class="text-[11px] text-base-content-muted leading-relaxed line-clamp-2 mt-0.5"
-                        >
-                          {{ server.description || 'No description available' }}
-                        </p>
-                      </div>
-                      <div class="shrink-0 flex items-center gap-1">
-                        @if (isInstalled(server.name)) {
+                      <div card-actions class="flex items-center gap-2">
+                        @if (isInstalled(card.server.name)) {
                           <button
-                            class="btn btn-ghost btn-xs border border-base-300"
-                            [disabled]="isUninstalling(server.name)"
-                            (click)="uninstall(server)"
+                            ptahButton
+                            [disabled]="isUninstalling(card.server.name)"
+                            (click)="uninstall(card.server)"
                             type="button"
-                            [attr.aria-label]="'Remove ' + cardTitle(server)"
+                            [attr.aria-label]="'Remove ' + card.title"
                           >
-                            @if (isUninstalling(server.name)) {
+                            @if (isUninstalling(card.server.name)) {
                               <span
                                 class="loading loading-spinner loading-xs"
                               ></span>
@@ -563,48 +496,53 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                           </button>
                         }
                         <button
-                          class="btn btn-xs"
-                          [class.btn-primary]="!isInstalled(server.name)"
-                          [class.btn-ghost]="isInstalled(server.name)"
-                          [class.border-base-300]="isInstalled(server.name)"
-                          [disabled]="isBusy(server.name)"
-                          (click)="toggleInstallPanel(server)"
+                          ptahButton
+                          [variant]="
+                            isInstalled(card.server.name) ? 'ghost' : 'primary'
+                          "
+                          [disabled]="isBusy(card.server.name)"
+                          (click)="toggleInstallPanel(card.server)"
                           type="button"
+                          [attr.aria-expanded]="
+                            expandedName() === card.server.name
+                          "
                           [attr.aria-label]="
-                            (isInstalled(server.name)
+                            (isInstalled(card.server.name)
                               ? 'Reconfigure '
-                              : 'Install ') + cardTitle(server)
+                              : 'Install ') + card.title
                           "
                         >
-                          @if (isBusy(server.name)) {
+                          @if (isBusy(card.server.name)) {
                             <span
                               class="loading loading-spinner loading-xs"
                             ></span>
-                          } @else if (expandedName() === server.name) {
+                          } @else if (expandedName() === card.server.name) {
                             Cancel
-                          } @else if (isInstalled(server.name)) {
+                          } @else if (isInstalled(card.server.name)) {
                             Reconfigure
                           } @else {
                             Install
                           }
                         </button>
                       </div>
-                    </div>
+                    </ptah-catalog-card>
 
-                    @if (expandedName() === server.name) {
-                      <div class="px-2 pb-2">
-                        <div
-                          class="p-2 rounded-lg bg-base-300/50 border border-base-300 space-y-2"
+                    @if (expandedName() === card.server.name) {
+                      <!-- Setup form: a full-width row under the card that opened it. -->
+                      <div role="listitem" class="col-span-full">
+                        <ptah-storefront-panel
+                          [heading]="'Set up ' + card.title"
+                          [subtitle]="card.server.name"
                         >
                           @if (isLoadingDetails()) {
                             <div class="skeleton h-8 w-full rounded"></div>
-                            <div class="skeleton h-6 w-3/4 rounded"></div>
+                            <div class="skeleton h-6 w-3/4 rounded mt-2"></div>
+                          } @else if (detailError()) {
+                            <div class="text-xs text-error">
+                              {{ detailError() }}
+                            </div>
                           } @else {
-                            @if (detailError()) {
-                              <div class="text-xs text-error">
-                                {{ detailError() }}
-                              </div>
-                            } @else {
+                            <div class="space-y-2">
                               @if (activeConfigSchema(); as schema) {
                                 <div
                                   class="text-[10px] text-base-content-muted uppercase tracking-wide font-medium"
@@ -619,7 +557,7 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                                 />
                               } @else {
                                 <div
-                                  class="text-[11px] text-base-content-muted py-1"
+                                  class="text-[11px] text-base-content-muted"
                                 >
                                   No configuration required — one-click setup.
                                 </div>
@@ -655,7 +593,8 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                                 }
                                 @default {
                                   @if (
-                                    isInstalled(server.name) && !setupError()
+                                    isInstalled(card.server.name) &&
+                                    !setupError()
                                   ) {
                                     <div class="text-xs text-success">
                                       Installed — available in new chat
@@ -664,11 +603,18 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                                   }
                                 }
                               }
-
+                            </div>
+                          }
+                          @if (!isLoadingDetails() && !detailError()) {
+                            <div panel-footer>
                               <button
-                                class="btn btn-primary btn-xs w-full"
-                                [disabled]="!canSetup() || isBusy(server.name)"
-                                (click)="setupServer(server)"
+                                ptahButton
+                                variant="primary"
+                                size="sm"
+                                [disabled]="
+                                  !canSetup() || isBusy(card.server.name)
+                                "
+                                (click)="setupServer(card.server)"
                                 type="button"
                               >
                                 @switch (setupPhase()) {
@@ -685,7 +631,7 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                                     Installing...
                                   }
                                   @default {
-                                    @if (isInstalled(server.name)) {
+                                    @if (isInstalled(card.server.name)) {
                                       Update configuration
                                     } @else {
                                       Install server
@@ -693,19 +639,20 @@ const SMITHERY_CATEGORIES: readonly SmitheryCategory[] = [
                                   }
                                 }
                               </button>
-                            }
+                            </div>
                           }
-                        </div>
+                        </ptah-storefront-panel>
                       </div>
                     }
-                  </div>
-                }
-              </div>
+                  }
+                </ptah-catalog-grid>
+              }
 
               <!-- Load more: appends the next cursor page. -->
               @if (nextCursor()) {
                 <button
-                  class="btn btn-ghost btn-sm w-full mt-1.5 border border-base-300"
+                  ptahButton
+                  class="w-full mt-3"
                   type="button"
                   [disabled]="isLoadingMore()"
                   (click)="loadMore()"
@@ -757,20 +704,26 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
   public readonly serverUninstalled = output<string>();
 
   protected readonly SearchIcon = Search;
-  protected readonly CheckIcon = Check;
-  protected readonly ShieldCheckIcon = ShieldCheck;
-  protected readonly BadgeCheckIcon = BadgeCheck;
   protected readonly KeyRoundIcon = KeyRound;
-  protected readonly SparklesIcon = Sparkles;
   protected readonly Trash2Icon = Trash2;
+
+  /** Key icon tile of the gate and account panels; the tone sits on the tile. */
+  protected readonly keyTileClass =
+    'w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary';
 
   /** Curated category chips exposed to the template. */
   protected readonly categories = SMITHERY_CATEGORIES;
 
-  /** 'unknown' until status RPC resolves; gates ALL browse RPC. */
+  /**
+   * 'unknown' until status RPC resolves; gates ALL browse RPC. 'error' means
+   * the status could not be read (a key may still be saved), so the surface
+   * shows a Retry action rather than the API-key form.
+   */
   public readonly keyStatus = signal<
-    'unknown' | 'configured' | 'not-configured'
+    'unknown' | 'configured' | 'not-configured' | 'error'
   >('unknown');
+  /** Why the key status could not be read; set while keyStatus is 'error'. */
+  public readonly keyStatusError = signal<string | null>(null);
 
   public readonly keyInput = signal('');
   public readonly isSavingKey = signal(false);
@@ -818,9 +771,6 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
   public readonly isSearching = signal(false);
   public readonly browseError = signal<string | null>(null);
 
-  /** Remote icon srcs that failed to load → render the lettered fallback. */
-  public readonly failedIcons = signal<Set<string>>(new Set());
-
   public readonly expandedName = signal<string | null>(null);
   public readonly isLoadingDetails = signal(false);
   public readonly detailError = signal<string | null>(null);
@@ -849,6 +799,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
    * `displayServers()` as the single source of the visible browse list.
    */
   public readonly displayServers = computed(() => this.servers());
+
+  /** The browse list as catalog cards; re-derived when install state changes. */
+  public readonly serverCards = computed(() =>
+    this.servers().map((server) => this.toCard(server)),
+  );
 
   /** True when the active config form (if any) is satisfied. */
   public readonly canSetup = computed(
@@ -917,6 +872,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
         );
       }
     } catch {
+      // degradation-audit: reported - shown to the user through keyError; the
+      // key form stays open with its input.
       if (this.destroyed) return;
       this.keyError.set('Failed to save API key');
     } finally {
@@ -942,7 +899,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
    */
   private async loadAccount(): Promise<void> {
     try {
-      const result = await this.rpc.call('mcpDirectory:smitheryAccount', {});
+      const result = await this.rpc.call(
+        'mcpDirectory:smitheryAccount',
+        {},
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (!result.isSuccess()) {
         this.accountError.set(
@@ -954,6 +915,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       this.activeNamespace.set(result.data.activeNamespace);
       this.accountError.set(result.data.error ?? null);
     } catch {
+      // degradation-audit: reported - shown to the user through accountError;
+      // the browse list is left as it is.
       if (this.destroyed) return;
       this.accountError.set('Failed to read Smithery account');
     }
@@ -965,6 +928,7 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       const result = await this.rpc.call(
         'mcpDirectory:listSmitheryConnections',
         {},
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_TWO_REQUEST_MS },
       );
       if (this.destroyed) return;
       if (!result.isSuccess()) {
@@ -976,6 +940,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       this.connections.set(result.data.connections);
       this.connectionsError.set(result.data.error ?? null);
     } catch {
+      // degradation-audit: reported - shown to the user through
+      // connectionsError; the browse list is left as it is.
       if (this.destroyed) return;
       this.connectionsError.set('Failed to load Smithery connections');
     }
@@ -999,9 +965,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     this.addToSet(this.connectionBusyIds, connection.connectionId);
     this.connectionsError.set(null);
     try {
-      const result = await this.rpc.call('mcpDirectory:openSmitherySetup', {
-        serverKey,
-      });
+      const result = await this.rpc.call(
+        'mcpDirectory:openSmitherySetup',
+        { serverKey },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_TWO_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (!result.isSuccess() || !result.data.opened) {
         // Nothing changed upstream, so do NOT re-read the list: a successful
@@ -1014,6 +982,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       }
       await this.loadConnections();
     } catch {
+      // degradation-audit: reported - shown to the user through
+      // connectionsError; the connection row stays unchanged.
       if (this.destroyed) return;
       this.connectionsError.set(
         `Could not open the setup page for ${connection.name}`,
@@ -1034,9 +1004,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     this.addToSet(this.connectionBusyIds, connection.connectionId);
     this.connectionsError.set(null);
     try {
-      const result = await this.rpc.call('mcpDirectory:uninstallSmithery', {
-        serverKey,
-      });
+      const result = await this.rpc.call(
+        'mcpDirectory:uninstallSmithery',
+        { serverKey },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (!result.isSuccess() || !result.data.success) {
         this.connectionsError.set(
@@ -1048,6 +1020,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       this.serverUninstalled.emit(serverKey);
       await Promise.all([this.loadConnections(), this.loadInstalled()]);
     } catch {
+      // degradation-audit: reported - shown to the user through
+      // connectionsError; the connection stays listed.
       if (this.destroyed) return;
       this.connectionsError.set(`Failed to remove ${connection.name}`);
     } finally {
@@ -1067,10 +1041,14 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     qualifiedName: string,
   ): 'installed' | 'connected' | 'needs-auth' | 'error' {
     const status = this.connectionStatusOf(qualifiedName);
-    if (status === null) return 'installed';
-    if (status === 'connected') return 'connected';
-    if (status === 'error') return 'error';
-    return 'needs-auth';
+    return status === null ? 'installed' : connectionState(status);
+  }
+
+  /** A connection row's pill status; the words come from `statusPresentation()`. */
+  public connectionPillStatus(
+    connection: SmitheryConnectionSummary,
+  ): ProviderStatus {
+    return PILL_STATUS[connectionState(connection.status)];
   }
 
   /** Connection status for a qualified name, or null when there is none. */
@@ -1122,27 +1100,47 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     this.searchTimeout = setTimeout(() => this.performSearch(query), 300);
   }
 
-  // ── Logos / avatars ─────────────────────────────────────────────────────────
-
-  /** Effective icon src for a card, or null when absent / previously failed. */
-  public iconSrc(server: McpRegistryEntry): string | null {
-    const src = server.icons?.[0]?.src;
-    if (!src) return null;
-    return this.failedIcons().has(src) ? null : src;
-  }
-
-  /** Remember a failed remote icon so the lettered avatar renders instead. */
-  public onIconError(src: string): void {
-    this.failedIcons.update((s) => new Set([...s, src]));
-  }
-
-  /** First letter of the card title for the fallback avatar. */
-  public avatarLetter(server: McpRegistryEntry): string {
-    const title = this.cardTitle(server).trim();
-    return (title.charAt(0) || '?').toUpperCase();
-  }
-
   // ── Card display helpers ────────────────────────────────────────────────────
+
+  /**
+   * One browse entry as a catalog card. The badge is the install state when
+   * installed, else Verified; the other trust signals move into the meta line.
+   */
+  private toCard(server: McpRegistryEntry): SmitheryServerCard {
+    const installed = this.isInstalled(server.name);
+    const trust = [
+      installed && server.verified ? VERIFIED_BADGE.label : '',
+      server.scanPassed ? 'Scan passed' : '',
+      server.bySmithery ? 'By Smithery' : '',
+    ].filter((word) => word.length > 0);
+    const uses = this.hasUseCount(server)
+      ? `${this.formatUseCount(server.useCount ?? 0)} uses`
+      : '';
+    return {
+      server,
+      title: this.cardTitle(server),
+      meta: [server.name, uses, trust.join(', ')],
+      badge: installed
+        ? this.installedCardBadge(server.name)
+        : server.verified
+          ? VERIFIED_BADGE
+          : null,
+      brandSlug: resolveListingBrandSlug({
+        registryName: server.name,
+        remoteUrls: (server.connections ?? []).flatMap((c) =>
+          c.deploymentUrl ? [c.deploymentUrl] : [],
+        ),
+      }),
+    };
+  }
+
+  /** An installed card's badge: its connection status, or plain Installed. */
+  private installedCardBadge(qualifiedName: string): CatalogCardBadge {
+    const state = this.installedBadge(qualifiedName);
+    if (state === 'installed') return INSTALLED_BADGE;
+    const { label, tone } = statusPresentation(PILL_STATUS[state]);
+    return { label, tone };
+  }
 
   /** Preferred card title: friendly displayName, else the qualified-name leaf. */
   public cardTitle(server: McpRegistryEntry): string {
@@ -1191,10 +1189,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     this.expandedName.set(server.name);
     this.isLoadingDetails.set(true);
     try {
-      const result = await this.rpc.call('mcpDirectory:getDetails', {
-        name: server.name,
-        source: 'smithery',
-      });
+      const result = await this.rpc.call(
+        'mcpDirectory:getDetails',
+        { name: server.name, source: 'smithery' },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (result.isSuccess()) {
         this.activeConfigSchema.set(
@@ -1205,6 +1204,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
         this.detailError.set(result.error ?? 'Failed to load server details');
       }
     } catch {
+      // degradation-audit: reported - shown to the user through detailError;
+      // the setup panel shows no config form.
       if (this.destroyed) return;
       this.detailError.set('Failed to load server details');
     } finally {
@@ -1251,10 +1252,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     this.setupError.set(null);
     this.setupPhase.set('validating');
     try {
-      const validation = await this.rpc.call('mcpDirectory:resolveSmithery', {
-        qualifiedName: server.name,
-        config,
-      });
+      const validation = await this.rpc.call(
+        'mcpDirectory:resolveSmithery',
+        { qualifiedName: server.name, config },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (!validation.isSuccess() || !validation.data.config) {
         this.setupError.set(
@@ -1265,10 +1267,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       }
 
       this.setupPhase.set('installing');
-      const installed = await this.rpc.call('mcpDirectory:installSmithery', {
-        qualifiedName: server.name,
-        config,
-      });
+      const installed = await this.rpc.call(
+        'mcpDirectory:installSmithery',
+        { qualifiedName: server.name, config },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_TWO_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (!installed.isSuccess() || !installed.data.success) {
         this.setupError.set(
@@ -1292,6 +1295,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
       // its upstream authorization.
       await Promise.all([this.loadInstalled(), this.loadConnections()]);
     } catch (error: unknown) {
+      // degradation-audit: reported - shown to the user through setupError;
+      // the setup phase returns to idle in finally.
       if (this.destroyed) return;
       this.setupError.set(this.messageOf(error, 'Failed to install server'));
     } finally {
@@ -1308,9 +1313,11 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     this.addToSet(this.uninstallingKeys, serverKey);
     this.setupError.set(null);
     try {
-      const result = await this.rpc.call('mcpDirectory:uninstallSmithery', {
-        serverKey,
-      });
+      const result = await this.rpc.call(
+        'mcpDirectory:uninstallSmithery',
+        { serverKey },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
       if (this.destroyed) return;
       if (result.isSuccess() && result.data.success) {
         this.installedByName.update((prev) => {
@@ -1326,6 +1333,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
         );
       }
     } catch (error: unknown) {
+      // degradation-audit: reported - shown to the user through setupError;
+      // the server stays installed.
       if (this.destroyed) return;
       this.setupError.set(this.messageOf(error, 'Failed to remove server'));
     } finally {
@@ -1368,29 +1377,60 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
 
   // ── Browse / pagination ─────────────────────────────────────────────────────
 
+  /** Public re-entry for the key-status Retry button. */
+  public retryKeyStatus(): void {
+    void this.checkKeyStatus();
+  }
+
   private async checkKeyStatus(): Promise<void> {
+    this.keyStatus.set('unknown');
+    this.keyStatusError.set(null);
+    let configured: boolean;
     try {
       const result = await this.rpc.call(
         'mcpDirectory:getSmitheryKeyStatus',
         {},
       );
       if (this.destroyed) return;
-      const configured = result.isSuccess() && result.data.configured === true;
-      this.keyStatus.set(configured ? 'configured' : 'not-configured');
-      if (configured) {
-        // Four independent reads: the browse list, the manifest, the account
-        // and the connections. None of them gates another.
-        await Promise.all([
-          this.runBrowse(),
-          this.loadInstalled(),
-          this.loadAccount(),
-          this.loadConnections(),
-        ]);
+      if (!result.isSuccess()) {
+        // An error answer says nothing about the key; only a successful
+        // answer may resolve to 'not-configured'.
+        this.failKeyStatus(result.error);
+        return;
       }
-    } catch {
+      configured = result.data.configured === true;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at console.warn and shown to the
+      // user through keyStatusError with a Retry action; the key form stays
+      // hidden because a key may already be saved.
       if (this.destroyed) return;
-      this.keyStatus.set('not-configured');
+      console.warn('[SmitherySurface] getSmitheryKeyStatus threw', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      this.failKeyStatus(undefined);
+      return;
     }
+    this.keyStatus.set(configured ? 'configured' : 'not-configured');
+    if (configured) {
+      // Four independent reads: the browse list, the manifest, the account
+      // and the connections. None of them gates another.
+      await Promise.all([
+        this.runBrowse(),
+        this.loadInstalled(),
+        this.loadAccount(),
+        this.loadConnections(),
+      ]);
+    }
+  }
+
+  /** Enter the 'error' key state with a displayable reason. */
+  private failKeyStatus(reason: string | undefined): void {
+    this.keyStatusError.set(
+      `Could not check the Smithery API key status${
+        reason && reason.trim().length > 0 ? `: ${reason}` : '.'
+      }`,
+    );
+    this.keyStatus.set('error');
   }
 
   /** The query to browse with: free text, else active category, else ''. */
@@ -1420,6 +1460,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
         this.servers.set([]);
       }
     } catch {
+      // degradation-audit: reported - shown to the user through browseError;
+      // the server list is emptied.
       if (this.destroyed) return;
       this.browseError.set('Failed to load Smithery servers');
       this.servers.set([]);
@@ -1446,6 +1488,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
         this.browseError.set(result.error ?? 'Failed to load more servers');
       }
     } catch {
+      // degradation-audit: reported - shown to the user through browseError;
+      // the loaded pages stay listed.
       if (this.destroyed) return;
       this.browseError.set('Failed to load more servers');
     } finally {
@@ -1472,6 +1516,8 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
         this.servers.set([]);
       }
     } catch {
+      // degradation-audit: reported - shown to the user through browseError;
+      // the server list is emptied.
       if (this.destroyed) return;
       this.browseError.set('Search failed');
       this.servers.set([]);
@@ -1493,7 +1539,9 @@ export class SmitherySurfaceComponent implements OnInit, OnDestroy {
     if (cursor !== undefined) {
       params.cursor = cursor;
     }
-    return this.rpc.call('mcpDirectory:search', params);
+    return this.rpc.call('mcpDirectory:search', params, {
+      timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS,
+    });
   }
 
   // ── Internals ───────────────────────────────────────────────────────────────

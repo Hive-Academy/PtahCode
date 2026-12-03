@@ -14,6 +14,8 @@
  */
 
 import 'reflect-metadata';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
@@ -26,9 +28,15 @@ import type {
   SubagentRegistryService,
   SentryService,
 } from '@ptah-extension/vscode-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
-import type { SdkAgentAdapter, SessionMetadataStore } from '@ptah-extension/agent-sdk';
-import { SessionTurnStateRegistry } from '@ptah-extension/agent-sdk';
+import type {
+  SdkAgentAdapter,
+  SessionMetadataStore,
+} from '@ptah-extension/agent-sdk';
+import {
+  ProviderTurnEndError,
+  SessionTurnStateRegistry,
+  toTurnStateEvent,
+} from '@ptah-extension/agent-sdk';
 import type { PtahCliRegistry } from '@ptah-extension/cli-agent-runtime';
 import type { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
@@ -56,6 +64,8 @@ import type { ChatSdkContextService } from '../session/chat-sdk-context.service'
 
 const SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' as SessionId;
 const TAB_ID = 'tab-1';
+/** The folder chat:start ran the Ptah CLI session in. */
+const START_FOLDER = '/projects/b';
 
 function createMockLogger(): jest.Mocked<
   Pick<Logger, 'info' | 'debug' | 'warn' | 'error'>
@@ -81,6 +91,7 @@ interface Harness {
     >
   >;
   logger: jest.Mocked<Pick<Logger, 'info' | 'debug' | 'warn' | 'error'>>;
+  sentryService: SentryService;
   ptahCli: jest.Mocked<
     Pick<
       ChatPtahCliService,
@@ -88,6 +99,7 @@ interface Harness {
       | 'deleteSession'
       | 'getAgentId'
       | 'getSessionName'
+      | 'getWorkspacePath'
       | 'setSdkSessionId'
     >
   >;
@@ -95,7 +107,15 @@ interface Harness {
   turnState: SessionTurnStateRegistry;
 }
 
-function makeHarness(ptahCliOverride?: ChatPtahCliService): Harness {
+function makeHarness(
+  ptahCliOverride?: ChatPtahCliService,
+  handoffTurnFlush?: {
+    onCallerTurnFlushed(notice: {
+      readonly tabId: string;
+      readonly sessionId: string;
+    }): void;
+  } | null,
+): Harness {
   const logger = createMockLogger();
   const webviewManager: jest.Mocked<WebviewManager> = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
@@ -127,14 +147,12 @@ function makeHarness(ptahCliOverride?: ChatPtahCliService): Harness {
   const sessionMetadataStore = {
     createChild: jest.fn().mockResolvedValue(undefined),
   } as jest.Mocked<Pick<SessionMetadataStore, 'createChild'>>;
-  const workspaceProvider = {
-    getWorkspaceRoot: jest.fn().mockReturnValue('/fake/workspace'),
-  } as unknown as IWorkspaceProvider;
   const ptahCli = {
     hasSession: jest.fn().mockReturnValue(false),
     deleteSession: jest.fn(),
     getAgentId: jest.fn().mockReturnValue(undefined),
     getSessionName: jest.fn().mockReturnValue(undefined),
+    getWorkspacePath: jest.fn().mockReturnValue(START_FOLDER),
     setSdkSessionId: jest.fn(),
   } as jest.Mocked<
     Pick<
@@ -143,6 +161,7 @@ function makeHarness(ptahCliOverride?: ChatPtahCliService): Harness {
       | 'deleteSession'
       | 'getAgentId'
       | 'getSessionName'
+      | 'getWorkspacePath'
       | 'setSdkSessionId'
     >
   >;
@@ -158,9 +177,10 @@ function makeHarness(ptahCliOverride?: ChatPtahCliService): Harness {
     subagentRegistry,
     sentryService,
     sessionMetadataStore as unknown as SessionMetadataStore,
-    workspaceProvider,
     ptahCliOverride ?? (ptahCli as unknown as ChatPtahCliService),
     turnState,
+    null,
+    handoffTurnFlush ?? null,
   );
 
   return {
@@ -170,6 +190,7 @@ function makeHarness(ptahCliOverride?: ChatPtahCliService): Harness {
     ptahCli,
     sessionMetadataStore,
     logger,
+    sentryService,
     turnState,
   };
 }
@@ -197,8 +218,27 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
 
     expect(h.sessionMetadataStore.createChild).toHaveBeenCalledWith(
       SESSION_ID,
-      '/fake/workspace',
+      START_FOLDER,
       'Review the billing flow',
+    );
+  });
+
+  it('does not save child metadata when the start folder is unknown', async () => {
+    const h = makeHarness();
+    h.ptahCli.hasSession.mockReturnValue(true);
+    h.ptahCli.getSessionName.mockReturnValue('Review the billing flow');
+    h.ptahCli.getWorkspacePath.mockReturnValue(undefined);
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(h.sessionMetadataStore.createChild).not.toHaveBeenCalled();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('folder unknown'),
+      expect.objectContaining({ tabId: TAB_ID, sessionId: SESSION_ID }),
     );
   });
 
@@ -207,7 +247,7 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
     try {
       const fallbackName = `Session ${new Date().toLocaleDateString()}`;
       const profile: ProviderProfile = {
-        providerId: 'moonshot',
+        providerId: 'z-ai',
         authEnv: {},
         model: 'claude-sonnet-4-20250514',
         baseUrl: 'https://example.test',
@@ -240,7 +280,7 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
       const params = {
         prompt: 'hi',
         tabId: TAB_ID,
-        workspacePath: '/fake/workspace',
+        workspacePath: START_FOLDER,
         ptahCliId: 'configured-agent-id',
       } as ChatStartParams;
 
@@ -253,7 +293,9 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
       );
 
       clock.advanceBy(1_000);
-      expect(`Session ${new Date().toLocaleDateString()}`).not.toBe(fallbackName);
+      expect(`Session ${new Date().toLocaleDateString()}`).not.toBe(
+        fallbackName,
+      );
 
       const h = makeHarness(ptahCli);
       async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
@@ -267,7 +309,7 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
 
       expect(h.sessionMetadataStore.createChild).toHaveBeenCalledWith(
         SESSION_ID,
-        '/fake/workspace',
+        START_FOLDER,
         fallbackName,
       );
     } finally {
@@ -371,6 +413,11 @@ describe('ChatStreamBroadcaster.streamEventsToWebview — session teardown', () 
     expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
       SESSION_ID,
       'T1',
+      'provider-error',
+    );
+    expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith(
+      MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      { tabId: TAB_ID, sessionId: SESSION_ID },
     );
   });
 
@@ -384,10 +431,76 @@ describe('ChatStreamBroadcaster.streamEventsToWebview — session teardown', () 
     }
 
     await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+    expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith(
+      MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      { tabId: TAB_ID, sessionId: SESSION_ID },
+    );
 
     expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
       SESSION_ID,
       'T1',
+      'internal-abort',
+    );
+  });
+
+  it('classifies a watchdog timeout separately from a generic user abort', async () => {
+    for (const [message, cause] of [
+      [
+        'No stream activity from the provider in time. Stopped for recovery; retry the turn.',
+        'no-activity-timeout',
+      ],
+      ['Operation aborted', 'internal-abort'],
+    ] as const) {
+      const h = makeHarness();
+      h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+      async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+        yield makeEvent('message_start');
+        throw new Error(message);
+      }
+      await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+      expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+        SESSION_ID,
+        'T1',
+        cause,
+      );
+    }
+  });
+
+  it('broadcasts the real SDK id on fresh-session end', async () => {
+    const h = makeHarness();
+    h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield { ...makeEvent('message_start'), sessionId: SESSION_ID };
+    }
+    await h.broadcaster.streamEventsToWebview(
+      TAB_ID as SessionId,
+      stream(),
+      TAB_ID,
+    );
+    expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith(
+      MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      { tabId: TAB_ID, sessionId: SESSION_ID },
+    );
+  });
+
+  it('logs a failed session-end broadcast without rejecting the completed stream', async () => {
+    const h = makeHarness();
+    const failure = new Error('webview gone');
+    h.sdkAdapter.getSessionToken.mockReturnValue('T1');
+    h.webviewManager.broadcastMessage.mockImplementation((type) =>
+      type === MESSAGE_TYPES.CHAT_SESSION_ENDED
+        ? Promise.reject(failure)
+        : Promise.resolve(),
+    );
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    await expect(
+      h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID),
+    ).resolves.toBeUndefined();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to broadcast session end'),
+      failure,
     );
   });
 
@@ -404,6 +517,7 @@ describe('ChatStreamBroadcaster.streamEventsToWebview — session teardown', () 
     expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
       SESSION_ID,
       'T1',
+      'stream-exit',
     );
   });
 
@@ -465,6 +579,7 @@ describe('ChatStreamBroadcaster.streamEventsToWebview — session teardown', () 
     expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
       SESSION_ID,
       'T1',
+      'internal-abort',
     );
     expect(h.sdkAdapter.endSession).not.toHaveBeenCalled();
     expect(
@@ -505,6 +620,98 @@ function broadcastsFor(
   return out;
 }
 
+describe('ChatStreamBroadcaster zero-event failures', () => {
+  // eslint-disable-next-line require-yield -- the stream fails before its first event
+  async function* failingStream(
+    message: string,
+  ): AsyncGenerator<FlatStreamEventUnion> {
+    throw new Error(message);
+  }
+
+  it.each([
+    ['provider-no-response', SESSION_ID],
+    ['provider-input-closed', 'tab-resume'],
+  ] as const)('preserves %s through one token-owned zero-event teardown', async (cause, tabId) => {
+    const h = makeHarness();
+    h.sdkAdapter.getSessionToken.mockReturnValue('typed-token');
+    const failure = new ProviderTurnEndError(cause);
+    const stream: AsyncIterable<FlatStreamEventUnion> = {
+      [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(failure) }),
+    };
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream, tabId);
+
+    expect(h.sdkAdapter.endSession).not.toHaveBeenCalled();
+    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID, 'typed-token', cause,
+    );
+    expect(broadcastsFor(h, 'chat:error')).toEqual([
+      expect.objectContaining({ error: failure.message }),
+    ]);
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_SESSION_ENDED)).toHaveLength(1);
+  });
+
+  it('reports a failed start with the original error', async () => {
+    const h = makeHarness();
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      failingStream('spawn ENOTDIR'),
+      SESSION_ID,
+    );
+
+    expect(broadcastsFor(h, 'chat:error')).toEqual([
+      {
+        tabId: SESSION_ID,
+        sessionId: SESSION_ID,
+        error: 'The session could not start: spawn ENOTDIR',
+      },
+    ]);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('failed to start (0 events)'),
+    );
+    expect(h.sdkAdapter.endSession).toHaveBeenCalledWith(
+      SESSION_ID,
+      'provider-error',
+    );
+  });
+
+  it('keeps the resume message for a different session id', async () => {
+    const h = makeHarness();
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      failingStream('resume failed'),
+      TAB_ID,
+    );
+
+    expect(broadcastsFor(h, 'chat:error')).toEqual([
+      {
+        tabId: TAB_ID,
+        sessionId: SESSION_ID,
+        error:
+          'Session could not be resumed. The conversation data may be corrupted. Please start a new session.',
+      },
+    ]);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('failed during resume (0 events)'),
+    );
+  });
+
+  it('does not emit CHAT_ERROR for a zero-event user abort', async () => {
+    const h = makeHarness();
+
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      failingStream('Request aborted by user'),
+      SESSION_ID,
+    );
+
+    expect(broadcastsFor(h, 'chat:error')).toEqual([]);
+  });
+});
+
 /** Ordered list of the message types the transport saw, batches expanded. */
 function deliveredTypes(h: Harness): string[] {
   const out: string[] = [];
@@ -521,6 +728,100 @@ function deliveredTypes(h: Harness): string[] {
   }
   return out;
 }
+
+describe('ChatStreamBroadcaster.streamEventsToWebview — turn boundaries', () => {
+  function messageEvent(
+    eventType: 'message_start' | 'message_complete',
+    parentToolUseId?: string,
+  ): FlatStreamEventUnion {
+    const base = {
+      id: `${eventType}-${parentToolUseId ?? 'root'}`,
+      timestamp: 1,
+      sessionId: SESSION_ID,
+      messageId: parentToolUseId ? 'subagent-message' : 'root-message',
+      parentToolUseId,
+    };
+    return eventType === 'message_start'
+      ? { ...base, eventType, role: 'assistant' }
+      : { ...base, eventType };
+  }
+
+  it('keeps the parent completion closed when a subagent starts and completes later', async () => {
+    const h = makeHarness();
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield messageEvent('message_start');
+      yield messageEvent('message_complete');
+      yield messageEvent('message_start', 'task-1');
+      yield messageEvent('message_complete', 'task-1');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_CHUNK)).toHaveLength(4);
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_COMPLETE)).toHaveLength(1);
+    expect(deliveredTypes(h)).toEqual([
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_COMPLETE,
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_CHUNK,
+    ]);
+  });
+
+  it('waits for the parent when a subagent completes first', async () => {
+    const h = makeHarness();
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield messageEvent('message_start');
+      yield messageEvent('message_start', 'task-1');
+      yield messageEvent('message_complete', 'task-1');
+      yield messageEvent('message_complete');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_CHUNK)).toHaveLength(4);
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_COMPLETE)).toHaveLength(1);
+    expect(deliveredTypes(h)).toEqual([
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_CHUNK,
+      MESSAGE_TYPES.CHAT_COMPLETE,
+    ]);
+  });
+
+  it('reopens the gate for each root message start', async () => {
+    const h = makeHarness();
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield messageEvent('message_start');
+      yield messageEvent('message_complete');
+      yield messageEvent('message_start');
+      yield messageEvent('message_complete');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_COMPLETE)).toHaveLength(2);
+  });
+
+  it('keeps the end-of-stream completion when no root message completes', async () => {
+    const h = makeHarness();
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield messageEvent('message_start', 'task-1');
+      yield messageEvent('message_complete', 'task-1');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_CHUNK)).toHaveLength(2);
+    expect(broadcastsFor(h, MESSAGE_TYPES.CHAT_COMPLETE)).toHaveLength(1);
+    expect(deliveredTypes(h).at(-1)).toBe(MESSAGE_TYPES.CHAT_COMPLETE);
+  });
+});
 
 describe('ChatStreamBroadcaster.streamEventsToWebview — surfaceMode', () => {
   it('threads surfaceMode:true into CHAT_CHUNK and CHAT_COMPLETE payloads', async () => {
@@ -830,6 +1131,76 @@ function turnStateChunks(h: Harness): TurnStateEvent[] {
 }
 
 describe('ChatStreamBroadcaster.streamEventsToWebview - turn state (TASK_2026_360)', () => {
+  it('preserves a reported failed terminal after its notice without a second error', async () => {
+    const h = makeHarness();
+    const failure = new Error('Codex chat turn: runtime-failed');
+    Object.defineProperty(failure, 'webviewReported', { value: true });
+    h.turnState.recordFailure(SESSION_ID, {
+      error: 'unknown',
+      terminalReason: null,
+    });
+    const failed = h.turnState.settleTurn(SESSION_ID);
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      yield makeEvent('message_start');
+      yield makeEvent('text_delta');
+      yield {
+        ...toTurnStateEvent(SESSION_ID, failed),
+        consumedClientMessageId: 'client-1',
+      };
+      throw failure;
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    const states = turnStateChunks(h);
+    expect(states).toEqual([
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        phase: 'failed',
+        consumedClientMessageId: 'client-1',
+      }),
+    ]);
+    const chunks = broadcastsFor(h, 'chat:chunk');
+    expect(chunks).toHaveLength(4);
+    expect(
+      chunks.map((chunk) => (chunk['event'] as FlatStreamEventUnion).eventType),
+    ).toEqual(['message_start', 'message_start', 'text_delta', 'turn_state']);
+    expect(chunks[3]).toMatchObject({ tabId: TAB_ID, sessionId: SESSION_ID });
+    expect(broadcastsFor(h, 'chat:error')).toHaveLength(0);
+    expect(broadcastsFor(h, 'chat:complete')).toHaveLength(0);
+    expect(h.sdkAdapter.endSession).not.toHaveBeenCalled();
+  });
+
+  it('flushes and forces idle for a webview-reported failure without another error card', async () => {
+    const h = makeHarness();
+    h.turnState.markGenerating(SESSION_ID);
+    const failure = new Error('Codex chat turn: runtime-failed');
+    Object.defineProperty(failure, 'webviewReported', { value: true });
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      yield makeEvent('text_delta');
+      throw failure;
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(turnStateChunks(h).at(-1)).toMatchObject({
+      phase: 'idle',
+      terminalReason: null,
+    });
+    expect(broadcastsFor(h, 'chat:chunk')).toHaveLength(3);
+    expect(broadcastsFor(h, 'chat:error')).toHaveLength(0);
+    expect(h.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Error streaming flat events'),
+      failure,
+    );
+    expect(h.sentryService.captureException).toHaveBeenCalledWith(failure, {
+      errorSource: 'ChatRpcHandlers.streamExecutionNodesToWebview',
+    });
+  });
   it('pushes an idle turn_state AFTER the chunks and BEFORE chat:error when the stream throws', async () => {
     const h = makeHarness();
     h.turnState.markGenerating(SESSION_ID);
@@ -966,7 +1337,9 @@ describe('ChatStreamBroadcaster.streamEventsToWebview - turn state (TASK_2026_36
     const h = makeHarness();
     // The record existed at loop start and is gone by the time the finally
     // block runs — `chat:abort` tore it down.
-    h.sdkAdapter.getSessionToken.mockReturnValueOnce('T1').mockReturnValue(null);
+    h.sdkAdapter.getSessionToken
+      .mockReturnValueOnce('T1')
+      .mockReturnValue(null);
     h.sdkAdapter.endSessionIfTokenMatches.mockResolvedValue(false);
     h.turnState.markGenerating(SESSION_ID);
 
@@ -989,7 +1362,9 @@ describe('ChatStreamBroadcaster.streamEventsToWebview - turn state (TASK_2026_36
   // its own.
   it('leaves the aborted session above the revision its last turn ended on', async () => {
     const h = makeHarness();
-    h.sdkAdapter.getSessionToken.mockReturnValueOnce('T1').mockReturnValue(null);
+    h.sdkAdapter.getSessionToken
+      .mockReturnValueOnce('T1')
+      .mockReturnValue(null);
     h.sdkAdapter.endSessionIfTokenMatches.mockResolvedValue(false);
     h.turnState.markGenerating(SESSION_ID);
 
@@ -1060,5 +1435,197 @@ describe('ChatStreamBroadcaster.streamEventsToWebview - turn state (TASK_2026_36
     expect(states).toHaveLength(1);
     expect(states[0].sessionId).toBe(SESSION_ID);
     expect(states[0].phase).toBe('idle');
+  });
+});
+
+describe('ChatStreamBroadcaster handoff flush hook (TASK_2026_876)', () => {
+  it('calls the hook only after flush resolves, and after chat:complete', async () => {
+    const order: string[] = [];
+    const hook = {
+      onCallerTurnFlushed: jest.fn(() => {
+        order.push('hook');
+      }),
+    };
+    const h = makeHarness(undefined, hook);
+    let opened = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = () => {
+        opened = true;
+        resolve();
+      };
+    });
+    h.webviewManager.broadcastMessage.mockImplementation((type: string) => {
+      order.push(`broadcast:${type}`);
+      return opened ? Promise.resolve() : gate;
+    });
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('text_delta');
+      yield makeEvent('message_complete');
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(hook.onCallerTurnFlushed).not.toHaveBeenCalled();
+    release();
+    await running;
+    expect(hook.onCallerTurnFlushed).toHaveBeenCalledTimes(1);
+    expect(hook.onCallerTurnFlushed).toHaveBeenCalledWith({
+      tabId: TAB_ID,
+      sessionId: SESSION_ID,
+    });
+    const complete = order.indexOf('broadcast:chat:complete');
+    const hooked = order.indexOf('hook');
+    expect(complete).toBeGreaterThan(-1);
+    expect(hooked).toBeGreaterThan(complete);
+  });
+
+  it('calls the hook after the error flush, not before it', async () => {
+    const hook = { onCallerTurnFlushed: jest.fn() };
+    const h = makeHarness(undefined, hook);
+    let opened = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = () => {
+        opened = true;
+        resolve();
+      };
+    });
+    h.webviewManager.broadcastMessage.mockImplementation(() =>
+      opened ? Promise.resolve() : gate,
+    );
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('text_delta');
+      throw new Error('stream exploded');
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(hook.onCallerTurnFlushed).not.toHaveBeenCalled();
+    release();
+    await running;
+    expect(hook.onCallerTurnFlushed).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not wired to session:turnEnded', () => {
+    const candidates = [
+      join(process.cwd(), 'src/lib/handlers/session-lifecycle-notifier.ts'),
+      join(
+        process.cwd(),
+        'libs/backend/rpc-handlers/src/lib/handlers/session-lifecycle-notifier.ts',
+      ),
+    ];
+    const found = candidates.find((candidate) => existsSync(candidate));
+    if (!found) {
+      throw new Error(
+        `session-lifecycle-notifier.ts not in ${candidates.join(', ')}`,
+      );
+    }
+    const source = readFileSync(found, 'utf8');
+    expect(source).not.toContain('onCallerTurnFlushed');
+    expect(source).not.toContain('HANDOFF_TURN_FLUSH');
+    expect(source).toContain('handleTurnEnded');
+  });
+});
+
+describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
+  const SESSION_B = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff' as SessionId;
+
+  it('leaves a different session\'s active run alone when only the tab id matches', async () => {
+    const h = makeHarness();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      await gate;
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // A stale chat:tab-closed naming a different session than the one
+    // actually streaming on this tab must not stop that stream.
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_B);
+
+    release?.();
+    await running;
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(false);
+  });
+
+  it('stops the active run when both the tab id and the session match', async () => {
+    const h = makeHarness();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      await gate;
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_ID);
+
+    release?.();
+    await running;
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
+  });
+
+  it('does not touch a different session\'s stream-end record once the tab has been reused', async () => {
+    const h = makeHarness();
+    // `makeEvent` hardcodes SESSION_ID in the payload, which would rekey
+    // session B's run to SESSION_ID mid-stream (line ~292); each event here
+    // must report its OWN call's session id instead.
+    function makeEventFor(id: SessionId, eventType: string): FlatStreamEventUnion {
+      return {
+        eventType,
+        sessionId: id,
+        messageId: 'msg-1',
+      } as unknown as FlatStreamEventUnion;
+    }
+    async function* streamA(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEventFor(SESSION_ID, 'message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, streamA(), TAB_ID);
+
+    async function* streamB(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEventFor(SESSION_B, 'message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_B, streamB(), TAB_ID);
+
+    // A late chat:tab-closed for the OLD session A arrives after the tab was
+    // reused by session B. Starting B's stream already cleared A's own end
+    // record (the broadcaster's existing per-tab cleanup), so A's key is
+    // gone; B's end record now carries the same tabId A's did. A plain
+    // tabId match (the pre-#1577 `noteUserStop` behaviour) would wrongly
+    // stop B's record; the paired lookup must leave it alone.
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_ID);
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)).toBeUndefined();
+    expect(h.broadcaster.getStreamEnd(SESSION_B)?.stopped).toBe(false);
   });
 });

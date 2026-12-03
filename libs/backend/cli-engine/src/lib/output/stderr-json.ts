@@ -20,7 +20,6 @@ export const FatalErrorCode = {
   DbLock: 'db_lock',
   WorkspaceMissing: 'workspace_missing',
   AuthRequired: 'auth_required',
-  LicenseRequired: 'license_required',
   ProxyBindFailed: 'proxy_bind_failed',
   ProxyInvalidRequest: 'proxy_invalid_request',
   PermissionGateUnavailable: 'permission_gate_unavailable',
@@ -56,6 +55,9 @@ export function emitFatalError(
   try {
     process.stderr.write(`${JSON.stringify(payload)}\n`);
   } catch {
+    // degradation-audit: optional-capability - stderr is the last reporting
+    // channel; when it cannot be written there is nowhere left to report, and
+    // emitFatalError() never throws by contract.
     return;
   }
 }

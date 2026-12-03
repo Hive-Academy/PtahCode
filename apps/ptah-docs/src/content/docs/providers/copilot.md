@@ -1,58 +1,27 @@
 ---
 title: GitHub Copilot
-description: Use your GitHub Copilot subscription through Ptah.
+description: Use the official GitHub Copilot CLI for chat and agent lanes in Ptah.
 sidebar:
   order: 3
 ---
 
-# GitHub Copilot
+Ptah starts `copilot --acp` for main chat and for the Copilot system lane. Both use the sign-in managed by the Copilot CLI. See [GitHub’s ACP server reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server).
 
-GitHub Copilot is integrated in Ptah via OAuth. If you already pay for Copilot, you can use its models inside Ptah at no additional API cost.
+## Set up Copilot
 
-## What you need
+1. Install or update the CLI and confirm that `copilot` is on your PATH. See [GitHub’s installation instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli).
+2. Launch `copilot` in a terminal, run `/login`, and follow the prompts.
+3. In Ptah, open **Settings → Providers**, choose **Connect provider**, and select **GitHub Copilot**. Choose **Check again** to refresh its status.
+4. Select GitHub Copilot for the main agent, then start a chat and choose a model from the CLI’s catalog. To delegate work, choose the **Copilot** system lane.
 
-- A GitHub account with an active Copilot subscription (Individual, Business, or Enterprise).
+## Upgrade from the retired Copilot provider
 
-## Configuration
+If you used the previous GitHub Copilot integration, select GitHub Copilot again after signing in through the CLI. Start a new chat to use the native session. Previous chats remain in your history.
 
-1. Open **Settings → Providers → GitHub Copilot**.
-2. Click **Sign in with GitHub**. Your default browser opens to the GitHub OAuth consent page.
-3. Approve the Ptah app.
-4. The app returns to Ptah and stores the OAuth token in encrypted `safeStorage`.
+The Copilot-only auto-approve toggle has been removed. Copilot lane tool approvals follow the lane permission policy.
 
-Non-secret Copilot settings live in `~/.ptah/settings.json`:
+## Usage
 
-```json
-{
-  "provider.github-copilot.tokenExchangeUrl": "",
-  "provider.github-copilot.apiEndpoint": "",
-  "provider.github-copilot.clientId": "",
-  "provider.github-copilot.modelTier.opus": null,
-  "provider.github-copilot.modelTier.sonnet": null,
-  "provider.github-copilot.modelTier.haiku": null,
-  "agentOrchestration.copilotModel": "",
-  "agentOrchestration.copilotReasoningEffort": "",
-  "agentOrchestration.copilotAutoApprove": true
-}
-```
+Ptah reports the usage the CLI sends during a live ACP session. It has no pre-session Copilot quota check.
 
-Empty strings and `null` values mean "use Ptah's defaults." Override `tokenExchangeUrl`, `apiEndpoint`, and `clientId` only if you are on Copilot Enterprise with a custom endpoint — your admin will supply the values.
-
-The `modelTier.*` fields let you pin which upstream Copilot model is used when Ptah's sub-agent orchestrator asks for an Opus/Sonnet/Haiku-tier model.
-
-## Verifying it works
-
-1. Open the chat.
-2. Pick any **Copilot** model in the selector.
-3. Send a prompt. You should get a streaming response with a $0 cost (your Copilot subscription covers the tokens).
-
-## Troubleshooting
-
-- **OAuth window closes without returning** — check that your browser isn't blocking the `http://localhost` callback. Try a different browser.
-- **`403 Forbidden`** — your Copilot plan doesn't include the model you picked. Choose a different Copilot model.
-- **`401 Unauthorized`** after working for a while — the OAuth token expired. Click **Sign out** then sign in again from Settings.
-- **Enterprise "unknown endpoint"** — ask your Copilot admin for `tokenExchangeUrl`, `apiEndpoint`, and `clientId` values and paste them into `~/.ptah/settings.json`.
-
-:::note
-Copilot-served Claude and GPT models are routed through Copilot's infrastructure. Ptah reports $0 per turn because Copilot bills you separately. Tokens are still tracked in the [Execution Tree](/chat/execution-tree/).
-:::
+If Ptah cannot find the CLI after installation, restart Ptah so it picks up changes to PATH. If a chat reports an authentication error, run `/login` in the CLI and check the connection again in Ptah.

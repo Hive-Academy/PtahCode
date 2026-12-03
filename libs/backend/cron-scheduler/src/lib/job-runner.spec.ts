@@ -27,8 +27,19 @@
  * same reason `run.store.spec.ts` and `job.store.spec.ts` fake the driver.
  */
 import 'reflect-metadata';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { JobId, RunId } from '@ptah-extension/shared';
+import type {
+  IMcpGateway,
+  McpGatewayServerStatus,
+} from '@ptah-extension/platform-core';
+import {
+  AuthRequiredError,
+  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+} from '@ptah-extension/agent-sdk';
 import { JobRunner } from './job-runner';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
@@ -56,6 +67,11 @@ function drainJob(): ScheduledJob {
     updatedAt: 0,
     lastRunAt: null,
     nextRunAt: null,
+    createdBy: { kind: 'user' },
+    lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
   };
 }
 
@@ -67,19 +83,26 @@ interface Harness {
     markSucceeded: jest.Mock;
     markFailed: jest.Mock;
     markSkipped: jest.Mock;
+    setTerminalFacts: jest.Mock;
+    setSessionId: jest.Mock;
     list: jest.Mock;
     get: jest.Mock;
     latestForJob: jest.Mock;
   };
   jobs: { update: jest.Mock };
   internalQuery: { execute: jest.Mock };
+  workspaceLlm: { resolveForPath: jest.Mock; resolveSetup: jest.Mock };
+  logWithContext: jest.Mock;
 }
 
 /**
  * @param handler - what the registry resolves for `skills:drain:frequent`.
  *   Pass `null` to leave the registry empty.
  */
-function makeHarness(handler: JobHandler | null): Harness {
+function makeHarness(
+  handler: JobHandler | null,
+  mcpGateway?: IMcpGateway,
+): Harness {
   const runs = {
     tryClaim: jest.fn(() => ({
       id: RUN_ID,
@@ -90,29 +113,41 @@ function makeHarness(handler: JobHandler | null): Harness {
       status: 'pending' as const,
       resultSummary: null,
       errorMessage: null,
+      sessionId: null,
     })),
     markStarted: jest.fn(),
     markSucceeded: jest.fn(),
     markFailed: jest.fn(),
     markSkipped: jest.fn(),
+    setTerminalFacts: jest.fn(),
+    setSessionId: jest.fn(),
     list: jest.fn(() => []),
     get: jest.fn(() => null),
     latestForJob: jest.fn(() => null),
   };
   const jobs = { update: jest.fn() };
   const internalQuery = { execute: jest.fn() };
+  const workspaceLlm = {
+    resolveForPath: jest.fn(async () => ({
+      providerId: 'z-ai',
+      model: 'glm-5.3',
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'ws-a-key' } },
+    })),
+    resolveSetup: jest.fn(),
+  };
   const handlers: IHandlerRegistry = {
     register: jest.fn(),
     unregister: jest.fn(),
     has: jest.fn(() => handler !== null),
     resolve: jest.fn(() => handler ?? undefined),
   };
+  const logWithContext = jest.fn();
   const logger = {
     debug: jest.fn(),
     info: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
-    logWithContext: jest.fn(),
+    logWithContext,
   } as unknown as Logger;
 
   const runner = new JobRunner(
@@ -121,9 +156,11 @@ function makeHarness(handler: JobHandler | null): Harness {
     internalQuery,
     handlers,
     logger,
+    workspaceLlm,
     null,
+    mcpGateway,
   );
-  return { runner, runs, jobs, internalQuery };
+  return { runner, runs, jobs, internalQuery, workspaceLlm, logWithContext };
 }
 
 describe('JobRunner outcomes', () => {
@@ -248,7 +285,12 @@ describe('JobRunner skips the RUNNER owns (unchanged by the handler channel)', (
 
     await runner.run(drainJob(), 1_700_000_000_000, { signal: ctl.signal });
 
-    expect(runs.markSkipped).toHaveBeenCalledWith(RUN_ID, 'aborted');
+    expect(runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'caller-signal',
+    );
     expect(runs.markFailed).not.toHaveBeenCalled();
     // An abort is not evidence the job ran, so the timestamp stays put.
     expect(jobs.update).not.toHaveBeenCalled();
@@ -267,5 +309,681 @@ describe('JobRunner skips the RUNNER owns (unchanged by the handler channel)', (
     expect(runs.markSkipped).not.toHaveBeenCalled();
     expect(runs.markSucceeded).not.toHaveBeenCalled();
     expect(runs.markFailed).not.toHaveBeenCalled();
+  });
+});
+
+describe('JobRunner prompt jobs — workspace provider and model', () => {
+  function emptyHandle() {
+    return {
+      stream: (async function* () {
+        yield { type: 'result', subtype: 'success', result: 'done' };
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  it('runs on the provider AND model of one snapshot for the job workspace', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(emptyHandle());
+
+    await h.runner.run(
+      { ...drainJob(), prompt: 'Summarise the repo', workspaceRoot: '/ws/a' },
+      1_700_000_000_000,
+    );
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith('/ws/a');
+    const config = h.internalQuery.execute.mock.calls[0][0];
+    expect(config.cwd).toBe('/ws/a');
+    expect(config.model).toBe('glm-5.3');
+    expect(config.auth).toEqual({
+      env: { ANTHROPIC_AUTH_TOKEN: 'ws-a-key' },
+    });
+  });
+
+  it('a rootless job resolves the app/global snapshot explicitly', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(emptyHandle());
+
+    await h.runner.run(
+      { ...drainJob(), prompt: 'Summarise', workspaceRoot: null },
+      1_700_000_000_000,
+    );
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith(undefined);
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('glm-5.3');
+  });
+
+  /**
+   * #1530: a job whose workspace resolves to Codex (or a provider-session id)
+   * used to fail on EVERY fire with "Codex chat requires a host with the
+   * native Codex runtime.", because `resolveForPath` deliberately throws for
+   * those providers instead of handing back a usable snapshot — the same
+   * refusal the SDK's one-shot launch guards against. Interactive Codex chat
+   * never hits this: it reaches Codex's native runtime directly and never
+   * calls `resolveForPath` at all. No retry fixes this on any host, so the
+   * run is skipped with a clear reason instead of recorded as a failure.
+   */
+  it('skips (not fails) a job whose workspace provider has no background route', async () => {
+    const h = makeHarness(null);
+    h.workspaceLlm.resolveForPath.mockRejectedValue(
+      new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+        providerId: 'openai-codex',
+      }),
+    );
+
+    await h.runner.run(
+      { ...drainJob(), prompt: 'Summarise the repo', workspaceRoot: '/ws/a' },
+      1_700_000_000_000,
+    );
+
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+    expect(h.runs.markSkipped).toHaveBeenCalledTimes(1);
+    const [, reason] = h.runs.markSkipped.mock.calls[0];
+    expect(reason).toContain('openai-codex');
+    expect(reason).toContain('background');
+  });
+});
+
+describe('JobRunner prompt jobs — run session id', () => {
+  const SESSION_ID = '5b2c1d4e-0000-4000-8000-0000000000aa';
+
+  function handleOf(messages: readonly unknown[]) {
+    return {
+      stream: (async function* () {
+        for (const message of messages) yield message;
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  function promptJob(): ScheduledJob {
+    return {
+      ...drainJob(),
+      prompt: 'Summarise the repo',
+      workspaceRoot: '/ws/a',
+    };
+  }
+
+  it('records an internal abort when the SDK stream ends quietly', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockImplementation(
+      async ({ abortController }: { abortController: AbortController }) => {
+        abortController.abort();
+        return handleOf([]);
+      },
+    );
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'runner-abort',
+    );
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('fails an exhausted stream without a result', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(handleOf([]));
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'stream ended without a terminal result',
+    );
+  });
+
+  it('persists error facts and gives the subtype precedence over prose', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'result',
+          subtype: 'error_budget',
+          result: 'done',
+          num_turns: 7,
+          stop_reason: 'limit',
+        },
+      ]),
+    );
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
+      RUN_ID,
+      'error_budget',
+      7,
+      'limit',
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'SDK reported error_budget: done',
+    );
+  });
+
+  it.each([
+    [
+      {
+        subtype: 'success',
+        is_error: true,
+        result: 'API Error: ' + 'x'.repeat(600),
+      },
+      'SDK reported error result: ' +
+        ('API Error: ' + 'x'.repeat(600)).slice(0, 500),
+    ],
+    [
+      { subtype: 'future', result: 'done' },
+      'SDK reported unknown terminal subtype future',
+    ],
+    [{}, 'SDK reported unknown terminal subtype <missing>'],
+    [
+      {
+        subtype: 'error_budget',
+        errors: [1, 'first', 'Bearer secret-value ' + 'x'.repeat(600)],
+        result: 'ignored',
+      },
+      'SDK reported error_budget: ' +
+        ('first\nBearer ***redacted*** ' + 'x'.repeat(600)).slice(0, 500),
+    ],
+  ])('fails ambiguous and error terminal results', async (fields, message) => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', ...fields }]),
+    );
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(RUN_ID, message);
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+  });
+
+  it('fails before dispatch when stored outputs are unreadable', async () => {
+    const h = makeHarness(null);
+    await h.runner.run({ ...promptJob(), requiredOutputsInvalid: true }, 0);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'required outputs unreadable',
+    );
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+  });
+
+  it('records missing files and verdicts', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'result', subtype: 'success', result: 'could not emit PASS' },
+      ]),
+    );
+    await h.runner.run(
+      {
+        ...promptJob(),
+        requiredOutputs: [
+          { kind: 'file', path: '../outside' },
+          { kind: 'file', path: 'absent-report.md' },
+          { kind: 'verdict', marker: 'PASS' },
+        ],
+      },
+      0,
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'missing required outputs: ../outside, absent-report.md, PASS',
+      undefined,
+      ['../outside', 'absent-report.md', 'PASS'],
+    );
+  });
+
+  it('checks the full result and a nonempty workspace file despite a metadata write failure', async () => {
+    const h = makeHarness(null);
+    h.runs.setTerminalFacts.mockImplementation(() => {
+      throw new Error('write failed');
+    });
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'result',
+          subtype: 'success',
+          num_turns: 3,
+          result: 'x'.repeat(500) + '\n  PASS  \r\n',
+        },
+      ]),
+    );
+    const root = await mkdtemp(join(tmpdir(), 'cron-output-'));
+    const file = join(root, 'report');
+    try {
+      await writeFile(file, 'complete');
+      const job = {
+        ...promptJob(),
+        workspaceRoot: root,
+        requiredOutputs: [
+          { kind: 'file' as const, path: 'report' },
+          { kind: 'verdict' as const, marker: 'PASS' },
+        ],
+      };
+      await h.runner.run(job, 0);
+      expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
+        RUN_ID,
+        'success',
+        3,
+        null,
+      );
+      expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+        RUN_ID,
+        'x'.repeat(500),
+      );
+      await utimes(file, new Date(0), new Date(0));
+      h.internalQuery.execute.mockResolvedValue(
+        handleOf([{ type: 'result', subtype: 'success', result: 'PASS' }]),
+      );
+      await h.runner.run(job, 1);
+      expect(h.runs.markFailed).toHaveBeenCalledWith(
+        RUN_ID,
+        'missing required outputs: report',
+        undefined,
+        ['report'],
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('records the SDK session id once, from the first message that carries it', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'system', subtype: 'init', session_id: SESSION_ID },
+        { type: 'assistant', session_id: SESSION_ID },
+        // A later message naming another session must not replace the link.
+        { type: 'assistant', session_id: 'another-session' },
+        {
+          type: 'result',
+          subtype: 'success',
+          result: 'done',
+          session_id: SESSION_ID,
+        },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setSessionId).toHaveBeenCalledTimes(1);
+    expect(h.runs.setSessionId).toHaveBeenCalledWith(RUN_ID, SESSION_ID);
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('skips messages without a usable session id and records the first real one', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        null,
+        'not-an-object',
+        { type: 'system', subtype: 'init' },
+        { type: 'system', session_id: '' },
+        { type: 'system', session_id: 42 },
+        { type: 'assistant', session_id: SESSION_ID },
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setSessionId).toHaveBeenCalledTimes(1);
+    expect(h.runs.setSessionId).toHaveBeenCalledWith(RUN_ID, SESSION_ID);
+  });
+
+  it('does not write a session id when the stream never reports one', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: 'done' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setSessionId).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('a throwing setSessionId is logged and does not fail the run', async () => {
+    const h = makeHarness(null);
+    const storeError = new Error('database is locked');
+    h.runs.setSessionId.mockImplementation(() => {
+      throw storeError;
+    });
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'system', subtype: 'init', session_id: SESSION_ID },
+        { type: 'assistant', session_id: SESSION_ID },
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    // One attempt only: the failed write is not retried on later messages.
+    expect(h.runs.setSessionId).toHaveBeenCalledTimes(1);
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+    expect(h.jobs.update).toHaveBeenCalledTimes(1);
+    expect(h.logWithContext).toHaveBeenCalledWith(
+      'warn',
+      '[cron-scheduler] could not record the run session id',
+      { error: storeError, metadata: { jobId: JOB_ID, runId: RUN_ID } },
+    );
+  });
+
+  it('a handler run has no SDK stream and never writes a session id', async () => {
+    const h = makeHarness(async () => ({ summary: 'claimed 1, done 1' }));
+
+    await h.runner.run(drainJob(), 1_700_000_000_000);
+
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    expect(h.runs.setSessionId).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'claimed 1, done 1',
+    );
+  });
+});
+
+describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
+  function handleOf(messages: readonly unknown[]) {
+    return {
+      stream: (async function* () {
+        for (const message of messages) yield message;
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  function promptJob(): ScheduledJob {
+    return {
+      ...drainJob(),
+      prompt: 'Summarise the repo',
+      workspaceRoot: '/ws/a',
+    };
+  }
+
+  function gatewayOf(
+    statuses: McpGatewayServerStatus[] | (() => never),
+  ): IMcpGateway & { status: jest.Mock } {
+    return {
+      registerHostToolNames: jest.fn(),
+      isGatewayTool: jest.fn(() => false),
+      listTools: jest.fn(async () => []),
+      callTool: jest.fn(),
+      status: jest.fn(
+        typeof statuses === 'function' ? statuses : () => statuses,
+      ),
+      onToolsChanged: jest.fn(() => ({ dispose: jest.fn() })),
+      refresh: jest.fn(async () => undefined),
+      dispose: jest.fn(),
+    };
+  }
+
+  const init = (servers: unknown[]) => ({
+    type: 'system',
+    subtype: 'init',
+    session_id: 'sess-1',
+    mcp_servers: servers,
+  });
+
+  it('opts the one-shot run in to connectors', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: 'done' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.internalQuery.execute.mock.calls[0][0].includeConnectors).toBe(
+      true,
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('names a needs-auth init server and a cold-start pending gateway server', async () => {
+    const gateway = gatewayOf([
+      {
+        key: 'https://ok.example/mcp',
+        display: 'ok-server',
+        status: 'connected',
+      },
+      {
+        key: 'https://slow.example/mcp',
+        display: 'slow-server',
+        status: 'pending',
+        detail: 'tools/list timed out after 12s',
+      },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([
+          { name: 'ptah', status: 'connected' },
+          { name: 'off-server', status: 'disabled' },
+          { name: 'linear', status: 'needs-auth' },
+        ]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(gateway.status).toHaveBeenCalledWith({
+      kind: 'internal-query',
+      capability: 'privileged',
+      includeConnectors: true,
+      workspaceRoot: '/ws/a',
+    });
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'done\n[warning] MCP unavailable: linear(needs-auth), ' +
+        'slow-server(pending: tools/list timed out after 12s)',
+    );
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+    expect(h.runs.markSkipped).not.toHaveBeenCalled();
+  });
+
+  it('carries the failed init server error as detail and dedups by name', async () => {
+    const gateway = gatewayOf([
+      { key: 'k', display: 'broken', status: 'failed', detail: 'gateway copy' },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([{ name: 'broken', status: 'failed', error: 'spawn ENOENT' }]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'done\n[warning] MCP unavailable: broken(failed: spawn ENOENT)',
+    );
+  });
+
+  it('caps the base at 500 and the warning at 300 characters', async () => {
+    const gateway = gatewayOf(
+      Array.from({ length: 40 }, (_, i) => ({
+        key: `k${i}`,
+        display: `server-${i}`,
+        status: 'failed' as const,
+        detail: 'connection refused',
+      })),
+    );
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'result', subtype: 'success', result: 'x'.repeat(900) },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    const summary = h.runs.markSucceeded.mock.calls[0][1] as string;
+    expect(summary.slice(0, 500)).toBe('x'.repeat(500));
+    const warning = summary.slice(500);
+    expect(warning.startsWith('\n[warning] MCP unavailable: server-0(')).toBe(
+      true,
+    );
+    expect(warning).toHaveLength(300);
+    expect(summary).toHaveLength(800);
+  });
+
+  it('leaves the summary unchanged when every server is connected', async () => {
+    const gateway = gatewayOf([
+      { key: 'k', display: 'ok-server', status: 'connected' },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([{ name: 'ptah', status: 'connected' }]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('a throwing gateway status is logged and keeps the run succeeded', async () => {
+    const statusError = new Error('cache unavailable');
+    const gateway = gatewayOf(() => {
+      throw statusError;
+    });
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: 'done' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+    expect(h.logWithContext).toHaveBeenCalledWith(
+      'warn',
+      '[cron-scheduler] could not read MCP gateway status',
+      { error: statusError, metadata: { jobId: JOB_ID, runId: RUN_ID } },
+    );
+  });
+
+  it('M8: appends the MCP warning to a failed run and keeps it failed', async () => {
+    const gateway = gatewayOf([
+      {
+        key: 'https://slow.example/mcp',
+        display: 'slow-server',
+        status: 'pending',
+        detail: 'tools/list timed out after 12s',
+      },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([{ name: 'linear', status: 'needs-auth' }]),
+        { type: 'result', subtype: 'error_max_turns' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'SDK reported error_max_turns\n[warning] MCP unavailable: ' +
+        'linear(needs-auth), slow-server(pending: tools/list timed out after 12s)',
+    );
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+    expect(h.runs.markSkipped).not.toHaveBeenCalled();
+    const logged = h.logWithContext.mock.calls.find(
+      ([, message]) => message === '[cron-scheduler] run failed',
+    );
+    expect((logged?.[2] as { error: Error }).error.cause).toEqual(
+      new Error('SDK reported error_max_turns'),
+    );
+  });
+
+  it('M8: a failed run with every server connected keeps its own message', async () => {
+    const h = makeHarness(
+      null,
+      gatewayOf([{ key: 'k', display: 'ok-server', status: 'connected' }]),
+    );
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'error_during_execution' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'SDK reported error_during_execution',
+    );
+  });
+
+  it('M8: an aborted run that throws stays skipped', async () => {
+    const h = makeHarness(
+      null,
+      gatewayOf([{ key: 'k', display: 'down', status: 'failed' }]),
+    );
+    const caller = new AbortController();
+    h.internalQuery.execute.mockResolvedValue({
+      stream: {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            caller.abort();
+            throw new Error('stream torn down');
+          },
+        }),
+      },
+      close: jest.fn(),
+      abort: jest.fn(),
+    });
+
+    await h.runner.run(promptJob(), 1_700_000_000_000, {
+      signal: caller.signal,
+    });
+
+    expect(h.runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'caller-signal',
+    );
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('M8: redacts URL queries, tokens and header values in the warning', async () => {
+    const gateway = gatewayOf([
+      {
+        key: 'k',
+        display: 'hosted',
+        status: 'failed',
+        detail: 'HTTP 401 from https://mcp.example/v1?api_key=GW-SECRET-1',
+      },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([
+          {
+            name: 'broken',
+            status: 'failed',
+            error:
+              'connect https://user:pw-SECRET-2@srv.example/mcp?token=SECRET-3 ' +
+              'failed; Authorization: Token SECRET-4',
+          },
+        ]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    const summary = h.runs.markSucceeded.mock.calls[0][1] as string;
+    for (const secret of ['GW-SECRET-1', 'SECRET-2', 'SECRET-3', 'SECRET-4']) {
+      expect(summary).not.toContain(secret);
+    }
+    expect(summary).toContain('https://srv.example/mcp?***redacted***');
+    expect(summary).toContain('https://mcp.example/v1?***redacted***');
   });
 });

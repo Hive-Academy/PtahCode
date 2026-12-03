@@ -1,12 +1,20 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, OnDestroy, signal } from '@angular/core';
 
 /**
- * Vertical `rootMargin` (px) applied to the transcript's intersection observer.
- * Messages within this distance of the scroll viewport, above or below, are
- * mounted. Wide enough that a fast flick never reaches an unmounted region
- * before the browser has delivered the callback.
+ * Vertical `rootMargin` (px) applied to the transcript's intersection observer
+ * while the surface is focused (or not tile-hosted at all). Messages within
+ * this distance of the scroll viewport, above or below, are mounted. Wide
+ * enough that a fast flick never reaches an unmounted region before the
+ * browser has delivered the callback.
  */
 export const RENDER_WINDOW_MARGIN_PX = 2000;
+
+/**
+ * Margin applied while the hosting tile is NOT focused. An unfocused tile is
+ * small and rarely read, so it mounts only the messages near its viewport;
+ * focus widens the window back to `RENDER_WINDOW_MARGIN_PX`.
+ */
+export const UNFOCUSED_RENDER_WINDOW_MARGIN_PX = 600;
 
 /**
  * How many trailing messages are mounted unconditionally, on top of whatever
@@ -24,8 +32,8 @@ export const ALWAYS_MOUNTED_TAIL = 6;
 export const PLACEHOLDER_FALLBACK_PX = 120;
 
 /**
- * TranscriptRenderWindow — decides which message ids are mounted, and remembers
- * each one's last measured height. Nothing else.
+ * TranscriptRenderWindow — decides which message ids are mounted, remembers
+ * each one's last measured height, and retains the monotonic replay mount set.
  *
  * Provided in `ChatTranscriptComponent.providers` (NOT `providedIn: 'root'`) so
  * each transcript owns its own window, mirroring the component-scoped
@@ -38,7 +46,7 @@ export const PLACEHOLDER_FALLBACK_PX = 120;
  * memory optimization must never be able to blank the transcript.
  */
 @Injectable()
-export class TranscriptRenderWindow {
+export class TranscriptRenderWindow implements OnDestroy {
   /**
    * False when the platform has no `IntersectionObserver`. Everything mounts —
    * the pre-windowing behaviour.
@@ -46,6 +54,10 @@ export class TranscriptRenderWindow {
   readonly supported: boolean;
 
   private observer: IntersectionObserver | null = null;
+  private root: HTMLElement | null = null;
+
+  /** Focus-driven rootMargin, px. Fixed per observer — see setFocused. */
+  private margin = RENDER_WINDOW_MARGIN_PX;
 
   /** Registered slot element → message id. Written by the slot directive. */
   private readonly elements = new Map<HTMLElement, string>();
@@ -67,12 +79,11 @@ export class TranscriptRenderWindow {
   /** Trailing + streaming ids, never unmounted. */
   private readonly tail = signal<ReadonlySet<string>>(new Set<string>());
 
-  /**
-   * Mirrors `ChatTranscriptComponent.active()`. Under `display:none` every
-   * element reports non-intersecting; processing that would unmount a hidden
-   * tab's entire window and defeat the keep-alive the retention service exists
-   * for. Callbacks are ignored while false, matching the frozen-`vm` discipline.
-   */
+  /** Mounted ids retained while persisted history is replaying. */
+  private readonly retained = signal<ReadonlySet<string>>(new Set<string>());
+  private replayRetentionActive = false;
+
+  /** Combined surface and tab activity; inactive windows retain their state. */
   private isActive = false;
 
   constructor() {
@@ -85,14 +96,76 @@ export class TranscriptRenderWindow {
    * already have registered — those are observed here.
    */
   attach(root: HTMLElement | null): void {
-    if (!this.supported || !root || this.observer) return;
-    this.observer = new IntersectionObserver(
-      (entries) => this.handleEntries(entries),
-      { root, rootMargin: `${RENDER_WINDOW_MARGIN_PX}px 0px` },
+    if (!this.supported || !root || this.root) return;
+    this.root = root;
+    this.connect();
+  }
+
+  private connect(): void {
+    if (!this.isActive || !this.root || this.observer) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        // disconnect() does not invalidate callbacks already queued by the browser.
+        if (this.observer === observer) this.handleEntries(entries);
+      },
+      { root: this.root, rootMargin: `${this.margin}px 0px` },
     );
-    for (const element of this.elements.keys()) {
-      this.observer.observe(element);
+    this.observer = observer;
+    this.seedMountSet();
+    for (const element of this.elements.keys()) observer.observe(element);
+  }
+
+  /**
+   * Focus-driven margin: the focused (or non-tile) surface keeps the wide
+   * margin, an unfocused tile shrinks to the narrow one. `rootMargin` is fixed
+   * per observer, so a change re-creates the observer; the stale observer is
+   * disconnected first so its queued entries hit the identity guard and are
+   * dropped. While inactive only the margin moves — the next activation
+   * connects with the new value.
+   */
+  setFocused(focused: boolean): void {
+    const next = focused
+      ? RENDER_WINDOW_MARGIN_PX
+      : UNFOCUSED_RENDER_WINDOW_MARGIN_PX;
+    if (next === this.margin) return;
+    this.margin = next;
+    if (!this.observer) return;
+    this.observer.disconnect();
+    this.observer = null;
+    this.connect();
+  }
+
+  /**
+   * Start from the pre-pause mount window, never an empty observer snapshot.
+   * Preserve retained replay mounts and add slots now visible after activation.
+   */
+  private seedMountSet(): void {
+    const bounds = this.root?.getBoundingClientRect();
+    if (!bounds || bounds.height <= 0) return;
+    const next = new Set(this.intersecting());
+    for (const [element, id] of this.elements) {
+      const rect = element.getBoundingClientRect();
+      if (
+        rect.height > 0 &&
+        rect.bottom >= bounds.top - this.margin &&
+        rect.top <= bounds.bottom + this.margin
+      )
+        next.add(id);
     }
+    if (!sameSet(next, this.intersecting())) this.intersecting.set(next);
+    if (this.replayRetentionActive) {
+      const retained = new Set(this.retained());
+      for (const id of next) retained.add(id);
+      if (!sameSet(retained, this.retained())) this.retained.set(retained);
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.isActive = false;
+    this.observer?.disconnect();
+    this.observer = null;
+    this.root = null;
+    this.elements.clear();
   }
 
   /** Register (or re-key) a slot element. Idempotent for an unchanged id. */
@@ -110,12 +183,13 @@ export class TranscriptRenderWindow {
   }
 
   /**
-   * Feed the window the current message ids and the finalized boundary. Ids at
-   * or past `finalizedCount` are the tab's streaming messages and join the
-   * always-mounted tail. Height records for ids no longer in the list are
-   * evicted so the map cannot outlive the transcript's content.
+   * Feed the window the current message ids and streaming boundary. Ids at or
+   * past `streamingBoundary` are live-streaming and join the always-mounted
+   * tail. During history replay the boundary equals the message count, so
+   * replayed trees remain windowed. Height records for ids no longer in the
+   * list are evicted so the map cannot outlive the transcript's content.
    */
-  syncMessages(messageIds: readonly string[], finalizedCount: number): void {
+  syncMessages(messageIds: readonly string[], streamingBoundary: number): void {
     const nextTail = new Set<string>();
     for (
       let i = Math.max(0, messageIds.length - ALWAYS_MOUNTED_TAIL);
@@ -124,24 +198,57 @@ export class TranscriptRenderWindow {
     ) {
       nextTail.add(messageIds[i]);
     }
-    for (let i = Math.max(0, finalizedCount); i < messageIds.length; i++) {
+    for (let i = Math.max(0, streamingBoundary); i < messageIds.length; i++) {
       nextTail.add(messageIds[i]);
     }
     if (!sameSet(nextTail, this.tail())) {
       this.tail.set(nextTail);
     }
+    if (this.replayRetentionActive) {
+      const nextRetained = new Set(this.retained());
+      for (const id of nextTail) nextRetained.add(id);
+      if (!sameSet(nextRetained, this.retained())) {
+        this.retained.set(nextRetained);
+      }
+    }
     this.evictAbsent(new Set(messageIds));
   }
 
-  /** Freeze (false) or resume (true) observer processing. */
+  /** Keep the replay mount set monotonic until deferred release. */
+  setReplayRetention(active: boolean): void {
+    if (active === this.replayRetentionActive) return;
+    this.replayRetentionActive = active;
+    if (!active) {
+      if (this.retained().size > 0) this.retained.set(new Set<string>());
+      return;
+    }
+
+    const nextRetained = new Set(this.tail());
+    for (const id of this.intersecting()) nextRetained.add(id);
+    if (!sameSet(nextRetained, this.retained())) {
+      this.retained.set(nextRetained);
+    }
+  }
+
+  /** Disconnect while inactive; reconnect and seed the window on activation. */
   setActive(active: boolean): void {
+    if (this.isActive === active) return;
     this.isActive = active;
+    if (active) {
+      this.connect();
+    } else {
+      this.observer?.disconnect();
+      this.observer = null;
+    }
   }
 
   /** Whether `messageId`'s bubble should be mounted. Signal read. */
   isMounted(messageId: string): boolean {
     if (!this.supported) return true;
     if (this.tail().has(messageId)) return true;
+    if (this.replayRetentionActive) {
+      return this.retained().has(messageId);
+    }
     return this.intersecting().has(messageId);
   }
 
@@ -167,6 +274,7 @@ export class TranscriptRenderWindow {
 
     const current = this.intersecting();
     const tail = this.tail();
+    const retained = this.retained();
     let next: Set<string> | null = null;
     let heightsChanged = false;
 
@@ -175,7 +283,10 @@ export class TranscriptRenderWindow {
       const messageId = this.elements.get(element);
       if (messageId === undefined) continue;
 
-      const wasMounted = tail.has(messageId) || current.has(messageId);
+      const wasMounted =
+        tail.has(messageId) ||
+        retained.has(messageId) ||
+        current.has(messageId);
       const height = entry.boundingClientRect.height;
       if (wasMounted && height > 0 && this.heights.get(messageId) !== height) {
         this.heights.set(messageId, height);
@@ -216,6 +327,16 @@ export class TranscriptRenderWindow {
       }
     }
     if (next) this.intersecting.set(next);
+
+    const retained = this.retained();
+    let nextRetained: Set<string> | null = null;
+    for (const id of retained) {
+      if (!present.has(id)) {
+        nextRetained ??= new Set(retained);
+        nextRetained.delete(id);
+      }
+    }
+    if (nextRetained) this.retained.set(nextRetained);
   }
 }
 

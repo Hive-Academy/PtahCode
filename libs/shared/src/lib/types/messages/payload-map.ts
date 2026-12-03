@@ -6,6 +6,11 @@ import type {
   PermissionRequest,
   PermissionResponse,
 } from '../permission.types';
+import type { FlatStreamEventUnion } from '../execution';
+import type { PermissionPromptCancelledPayload } from '../session-runtime.types';
+import type { SetupGenerationWorkflow } from '../rpc/rpc-setup.types';
+import type { ChatQueuedMessageStateEvent } from '../rpc/rpc-chat.types';
+import type { CodexLoginState } from '../rpc/rpc-auth.types';
 
 import type {
   ChatAgentActivityPayload,
@@ -108,9 +113,24 @@ import type {
   SdkTurnFailedPayload,
 } from '../sdk-hook.types';
 import type { SessionMcpStatusPayload } from './session-mcp-status';
+import type { PlanLimitsSnapshot } from '../plan-limit.types';
+import type { AgentSessionOpenedPayload, AgentSessionStartupUpdate } from './agent-session';
+import type {
+  AgentMonitorActionNoticePayload,
+  SessionActivityOverduePayload,
+  AgentMonitorMessageReceiptPayload,
+  AgentMonitorParentDeliveryPayload,
+  AgentMonitorReparentedPayload,
+} from './agent-monitor';
+import type {
+  SessionHandoffLinkedPayload,
+  SessionHandoffOpenedPayload,
+  SessionHandoffClosePredecessorPayload,
+} from './session-handoff';
 import type {
   IndexingProgressEvent,
   IndexingCompleteEvent,
+  IndexingFailedEvent,
 } from '../rpc/rpc-indexing.types';
 import type {
   MemoryObservationCapturedPayload,
@@ -122,13 +142,27 @@ import type {
   VecLoadDiagnosticWire,
   EmbedderStatusWire,
 } from '../rpc/rpc-persistence.types';
-import type { BootReadinessChangedPayload } from '../rpc/rpc-readiness.types';
+import type {
+  BootProgressPayload,
+  BootReadinessChangedPayload,
+} from '../rpc/rpc-readiness.types';
 import type { ActivityEventPayload } from '../rpc/rpc-activity.types';
+import type {
+  MachinesEventPayload,
+  MachinesStatePayload,
+} from '../rpc/rpc-machines.types';
 import type { DegradationEventPayload } from '../rpc/rpc-degradation.types';
 import type { HarnessConfig, NewProjectIntake } from '../rpc/rpc-harness.types';
+import type { DashboardSpecEnvelope } from '../../../mcp-apps-contracts/dashboard-spec.types';
+import type { SurfaceChange } from '../../../mcp-apps-contracts/surface.types';
 import type { HarnessHealthChangedPayload } from '../harness-sync.types';
-import type { SkillSynthesisEventWire } from '../rpc/rpc-curator-diagnostics.types';
 import type { GitStatusUpdatePayload } from './git-status';
+import type { GitTurnChangeSetPayload } from '../rpc/rpc-change-set.types';
+import type { GitOperationOutputPayload } from '../rpc/rpc-git.types';
+import type {
+  AttentionChangedPayload,
+  AttentionOpenTargetPayload,
+} from './attention';
 
 /**
  * Payload for MESSAGE_TYPES.FILE_CONTENT_CHANGED ('file:content-changed').
@@ -163,15 +197,10 @@ export interface EmbedderStatusChangedPayload {
   readonly status: EmbedderStatusWire;
 }
 
-/** Payload for MESSAGE_TYPES.SKILL_SYNTHESIS_EVENT ('skillSynthesis:event'). */
-export interface SkillSynthesisEventPayload {
-  readonly event: SkillSynthesisEventWire;
-}
-
 /**
  * Payload for MESSAGE_TYPES.AUTH_DEVICE_CODE ('auth:deviceCode').
  *
- * `provider` is the provider registry id ('github-copilot', 'openai-codex').
+ * `provider` is the provider registry id ('copilot-cli', 'openai-codex').
  * `userCode` is absent when the underlying CLI printed only a verification URL.
  */
 export interface AuthDeviceCodePayload {
@@ -187,6 +216,25 @@ export interface AuthLoginOutputPayload {
   readonly provider: string;
   readonly stream: 'stdout' | 'stderr';
   readonly line: string;
+}
+
+/** Payload for MESSAGE_TYPES.LIBRARY_CHANGED ('library:changed'). */
+export interface LibraryChangedPayload {
+  /** Harness root whose Library the pass refreshed. */
+  workspaceRoot: string;
+  status: 'updated' | 'failed';
+  /** Why the pass ran, e.g. `setup-wizard` or a plugin id. */
+  reasons: string[];
+}
+
+/** Current in-app Codex sign-in snapshot. */
+export type AuthCodexLoginStatusPayload = CodexLoginState;
+
+/** Host push to the main webview for a generation workflow. */
+export interface SetupGenerationOpenPayload {
+  workspacePath: string;
+  workflow: SetupGenerationWorkflow;
+  origin: 'analysis-result-continue' | 'independent-start';
 }
 
 /** Payload for MESSAGE_TYPES.HARNESS_OPEN_WORKFLOW ('harness:open-workflow'). */
@@ -208,14 +256,107 @@ export interface HarnessOpenWorkflowPayload {
 
 /** Payload for MESSAGE_TYPES.HARNESS_CONFIG_PROPOSED ('harness:config-proposed'). */
 export interface HarnessConfigProposedPayload {
+  /** Real SDK session id under which the proposal was saved. */
+  readonly sessionId: string;
   readonly configUpdates: Partial<HarnessConfig>;
   readonly isConfigComplete?: boolean;
+  /** Exact saved revision, when sent by a revision-aware host. */
+  readonly revision?: import('../rpc/rpc-harness-proposal.types').HarnessProposalRevision;
+}
+
+/**
+ * Payload for MESSAGE_TYPES.DASHBOARD_SPEC_PROPOSED ('dashboard:spec-proposed').
+ *
+ * TASK_2026_493_9f58, deliverable 6. `spec` is the VALIDATED envelope — it has
+ * already passed `validateDashboardSpec` at the MCP tool boundary, so the type
+ * here is the parsed one and not `unknown`. TASK_2026_494 re-validates at the
+ * webview RPC boundary anyway (`context.md` names two measurement points), and
+ * it does so with the same validator, not a second opinion.
+ *
+ * `DashboardSpecEnvelope` comes from `mcp-apps-contracts/dashboard-spec.types.ts`,
+ * which imports no zod — deliberately NOT from `dashboard-spec.schemas.ts`. An
+ * `import type` from the schemas module would be erased at runtime but would
+ * still pull that file into every consumer's TYPE program, including the four
+ * backend libs that inherit `"strict": false` from `tsconfig.base.json`; under
+ * `strictNullChecks: false` every zod-inferred key becomes optional and the
+ * contract fails to compile there. The settings-core typecheck target
+ * demonstrated it. Plain interfaces are strictness-independent.
+ */
+export interface DashboardSpecProposedPayload {
+  readonly spec: DashboardSpecEnvelope;
+  /**
+   * The Ptah session that made the tool call. Optional because an ANONYMOUS
+   * MCP caller (a `tools/call` whose URL carried no `/session/{id}`) genuinely
+   * has none — see `mcp-request-context.ts`. A surface that scopes a spec to a
+   * session must treat absence as "not mine", never as "the active one".
+   */
+  readonly sessionId?: string;
+  /** The MCP request id of the `tools/call` that produced this spec. */
+  readonly toolCallId: string;
+}
+
+/** Ordered hidden-stream tail delivered after a v2 tab becomes visible. */
+export interface ChatStreamSnapshotPayload {
+  readonly protocolVersion: 2;
+  readonly tabId: string;
+  readonly sessionId?: string;
+  readonly fromSequence: number;
+  readonly toSequence: number;
+  readonly events?: readonly FlatStreamEventUnion[];
+  readonly resyncRequired?: true;
+  /**
+   * Ordered live events applied after rebuilding history and before later live
+   * events. Valid only with resyncRequired: true.
+   */
+  readonly liveSeed?: readonly FlatStreamEventUnion[];
+  /**
+   * Complete block count per projected message context at the snapshot, including
+   * deferred anchors. Root counts text_delta, thinking_delta and tool_start;
+   * subagents count text_delta and tool_start. Valid only for a resync.
+   */
+  readonly liveSeedBlocks?: Readonly<Record<string, number>>;
+}
+
+/** Payload for MESSAGE_TYPES.SURFACE_UPDATED ('surface:updated'). */
+export interface SurfaceUpdatedPayload {
+  /** The tabId-or-sessionId routing id, the same value v1 sent as sessionId. */
+  readonly routingId: string;
+  /** Stable id of the surface within this routing id. */
+  readonly surfaceId: string;
+  /** Host revision after this change; a receiver seeing a gap re-reads with surface:read. */
+  readonly revision: number;
+  /** The actor that initiated the surface change. */
+  readonly origin: 'agent' | 'ui' | 'host';
+  /** The committed snapshot, incremental operations, or deletion. */
+  readonly change: SurfaceChange;
+  /** MCP request id of the tools/call that produced the change, when applicable. */
+  readonly toolCallId?: string;
+  /** Mutation operation id that produced the change, when applicable. */
+  readonly operationId?: string;
+}
+
+/**
+ * Payload for MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED
+ * ('session:organizationChanged').
+ *
+ * Ids only: the receiver re-reads the affected rows through `session:list`.
+ * `reason` says what caused the change — a user edit, an automatic capture
+ * (worktree, PR, task link, rekey), or the cascade of a session delete.
+ */
+export interface SessionOrganizationChangedPayload {
+  readonly workspaceRoot: string;
+  readonly sessionIds: string[];
+  readonly reason: 'user' | 'capture' | 'delete';
 }
 
 /**
  * Type mapping for message payloads - eliminates 'any' types
  */
 export interface MessagePayloadMap {
+  'attention:changed': AttentionChangedPayload;
+  'attention:openTarget': AttentionOpenTargetPayload;
+  'chat:streamSnapshot': ChatStreamSnapshotPayload;
+  'chat:queued-message-state': ChatQueuedMessageStateEvent;
   'chat:sendMessage': ChatSendMessagePayload;
   'chat:messageChunk': ChatMessageChunkPayload;
   'chat:sessionStart': ChatSessionStartPayload;
@@ -253,6 +394,7 @@ export interface MessagePayloadMap {
   'chat:cliError': ChatCliErrorPayload;
   'permission:request': PermissionRequest;
   'permission:response': PermissionResponse;
+  'permission:prompt-cancelled': PermissionPromptCancelledPayload;
   'providers:getAvailable': ProvidersGetAvailablePayload;
   'providers:getCurrent': ProvidersGetCurrentPayload;
   'providers:switch': ProvidersSwitchPayload;
@@ -313,11 +455,25 @@ export interface MessagePayloadMap {
   'session:compactionComplete': SdkCompactionCompletePayload;
   'session:turnEnded': SdkTurnEndedPayload;
   'session:turnFailed': SdkTurnFailedPayload;
+  'session:activity-overdue': SessionActivityOverduePayload;
   'session:subagentEnded': SdkSubagentEndedPayload;
   'session:mcpStatus': SessionMcpStatusPayload;
+  'planLimits:changed': PlanLimitsSnapshot;
+  'session:organizationChanged': SessionOrganizationChangedPayload;
+  'agentSession:opened': AgentSessionOpenedPayload;
+  'agentSession:startupChanged': AgentSessionStartupUpdate;
+  'sessionHandoff:opened': SessionHandoffOpenedPayload;
+  'sessionHandoff:closePredecessor': SessionHandoffClosePredecessorPayload;
+  'sessionHandoff:linked': SessionHandoffLinkedPayload;
+  'agent-monitor:reparented': AgentMonitorReparentedPayload;
+  'agent-monitor:action-notice': AgentMonitorActionNoticePayload;
+  'agent-monitor:message-receipt': AgentMonitorMessageReceiptPayload;
+  'agent-monitor:parent-delivery': AgentMonitorParentDeliveryPayload;
   'indexing:progress': IndexingProgressEvent;
   'indexing:complete': IndexingCompleteEvent;
+  'indexing:failed': IndexingFailedEvent;
   'boot:readinessChanged': BootReadinessChangedPayload;
+  'boot:progress': BootProgressPayload;
   'activity:event': ActivityEventPayload;
   'degradation:event': DegradationEventPayload;
   'memory:observationCaptured': MemoryObservationCapturedPayload;
@@ -326,14 +482,22 @@ export interface MessagePayloadMap {
   'memory:sessionStartInjected': MemorySessionStartInjectedPayload;
   'db:vecStatusChanged': VecStatusChangedPayload;
   'embedder:statusChanged': EmbedderStatusChangedPayload;
-  'skillSynthesis:event': SkillSynthesisEventPayload;
   'auth:deviceCode': AuthDeviceCodePayload;
   'auth:loginOutput': AuthLoginOutputPayload;
+  'auth:codexLoginStatus': AuthCodexLoginStatusPayload;
   'harness:open-workflow': HarnessOpenWorkflowPayload;
+  'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
+  'dashboard:spec-proposed': DashboardSpecProposedPayload;
+  'surface:updated': SurfaceUpdatedPayload;
   'harness:healthChanged': HarnessHealthChangedPayload;
   'git:status-update': GitStatusUpdatePayload;
+  'git:turnChangeSet': GitTurnChangeSetPayload;
+  'git:operationOutput': GitOperationOutputPayload;
   'file:content-changed': FileContentChangedPayload;
+  'library:changed': LibraryChangedPayload;
+  'machines:event': MachinesEventPayload;
+  'machines:state': MachinesStatePayload;
   'chat:sendMessage:response': MessageResponse;
   'chat:newSession:response': MessageResponse;
   'chat:switchSession:response': MessageResponse;

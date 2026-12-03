@@ -17,6 +17,9 @@
  */
 
 import type { IpcBridge } from './ipc-bridge';
+import type { IHostAttentionIngress, IHostAttentionObserverHost } from '@ptah-extension/platform-core';
+import type { Logger } from '@ptah-extension/vscode-core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 
 /**
  * Electron-compatible WebviewManager adapter.
@@ -27,8 +30,16 @@ import type { IpcBridge } from './ipc-bridge';
  * In Electron there is only one renderer (the BrowserWindow), so sendMessage
  * and broadcastMessage behave identically -- both send to the same window.
  */
-export class ElectronWebviewManagerAdapter {
-  constructor(private readonly ipcBridge: IpcBridge) {}
+export class ElectronWebviewManagerAdapter implements IHostAttentionObserverHost {
+  private attentionObserver: IHostAttentionIngress | null = null;
+  constructor(private readonly ipcBridge: IpcBridge, private readonly logger?: Logger) {}
+
+  setAttentionObserver(observer: IHostAttentionIngress): { dispose(): void } {
+    this.attentionObserver = observer;
+    return { dispose: () => {
+      if (this.attentionObserver === observer) this.attentionObserver = null;
+    } };
+  }
 
   /**
    * Send a typed message to a specific webview.
@@ -40,14 +51,44 @@ export class ElectronWebviewManagerAdapter {
    * @param _viewType - Ignored in Electron (single window)
    * @param type - Message type (e.g., MESSAGE_TYPES.CHAT_CHUNK)
    * @param payload - Message payload
+   * @returns true when the IpcBridge handed the event to `webContents.send`
+   *   or queued it as a batched stream event, false when it was dropped or
+   *   the bridge threw.
    */
   async sendMessage(
     _viewType: string,
     type: string,
     payload: unknown,
   ): Promise<boolean> {
-    this.ipcBridge.sendToRenderer({ type, payload });
-    return true;
+    try {
+      this.attentionObserver?.observe(type, payload);
+    } catch (error: unknown) {
+      this.logger?.warn(`Host attention observe failed: ${error instanceof Error ? error.name : 'UnknownError'}`);
+    }
+    try {
+      return this.ipcBridge.sendToRenderer({ type, payload });
+    } catch {
+      // degradation-audit: reported - false is the delivery outcome;
+      // createDashboardBroadcast reports it as a failed or partial delivery.
+      // A throw can only mean a destroyed-window race inside the bridge; the
+      // honest delivery answer is "not delivered", not a rejection that
+      // escapes into the caller's error handler.
+      return false;
+    }
+  }
+
+  /**
+   * Enumerate the surfaces events can be pushed to.
+   *
+   * VS Code tracks real webview panels; Electron has exactly one renderer —
+   * the BrowserWindow — so the surface list is `['ptah.main']` only while
+   * that window exists and is alive, and empty otherwise. Returning `[]`
+   * rather than pretending the window is there is what lets
+   * `createDashboardBroadcast` report `no-surface` (a success) instead of a
+   * failed send against a window that is not there.
+   */
+  getActiveWebviews(): readonly string[] {
+    return this.ipcBridge.hasLiveRenderer() ? ['ptah.main'] : [];
   }
 
   /**
@@ -61,7 +102,16 @@ export class ElectronWebviewManagerAdapter {
    * @param payload - Message payload
    */
   async broadcastMessage(type: string, payload: unknown): Promise<void> {
-    this.ipcBridge.sendToRenderer({ type, payload });
+    try {
+      this.attentionObserver?.observe(type, payload);
+    } catch (error: unknown) {
+      this.logger?.warn(`Host attention observe failed: ${error instanceof Error ? error.name : 'UnknownError'}`);
+    }
+    const delivered = this.ipcBridge.sendToRenderer({ type, payload });
+    if ((type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+      type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST) && !delivered) {
+      throw new Error('Permission window unavailable');
+    }
   }
 
   /**

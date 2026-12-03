@@ -9,7 +9,20 @@
  */
 
 import * as path from 'path';
-import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { SYSTEM_CLI_TYPES, type McpToolProfile } from '@ptah-extension/shared';
+import {
+  DASHBOARD_LIMITS,
+  describeDashboardLimits,
+} from '@ptah-extension/shared/mcp-apps-contracts';
+import {
+  DASHBOARD_CONTRACT_RULES,
+  describeDashboardContract,
+} from './dashboard-contract-help';
+import {
+  TASK_CHECK_ENTRY_CAP,
+  TASK_LIST_DEFAULT_LIMIT,
+  TASK_LIST_MAX_LIMIT,
+} from './tasks-namespace.builder';
 import { FileSystemManager } from '@ptah-extension/vscode-core';
 import { FileType } from '@ptah-extension/platform-core';
 import type {
@@ -27,23 +40,232 @@ export interface SystemNamespaceDependencies {
   fileSystemProvider: IFileSystemProvider;
 }
 
+/** The dashboard contract, rendered once at the zod schema (Batch 16 r1). */
+const DASHBOARD_CONTRACT_HELP = describeDashboardContract();
+
 /**
  * Help documentation for Ptah namespaces
  */
 export const HELP_DOCS: Record<string, string> = {
-  overview: `Ptah IDE Access - 21 Namespaces:
+  overview: `Ptah IDE Access - Namespaces:
 
 WORKSPACE: workspace, search, files, diagnostics
 ANALYSIS: context, project, relevance, ast, dependencies
+CODE: ptah.code.* (searchSymbols finds a function/class/method by name or meaning; grep searches file text; readSymbol reads one declaration; reindex, ensureIndexFresh) - start here to find code
 JSON: ptah.json.* (validate/repair JSON files)
 GIT: ptah.git.* (worktree operations)
-IDE: ptah.ide.* (lsp, editor, actions, testing) — VS Code exclusive
+IDE: ptah.ide.* (lsp, editor, actions, testing) — host-dependent: full in VS Code; the desktop app has an LSP fallback for definitions/references; the CLI has no IDE host at all
 ORCHESTRATION: ptah.orchestration.* (workflow state management)
 AGENT: ptah.agent.* (CLI agent orchestration - spawn, monitor, message, report)
 MEMORY/CORPUS: ptah.memory.* (search/list memories), ptah.corpus.* (build/list/rebuild/prime knowledge boards)
 HARNESS: ptah.harness.* (skill + MCP discovery, install, and proposeConfig)
+TASKS: ptah.tasks.* (task specs: create, update, get, paged list, check)
+CRON: ptah.cron.* (scheduled jobs: list, get, create, update, toggle, delete, runNow, runs, nextFire)
+SESSION: ptah.session.* (child sessions: start, send, status, read, stop, handoff)
+ROUTE: ptah.route.* (decide which agent or model should take a task)
+BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
+SKILL: ptah.skill.* (list and describe promoted skills)
+WEBSEARCH: ptah.webSearch (grounded web search)
+SESSION ORGANIZATION: ptah.sessionOrganization.* (link the calling session to a task)
+DASHBOARD: ptah.dashboard.* (propose a declarative dashboard spec to the surface)
+SURFACE: ptah.surface.* (create, replace, patch, delete and read scoped surface state)
 
 Use ptah.help('namespace') for details on any namespace.`,
+
+  code: `ptah.code - Code Index and Code Search
+
+Find code without reading whole files. Also exposed as the MCP tools
+ptah_code_search_symbols, ptah_grep and ptah_read_symbol. The three calls below are the
+same implementations as those tools, scoped to the current workspace.
+
+- searchSymbols(query, { maxResults?, filePath? }) - Search indexed symbols (functions,
+    classes, methods, types) by name or meaning. Returns { index, coverage, hits }. Each
+    hit has name, file, lines, signature and an extract. Use it to find where a symbol is
+    defined: ptah.code.searchSymbols('clamp read tail').
+    A search can start a background reindex when the index is empty or stale.
+- grep({ pattern, path?, glob?, regex?, caseSensitive?, context?, maxMatches?,
+    includeIgnored?, inlineBody? }) - Search file text (strings, constants, comments, any
+    usage). Returns plain text: matches grouped by file, each with its line number and the
+    enclosing declaration in [brackets]. Literal unless the pattern has clear regex syntax
+    (pass regex:true or regex:false to force it); smart case. Skips ignored paths, binary
+    files and files over 1 MB. includeIgnored needs a scoped path, such as "node_modules/zod".
+- readSymbol({ file, name?, kind?, startLine?, endLine?, maxLines? }) - Read one declaration
+    by name ('Class.method' works), or a line range of any text file. Returns plain text with
+    line numbers. An ambiguous name lists the matches.
+- reindex({ filePath? }) - With filePath: reindex that file and wait. Without: start a full
+    background run.
+- ensureIndexFresh() - Read the index freshness; start a background reindex when stale.
+
+grep and readSymbol take no workspaceRoot (they run in the current workspace) and throw the
+tool's error text when a call fails.
+
+Example:
+  const hits = await ptah.code.searchSymbols('permission request handler');
+  const text = await ptah.code.readSymbol({ file: hits.hits[0].file, name: hits.hits[0].name });
+  const uses = await ptah.code.grep({ pattern: 'pendingPermissionCount', path: 'libs' });
+  return { text, uses };`,
+
+  dashboard: `ptah.dashboard - Declarative dashboards
+
+Also exposed as the MCP tool ptah_dashboard_propose_spec, which is the surface to
+prefer. Its advertised schema outlines only the envelope; this topic is the full
+contract. The two surfaces are the same one method.
+
+- proposeSpec(spec, { sessionId?, toolCallId }) - Validate a spec and push it to
+    the surface. Returns { status: 'accepted', specId, revision, bytes, text } or
+    { status: 'rejected', reason }.
+
+You emit JSON from a FIXED catalog; you never write HTML, CSS or a template, and
+there is no escape hatch that would let you.
+
+SHAPE (rendered at runtime from the zod contract, so it is always current). "?"
+marks an optional field; every object is closed, so an unknown key rejects the
+spec; every string is at most ${DASHBOARD_LIMITS.maxStringLength} chars unless stated. children is
+layout nesting.
+${DASHBOARD_CONTRACT_HELP.text}
+
+RULES the shape cannot show (each is enforced):
+${DASHBOARD_CONTRACT_RULES.map((rule) => `- ${rule}`).join('\n')}
+
+Use { data: { resultId } } rather than embedding a large dataset. Text fields are
+{ text } and are rendered as PLAIN TEXT -
+there is no markdown and no HTML anywhere in this contract, so markup in a text
+field is shown to the user literally. Put a link in a dashboard.open-url action instead.
+
+Limits: ${describeDashboardLimits()}.
+
+Every call replaces the previous spec in full: send a complete spec each time and
+bump revision.
+
+Validation is ALL-OR-NOTHING. An unknown schemaVersion, an unknown catalogVersion,
+an unknown component kind, a duplicate component id or any breached budget rejects
+the WHOLE spec and nothing reaches the UI — there is no partial render and no
+best-effort fallback to a half spec. The rejection reason names the offending path.
+
+Two things a spec may NOT do, by construction rather than by convention: name a
+tool or an RPC method (an action is an id from a fixed allowlist, and the HOST
+decides what it means), and carry a non-https URL (javascript:, data:, file: and
+http: are rejected).
+
+On success you get the dashboard back as plain text. That text is also the whole
+answer on a host with no dashboard page, and the UI never parses it — it reads the
+'surface:updated' push message instead. Scoped v1 proposals are stored as
+v1:<specId>, with a host revision separate from the unchanged agent revision.`,
+
+  surface: `ptah.surface - Declarative surface state
+
+Also exposed as MCP tools ptah_surface_update and ptah_surface_get_state.
+- update(input, caller) - create a surface snapshot; replace with a snapshot and
+  baseRevision; patch with surfaceId, baseRevision and ops; or delete with
+  surfaceId and baseRevision. create/replace/patch return the resulting surface
+  as plain text with its committed surfaceId and revision. Delete names the
+  deleted surface and its deletion revision.
+- getState(input, caller) - read current data-model and form values, selection,
+  last submit and revision. view defaults to 'state'; view: 'structure' requires
+  surfaceId and returns the component tree. Without surfaceId, every id and
+  revision is listed, followed by complete states that fit the byte budget.
+  Truncation names omitted ids; read those individually for complete state.
+
+Scope comes only from the dispatcher's trusted caller context, never tool input.
+Another tab's surface is not-found. Invalid input is rejected before any state
+change or push. Agent patches require baseRevision to equal the current revision.
+
+Outcomes: accepted, delivery-failed, rejected, unavailable, render-only. State
+commits before delivery; delivery-failed retains its committed revision and text.
+On delivery failure, do not resend; the same patch would be stale. Read state
+before deciding on a new mutation. A headless scoped caller keeps state and
+reports no-surface delivery. All state changes use the surface:updated push.
+
+Anonymous create/replace render text with 'no interactive surface is attached'
+and store nothing. Anonymous patch/delete return 'surface state unavailable for
+this caller'; anonymous reads return 'no surface state for this caller'. A
+missing store returns 'surface state unavailable on this host'. v1 surfaces
+(v1:<specId>) are readable here but managed by ptah_dashboard_propose_spec.`,
+
+  cron: `ptah.cron - Scheduled jobs (the Schedules page)
+
+Also exposed as MCP tools: ptah_cron_list, ptah_cron_get, ptah_cron_create,
+ptah_cron_update, ptah_cron_toggle, ptah_cron_delete, ptah_cron_run_now,
+ptah_cron_runs, ptah_cron_next_fire. Inside execute_code only the read methods
+(list, get, runs, nextFire) work. create, update, toggle, delete and runNow
+refuse here: call their ptah_cron_* tools, where the user approves each call.
+
+A job runs its prompt as a new agent session on a cron schedule, with nobody
+watching. Write the prompt as a complete task. Every method returns
+{ status: 'ok', ... } or { status: 'refused', reason, field? }.
+
+- ptah.cron.list({ workspaceRoot?, enabledOnly? }) - { jobs } with id, name,
+    cronExpression, timezone, enabled, workspaceRoot, a prompt preview,
+    nextFire, lastRunAt, lastRunStatus and createdBy.
+- ptah.cron.get({ id }) - { job } with the full prompt.
+- ptah.cron.create({ name, cronExpression, prompt, workspaceRoot?, timezone?,
+    enabled? }) - { id, nextFire, job }. workspaceRoot defaults to the
+    workspace of the calling session; timezone defaults to UTC.
+- ptah.cron.update({ id, name?, cronExpression?, prompt?, workspaceRoot?,
+    timezone?, enabled? }) - only the fields you send change.
+- ptah.cron.toggle({ id, enabled }) / ptah.cron.delete({ id })
+- ptah.cron.runNow({ id }) - { run }; read the result later with runs.
+- ptah.cron.runs({ id, limit? }) - newest first: status, scheduledFor,
+    startedAt, endedAt, resultSummary, errorMessage, sessionId.
+- ptah.cron.nextFire({ id }) or ({ cronExpression, timezone?, count? }) -
+    { nextFire: [ISO time, ...] }; use it to check an expression first.
+
+Times are ISO 8601 strings. cronExpression has 5 fields
+(minute hour day-of-month month day-of-week).`,
+
+  tasks: `ptah.tasks - Task specs under .ptah/specs/
+
+Also exposed as MCP tools: ptah_task_create, ptah_task_update, ptah_task_get,
+ptah_task_list, ptah_task_check. Every method returns { ok: false, error, code? }
+instead of throwing.
+
+- create({ title, type, description?, dependsOn?, labels?, estimate?, parent?,
+    duplicates?, relatesTo? }) - Allocate an id and write a valid carrier.
+- update({ taskId, status?, labels?, ... }) - Change status and/or metadata;
+    every field is a full replacement. TASK_CONFLICT means re-read and retry.
+- get({ taskId }) - One full task: metadata, carrier body, folder documents,
+    and derived relations (children, blocks, related, ...).
+- ptah.tasks.list({ status?, type?, limit?, cursor?, fields? }) - A page of
+    tasks, newest created first (undated last, ties by id).
+    limit: ${TASK_LIST_DEFAULT_LIMIT} by default, at most ${TASK_LIST_MAX_LIMIT}.
+    Returns { ok, fields, tasks, count, total, nextCursor?, excludedCount,
+    specsDirExists }. count = rows on THIS page; total = every task matching
+    the filters. Through MCP a page may hold fewer than limit rows so it fits
+    the response budget whole.
+    nextCursor is present only when more rows follow; pass it back unchanged
+    as cursor, with the same filters. A cursor that is malformed, altered, or
+    whose position changed (a task there renamed, added or removed) returns
+    code INVALID_CURSOR: call again without cursor. A status change (e.g. a
+    returned task completed mid-walk) never invalidates a cursor; a host
+    restart does. A cursor past the last row returns an empty page.
+    fields: 'summary' (default) rows carry id, status, type, title, labels,
+    created, updated; estimate/parent/executor only when set; dependsOn,
+    duplicates, relatesTo only when non-empty; frontmatterValid only when
+    false. No description or validation issues. fields: 'full' returns every
+    field. A row too large for one response appears as { id, oversized: true }
+    with a note; read it with get().
+- check() - Tree health: { healthy, taskCount, invalid, invalidTotal, excluded,
+    excludedTotal }. invalid and excluded hold at most ${TASK_CHECK_ENTRY_CAP} entries each;
+    the totals and healthy count the full set.
+
+To link the session you are running in to a task, use
+ptah.sessionOrganization.linkTask (see ptah.help('sessionOrganization')).`,
+
+  sessionOrganization: `ptah.sessionOrganization - Per-user session organization
+
+Also exposed as the MCP tool ptah_session_link_task.
+
+- linkTask({ taskId, role? }) - Link the CALLING session to a task folder under
+    .ptah/specs. The session is resolved from the call itself; there is no
+    session argument, and an extra key is rejected. role is 'primary' (default)
+    or 'related'; a new primary link demotes the existing one.
+    Returns { ok: true, sessionId, taskId, role } or { ok: false, error, message }
+    with error one of invalid-args, organization-unavailable (always in VS Code),
+    unattributed-caller (the session has no SDK id yet; retry later), link-failed.
+
+The link is stored per user, outside the repository, and never edits task.md.
+ok: true means the link was handed to the store for this session; the task
+folder is not checked, and a missing task shows as missing in the UI.`,
 
   harness: `ptah.harness - Harness Builder (skills, MCP servers, config)
 
@@ -65,7 +287,10 @@ DISCOVERY:
     Smithery API key is configured). Returns { servers, count, status, sources,
     next_cursor? }. 'limit' bounds the MERGED list, drawn round-robin so neither
     source starves the other.
-- listInstalledMcpServers() - Servers already in .vscode/mcp.json and .mcp.json.
+- listInstalledMcpServers() - Servers in .vscode/mcp.json and .mcp.json, plus
+    those installed through Ptah (served by the gateway, in no config file).
+    Each row has { name, config, source, targets? }; source is the file or
+    'ptah-intent (global|workspace|main checkout)'.
 
 READING A SEARCH RESULT — three states, not two:
   status 'ok'       + empty list -> the catalogue genuinely has nothing.
@@ -78,42 +303,73 @@ skill/server exists" from a degraded result.
 AUTHORING:
 - createSkill(name, description, content, allowedTools?, scope?) - Writes a
     SKILL.md and returns { skillId, skillPath, scope, pluginId }.
-      scope 'user' (default) -> ~/.ptah/plugins, loads in EVERY workspace here.
-      scope 'workspace'      -> {ws}/.ptah/plugins, loads in THIS project only,
-                                sits beside .ptah/specs and can be committed so
-                                it travels with the repository.
-    Prefer 'workspace' for anything naming this codebase, its conventions or its
-    domain. The two scopes share one plugin id, so the same name in both is
-    refused rather than letting the workspace copy shadow the global one.
+      scope 'workspace' (default) -> {ws}/.ptah/plugins, THIS project only;
+                                     can be committed with the repository.
+      scope 'user'                -> ~/.ptah/plugins, installs for every workspace.
+    Both scopes share one plugin id: the same name in both is refused.
 
 HANDING BACK TO THE USER:
 - proposeConfig(configUpdates, isConfigComplete?) - The only way to give the user
     a structured harness config to review. Call it repeatedly with partial
     updates as decisions firm up, then once with isConfigComplete=true. Do NOT
     write the proposal to a file instead — the surface never sees it there.
+    Four fields are objects keyed by name, NOT keyless lists:
+      agents.enabledAgents       {"<agent-id>": {"enabled": true}}
+                                  also accepted: ["<agent-id>"]
+      mcp.enabledTools           {"<server-name>": ["<tool-name>"]}
+                                  also accepted: [{"name": "<server-name>", "tools": ["<tool-name>"]}]
+      prompt.enhancedSections    {"<section-title>": "<markdown body>"}
+                                  also accepted: [{"title": "<section-title>", "content": "<markdown body>"}]
+      claudeMd.customSections    {"<section-title>": "<markdown body>"}
+                                  also accepted: [{"title": "<section-title>", "content": "<markdown body>"}]
+    A list whose entries carry no key (e.g. ["scrape", "crawl"] for
+    enabledTools) is still refused — the container shape is negotiable, the
+    key is not.
 
-- installMcpServer(serverName, config, serverKey?, targets?) - Writes a transport
-    config to the target files. Defaults to ['claude','vscode'].`,
+- installMcpServer(serverName, config, serverKey?, targets?, scope?) - Records
+    the server for the targets; Ptah serves it through its own MCP server and
+    writes no config file. Defaults to ['claude','vscode'] and
+    scope 'workspace'; scope 'user' installs for every workspace and is required
+    for codex/copilot/antigravity. The result includes the scope.`,
 
-  ide: `ptah.ide - VS Code IDE Superpowers (exclusive to VS Code)
+  ide: `ptah.ide - IDE capabilities (host-dependent, richest in VS Code)
 
 Sub-namespaces:
-- ptah.ide.lsp - Language Server Protocol (go-to-definition, references, hover, type info)
-- ptah.ide.editor - Editor state (active file, open files, dirty files, visible range)
-- ptah.ide.actions - Code actions (rename, organize imports, fix all, refactoring)
-- ptah.ide.testing - Test execution (discover, run, coverage)
+- ptah.ide.lsp - Language Server Protocol (go-to-definition, references, hover, type info).
+    VS Code uses its language server. The desktop (Electron) app registers a
+    real fallback for getDefinition(Report)/getReferences(Report): a
+    name-based/graph-scoped scan (see ptah.help('ide.lsp') for the mechanism
+    field). The CLI registers no IDE host at all: every ptah.ide.lsp method
+    returns an empty/null "not available" answer (mechanism: 'none'), same as
+    getHover/getTypeDefinition/getSignatureHelp on every non-VS-Code host.
+- ptah.ide.editor - Editor state (active file, open files, dirty files, visible range).
+    Requires VS Code; returns graceful defaults (null/[]) elsewhere.
+- ptah.ide.actions - Code actions (rename, organize imports, fix all, refactoring).
+    Requires VS Code; returns false/unavailable elsewhere.
+- ptah.ide.testing - Test execution (discover, run, coverage).
+    Requires VS Code with a TestController; returns graceful defaults elsewhere.
 
 Use ptah.help('ide.lsp'), ptah.help('ide.editor'), etc. for method details.`,
 
   'ide.lsp': `ptah.ide.lsp - Language Server Protocol
 
-- getDefinition(file, line, col) - Go to definition
-- getReferences(file, line, col) - Find all references
+- getDefinitionReport(file, line, col) - Go to definition, saying how it was
+    answered: { locations, mechanism, language, languageSupported,
+    approximations, truncated? }. mechanism is 'provider-defined' (VS Code's
+    language server), 'symbol-index', 'declaration-scan', 'graph-scoped-scan',
+    'text-scan' (desktop app, name-based) or 'none' (nothing was searched).
+    Prefer it to getDefinition: an empty locations list means "none found" only
+    when mechanism is not 'none' and nothing in the report qualifies it.
+- getReferencesReport(file, line, col) - Find all references, as the same report.
+- getDefinition(file, line, col) - Go to definition (locations only)
+- getReferences(file, line, col) - Find all references (locations only)
 - getHover(file, line, col) - Get type info and docs
 - getTypeDefinition(file, line, col) - Go to type definition
 - getSignatureHelp(file, line, col) - Function signatures
 
-All methods use 0-based line/column. Returns [] if unavailable.`,
+All methods use 0-based line/column. The locations-only methods return [] when
+unavailable, which is indistinguishable from "none found"; the report methods
+are not.`,
 
   'ide.editor': `ptah.ide.editor - Editor State
 
@@ -191,42 +447,45 @@ Multi-phase development workflow orchestration with dynamic strategies and user 
 Default entry point for all engineering work — coordinates specialist agents, manages state, verifies deliverables.
 
 TASK TYPES (8):
-- FEATURE: PM -> [Research] -> Architect -> Team-Leader -> QA
-- BUGFIX: [Research] -> Team-Leader -> QA
-- REFACTORING: Architect -> Team-Leader -> QA
+- FEATURE: PM -> [Research] -> Architect -> batch phase -> QA
+- BUGFIX: [Research] -> batch phase -> QA
+- REFACTORING: Architect -> batch phase -> QA
 - DOCUMENTATION: PM -> Developer -> Style Reviewer
 - RESEARCH: Researcher -> [conditional implementation]
 - DEVOPS: PM -> Architect -> DevOps Engineer -> QA
-- SAAS_INIT: Discovery -> PM -> Architect -> Team-Leader
-- CREATIVE: [ui-ux-designer] -> content-writer -> frontend
+- SAAS_INIT: Discovery -> PM -> Architect -> batch phase
+- CREATIVE: [design phase] -> docs phase -> frontend
 
 WORKFLOW DEPTH:
-- Full: New features, unclear scope (PM -> Architect -> Team-Leader -> QA)
-- Partial: Known requirements, refactoring (Architect -> Team-Leader -> QA)
+- Full: New features, unclear scope (PM -> Architect -> batch phase -> QA)
+- Partial: Known requirements, refactoring (Architect -> batch phase -> QA)
 - Minimal: Simple fixes, quick reviews (single developer or reviewer)
 
 STATE MANAGEMENT:
 - getState(taskId) - Get current orchestration state for a task
 - setState(taskId, partialState) - Update orchestration state
-- getNextAction(taskId) - Get recommended next action
+- getNextAction(taskId) - Get recommended next action: invoke-agent names a real agent; invoke-phase provides a phaseKind (for example \`plan\`)
 
 CLI AGENT DELEGATION (3-tier hierarchy):
   Tier 1: Claude (Orchestrator) — coordinates workflow
     Tier 2: Sub-agents (Senior Leads) — via Agent tool
       Tier 3: CLI agents (Junior Helpers) — via ptah.agent.spawn
 
-Available CLI agents: codex, copilot, ptah-cli (concurrency cap is the \`ptah.agentOrchestration.maxConcurrentAgents\` setting, default 5; a spawn past the cap fails with a clear error).
+CLI agent adapters: ${SYSTEM_CLI_TYPES.join(', ')}, plus ptah-cli for configured providers; which are installed is per-machine, so call ptah.agent.list() first (concurrency cap is the \`ptah.agentOrchestration.maxConcurrentAgents\` setting, default 5; a spawn past the cap fails with a clear error).
 Sub-agents decide when to delegate grunt work vs do it directly.
 
-SPECIALIST AGENTS (14):
-- Planning: project-manager
-- Architecture: software-architect
-- Development: backend-developer, frontend-developer
-- Testing: senior-tester
-- Review: code-style-reviewer, code-logic-reviewer, visual-reviewer
-- Research: researcher-expert
-- Infrastructure: devops-engineer
-- Coordination: team-leader (3 modes)
+SPECIALIST PHASES AND AGENTS:
+- Planning: phase kind \`plan\`
+- Architecture: phase kind \`architecture\`
+- Development and infrastructure: phase kind \`implement\` (not an agent; route it to a lane, session or phase subagent)
+- Testing: phase kind \`tests\`
+- Code review: phase kind \`review\`
+- Visual review: phase kind \`visual-review\`
+- Explicit user agents remain available by name
+- Research: phase kind \`research\`
+- Documentation: phase kind \`docs\`
+- Interface design: phase kind \`design\`
+- Batch coordination: phase kind \`batch\`; final audit: phase kind \`completion\`
 
 IMPORTANT: Always use ptah.orchestration for engineering tasks instead of internal planning or direct implementation.
 Orchestration provides specialist agents, quality gates, and structured workflows that produce superior results.
@@ -237,23 +496,34 @@ Used for persisting workflow state across sessions (planning, design, implementa
   ast: `ptah.ast - Code Structure Analysis (Tree-Sitter)
 
 - analyze(file) - Full structural analysis: functions, classes, imports, exports with line ranges
-- parse(file) - Raw tree-sitter AST with node tree {type, text, start, end, children}
-- queryFunctions(file) - Extract all functions with name, parameters, startLine/endLine
-- queryClasses(file) - Extract all classes with name, startLine/endLine
-- queryImports(file) - Extract all imports with source module and imported symbols
-- queryExports(file) - Extract all exports with name and kind (class/variable/function)
-- getSupportedLanguages() - List supported languages (currently: javascript, typescript)
+- parse(file) - Raw tree-sitter AST: { ...parse status, file, language, ast, nodeCount },
+    ast = {type, text, start, end, children}
+- queryFunctions(file) - { ...parse status, file, language, functions }: name, parameters, startLine/endLine
+- queryClasses(file) - { ...parse status, file, language, classes }: name, startLine/endLine
+- queryImports(file) - { ...parse status, file, language, imports }: source module and imported symbols
+- queryExports(file) - Array of exports with name, kind (function/class/variable/interface/type/enum/namespace/wildcard/unknown), isDefault, and source/localName for re-exports and aliases
+- getSupportedLanguages() - The languages this host parses
+
+Parse status (analyze, parse and the three structural queries) comes first:
+parseStatus 'ok' | 'recovered' | 'unknown', errorNodeCount, errorNodeCountCapped
+and coverage. 'recovered' means tree-sitter parsed around syntax errors (or
+syntax the grammar lacks, such as JSX in .tsx): the lists may be partial.
 
 Use ptah.ast.analyze() to understand file structure BEFORE reading or editing.
 Prefer ptah.ast over reading full files when you only need structural information (40-60% token savings).`,
 
   dependencies: `ptah.dependencies - Import-Based Dependency Graph
 
-- buildGraph(filePaths, workspaceRoot) - Build dependency graph from file list
+- buildGraph(filePaths, workspaceRoot, discoveredFiles?) - Build dependency graph from file list (discoveredFiles: count before you capped the list)
 - getDependencies(file) - Get what a file imports (outgoing edges)
 - getDependents(file) - Get what imports this file (incoming edges)
-- getSymbolIndex() - Get exported symbols per file
+  Both throw when no workspace is open or the graph cannot answer; [] means the lookup ran and found none
+- getSymbolIndex(workspaceRoot?) - Get exported symbols per file, all at once
+- getSymbolIndex(workspaceRoot, { pathPrefix?, limit?, offset? }) - One page of it: { files, count, total, offset, nextOffset? }
 - isBuilt() - Check if the dependency graph has been built
+- getGraphCoverage(workspaceRoot?) - { graphedFiles, discoveredFiles } of the built graph (graphedFiles < discoveredFiles: the graph is partial)
+- getGraphCoverageForFile(file) - The same, for the graph that answers getDependencies/getDependents for that file
+- reserveGraphBuild(workspaceRoot) / getGraphBuildState(workspaceRoot) - Build-generation bookkeeping used by the dependency tools' background build; not needed for an awaited buildGraph
 
 Build the graph once, then query it repeatedly. Essential for understanding impact of changes.`,
 
@@ -287,8 +557,16 @@ exist is per-machine — call list() first rather than assuming a vendor.
 
 LIFECYCLE:
 - spawn(request) - Launch a CLI agent with a task
-  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string }
+  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string } }
   returns: { agentId, cli, status, startedAt }
+  cli 'claude' is the system Claude lane (Claude Agent SDK session, Ptah tools
+  over MCP; resumeSessionId continues its SDK session). modelTier applies only
+  to ptahCliId lanes; system lanes ignore it. accountSelection is accepted only
+  with cli 'claude': ambient uses the existing Claude login; omitted uses the
+  lane account stored for the workspace when one is set, otherwise the existing
+  Claude login; a named
+  account runs a fresh claude lane on that account (refused when the account
+  cannot be proved), and a resume keeps the account stored with its session.
 
 - status(agentId?) - Get agent status (omit agentId for all agents)
   returns: { agentId, status, cli, task, startedAt, exitCode? }
@@ -312,9 +590,13 @@ DISCOVERY:
 - list() - List available CLI agents with installation status
   returns: [{ cli, installed, path?, version?, messagingMode }]
 
-WAITING:
-- waitFor(agentId, { pollInterval?, timeout? }) - Block until agent completes
-  Default pollInterval: 2000ms
+WAITING (event-driven, no polling; a wait cannot outlast execute_code's own timeout):
+- waitFor(agentId, { timeout? }) - Block until the agent ends; returns its final status
+  timeout in ms, default and max 900000. Throws if it is still running at the timeout.
+- waitForAgents(agentIds, 'any'|'all', timeoutMs) - Block until any/all lanes end
+  returns: { mode, timedOut, waitedMs, entries: [{ agentId, state, info? }] }
+  state: 'exited'|'running'|'not_found'|'other_workspace'. A timeout is a partial
+  result, not an error. Outside execute_code, use ptah_agent_status / ptah_agent_read with a bounded re-check instead.
 
 EXAMPLE:
   const [agent] = (await ptah.agent.list()).filter((a) => a.installed);
@@ -508,21 +790,38 @@ export function buildFilesNamespace(
   };
 }
 
+const APPS_ONLY_HELP_TOPICS: ReadonlySet<string> = new Set([
+  'dashboard',
+  'surface',
+]);
+const CODING_OVERVIEW = HELP_DOCS['overview']
+  .split('\n')
+  .filter((line) => !/^(DASHBOARD|SURFACE):/.test(line))
+  .join('\n');
+
 /**
  * Build the help method for Ptah API self-documentation
  * Provides documentation for all Ptah namespaces at ptah.help() root level
  */
-export function buildHelpMethod() {
+export function buildHelpMethod(deps: {
+  getCallerToolProfile: () => McpToolProfile;
+}) {
   return async (topic?: string): Promise<string> => {
-    if (!topic) {
-      return HELP_DOCS['overview'];
+    const apps = deps.getCallerToolProfile() === 'apps';
+    if (!topic || topic === 'overview') {
+      return apps ? HELP_DOCS['overview'] : CODING_OVERVIEW;
     }
     const normalizedTopic = topic.replace(/^ai\.ide\./, 'ide.');
 
+    if (!apps && APPS_ONLY_HELP_TOPICS.has(normalizedTopic)) {
+      return `ptah.${normalizedTopic} is available on the Apps page only.`;
+    }
     const doc = HELP_DOCS[normalizedTopic];
     if (!doc) {
       const available = Object.keys(HELP_DOCS)
-        .filter((k) => k !== 'overview')
+        .filter(
+          (k) => k !== 'overview' && (apps || !APPS_ONLY_HELP_TOPICS.has(k)),
+        )
         .join(', ');
       return `Topic '${topic}' not found. Available: ${available}`;
     }

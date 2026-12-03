@@ -59,6 +59,46 @@ function makeWriter(visibility: ITaskFolderVisibility = new NoOpTaskFolderVisibi
   return { fs, writer };
 }
 
+it('serializes two host writers through the carrier commit so only one claims the transition', async () => {
+  const { fs, writer } = makeWriter();
+  const other = new TaskWriterService(
+    fs,
+    makeLogger(),
+    new NoOpTaskIndexNotifier(),
+    new NoOpTaskFolderVisibility(),
+  );
+  const created = await writer.create(ROOT, { title: 'Transition', type: 'FEATURE' });
+  if (!created.success) throw new Error('Could not create task fixture');
+  const taskId = created.task.id;
+  const writeFile = fs.writeFile.bind(fs);
+  let allowCommit!: () => void;
+  const pause = new Promise<void>((resolve) => { allowCommit = resolve; });
+  let atCommit!: () => void;
+  const committing = new Promise<void>((resolve) => { atCommit = resolve; });
+  jest.spyOn(fs, 'writeFile').mockImplementationOnce(async (file, content) => {
+    atCommit();
+    await pause;
+    return writeFile(file, content);
+  });
+  const first = writer.updateStatus(ROOT, taskId, 'in_progress');
+  await committing;
+
+  const reads = jest.spyOn(fs, 'readFile');
+  reads.mockClear();
+  const second = other.updateMetadata(ROOT, taskId, { status: 'in_progress' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const readsBeforeCommit = reads.mock.calls.length;
+  allowCommit();
+
+  expect(readsBeforeCommit).toBe(0);
+  await expect(first).resolves.toMatchObject({
+    success: true, previousStatus: 'backlog', committedStatus: 'in_progress',
+  });
+  await expect(second).resolves.toMatchObject({
+    success: true, previousStatus: 'in_progress', committedStatus: 'in_progress',
+  });
+});
+
 describe('TaskWriterService.create', () => {
   it('creates a round-trip-valid task.md with zero issues', async () => {
     const { writer } = makeWriter();

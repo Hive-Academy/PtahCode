@@ -1,13 +1,8 @@
 /**
- * `window-all-closed` quit path (TASK_2026_180, B5.1.2).
+ * `window-all-closed` quit path (TASK_2026_180, B5.1.2; TASK_2026_620 B-P).
  *
- * ## The parity group is the whole safety argument for shipping C5 default-off
- *
- * `skillSynthesis.trayKeepalive` ships `false`, so no tray is created and the
- * quit path must be BYTE-IDENTICAL to the pre-change code. The `parity` group
- * below encodes that pre-change code as an executable oracle and asserts the
- * new implementation agrees with it on every platform. If C5 ever starts
- * suppressing the quit by default, that group fails.
+ * The tray is the memory pause surface. Closing the last window quits on
+ * non-darwin platforms and leaves the app running on darwin.
  *
  * ## Why this spec does not import `main.ts`
  *
@@ -23,7 +18,6 @@
  *   handleWindowAllClosed({
  *     platform: process.platform,
  *     quit: () => app.quit(),
- *     hasLiveTray: () => trayService?.isLive() ?? false,
  *   });
  * });
  * ```
@@ -39,59 +33,23 @@ import {
   requiresDeferredDisposal,
 } from './activation/shutdown';
 
-/** Every platform Electron ships for, so the oracle is exercised on all of them. */
-const PLATFORMS: readonly NodeJS.Platform[] = [
-  'win32',
-  'linux',
-  'darwin',
-  'freebsd',
+const NON_DARWIN: readonly [NodeJS.Platform][] = [
+  ['win32'],
+  ['linux'],
+  ['freebsd'],
 ];
 
-/**
- * The pre-change handler, verbatim from `main.ts:161-165` before C5:
- *
- * ```ts
- * app.on('window-all-closed', () => {
- *   if (process.platform !== 'darwin') {
- *     app.quit();
- *   }
- * });
- * ```
- */
-function preChangeHandler(platform: NodeJS.Platform, quit: () => void): void {
-  if (platform !== 'darwin') {
-    quit();
-  }
-}
+describe('window-all-closed', () => {
+  it.each(NON_DARWIN)('quits exactly once on %s', (platform) => {
+    const quit = jest.fn();
 
-describe('parity — with the shipped default (trayKeepalive false ⇒ no tray)', () => {
-  it.each(PLATFORMS)(
-    'on %s, matches the pre-change handler exactly',
-    (platform) => {
-      const expected = jest.fn();
-      preChangeHandler(platform, expected);
+    handleWindowAllClosed({
+      platform,
+      quit,
+    });
 
-      const actual = jest.fn();
-      handleWindowAllClosed({
-        platform,
-        quit: actual,
-        hasLiveTray: () => false,
-      });
-
-      expect(actual.mock.calls).toEqual(expected.mock.calls);
-    },
-  );
-
-  it.each<[NodeJS.Platform]>([['win32'], ['linux'], ['freebsd']])(
-    'quits exactly once on %s',
-    (platform) => {
-      const quit = jest.fn();
-
-      handleWindowAllClosed({ platform, quit, hasLiveTray: () => false });
-
-      expect(quit).toHaveBeenCalledTimes(1);
-    },
-  );
+    expect(quit).toHaveBeenCalledTimes(1);
+  });
 
   it('does not quit on darwin', () => {
     const quit = jest.fn();
@@ -99,70 +57,9 @@ describe('parity — with the shipped default (trayKeepalive false ⇒ no tray)'
     handleWindowAllClosed({
       platform: 'darwin',
       quit,
-      hasLiveTray: () => false,
     });
 
     expect(quit).not.toHaveBeenCalled();
-  });
-});
-
-describe('keep-alive — a LIVE tray suppresses the quit', () => {
-  it.each<[NodeJS.Platform]>([['win32'], ['linux'], ['freebsd']])(
-    'does not quit on %s while a tray is live',
-    (platform) => {
-      const quit = jest.fn();
-
-      handleWindowAllClosed({ platform, quit, hasLiveTray: () => true });
-
-      expect(quit).not.toHaveBeenCalled();
-    },
-  );
-
-  it('leaves darwin behaviour unchanged when a tray is live', () => {
-    const quit = jest.fn();
-
-    handleWindowAllClosed({
-      platform: 'darwin',
-      quit,
-      hasLiveTray: () => true,
-    });
-
-    expect(quit).not.toHaveBeenCalled();
-  });
-});
-
-describe('R10 fail-safe — liveness, not the setting, gates the suppression', () => {
-  it('quits when the tray failed to construct, even though keep-alive was requested', () => {
-    // `PtahTrayService.create` returned null (missing icon, no tray host, ...),
-    // so `main.ts` passes `hasLiveTray: () => false`. Gating on the
-    // `trayKeepalive` setting instead would strand an unkillable process here.
-    const quit = jest.fn();
-
-    handleWindowAllClosed({
-      platform: 'win32',
-      quit,
-      hasLiveTray: () => false,
-    });
-
-    expect(quit).toHaveBeenCalledTimes(1);
-  });
-
-  it('consults tray liveness at close time, not at startup', () => {
-    const quit = jest.fn();
-    let live = true;
-    const deps = {
-      platform: 'win32' as NodeJS.Platform,
-      quit,
-      hasLiveTray: () => live,
-    };
-
-    handleWindowAllClosed(deps);
-    expect(quit).not.toHaveBeenCalled();
-
-    // The tray was destroyed after startup; the app must become quittable again.
-    live = false;
-    handleWindowAllClosed(deps);
-    expect(quit).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -204,20 +101,38 @@ const EXPECTED_LIFO_ORDER: readonly string[] = [
   // disposes it early — and in the BEFORE-persistence half, because a check
   // that completes writes its verdict through the connection about to close.
   'integrityService',
+  // The read-write WAL checkpoint worker, killed before `SQLite close` so the
+  // close's TRUNCATE checkpoint never waits on its lock (fix 11).
+  'walCheckpointScheduler',
+  // A read-only reader of the database, killed before `SQLite close`.
+  'searchWorker',
   'gitWatcher',
   'symbolWatcher',
   'statusBridgeDisposables',
   'skillTrigger',
-  'skillSynthesis',
   'cronScheduler',
   'memoryTrigger',
   'memoryCurator',
   'chatBridge',
+  // Releases routing subscriptions while the SDK adapter is still alive.
+  'hostRouting',
   'messagingGateway',
+  // Child sessions end BEFORE the agents are reaped (TASK_2026_584), and the
+  // reap runs BEFORE the SQLite close because an agent exit stages a lane
+  // outcome write into that connection (TASK_2026_646 Batch 38b).
+  'sessionSpawner',
+  // Main-chat sessions end after their children and BEFORE the SQLite close:
+  // a named Claude account session releases its run lease through it.
+  'chatSessions',
+  'agentProcessManager',
   'sqliteConnection',
   'disposeVoiceWorker',
-  'agentProcessManager',
+  // The tree-sitter utility process: a parser, it writes nothing.
+  'treeSitterParser',
   'cliRegistry',
+  // After the agent reap and the CLI registry: stdio MCP server processes
+  // stop once no agent can call them (TASK_2026_979 B23).
+  'disposeMcpGateway',
   // The watch host (TASK_2026_437 C8): captured pre-window beside
   // `cliRegistry`, killed after its consumer stopped; writes nothing.
   'workspaceWatcher',
@@ -260,6 +175,7 @@ function makeFullRefs(order: string[]): BootRefs {
     dispose: record('updateManager'),
   } as unknown as BootRefs['updateManager'];
   refs.integrityService = { dispose: record('integrityService') };
+  refs.walCheckpointScheduler = { dispose: record('walCheckpointScheduler') };
   refs.gitWatcher = {
     stop: record('gitWatcher'),
     switchWorkspace: jest.fn(),
@@ -273,9 +189,6 @@ function makeFullRefs(order: string[]): BootRefs {
   refs.skillTrigger = {
     stop: record('skillTrigger'),
   } as unknown as BootRefs['skillTrigger'];
-  refs.skillSynthesis = {
-    stop: record('skillSynthesis'),
-  } as unknown as BootRefs['skillSynthesis'];
   refs.cronScheduler = {
     stop: record('cronScheduler'),
   } as unknown as BootRefs['cronScheduler'];
@@ -299,8 +212,21 @@ function makeFullRefs(order: string[]): BootRefs {
       order.push('agentProcessManager');
     },
   };
+  refs.sessionSpawner = { dispose: record('sessionSpawner') };
+  refs.hostRouting = { dispose: record('hostRouting') };
+  refs.chatSessions = {
+    disposeAllSessionsForShutdown: async () => {
+      order.push('chatSessions');
+    },
+  };
   refs.cliRegistry = { disposeAll: record('cliRegistry') };
+  refs.treeSitterParser = { dispose: record('treeSitterParser') };
   refs.workspaceWatcher = { dispose: record('workspaceWatcher') };
+  refs.searchWorker = {
+    dispose: async () => {
+      order.push('searchWorker');
+    },
+  };
   refs.diagnostics = {
     dispose: record('diagnostics'),
   } as unknown as BootRefs['diagnostics'];
@@ -317,6 +243,7 @@ async function flushMicrotasks(turns = 30): Promise<void> {
 /** The parts of `QuitSequenceDeps` no ordering test cares about. */
 function inertDeps(order: string[]) {
   return {
+    codexSignIn: { isActive: () => false, stop: async () => undefined },
     abortBoot: jest.fn(),
     isBootRunning: () => false,
     awaitBootCompletion: async () => undefined,
@@ -324,6 +251,9 @@ function inertDeps(order: string[]) {
     flushSessionMetadataStores: jest.fn(),
     clearTimers: () => order.push('clearTimers'),
     disposeVoiceWorker: () => order.push('disposeVoiceWorker'),
+    disposeMcpGateway: async () => {
+      order.push('disposeMcpGateway');
+    },
   };
 }
 
@@ -374,6 +304,27 @@ describe('will-quit — LIFO disposal order', () => {
     expect(order.indexOf('integrityService')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('integrityService')).toBeLessThan(
       order.indexOf('sqliteConnection'),
+    );
+  });
+
+  it('a throwing host routing dispose skips neither the flushes nor the chain', async () => {
+    const order: string[] = [];
+    const refs = makeFullRefs(order);
+    refs.hostRouting = {
+      dispose: () => {
+        throw new Error('routing dispose failed');
+      },
+    };
+    const deps = inertDeps(order);
+
+    handleWillQuit({ ...deps, refs, deferQuit: jest.fn(), quit: jest.fn() });
+
+    await flushMicrotasks();
+
+    expect(deps.flushWorkspacePersistence).toHaveBeenCalledTimes(1);
+    expect(deps.flushSessionMetadataStores).toHaveBeenCalled();
+    expect(order).toEqual(
+      EXPECTED_LIFO_ORDER.filter((name) => name !== 'hostRouting'),
     );
   });
 
@@ -433,6 +384,8 @@ describe('will-quit — LIFO disposal order', () => {
     const refs = makeFullRefs(order);
     refs.messagingGateway = null;
     refs.agentProcessManager = null;
+    refs.chatSessions = null;
+    refs.searchWorker = null;
     const deferQuit = jest.fn();
     const quit = jest.fn();
 
@@ -446,7 +399,11 @@ describe('will-quit — LIFO disposal order', () => {
     expect(ranSynchronously).toBe(true);
     expect(order).toEqual(
       EXPECTED_LIFO_ORDER.filter(
-        (name) => name !== 'messagingGateway' && name !== 'agentProcessManager',
+        (name) =>
+          name !== 'messagingGateway' &&
+          name !== 'agentProcessManager' &&
+          name !== 'chatSessions' &&
+          name !== 'searchWorker',
       ),
     );
     expect(deferQuit).not.toHaveBeenCalled();
@@ -536,6 +493,66 @@ describe('will-quit — the gateway drain gates the SQLite close', () => {
     expect(order).toEqual(EXPECTED_LIFO_ORDER);
   });
 
+  it('waits for the search worker to exit before closing SQLite', async () => {
+    const order: string[] = [];
+    const refs = makeFullRefs(order);
+    refs.searchWorker = {
+      dispose: () => {
+        order.push('searchWorker');
+        // The utility process reports its exit 40 ms after the kill.
+        return new Promise<void>((resolve) => {
+          setTimeout(() => {
+            order.push('searchWorkerExited');
+            resolve();
+          }, 40);
+        });
+      },
+    };
+    refs.messagingGateway = null;
+
+    handleWillQuit({
+      ...inertDeps(order),
+      refs,
+      deferQuit: jest.fn(),
+      quit: jest.fn(),
+    });
+
+    await flushMicrotasks();
+    expect(order).toContain('searchWorker');
+    expect(order).not.toContain('sqliteConnection');
+
+    await jest.advanceTimersByTimeAsync(40);
+    await flushMicrotasks();
+
+    expect(order.indexOf('searchWorkerExited')).toBeGreaterThan(-1);
+    expect(order.indexOf('searchWorkerExited')).toBeLessThan(
+      order.indexOf('sqliteConnection'),
+    );
+  });
+
+  it('closes SQLite anyway when the search worker exit outlives its budget', async () => {
+    const order: string[] = [];
+    const refs = makeFullRefs(order);
+    refs.searchWorker = {
+      dispose: () => new Promise<void>(() => undefined),
+    };
+    refs.messagingGateway = null;
+
+    handleWillQuit({
+      ...inertDeps(order),
+      refs,
+      deferQuit: jest.fn(),
+      quit: jest.fn(),
+      searchWorkerExitBudgetMs: 100,
+    });
+
+    await flushMicrotasks();
+    expect(order).not.toContain('sqliteConnection');
+    await jest.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(order).toContain('sqliteConnection');
+  });
+
   it('closes anyway once a wedged stop exceeds its budget', async () => {
     // A quit that hangs is worse than a lost final delivery: the wait is
     // bounded, and it warns rather than silently dropping the write.
@@ -593,7 +610,7 @@ describe('will-quit — the gateway drain gates the SQLite close', () => {
     expect(quit).toHaveBeenCalledTimes(1);
     expect(console.warn).toHaveBeenCalledWith(
       '[Ptah Electron] Messaging gateway stop failed (non-fatal):',
-      'adapter socket already dead',
+      expect.objectContaining({ message: 'adapter socket already dead' }),
     );
   });
 
@@ -610,6 +627,8 @@ describe('will-quit — the gateway drain gates the SQLite close', () => {
     expect(requiresDeferredDisposal(refs)).toBe(true);
 
     refs.agentProcessManager = null;
+    refs.chatSessions = null;
+    refs.searchWorker = null;
     expect(requiresDeferredDisposal(refs)).toBe(false);
 
     refs.messagingGateway = {

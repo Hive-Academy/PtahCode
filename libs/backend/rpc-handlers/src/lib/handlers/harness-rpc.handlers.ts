@@ -28,18 +28,22 @@
  * the service registration order is documented in `../harness/di.ts`.
  */
 
+import { findOpenWorkspaceRoot } from '../utils/workspace-authorization';
 import { injectable, inject, DependencyContainer } from 'tsyringe';
 import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import {
   HARNESS_SYNC_TOKENS,
+  resolveHarnessWorkspaceRoot,
   type HarnessPropagationService,
+  type SkillSyncGate,
 } from '@ptah-extension/harness-sync';
 import {
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
   type IPlatformCommands,
+  type IHarnessProposalStore,
 } from '@ptah-extension/platform-core';
 import { probeStackToolchain } from '@ptah-extension/workspace-intelligence';
 import {
@@ -78,7 +82,8 @@ import type {
   HarnessAnalyzeIntentResponse,
   HarnessStartNewProjectParams,
   HarnessStartNewProjectResult,
-  HarnessWorkflowPromptParams,
+  HarnessGetProposalParams,
+  HarnessGetProposalResult,
   HarnessWorkflowPromptResponse,
   HarnessHealthParams,
   HarnessHealthResult,
@@ -98,19 +103,17 @@ import type {
   StackProfileId,
   ToolchainProbeResult,
 } from '@ptah-extension/shared';
-import {
-  MESSAGE_TYPES,
-  resolveStackProfileForPlatform,
-} from '@ptah-extension/shared';
+import { resolveStackProfileForPlatform } from '@ptah-extension/shared';
 
 import { HARNESS_TOKENS } from '../harness/tokens';
 import {
   buildNewProjectSeedPrompt,
   WIZARD_VIEW_TYPE,
 } from '../harness/harness-constants';
-import type { WebviewBroadcaster } from '../harness/streaming';
 import {
   HarnessGetSkillSelectionParamsSchema,
+  HarnessGetProposalParamsSchema,
+  HarnessInitializeParamsSchema,
   HarnessHealthParamsSchema,
   HarnessReconcileParamsSchema,
   HarnessRemoveParamsSchema,
@@ -156,6 +159,12 @@ const WIZARD_WEBVIEW_LIFECYCLE_TOKEN = Symbol.for(
  */
 const RUNTIME_PROVIDED_PROFILE_IDS: readonly StackProfileId[] = ['node-ts'];
 
+/**
+ * Default bundled plugin that owns `ddd-architecture` and ships enabled by
+ * default before a workspace plugin config is saved.
+ */
+const DEFAULT_BUNDLED_PLUGIN_ID = 'ptah-core';
+
 /** Type of the RPC handler callback used by every `rpcHandler.registerMethod`. */
 type RpcHandlerFn<TParams, TResp> = (params: TParams) => Promise<TResp>;
 
@@ -184,6 +193,7 @@ export class HarnessRpcHandlers {
     'harness:generate-document',
     'harness:analyze-intent',
     'harness:start-new-project',
+    'harness:get-proposal',
     'harness:workflow-prompt',
     // The reconciler surface (TASK_2026_278 Batch 4). Registered here rather
     // than in a new handler class so the host-profile manifest, both app DI
@@ -246,6 +256,8 @@ export class HarnessRpcHandlers {
     private readonly healthService: HarnessHealthRpcService,
     @inject(HARNESS_TOKENS.SKILL_SELECTION)
     private readonly skillSelection: HarnessSkillSelectionRpcService,
+    @inject(HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE)
+    private readonly skillSyncGate: SkillSyncGate,
   ) {}
 
   /**
@@ -265,6 +277,9 @@ export class HarnessRpcHandlers {
       this.logger.debug(`RPC: ${method} called`);
       try {
         const result = await fn(params);
+        if (result === undefined) {
+          throw new Error('The AI request did not complete successfully');
+        }
         this.logger.debug(`RPC: ${method} success`);
         return result;
       } catch (error) {
@@ -349,6 +364,7 @@ export class HarnessRpcHandlers {
     this.registerGenerateDocument();
     this.registerAnalyzeIntent();
     this.registerStartNewProject();
+    this.registerGetProposal();
     this.registerWorkflowPrompt();
     this.registerHealth();
     this.registerReconcile();
@@ -366,9 +382,18 @@ export class HarnessRpcHandlers {
     this.wire<HarnessInitializeParams, HarnessInitializeResponse>(
       'harness:initialize',
       'registerInitialize',
-      async () => {
+      async (params) => {
+        const { workspaceRoot: requestedRoot } =
+          HarnessInitializeParamsSchema.parse(params ?? {});
+        const pinnedFolder = requestedRoot
+          ? findOpenWorkspaceRoot(requestedRoot, this.workspaceProvider)
+          : undefined;
+        if (requestedRoot && !pinnedFolder)
+          throw new Error(
+            'Pinned workspace root is not an open workspace folder.',
+          );
         const [workspaceContext, existingPresets] = await Promise.all([
-          this.workspaceContext.resolveWorkspaceContext(),
+          this.workspaceContext.resolveWorkspaceContext(pinnedFolder),
           this.configStore.loadPresetsFromDisk(),
         ]);
         const availableAgents = this.workspaceContext.getAvailableAgents();
@@ -376,13 +401,27 @@ export class HarnessRpcHandlers {
         // Return the resolved workspace root so the frontend can PIN it. Later
         // `harness:apply` calls echo this back, keeping file writes bound to the
         // workspace the build started in even after an Electron workspace switch.
-        const workspaceRoot = this.workspaceProvider.getWorkspaceRoot() ?? null;
+        const workspaceRoot =
+          pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot() ?? null;
+        let workspaceEffectivelyEmpty = false;
+        try {
+          workspaceEffectivelyEmpty =
+            await this.workspaceContext.isWorkspaceEffectivelyEmpty(
+              workspaceRoot ?? undefined,
+            );
+        } catch (error: unknown) {
+          // degradation-audit: optional-capability — this hint must not block initialization.
+          this.logger.warn('Failed to check whether workspace is empty', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         return {
           workspaceContext,
           availableAgents,
           availableSkills,
           existingPresets,
           workspaceRoot,
+          workspaceEffectivelyEmpty,
         };
       },
     );
@@ -490,8 +529,13 @@ export class HarnessRpcHandlers {
         const config = this.configStore.normalizeHarnessConfig(params.config);
         const appliedPaths: string[] = [];
         const warnings: string[] = [];
-        const workspaceRoot =
-          requestedRoot ?? this.workspaceProvider.getWorkspaceRoot();
+        const workspaceRoot = requestedRoot
+          ? findOpenWorkspaceRoot(requestedRoot, this.workspaceProvider)
+          : this.workspaceProvider.getWorkspaceRoot();
+        if (requestedRoot && !workspaceRoot)
+          throw new Error(
+            'Pinned workspace root is not an open workspace folder.',
+          );
         const presetPath = await this.configStore.writePresetToDisk(
           config.name,
           config,
@@ -541,14 +585,14 @@ export class HarnessRpcHandlers {
             settingsError instanceof Error ? settingsError : new Error(msg),
           );
         }
-        // Install the MCP servers the design recorded. Entries the agent left
+        // Record the MCP servers the design named. Entries the agent left
         // without a transport config surface as warnings rather than silently
-        // doing nothing.
+        // doing nothing. Recording writes no config file, so no MCP path joins
+        // appliedPaths: Ptah's gateway serves the recorded servers.
         const mcpOutcome = await this.mcpInstall.installServers(
           config.mcp.servers ?? [],
           workspaceRoot,
         );
-        appliedPaths.push(...mcpOutcome.installedPaths);
         warnings.push(...mcpOutcome.warnings);
 
         // Install the skills.sh skills the design recorded. Refs the agent
@@ -776,12 +820,35 @@ export class HarnessRpcHandlers {
    * {@link partitionRequiredPlugins}. A generic Stage A contract is a duller
    * prompt; a named skill that does not exist is a broken one.
    */
-  private resolveAvailableSkillIds(): string[] {
+  private async resolveAvailableSkillIds(
+    workspaceRoot?: string,
+  ): Promise<string[]> {
     try {
-      return this.workspaceContext
+      if (!workspaceRoot) return [];
+      const normalizedRoot = resolveHarnessWorkspaceRoot(workspaceRoot);
+      const effective =
+        await this.pluginLoader.getEffectivePluginConfig(normalizedRoot);
+      const effectiveSkills = new Set(
+        this.pluginLoader
+          .discoverSkillsForPlugins(effective.overlayPluginPaths)
+          .map((skill) => skill.descriptorId),
+      );
+      const disabled = new Set(effective.config.disabledSkillIds);
+      const discovered = this.workspaceContext
         .discoverAvailableSkills()
-        .filter((skill) => skill.isActive)
+        .filter(
+          (skill) =>
+            skill.isActive &&
+            effectiveSkills.has(skill.descriptorId) &&
+            !disabled.has(skill.id),
+        )
         .map((skill) => skill.id);
+      const decision = this.skillSyncGate.resolve(normalizedRoot);
+      if (decision.mode === 'all') {
+        return discovered;
+      }
+      const allowed = new Set(decision.slugs);
+      return discovered.filter((id) => allowed.has(id));
     } catch (error: unknown) {
       // degradation-audit: optional-capability - skill discovery is an
       // optional prompt input; an empty list makes the seed prompt fall back
@@ -791,6 +858,51 @@ export class HarnessRpcHandlers {
         { error: error instanceof Error ? error.message : String(error) },
       );
       return [];
+    }
+  }
+
+  private collectProfileSkillSlugs(profile: StackProfile | null): string[] {
+    if (!profile) return [];
+    return [
+      profile.skills.initializer,
+      profile.skills.architect,
+      profile.skills.domain,
+    ].filter((slug): slug is string => Boolean(slug));
+  }
+
+  private allowlistProfileSkills(
+    workspaceRoot: string | undefined,
+    slugs: readonly string[],
+  ): boolean {
+    if (slugs.length === 0) return true;
+    if (!workspaceRoot) {
+      this.logger.warn(
+        '[harness:start-new-project] No workspace root open; skipping skill allowlist update',
+        { slugs },
+      );
+      return false;
+    }
+    try {
+      const kept = this.skillSyncGate.keepSelected(workspaceRoot, slugs);
+      if (!kept) {
+        this.logger.warn(
+          '[harness:start-new-project] Skill allowlist write failed; seed prompt will omit Stage A skills',
+          { workspaceRoot, slugs },
+        );
+        return false;
+      }
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the seed prompt then omits the skills it cannot deliver.
+      this.logger.warn(
+        '[harness:start-new-project] Skill allowlist write threw; seed prompt will omit Stage A skills',
+        {
+          workspaceRoot,
+          slugs,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return false;
     }
   }
 
@@ -823,10 +935,27 @@ export class HarnessRpcHandlers {
         const profile = resolveStackProfileForPlatform(intake.platform);
         const { bundled, missingExternal } =
           this.partitionRequiredPlugins(profile);
+        const profileSkillSlugs = this.collectProfileSkillSlugs(profile);
 
-        const config = this.pluginLoader.getWorkspacePluginConfig();
+        const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+        const config =
+          await this.pluginLoader.getWorkspacePluginConfigForWrite();
+        const effectiveConfig =
+          await this.pluginLoader.getEffectivePluginConfig(workspaceRoot);
+        const disabledPlugins = new Set(
+          effectiveConfig.config.disabledPluginIds ?? [],
+        );
+        const availableBundled = bundled.filter(
+          (id) => !disabledPlugins.has(id),
+        );
+        const requiredBundled =
+          profile &&
+          !disabledPlugins.has(DEFAULT_BUNDLED_PLUGIN_ID) &&
+          !availableBundled.includes(DEFAULT_BUNDLED_PLUGIN_ID)
+            ? [...availableBundled, DEFAULT_BUNDLED_PLUGIN_ID]
+            : availableBundled;
         const enabled = new Set(config.enabledPluginIds);
-        const newlyEnabled = bundled.filter((id) => !enabled.has(id));
+        const newlyEnabled = requiredBundled.filter((id) => !enabled.has(id));
         let pluginConfigChanged = false;
         if (newlyEnabled.length > 0) {
           for (const id of newlyEnabled) {
@@ -842,15 +971,30 @@ export class HarnessRpcHandlers {
             { pluginIds: newlyEnabled },
           );
         }
-        if (pluginConfigChanged) {
-          await this.reconcileHarness('harness:start-new-project');
+
+        const allowlistReady = this.allowlistProfileSkills(
+          workspaceRoot,
+          profileSkillSlugs,
+        );
+        let reconcileSucceeded = true;
+        if (
+          pluginConfigChanged ||
+          (allowlistReady && profileSkillSlugs.length > 0)
+        ) {
+          const reconcileFailure = await this.reconcileHarness(
+            'harness:start-new-project',
+          );
+          reconcileSucceeded = reconcileFailure === null;
         }
-        // Composed before the broadcast, and outside its try, so a probe or a
-        // consent-record read can never be mistaken for a broadcast failure.
+        const toolchain = await this.probeProfileToolchain(profile);
+        const availableSkillIds =
+          allowlistReady && reconcileSucceeded
+            ? await this.resolveAvailableSkillIds(workspaceRoot)
+            : [];
         const seedPrompt = buildNewProjectSeedPrompt(intake, {
-          toolchain: await this.probeProfileToolchain(profile),
+          toolchain,
           missingExternalPlugins: missingExternal,
-          availableSkillIds: this.resolveAvailableSkillIds(),
+          availableSkillIds,
         });
 
         try {
@@ -858,29 +1002,6 @@ export class HarnessRpcHandlers {
         } catch (error: unknown) {
           this.logger.warn(
             '[harness:start-new-project] focusChat failed (non-fatal)',
-            {
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-        try {
-          const webviewManager = this.resolveService<WebviewBroadcaster>(
-            TOKENS.WEBVIEW_MANAGER,
-            'WebviewManager',
-          );
-          await webviewManager.broadcastMessage(
-            MESSAGE_TYPES.HARNESS_OPEN_WORKFLOW,
-            {
-              mode: 'new-project',
-              // What the agent receives …
-              seedPrompt,
-              // … and what the user sees rendered as their first bubble.
-              intake,
-            },
-          );
-        } catch (error: unknown) {
-          this.logger.warn(
-            '[harness:start-new-project] Failed to broadcast workflow open',
             {
               error: error instanceof Error ? error.message : String(error),
             },
@@ -901,7 +1022,17 @@ export class HarnessRpcHandlers {
             },
           );
         }
-        return { success: true };
+        return {
+          success: true,
+          seedPrompt,
+          intake,
+          plugins: {
+            enabledBundled: availableBundled,
+            missingExternal,
+            availableSkillIds,
+          },
+          ...(toolchain ? { toolchain } : {}),
+        };
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(
@@ -919,15 +1050,37 @@ export class HarnessRpcHandlers {
     });
   }
 
-  private registerWorkflowPrompt(): void {
-    this.wire<HarnessWorkflowPromptParams, HarnessWorkflowPromptResponse>(
-      'harness:workflow-prompt',
-      'registerWorkflowPrompt',
+  private registerGetProposal(): void {
+    this.wire<HarnessGetProposalParams, HarnessGetProposalResult>(
+      'harness:get-proposal',
+      'registerGetProposal',
       async (params) => {
-        const parsed = HarnessWorkflowPromptParamsSchema.parse(params);
-        return this.workflowPrompt.composePrompt(parsed);
+        const { sessionId, workspaceRoot: requestedRoot } =
+          HarnessGetProposalParamsSchema.parse(params);
+        const workspaceRoot = requestedRoot
+          ? findOpenWorkspaceRoot(requestedRoot, this.workspaceProvider)
+          : undefined;
+        if (requestedRoot && !workspaceRoot)
+          throw new Error(
+            'Pinned workspace root is not an open workspace folder.',
+          );
+        const store = this.resolveService<IHarnessProposalStore>(
+          PLATFORM_TOKENS.HARNESS_PROPOSAL_STORE,
+          'HarnessProposalStore',
+        );
+        return { proposal: await store.get(sessionId, workspaceRoot) };
       },
     );
+  }
+
+  private registerWorkflowPrompt(): void {
+    this.wire<
+      Parameters<HarnessWorkflowPromptService['composePrompt']>[0],
+      HarnessWorkflowPromptResponse
+    >('harness:workflow-prompt', 'registerWorkflowPrompt', async (params) => {
+      const parsed = HarnessWorkflowPromptParamsSchema.parse(params);
+      return this.workflowPrompt.composePrompt(parsed);
+    });
   }
 
   // -- Reconciler surface (TASK_2026_278 Batch 4) ---------------------------

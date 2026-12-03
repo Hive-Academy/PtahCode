@@ -22,17 +22,102 @@
  *
  * @see libs/backend/vscode-core/src/di/tokens.ts for canonical convention reference
  */
+export interface SdkCliAgentOwnerLookup {
+  findAgentInfo(agentId: string): {
+    parentSessionId?: string;
+    startedAt?: string;
+    status?: string;
+  } | undefined;
+}
+
+/**
+ * Host-bound liveness check for a routing id (tab id or SDK session id).
+ * `SdkPermissionHandler` uses it to decide whether a child session's
+ * `AskUserQuestion`/`ExitPlanMode` can be routed to its parent's tab, or must
+ * fall back to the child's own bounded unattended prompt. Omitted by hosts
+ * without a session-children composition; such a host always falls back.
+ */
+export interface SdkSessionLivenessLookup {
+  isSessionLive(routingId: string): boolean;
+}
+
 export const SDK_TOKENS = {
+  SESSION_APPROVAL_ROUTER: Symbol.for('SessionApprovalRouter'),
+  SESSION_RUNTIME_ROUTER: Symbol.for('SessionRuntimeRouter'),
+  /** Await initializeSessionRuntimeIdentityLookup(store, logger), then bind all runtime
+   * ports before resolving AGENT_ADAPTER or ROUTING_AGENT_ADAPTER or any consumer.
+   * Bind stable instances using registerInstance or a cached factory.
+   * Runtime bindings are immutable after first resolution; late activation requires
+   * a fresh container. Hosts must not retain an SDK adapter before native setup. */
+  SESSION_RUNTIME_IDENTITY_LOOKUP: Symbol.for('SessionRuntimeIdentityLookup'),
+  LEGACY_SESSION_CONTROL_PORTS: Symbol.for('LegacySessionControlPorts'),
+  /** Bind before resolving SESSION_RUNTIME_ROUTER. Compose canSendFollowUp from
+   * the DI-resolved CODEX_CHAT_ADAPTER.canSendFollowUp(sessionId), preserving its receiver.
+   * Bind a stable instance using registerInstance or a cached factory. */
+  NATIVE_SESSION_CONTROLS: Symbol.for('NativeSessionControls'),
+  LEGACY_SESSION_CONTROLS: Symbol.for('LegacySessionControls'),
+  ROUTING_AGENT_ADAPTER: Symbol.for('RoutingAgentAdapter'),
+  /** Bind a stable instance using registerInstance or a cached factory before adapter resolution. */
+  CODEX_CHAT_ADAPTER: Symbol.for('CodexChatAdapter'),
+  /** Bind a stable instance using registerInstance or a cached factory before adapter resolution. */
+  CODEX_CHAT_ADAPTER_PORTS: Symbol.for('CodexChatAdapterPorts'),
+  /** Nullable RuntimeAdmissionPort. The native chat core is all-or-nothing:
+   * SESSION_RUNTIME_IDENTITY_LOOKUP, RUNTIME_ADMISSION_PORT and host
+   * RUNTIME_HOST_CAPABILITIES are bound together, and only with at least one
+   * runtime's ports (CODEX_CHAT_ADAPTER_PORTS or PROVIDER_SESSION_CHAT_PORTS).
+   * A partial composition throws partial-native-binding naming every missing token.
+   * Bind a stable instance using registerInstance or a cached factory before adapter resolution. */
+  RUNTIME_ADMISSION_PORT: Symbol.for('RuntimeAdmissionPort'),
+  /** Bind a stable instance using registerInstance or a cached factory before adapter resolution. */
+  /** Host binding participates in the all-or-nothing native contract even when
+   * nativeCodex is false. Only agent-sdk's own default provider is exempt;
+   * provenance is tracked by provider execution, never by capability values.
+   * Leave every runtime default untouched for the exact plain SDK adapter. */
+  RUNTIME_HOST_CAPABILITIES: Symbol.for('RuntimeHostCapabilities'),
+  /** Nullable host ports of the provider-session chat runtime (null default),
+   * a ProviderSessionChatPorts. Bound only together with the native chat core.
+   * Bind a stable instance using registerInstance or a cached factory before adapter resolution. */
+  PROVIDER_SESSION_CHAT_PORTS: Symbol.for('ProviderSessionChatPorts'),
+  /** Nullable provider-session NativeChatAdapter, built by registerCodexChatServices
+   * from PROVIDER_SESSION_CHAT_PORTS (null when no ports are bound).
+   * Bind a stable instance using registerInstance or a cached factory before adapter resolution. */
+  PROVIDER_SESSION_CHAT_ADAPTER: Symbol.for('ProviderSessionChatAdapter'),
+  /** Nullable NativeSessionControls of provider sessions (null default); the
+   * SESSION_RUNTIME_ROUTER third arm. Bind before resolving that router. */
+  PROVIDER_SESSION_CONTROLS: Symbol.for('ProviderSessionControls'),
+  /** Nullable ProviderSessionHistoryPort (null default); SESSION_HISTORY_ROUTER
+   * resolves it on each provider-session read. */
+  PROVIDER_SESSION_HISTORY_PORT: Symbol.for('ProviderSessionHistoryPort'),
   SDK_AGENT_ADAPTER: Symbol.for('SdkAgentAdapter'),
   SDK_SESSION_METADATA_STORE: Symbol.for('SdkSessionMetadataStore'),
+  HOST_ATTENTION_COORDINATOR: Symbol.for('HostAttentionCoordinator'),
   SDK_SESSION_IMPORTER: Symbol.for('SdkSessionImporter'),
   SDK_SESSION_HISTORY_READER: Symbol.for('SdkSessionHistoryReader'),
+  SESSION_HISTORY_ROUTER: Symbol.for('SessionHistoryRouter'),
+  /** Optional host binding; SESSION_HISTORY_ROUTER resolves it on each native read. */
+  NATIVE_SESSION_HISTORY_PORT: Symbol.for('NativeSessionHistoryPort'),
   /**
    * Stats-only transcript projection behind `session:stats-batch`
    * (TASK_2026_411 B4). Never replays history.
    */
   SDK_SESSION_STATS_READER: Symbol.for('SdkSessionStatsReader'),
+  /**
+   * The single in-memory authority for each session's lifetime accounting:
+   * fixed history prefix + latest cumulative result per query run
+   * (TASK_2026_533). Singleton — every producer and reader shares one.
+   */
+  SDK_SESSION_STATS_OWNER: Symbol.for('SdkSessionStatsOwner'),
+  /**
+   * The session budget stage machine (`SessionBudgetService`, TASK_2026_597
+   * N7). Singleton — one in-memory state per live session, keyed by the real
+   * SDK session id; fed by the adapter, read by the `chat:continue` gate.
+   */
+  SDK_SESSION_BUDGET: Symbol.for('SdkSessionBudget'),
   SDK_PERMISSION_HANDLER: Symbol.for('SdkPermissionHandler'),
+  /** Host-bound lane-owner lookup; its manager is captured at composition. */
+  SDK_CLI_AGENT_OWNER_LOOKUP: Symbol.for('SdkCliAgentOwnerLookup'),
+  /** Host-bound session-liveness lookup; see {@link SdkSessionLivenessLookup}. */
+  SDK_SESSION_LIVENESS_LOOKUP: Symbol.for('SdkSessionLivenessLookup'),
   SDK_MESSAGE_TRANSFORMER: Symbol.for('SdkMessageTransformer'),
   SDK_SESSION_LIFECYCLE_MANAGER: Symbol.for('SdkSessionLifecycleManager'),
   SDK_CONFIG_WATCHER: Symbol.for('SdkConfigWatcher'),
@@ -42,6 +127,37 @@ export const SDK_TOKENS = {
   SDK_SUBAGENT_HOOK_HANDLER: Symbol.for('SdkSubagentHookHandler'),
   SDK_COMPACTION_CONFIG_PROVIDER: Symbol.for('SdkCompactionConfigProvider'),
   SDK_COMPACTION_HOOK_HANDLER: Symbol.for('SdkCompactionHookHandler'),
+  /**
+   * `ToolOutputCapper`: caps Bash, PowerShell, Grep, Read and non-Ptah MCP
+   * tool output at `compaction.toolOutputBudgetTokens` (TASK_2026_597 A3).
+   */
+  SDK_TOOL_OUTPUT_CAPPER: Symbol.for('SdkToolOutputCapper'),
+  /**
+   * Optional `CodeOutliner` (`@ptah-extension/tool-output-reducers`) the
+   * capper outlines over-budget source files with. Bound by the hosts (the
+   * tree-sitter outliner); when absent, Read reduction takes the log reducer
+   * plus the file path pointer.
+   */
+  SDK_CODE_OUTLINER: Symbol.for('SdkCodeOutliner'),
+  /**
+   * `CompactionCoordinator`: the per-session compaction state machine
+   * (TASK_2026_597 A8). Singleton — one record per live session.
+   */
+  SDK_COMPACTION_COORDINATOR: Symbol.for('SdkCompactionCoordinator'),
+  /** Multi-session idle compaction coordinator, shared by the SDK facade. */
+  SDK_IDLE_COMPACTION: Symbol.for('SdkIdleCompaction'),
+  /**
+   * `ContextUsagePort`: the single per-turn `getContextUsage` reader, cached
+   * per session and turn for the coordinator and the rotation advisor.
+   */
+  SDK_CONTEXT_USAGE_PORT: Symbol.for('SdkContextUsagePort'),
+  /**
+   * `SubagentBudgetMonitor`: per-subagent context and weighted-token budget
+   * watcher fed by the executor's forwarded subagent messages
+   * (TASK_2026_597 A8). Singleton.
+   */
+  SDK_SUBAGENT_BUDGET_MONITOR: Symbol.for('SdkSubagentBudgetMonitor'),
+  SDK_SUBAGENT_STOP_NOTICES: Symbol.for('SdkSubagentStopNotices'),
 
   SDK_COMPACTION_CALLBACK_REGISTRY: Symbol.for('SdkCompactionCallbackRegistry'),
   SDK_COMPACTION_BOUNDARY_GENERATION_REGISTRY: Symbol.for(
@@ -83,6 +199,15 @@ export const SDK_TOKENS = {
 
   SDK_PROVIDER_AUTH_RESOLVER: Symbol.for('SdkProviderAuthResolver'),
 
+  /**
+   * `IWorkspaceLlmResolver` — provider + model snapshot for one workspace
+   * path. Implemented and registered by `auth-providers`.
+   */
+  SDK_WORKSPACE_LLM_RESOLVER: Symbol.for('SdkWorkspaceLlmResolver'),
+
+  /** `CommitMessageGenerator` — staged diff to commit message (TASK_2026_576). */
+  SDK_COMMIT_MESSAGE_GENERATOR: Symbol.for('SdkCommitMessageGenerator'),
+
   SDK_SUBAGENT_MESSAGE_DISPATCHER: Symbol.for('SubagentMessageDispatcher'),
 
   SDK_SESSION_FORK_SERVICE: Symbol.for('SdkSessionForkService'),
@@ -93,12 +218,18 @@ export const SDK_TOKENS = {
   SDK_SUBAGENT_STOP_CALLBACK_REGISTRY: Symbol.for(
     'SdkSubagentStopCallbackRegistry',
   ),
+  SDK_SUBAGENT_BUDGET_STOP_CALLBACK_REGISTRY: Symbol.for(
+    'SdkSubagentBudgetStopCallbackRegistry',
+  ),
+  SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY: Symbol.for('PtahSdkSubagentToolStartCallbackRegistry'),
+  SDK_PLAN_APPROVED_CALLBACK_REGISTRY: Symbol.for('SdkPlanApprovedCallbackRegistry'),
   SDK_POST_TOOL_USE_CALLBACK_REGISTRY: Symbol.for(
     'SdkPostToolUseCallbackRegistry',
   ),
   SDK_USER_PROMPT_SUBMIT_CALLBACK_REGISTRY: Symbol.for(
     'SdkUserPromptSubmitCallbackRegistry',
   ),
+  SDK_NEXT_TURN_REMINDER_QUEUE: Symbol.for('SdkNextTurnReminderQueue'),
   SDK_USER_PROMPT_EXPANSION_REGISTRY: Symbol.for(
     'SdkUserPromptExpansionRegistry',
   ),
@@ -140,6 +271,13 @@ export const SDK_TOKENS = {
     'SdkSessionIdResolvedCallbackRegistry',
   ),
   /**
+   * Fan-out for Ptah notices about a live SDK session that need the host UI: a subagent
+   * ask or pause, and an overdue watchdog (TASK_2026_2310). Never stops a session.
+   */
+  SDK_AGENT_NOTICE_CALLBACK_REGISTRY: Symbol.for(
+    'SdkAgentNoticeCallbackRegistry',
+  ),
+  /**
    * Per-session turn state — the single source of truth for "is the agent
    * busy" (TASK_2026_360). Read by `session:status` and every turn_state
    * producer on the chunk stream.
@@ -155,6 +293,30 @@ export const SDK_TOKENS = {
     'SdkSessionMcpStatusCallbackRegistry',
   ),
   /**
+   * Fan-out for a native Claude session's plan-limit signals (`turn-start`,
+   * `evidence`, `success`) from `StreamTransformer` (TASK_2026_596). The
+   * plan-limit ledger in `auth-providers` subscribes.
+   */
+  SDK_SESSION_PLAN_LIMIT_REGISTRY: Symbol.for('SdkSessionPlanLimitRegistry'),
+  /**
+   * `SessionQuotaProbe`: a live native session's `accountInfo()` (re-read
+   * once per turn), on-demand `/usage` and route kind (TASK_2026_596). The
+   * owner resolver and the Claude plan reader in `auth-providers` inject it.
+   */
+  SDK_SESSION_QUOTA_PROBE: Symbol.for('SdkSessionQuotaProbe'),
+  /**
+   * `ClaudeIdleUsageProbe`: a zero-turn Agent SDK subprocess reading of
+   * `/usage` for an idle (sessionless) account (TASK_2026_2337_6d89). The
+   * Claude plan-usage reader in `auth-providers` injects it instead of
+   * importing the vendor SDK directly.
+   */
+  SDK_CLAUDE_IDLE_USAGE_PROBE: Symbol.for('SdkClaudeIdleUsageProbe'),
+  /**
+   * Tracks failed stdio/HTTP MCP servers and manages exponential back-off to prevent
+   * repeated subprocess leaks on consecutive sessions (TASK_2026_479).
+   */
+  SDK_MCP_SERVER_BACKOFF_SERVICE: Symbol.for('SdkMcpServerBackoffService'),
+  /**
    * The list of OTHER Claude Code sessions this user can reach, read from the
    * CLI's own `~/.claude/sessions` registry (TASK_2026_402, Task 10.2). Not
    * Ptah bookkeeping: Ptah does not know about sessions it did not start, and
@@ -167,6 +329,41 @@ export const SDK_TOKENS = {
    * `peer-session-messenger.service.ts`.
    */
   SDK_PEER_SESSION_MESSENGER: Symbol.for('SdkPeerSessionMessenger'),
+  /**
+   * The capability policy (`ICapabilityResolver` from `@ptah-extension/shared`):
+   * which MCP servers, skills and plugins are on for a workspace
+   * (TASK_2026_560). Registered by `cli-agent-runtime`; every enforcement point
+   * reads it.
+   */
+  SDK_CAPABILITY_RESOLVER: Symbol.for('SdkCapabilityResolver'),
+  /**
+   * The global layer of skill and plugin toggles (`ICapabilityGlobalLayer`),
+   * layered under the workspace `PluginConfigState` by `PluginLoaderService`
+   * (TASK_2026_560). Implemented by the per-item capability toggle store.
+   */
+  SDK_CAPABILITY_GLOBAL_LAYER: Symbol.for('SdkCapabilityGlobalLayer'),
+  /**
+   * `HarnessPolicySync`: runs the harness preflight until a pass acknowledges
+   * the policy fingerprint a session was built against (TASK_2026_560, N4).
+   */
+  SDK_HARNESS_POLICY_SYNC: Symbol.for('SdkHarnessPolicySync'),
+  /**
+   * `UnattendedSessionPolicyRegistry`: the tool-call policy of each session
+   * nobody is watching, keyed by its tab id (TASK_2026_584). Injected into
+   * `SdkPermissionHandler` as an optional dependency, so it is registered
+   * before the handler.
+   */
+  SDK_UNATTENDED_SESSION_POLICY_REGISTRY: Symbol.for(
+    'SdkUnattendedSessionPolicyRegistry',
+  ),
+
+  /**
+   * Synchronous lookup of whether new tool calls of a session may run
+   * (SessionToolDispositionPort). Resolved optionally by SdkPermissionHandler, so
+   * it is registered before the handler. The CLI agent runtime may re-register it
+   * to feed child-session cap state.
+   */
+  SDK_SESSION_TOOL_DISPOSITION: Symbol.for('SdkSessionToolDisposition'),
 } as const;
 
 /**

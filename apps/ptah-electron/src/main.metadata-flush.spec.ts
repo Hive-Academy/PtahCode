@@ -72,6 +72,7 @@ function drive(order: string[], flush: () => Promise<void>): Recorded {
   const refs = makeRefs(order);
   handleWillQuit({
     refs,
+    codexSignIn: { isActive: () => false, stop: async () => undefined },
     abortBoot: () => order.push('abortBoot'),
     isBootRunning: () => false,
     awaitBootCompletion: async () => undefined,
@@ -79,6 +80,7 @@ function drive(order: string[], flush: () => Promise<void>): Recorded {
     flushSessionMetadataStores: flush,
     clearTimers: () => order.push('clearTimers'),
     disposeVoiceWorker: () => order.push('disposeVoiceWorker'),
+    disposeMcpGateway: async () => undefined,
     deferQuit: () => order.push('deferQuit'),
     quit: () => order.push('quit'),
   });
@@ -142,6 +144,7 @@ describe('will-quit session metadata flush', () => {
 
     handleWillQuit({
       refs,
+      codexSignIn: { isActive: () => false, stop: async () => undefined },
       abortBoot: () => order.push('abortBoot'),
       isBootRunning: () => true,
       awaitBootCompletion: () =>
@@ -152,6 +155,7 @@ describe('will-quit session metadata flush', () => {
       flushSessionMetadataStores: recordingFlush(order),
       clearTimers: () => order.push('clearTimers'),
       disposeVoiceWorker: () => order.push('disposeVoiceWorker'),
+      disposeMcpGateway: async () => undefined,
       deferQuit: () => order.push('deferQuit'),
       quit: () => order.push('quit'),
     });
@@ -218,6 +222,7 @@ describe('will-quit reaps the agents before it flushes', () => {
     const refs = makeRefsWithAgent(order);
     const deferred = !handleWillQuit({
       refs,
+      codexSignIn: { isActive: () => false, stop: async () => undefined },
       abortBoot: () => order.push('abortBoot'),
       isBootRunning: () => false,
       awaitBootCompletion: async () => undefined,
@@ -225,6 +230,7 @@ describe('will-quit reaps the agents before it flushes', () => {
       flushSessionMetadataStores: recordingFlush(order),
       clearTimers: () => order.push('clearTimers'),
       disposeVoiceWorker: () => order.push('disposeVoiceWorker'),
+      disposeMcpGateway: async () => undefined,
       deferQuit: () => order.push('deferQuit'),
       quit: () => order.push('quit'),
       agentReapBudgetMs: 50,
@@ -295,6 +301,7 @@ describe('will-quit reaps the agents before it flushes', () => {
 
     handleWillQuit({
       refs,
+      codexSignIn: { isActive: () => false, stop: async () => undefined },
       abortBoot: () => order.push('abortBoot'),
       isBootRunning: () => false,
       awaitBootCompletion: async () => undefined,
@@ -302,6 +309,7 @@ describe('will-quit reaps the agents before it flushes', () => {
       flushSessionMetadataStores: () => new Promise<void>(() => undefined),
       clearTimers: () => order.push('clearTimers'),
       disposeVoiceWorker: () => order.push('disposeVoiceWorker'),
+      disposeMcpGateway: async () => undefined,
       deferQuit: () => order.push('deferQuit'),
       quit: () => order.push('quit'),
       agentReapBudgetMs: 1,
@@ -323,6 +331,7 @@ describe('will-quit reaps the agents before it flushes', () => {
 
     handleWillQuit({
       refs,
+      codexSignIn: { isActive: () => false, stop: async () => undefined },
       abortBoot: () => order.push('abortBoot'),
       isBootRunning: () => false,
       awaitBootCompletion: async () => undefined,
@@ -330,6 +339,7 @@ describe('will-quit reaps the agents before it flushes', () => {
       flushSessionMetadataStores: recordingFlush(order),
       clearTimers: () => order.push('clearTimers'),
       disposeVoiceWorker: () => order.push('disposeVoiceWorker'),
+      disposeMcpGateway: async () => undefined,
       deferQuit: () => order.push('deferQuit'),
       quit: () => order.push('quit'),
       agentReapBudgetMs: 1,

@@ -17,6 +17,7 @@ describe('query operation ownership', () => {
     const overdue = jest.fn();
     const wd = new NoActivityWatchdog(WINDOW, timeout, overdue);
     const hooks = wd.lifecycleHooks();
+    wd.beginTurn();
     wd.start();
     const hook = async (input: HookInput) => {
       await hooks[input.hook_event_name]?.[0].hooks[0](input, undefined, {
@@ -35,9 +36,9 @@ describe('query operation ownership', () => {
   };
 
   it.each(['manual', 'auto'] as const)(
-    '%s compaction survives long silence and ends on explicit terminal',
+    '%s compaction is accounted until an explicit terminal status',
     async (trigger) => {
-      const { wd, hook, timeout, overdue } = harness();
+      const { wd, hook, timeout } = harness();
       await hook({
         ...base,
         hook_event_name: 'PreCompact',
@@ -50,9 +51,8 @@ describe('query operation ownership', () => {
         trigger,
         custom_instructions: null,
       });
-      jest.advanceTimersByTime(WINDOW * 20);
+      jest.advanceTimersByTime(WINDOW - 1);
       expect(timeout).not.toHaveBeenCalled();
-      expect(overdue).toHaveBeenCalledWith(['compaction']);
       wd.observe({
         type: 'system',
         subtype: 'status',
@@ -61,7 +61,9 @@ describe('query operation ownership', () => {
         uuid: '00000000-0000-0000-0000-000000000000',
         session_id: 's',
       });
-      jest.advanceTimersByTime(WINDOW);
+      jest.advanceTimersByTime(WINDOW - 1);
+      expect(timeout).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
       expect(timeout).toHaveBeenCalledTimes(1);
     },
   );
@@ -114,6 +116,9 @@ describe('query operation ownership', () => {
     expect(timeout).not.toHaveBeenCalled();
     wd.release();
     jest.advanceTimersByTime(WINDOW);
+    expect(timeout).not.toHaveBeenCalled();
+    wd.beginTurn();
+    jest.advanceTimersByTime(WINDOW);
     expect(timeout).toHaveBeenCalledTimes(1);
   });
 
@@ -132,7 +137,7 @@ describe('query operation ownership', () => {
     expect(overdue).not.toHaveBeenCalled();
   });
 
-  it('unaccounted startup silence still invokes bounded recovery once', () => {
+  it('silence during a confirmed startup turn invokes bounded recovery once', () => {
     const { timeout } = harness();
     jest.advanceTimersByTime(WINDOW * 20);
     expect(timeout).toHaveBeenCalledTimes(1);

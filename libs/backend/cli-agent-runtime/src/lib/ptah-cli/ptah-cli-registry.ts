@@ -1,16 +1,35 @@
-import { injectable, inject } from 'tsyringe';
+import { buildClaudeSdkLaneOptions } from '../claude/claude-sdk-lane-options';
+import {
+  CLAUDE_SDK_LANE_IMAGES_UNKNOWN_TEXT,
+  claudeSdkLaneTurnInput,
+  ClaudeSdkLaneRunner,
+  claudeSdkLanePrompts,
+} from '../claude/claude-sdk-lane-runner';
+import { injectable, inject, type DependencyContainer } from 'tsyringe';
+import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   type AgentRoleDefinition,
   type AuthEnv,
   type PtahCliConfig,
   type PtahCliSummary,
+  type CliAdapterManifest,
+  type EffectiveLanePolicy,
+  type EffortLevel,
   type PtahCliState,
   type CliOutputSegment,
+  type EffectiveCapabilitySet,
   type FlatStreamEventUnion,
+  type ICapabilityResolver,
   type ProviderProfile,
   createEmptyAuthEnv,
-  SessionId,
+  isOpenCodeProviderId,
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
+  OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
+  PTAH_CLI_PERMISSION_CAPABILITIES,
+  getPtahCliLaneProvider,
+  isProviderSessionProviderId,
+  laneDeliverablesPlanRefusal,
 } from '@ptah-extension/shared';
 import {
   Logger,
@@ -19,10 +38,10 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { SdkHandle } from '../cli-agents/cli-adapters';
-import { stripAnsiCodes } from '../cli-agents/cli-adapters/cli-adapter.utils';
-import { classifyCliStderr } from '../cli-agents/cli-adapters/cli-stderr-severity';
+import type { LaneToolGate } from '../cli-agents/cli-adapters/cli-adapter.interface';
 import {
   SDK_TOKENS,
+  AuthRequiredError,
   HARNESS_PREFLIGHT_TOKEN,
   SdkError,
   SdkModuleLoader,
@@ -34,12 +53,11 @@ import {
   getAllAnthropicProviders,
   getAnthropicProvider,
   getProviderAuthEnvVar,
-  seedStaticModelPricing,
   buildSafeEnv,
-  buildFlagSettingsArg,
-  buildSessionName,
-  deriveWorkspaceLabel,
+  buildTierCapabilityEnv,
+  resolveSessionCapabilityPolicy,
   type AnthropicProvider,
+  type HarnessPolicySync,
   type IHarnessPreflight,
   type ModelTier,
   type Options,
@@ -52,21 +70,44 @@ import {
   SAKANA_PROXY_TOKEN_PLACEHOLDER,
   LOCAL_PROXY_TOKEN_PLACEHOLDER,
   createSakanaProxyForKey,
+  createOpenCodeProxyForKey,
+  OPENCODE_PROXY_TOKEN_PLACEHOLDER,
   LmStudioTranslationProxy,
   type ITranslationProxy,
 } from '@ptah-extension/auth-providers';
 import type { PtahCliConfigPersistence } from './helpers/ptah-cli-config-persistence.service';
 import type { PtahCliSpawnOptions } from './helpers/ptah-cli-spawn-options.service';
 import type { ISdkProcessSpawner } from '../spawn/sdk-process-spawner.port';
-import { PtahCliStreamLoop } from './helpers/ptah-cli-stream-loop.service';
+import {
+  PtahCliLanePlanLimits,
+  type LaneOwnerReader,
+  type LanePlanLimitWriter,
+} from './helpers/ptah-cli-lane-plan-limits';
+import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { createPromptMailbox } from './helpers/ptah-cli-prompt-mailbox';
+import { parsePtahCliCredentialSource } from './helpers/ptah-cli-credential-source';
+
+import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
+import { withLanePlanModeInstruction } from '../cli-agents/lane-reporting-contract';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import {
   PTAH_CLI_KEY_PREFIX,
-  blankToUndefined,
   generateAgentId,
   sanitizeErrorMessage,
 } from './helpers/ptah-cli-registry.utils';
+
+/**
+ * Resolves the provider definition for a Ptah CLI lane. The direct Anthropic
+ * lane is lane-only and lives outside the main-agent provider registry. A
+ * provider-session entry (Antigravity) has no base URL, key or proxy for the
+ * Claude SDK, so it never backs a Ptah CLI agent.
+ */
+function resolveLaneProvider(id: string): AnthropicProvider | undefined {
+  if (isProviderSessionProviderId(id)) return undefined;
+  return id === 'anthropic-api'
+    ? getPtahCliLaneProvider(id)
+    : getAnthropicProvider(id);
+}
 
 /**
  * Discriminated union result for spawnAgent() failure cases.
@@ -97,6 +138,13 @@ interface ProfileProxyLease {
 
 @injectable()
 export class PtahCliRegistry {
+  hasMcpPort(): boolean {
+    return this.spawnOptionsService.hasMcpPort();
+  }
+  getMcpPort(): number | undefined {
+    return this.spawnOptionsService.getMcpPort();
+  }
+
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TOKENS.AUTH_SECRETS_SERVICE)
@@ -132,6 +180,18 @@ export class PtahCliRegistry {
      */
     @inject(HARNESS_PREFLIGHT_TOKEN, { isOptional: true })
     private readonly harnessPreflight: IHarnessPreflight | null = null,
+    /**
+     * The container the capability resolver and `HarnessPolicySync` are
+     * looked up in at spawn time (TASK_2026_560), as
+     * `McpDirectoryRpcHandlers.recordInstalledCapability` does. See
+     * `lookupOptional` for why the lookup is lazy and the container optional.
+     * Without it, every spawn fails closed to Ptah tools only and no skills
+     * (R8).
+     */
+    @inject(PLATFORM_TOKENS.DI_CONTAINER, { isOptional: true })
+    private readonly container: DependencyContainer | null = null,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly laneWorkspace: IWorkspaceProvider | null = null,
   ) {
     this.logger.info('[PtahCliRegistry] Registry initialized');
   }
@@ -185,67 +245,123 @@ export class PtahCliRegistry {
   }
 
   /**
-   * Resolve the API key for a run: truly-local → placeholder; optional-key
-   * (ollama-cloud) → saved key when present else placeholder (signin still
-   * works); key-required → saved key (undefined when unset).
+   * Resolve the credential for a run: truly-local → placeholder key;
+   * optional-key (ollama-cloud) → saved key when present else placeholder
+   * (signin still works); key-required → saved key. Undefined when nothing
+   * can serve the run.
    */
-  private async resolveAgentApiKey(
+  private async resolveAgentCredential(
     id: string,
     provider: AnthropicProvider | undefined,
-  ): Promise<string | undefined> {
+    config?: PtahCliConfig,
+  ): Promise<AgentCredential | undefined> {
+    if (config && parsePtahCliCredentialSource(config.providerId, config.credentialSource) === 'shared-connection') {
+      const key = await this.authSecrets.getCredential('apiKey');
+      return key?.trim() ? { kind: 'instance-key', key } : undefined;
+    }
     if (this.isTrulyLocal(provider)) {
-      return OLLAMA_AUTH_TOKEN_PLACEHOLDER;
+      return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
     const saved = await this.authSecrets.getProviderKey(
       `${PTAH_CLI_KEY_PREFIX}.${id}`,
     );
-    if (saved && saved.trim().length > 0) return saved;
-    if (provider?.supportsOptionalApiKey === true) {
-      return OLLAMA_AUTH_TOKEN_PLACEHOLDER;
+    if (saved && saved.trim().length > 0) {
+      return { kind: 'instance-key', key: saved };
     }
-    return saved ?? undefined;
+    if (provider?.supportsOptionalApiKey === true) {
+      return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
+    }
+    return undefined;
   }
 
   /**
    * List all configured Ptah CLI agents with their status
    */
-  async listAgents(): Promise<PtahCliSummary[]> {
+  async listAgents(): Promise<
+    (PtahCliSummary & { manifest: CliAdapterManifest })[]
+  > {
     await this.configPersistence.ensureMigrated();
     const configs = this.configPersistence.loadConfigs();
-    const summaries: PtahCliSummary[] = [];
+    const summaries = await Promise.all(
+      configs.map(
+        async (
+          agentConfig,
+        ): Promise<PtahCliSummary & { manifest: CliAdapterManifest }> => {
+          const provider = resolveLaneProvider(agentConfig.providerId);
+          const trulyLocal = this.isTrulyLocal(provider);
+          const hasStoredKey = parsePtahCliCredentialSource(agentConfig.providerId, agentConfig.credentialSource) === 'shared-connection'
+            ? !!(await this.authSecrets.getCredential('apiKey'))?.trim()
+            : await this.authSecrets.hasProviderKey(`${PTAH_CLI_KEY_PREFIX}.${agentConfig.id}`);
+          // Runnable: truly-local, key stored, or signin-capable (authType none).
+          const hasKey =
+            trulyLocal || hasStoredKey || provider?.authType === 'none';
 
-    for (const agentConfig of configs) {
-      const provider = getAnthropicProvider(agentConfig.providerId);
-      const trulyLocal = this.isTrulyLocal(provider);
-      const hasStoredKey = await this.authSecrets.hasProviderKey(
-        `${PTAH_CLI_KEY_PREFIX}.${agentConfig.id}`,
-      );
-      // Runnable: truly-local, key stored, or signin-capable (authType none).
-      const hasKey =
-        trulyLocal || hasStoredKey || provider?.authType === 'none';
+          const modelCount =
+            this.providerModels.getCachedModelIds(agentConfig.providerId)?.length ?? 0;
 
-      const modelCount = provider?.staticModels?.length ?? 0;
+          let status: PtahCliState['status'] = 'unconfigured';
+          if (hasKey) {
+            status = 'available';
+          }
 
-      let status: PtahCliState['status'] = 'unconfigured';
-      if (hasKey) {
-        status = 'available';
-      }
-
-      summaries.push({
-        id: agentConfig.id,
-        name: agentConfig.name,
-        providerName: provider?.name ?? 'Unknown',
-        providerId: agentConfig.providerId,
-        hasApiKey: hasKey,
-        hasStoredKey,
-        status,
-        enabled: agentConfig.enabled,
-        modelCount,
-      });
-    }
+          return {
+            id: agentConfig.id,
+            name: agentConfig.name,
+            providerName: provider?.name ?? 'Unknown',
+            providerId: agentConfig.providerId,
+            credentialSource: agentConfig.credentialSource ?? 'instance',
+            hasApiKey: hasKey,
+            hasStoredKey,
+            status,
+            enabled: agentConfig.enabled,
+            modelCount,
+            reasoningEffort: agentConfig.reasoningEffort,
+            manifest: this.capabilities(agentConfig.providerId),
+          };
+        },
+      ),
+    );
 
     this.logger.info(`[PtahCliRegistry] Listed ${summaries.length} agents`);
     return summaries;
+  }
+
+  /**
+   * SDK capabilities for one configured provider lane. `permission` is the
+   * spawn's effective mode when known; it decides whether approval prompts
+   * can reach the host.
+   */
+  capabilities(
+    providerId: string,
+    permission?: import('@ptah-extension/shared').LanePermissionMode,
+  ): CliAdapterManifest {
+    return {
+      messaging: {
+        steer: { state: 'supported' },
+        interrupt: { state: 'supported' },
+        continuation: { state: 'supported' },
+        resume: { state: 'supported' },
+      },
+      roleChannel: 'system-prompt',
+      ...PTAH_CLI_PERMISSION_CAPABILITIES,
+      limitReader:
+        providerId === 'claude-cli' || providerId === 'ollama-cloud'
+          ? { state: 'available', source: 'PtahCliLanePlanLimits' }
+          : {
+              state: 'no-reliable-source',
+              reason: 'No provider-specific owner limit reader is registered.',
+            },
+      mcp: { state: 'supported' },
+      // Images only where every model of the provider reads them (S1): no
+      // live catalog reports vision per model for the other providers.
+      turnInput: claudeSdkLaneTurnInput(
+        resolveLaneProvider(providerId)?.imageInputOnEveryModel === true
+          ? { state: 'supported', onSteer: false }
+          : { state: 'unsupported', reason: CLAUDE_SDK_LANE_IMAGES_UNKNOWN_TEXT },
+      ),
+      usage: { timing: 'live' },
+      prompts: claudeSdkLanePrompts(permission),
+    };
   }
 
   /**
@@ -254,14 +370,23 @@ export class PtahCliRegistry {
   async createAgent(
     name: string,
     providerId: string,
-    apiKey: string,
+    apiKey?: string,
+    credentialSource?: PtahCliConfig['credentialSource'],
   ): Promise<PtahCliSummary> {
     await this.configPersistence.ensureMigrated();
-    const provider = getAnthropicProvider(providerId);
+    const provider = resolveLaneProvider(providerId);
     if (!provider) {
       throw new SdkError(`Unknown provider: ${providerId}`);
     }
 
+    const source = parsePtahCliCredentialSource(providerId, credentialSource);
+    if (source === 'shared-connection' && apiKey !== undefined) {
+      throw new SdkError('A shared connection cannot store an instance API key');
+    }
+    if (source === 'instance' && !apiKey?.trim() && provider.authType === 'apiKey') {
+      throw new SdkError('An API key is required for an instance credential');
+    }
+    if (apiKey) assertNotReservedKey(apiKey);
     const id = generateAgentId();
     const tierMappings = this.buildDefaultTierMappings(provider);
 
@@ -269,30 +394,26 @@ export class PtahCliRegistry {
       id,
       name,
       providerId,
+      credentialSource: source,
       enabled: true,
       tierMappings,
       updatedAt: Date.now(),
     };
 
-    await this.authSecrets.setProviderKey(
-      `${PTAH_CLI_KEY_PREFIX}.${id}`,
-      apiKey,
-    );
+    if (source === 'instance' && apiKey !== undefined) {
+      await this.authSecrets.setProviderKey(`${PTAH_CLI_KEY_PREFIX}.${id}`, apiKey);
+    }
 
     try {
       const configs = this.configPersistence.loadConfigs();
       configs.push(newConfig);
       await this.configPersistence.saveConfigs(configs);
     } catch (err) {
-      // degradation-audit: optional-capability - best-effort rollback of the
-      // API key written above after the config save failed; the original error
-      // is rethrown below regardless, so the failure is never hidden from the
-      // caller — only a failed cleanup attempt is swallowed.
-      await this.authSecrets
-        .deleteProviderKey(`${PTAH_CLI_KEY_PREFIX}.${id}`)
-        .catch(() => {
-          /* rollback best-effort */
+      if (source === 'instance' && apiKey !== undefined) {
+        await this.authSecrets.deleteProviderKey(`${PTAH_CLI_KEY_PREFIX}.${id}`).catch(() => {
+          this.logger.error('[PtahCliRegistry] Could not remove instance credential after configuration save failed', new Error('Credential cleanup failed'));
         });
+      }
       throw err;
     }
 
@@ -300,16 +421,20 @@ export class PtahCliRegistry {
       `[PtahCliRegistry] Created agent "${name}" (${id}) for provider "${provider.name}"`,
     );
 
-    const modelCount = provider.staticModels?.length ?? 0;
+    const modelCount = this.providerModels.getCachedModelIds(providerId)?.length ?? 0;
 
+    const hasKey = source === 'shared-connection'
+      ? !!(await this.authSecrets.getCredential('apiKey'))?.trim()
+      : !!apiKey?.trim() || provider.authType === 'none';
     return {
       id,
       name,
       providerName: provider.name,
       providerId,
-      hasApiKey: true,
-      hasStoredKey: !this.isTrulyLocal(provider) && apiKey.trim().length > 0,
-      status: 'available',
+      credentialSource: source,
+      hasApiKey: hasKey,
+      hasStoredKey: hasKey && !this.isTrulyLocal(provider),
+      status: hasKey ? 'available' : 'unconfigured',
       enabled: true,
       modelCount,
     };
@@ -321,10 +446,21 @@ export class PtahCliRegistry {
   async updateAgent(
     id: string,
     updates: Partial<
-      Pick<PtahCliConfig, 'name' | 'enabled' | 'tierMappings' | 'selectedModel'>
+      Pick<
+        PtahCliConfig,
+        | 'name'
+        | 'enabled'
+        | 'tierMappings'
+        | 'selectedModel'
+        | 'reasoningEffort'
+        | 'credentialSource'
+      >
     >,
     apiKey?: string,
   ): Promise<void> {
+    if (apiKey !== undefined) {
+      assertNotReservedKey(apiKey);
+    }
     const configs = this.configPersistence.loadConfigs();
     const index = configs.findIndex((c) => c.id === id);
     if (index === -1) {
@@ -332,22 +468,43 @@ export class PtahCliRegistry {
     }
 
     const existing = configs[index];
+    const source = parsePtahCliCredentialSource(
+      existing.providerId,
+      updates.credentialSource ?? existing.credentialSource,
+    );
+    if (source === 'instance' && existing.credentialSource === 'shared-connection' && !apiKey?.trim()) {
+      throw new SdkError('An API key is required for an instance credential');
+    }
+    if (source === 'shared-connection' && apiKey !== undefined) {
+      throw new SdkError('A shared connection cannot store an instance API key');
+    }
     const updated: PtahCliConfig = {
       ...existing,
       ...updates,
+      credentialSource: source,
       updatedAt: Date.now(),
     };
+    if (apiKey !== undefined && source === 'instance') {
+      await this.authSecrets.setProviderKey(`${PTAH_CLI_KEY_PREFIX}.${id}`, apiKey);
+    }
     configs[index] = updated;
 
     await this.configPersistence.saveConfigs(configs);
 
-    if (apiKey !== undefined) {
-      await this.authSecrets.setProviderKey(
-        `${PTAH_CLI_KEY_PREFIX}.${id}`,
-        apiKey,
-      );
+    if (source === 'shared-connection' && existing.credentialSource !== 'shared-connection') {
+      try {
+        await this.authSecrets.deleteProviderKey(`${PTAH_CLI_KEY_PREFIX}.${id}`);
+      } catch {
+        configs[index] = existing;
+        try {
+          await this.configPersistence.saveConfigs(configs);
+        } catch {
+          this.logger.error('[PtahCliRegistry] Could not restore agent configuration after credential cleanup failed', new Error('Configuration restore failed'));
+        }
+        this.logger.error('[PtahCliRegistry] Could not remove the instance credential', new Error('Credential deletion failed'));
+        throw new SdkError('Could not switch agent credential source');
+      }
     }
-
     this.logger.info(
       `[PtahCliRegistry] Updated agent "${updated.name}" (${id})`,
     );
@@ -400,29 +557,35 @@ export class PtahCliRegistry {
       return undefined;
     }
 
-    const provider = getAnthropicProvider(agentConfig.providerId);
+    const provider = resolveLaneProvider(agentConfig.providerId);
     if (!provider) {
       this.logger.warn(
         `[PtahCliRegistry] getProfile: unknown provider: ${agentConfig.providerId}`,
       );
       return undefined;
     }
+    // Codex runs only through the native Codex runtime; the registry has no
+    // Codex translation proxy, so a profile can never serve it.
+    if (agentConfig.providerId === 'openai-codex') {
+      this.logger.warn(
+        `[PtahCliRegistry] getProfile: ${CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE}`,
+      );
+      return undefined;
+    }
 
-    const apiKey = await this.resolveAgentApiKey(id, provider);
-    if (!apiKey) {
+    const credential = await this.resolveAgentCredential(id, provider, agentConfig);
+    if (!credential) {
       this.logger.warn(`[PtahCliRegistry] getProfile: no API key for: ${id}`);
       return undefined;
     }
 
-    seedStaticModelPricing(agentConfig.providerId);
-
     const tier: ModelTier = 'sonnet';
-    const effectiveTiers = this.resolveEffectiveTiers(agentConfig, provider);
+    const effectiveTiers = this.resolveEffectiveTiers(agentConfig, credential);
     const authEnv = await this.acquireProfileAuthEnv(
       id,
       agentConfig,
       provider,
-      apiKey,
+      credential,
       effectiveTiers,
       leaseKey,
     );
@@ -442,6 +605,7 @@ export class PtahCliRegistry {
       model: resolvedModel,
       baseUrl: provider.baseUrl,
       cliJsPath,
+      reasoningEffort: agentConfig.reasoningEffort,
     };
   }
 
@@ -454,37 +618,54 @@ export class PtahCliRegistry {
     const startTime = Date.now();
 
     try {
-      const queryFn = await this.moduleLoader.getQueryFunction();
-
       const configs = this.configPersistence.loadConfigs();
       const agentConfig = configs.find((c) => c.id === id);
       if (!agentConfig) {
         return { success: false, error: 'Agent configuration not found' };
       }
 
-      const testProvider = getAnthropicProvider(agentConfig.providerId);
+      const testProvider = resolveLaneProvider(agentConfig.providerId);
       if (!testProvider) {
         return {
           success: false,
           error: `Unknown provider: ${agentConfig.providerId}`,
         };
       }
-      const apiKey = await this.resolveAgentApiKey(id, testProvider);
-      if (!apiKey) {
-        return { success: false, error: 'API key not configured' };
+      // Codex runs only through the native Codex runtime; the registry has no
+      // Codex translation proxy, so the connection test can never succeed.
+      if (agentConfig.providerId === 'openai-codex') {
+        return {
+          success: false,
+          error: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+        };
+      }
+      const credential = await this.resolveAgentCredential(id, testProvider, agentConfig);
+      if (!credential) {
+        return {
+          success: false,
+          error: 'API key not configured',
+        };
       }
 
-      seedStaticModelPricing(agentConfig.providerId);
       const { authEnv: testAuthEnv, stopProxy } = await this.buildProxyAuthEnv(
         agentConfig,
         testProvider,
-        apiKey,
+        credential,
       );
 
       const abortController = new AbortController();
       const timeout = setTimeout(() => abortController.abort(), 30000);
 
       try {
+        if (
+          testAuthEnv.ANTHROPIC_AUTH_TOKEN === CODEX_PROXY_TOKEN_PLACEHOLDER
+        ) {
+          return {
+            success: false,
+            error: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+          };
+        }
+        const queryFn = await this.moduleLoader.getQueryFunction();
         const testQuery = queryFn({
           prompt: 'Say "ok" and nothing else.',
           options: {
@@ -528,7 +709,7 @@ export class PtahCliRegistry {
         clearTimeout(timeout);
         await stopProxy();
       }
-    } catch (error) {
+    } catch (error: unknown) {
       const latencyMs = Date.now() - startTime;
       const errorMsg = error instanceof Error ? error.message : String(error);
 
@@ -550,7 +731,9 @@ export class PtahCliRegistry {
    * back a spawned Ptah CLI agent.
    */
   getAvailableProviders(): AnthropicProvider[] {
-    return getAllAnthropicProviders();
+    return getAllAnthropicProviders().filter(
+      (provider) => !isProviderSessionProviderId(provider.id),
+    );
   }
 
   /**
@@ -561,9 +744,10 @@ export class PtahCliRegistry {
     id: string,
     task: string,
     options?: {
-      projectGuidance?: string;
       workingDirectory?: string;
       resumeSessionId?: string;
+      /** Rejects a newly paused resume owner before starting the SDK. */
+      checkResumeOwner?: () => void;
       /** Parent session ID for permission routing. Permissions from this agent
        *  will be scoped to this session for cleanup purposes. */
       parentSessionId?: string;
@@ -573,6 +757,9 @@ export class PtahCliRegistry {
       /** Raw provider model id override (spawn-scoped). Wins over selectedModel and tier.
        *  Does NOT mutate the persisted agent config. */
       model?: string;
+      /** Effort override (spawn-scoped), e.g. a cold resume's turn effort. Wins over
+       *  the agent's saved effort and does NOT mutate the persisted agent config. */
+      reasoningEffort?: EffortLevel;
       /**
        * The agent id `AgentProcessManager` reserved for this spawn
        * (TASK_2026_402). Threaded into the MCP URL as `/agent/{id}` so the MCP
@@ -582,9 +769,31 @@ export class PtahCliRegistry {
        */
       agentId?: string;
       role?: AgentRoleDefinition;
+      permission?: import('@ptah-extension/shared').LanePermissionMode;
+      network?: import('@ptah-extension/shared').LaneNetworkMode;
+      parentLevel?: import('@ptah-extension/shared').LanePermissionMode;
+      resumePolicy?: EffectiveLanePolicy;
+      /** Declared deliverables, checked against the EFFECTIVE resolved
+       *  permission right below: a lane resolved to `plan` can never write
+       *  them (`laneDeliverablesPlanRefusal`). */
+      deliverables?: readonly string[];
+      phase?: import('@ptah-extension/shared').PhaseDispatchV1;
+      /**
+       * Manager pause probe. Every provider route here launches through the
+       * Claude Code SDK, so the shared lane options gate its tool calls and
+       * the handle reports `honorsLaneToolGate`. Absent: no gate, flag unset.
+       */
+      laneToolGate?: LaneToolGate;
     },
   ): Promise<
-    | { handle: SdkHandle; agentName: string; setAgentId: (id: string) => void }
+    | {
+        handle: SdkHandle;
+        agentName: string;
+        setAgentId: (id: string) => void;
+        potentialCapabilities: CliAdapterManifest;
+        effectivePolicy: EffectiveLanePolicy;
+        toolProfileApplied?: boolean;
+      }
     | SpawnAgentFailure
   > {
     const configs = this.configPersistence.loadConfigs();
@@ -597,6 +806,29 @@ export class PtahCliRegistry {
       };
     }
 
+    const lanePolicy = AgentSpawnEnvironment.resolveLanePolicy(
+      {
+        name: 'ptah-cli',
+        capabilities: () => this.capabilities(agentConfig.providerId),
+      },
+      { permission: options?.permission, network: options?.network, parentLevel: options?.parentLevel, resumePolicy: options?.resumePolicy },
+      this.laneWorkspace?.getConfiguration<unknown>('ptah', 'agentOrchestration.cliLaneDefaults', {}) ?? {},
+    );
+
+    // The resolved EFFECTIVE permission, not just the raw request: a parent
+    // ceiling or a saved `cliLaneDefaults` entry can resolve to 'plan' even
+    // when the request itself never said so. This is the authoritative
+    // check for the ptahCliId pipeline, mirroring `AgentProcessManager
+    // .doSpawn`'s check for the system-CLI pipeline, before any SDK handle
+    // starts.
+    const deliverablesRefusal = laneDeliverablesPlanRefusal({
+      permission: lanePolicy.requested?.permission,
+      deliverables: options?.deliverables,
+    });
+    if (deliverablesRefusal !== undefined) {
+      throw new Error(deliverablesRefusal);
+    }
+
     if (!agentConfig.enabled) {
       this.logger.warn(`[PtahCliRegistry] spawnAgent: agent disabled: ${id}`);
       return {
@@ -604,15 +836,25 @@ export class PtahCliRegistry {
         message: `Ptah CLI agent "${id}" is disabled`,
       };
     }
-    const provider = getAnthropicProvider(agentConfig.providerId);
-    const apiKey = await this.resolveAgentApiKey(id, provider);
-    if (!apiKey) {
+    const provider = resolveLaneProvider(agentConfig.providerId);
+    // Codex runs only through the native Codex runtime. Refuse on the
+    // provider id: no Codex proxy factory exists here, so the placeholder
+    // token never appears in a freshly built auth env.
+    if (agentConfig.providerId === 'openai-codex') {
+      throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+        providerId: 'openai-codex',
+      });
+    }
+    const credential = await this.resolveAgentCredential(id, provider, agentConfig);
+    if (!credential) {
       this.logger.warn(
         `[PtahCliRegistry] spawnAgent: no API key for agent: ${id}`,
       );
       return {
         status: 'no_api_key',
-        message: `No API key configured for Ptah CLI agent "${id}"`,
+        message: agentConfig.credentialSource === 'shared-connection'
+          ? 'Connect Claude API in provider settings to run this lane'
+          : `No API key configured for Ptah CLI agent "${id}"`,
       };
     }
     if (!provider) {
@@ -624,286 +866,311 @@ export class PtahCliRegistry {
         message: `Unknown provider "${agentConfig.providerId}" for Ptah CLI agent "${id}"`,
       };
     }
-    const agentIdHolder: { value?: string } = {};
+    // A supplied lane id is authoritative before the SDK query can request permission.
+    // Generated ids attach through setAgentId; the SDK handler waits for that attachment.
+    const agentIdHolder: { value?: string } = { value: options?.agentId };
+    const spawnTiers = this.resolveEffectiveTiers(agentConfig, credential);
     const { authEnv, stopProxy } = await this.buildProxyAuthEnv(
       agentConfig,
       provider,
-      apiKey,
+      credential,
+      spawnTiers,
     );
-    seedStaticModelPricing(agentConfig.providerId);
-    const tier: ModelTier = options?.modelTier ?? 'sonnet';
-    const spawnTiers = this.resolveEffectiveTiers(agentConfig, provider);
-    const spawnFromTiers = spawnTiers?.[tier];
-    const modelOverride = options?.model?.trim();
-    const model =
-      modelOverride ||
-      agentConfig.selectedModel?.trim() ||
-      spawnFromTiers ||
-      '';
-    if (modelOverride) {
-      this.logger.info(
-        `[PtahCliRegistry] spawn: using raw model override '${modelOverride}' for agent '${id}' (selectedModel='${agentConfig.selectedModel ?? ''}', tier='${tier}')`,
-      );
-    }
-    if (!model) {
-      this.logger.warn(
-        `[PtahCliRegistry] spawn: no model resolved for provider '${provider.id}' (tier '${tier}') — provider has no defaultTiers and no selectedModel configured`,
-      );
-    }
-    const cwd = options?.workingDirectory || require('os').homedir();
-    await this.runHarnessPreflight(cwd);
-    const assembly = await this.spawnOptionsService.assembleSpawnOptions(
-      authEnv,
-      cwd,
-      options?.projectGuidance,
-      // The tier is already resolved above — hand the identity clarification
-      // the same model the spawn runs on rather than letting it guess a tier.
-      model || undefined,
-      {
-        parentSessionId: options?.parentSessionId,
-        // The agent's OWN session id, which only exists when resuming. NOT the
-        // parent's — see `PtahSpawnSessionContext.ownSessionId`.
-        ownSessionId: options?.resumeSessionId,
-      },
-      options?.agentId,
-      options?.role,
-    );
-    const {
-      outputCallbacks,
-      segmentBuffer: _segmentBuffer,
-      segmentCallbacks: _segmentCallbacks,
-      streamEventBuffer: _streamEventBuffer,
-      streamEventCallbacks: _streamEventCallbacks,
-      onSegment,
-      emitSegment,
-      emitOutput,
-      onStreamEvent,
-      emitStreamEvent,
-      dispose: disposeCallbacks,
-    } = this.createCallbackInfrastructure();
-
-    this.logger.info(
-      `[PtahCliRegistry] Building spawn options for "${agentConfig.name}"`,
-      {
-        cwd,
-        modelTier: tier,
-        sdkModel: model,
-        resumeSessionId: options?.resumeSessionId ?? null,
-        mcpEnabled: Object.keys(assembly.mcpServers).length > 0,
-        hasSystemPrompt: !!assembly.systemPromptContent,
-      },
-    );
-    const queryFn = await this.moduleLoader.getQueryFunction();
-    const abortController = new AbortController();
-    const mailbox = createPromptMailbox(task);
-    abortController.signal.addEventListener('abort', () => {
-      mailbox.close();
-    });
-
-    const handleChildStderr = (data: string) => {
-      const isError =
-        classifyCliStderr(stripAnsiCodes(data).trim()) === 'error';
-      const message = `[PtahCliRegistry] Agent "${agentConfig.name}" stderr: ${data}`;
-      if (isError) {
-        this.logger.warn(message);
-      } else {
-        this.logger.debug(message);
+    try {
+      const tier: ModelTier = options?.modelTier ?? 'sonnet';
+      const spawnFromTiers = spawnTiers?.[tier];
+      const modelOverride = options?.model?.trim();
+      const model =
+        modelOverride ||
+        agentConfig.selectedModel?.trim() ||
+        spawnFromTiers ||
+        '';
+      if (modelOverride) {
+        this.logger.info(
+          `[PtahCliRegistry] spawn: using raw model override '${modelOverride}' for agent '${id}' (selectedModel='${agentConfig.selectedModel ?? ''}', tier='${tier}')`,
+        );
       }
-    };
-
-    // A session with no `--name` gets a CLI-derived one, which is what ANOTHER
-    // agent sees when it lists sessions — unstable and unhelpful there. The
-    // chat path composes its own name through the same builder; this is the
-    // spawn path's half of it (TASK_2026_402 Req 1.2). The uniqueness suffix is
-    // the reserved agent id, which is unique per spawn; the agent's configured
-    // name is user DATA and is slugified by the builder like any other input.
-    const extraArgs: Record<string, string | null> = {};
-    const sessionName = buildSessionName({
-      role: agentConfig.name,
-      workspaceLabel: deriveWorkspaceLabel(cwd),
-      uniqueSuffix: (options?.agentId ?? '').slice(0, 6),
-    });
-    if (sessionName) {
-      extraArgs['name'] = sessionName;
-    } else if (options?.agentId) {
-      // An id WAS reserved and the name still would not compose, so the inputs
-      // sanitised to nothing. That is a naming problem worth seeing — but it
-      // must never cost the session, hence the omission rather than a throw.
-      this.logger.warn(
-        '[PtahCliRegistry] Could not compose a session name — spawning without ' +
-          '--name, so the CLI derives one',
-        { agentConfigId: id },
+      if (!model) {
+        this.logger.warn(
+          `[PtahCliRegistry] spawn: no model resolved for provider '${provider.id}' (tier '${tier}') — provider has no defaultTiers and no selectedModel configured`,
+        );
+      }
+      const cwd = options?.workingDirectory || require('os').homedir();
+      // Policy first: both the harness pass and the spawn flags are decided
+      // by it, and a missing or failing resolver yields an unverified policy.
+      const capabilityPolicy = await resolveSessionCapabilityPolicy(
+        this.lookupOptional<ICapabilityResolver>(
+          SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
+        ),
+        cwd,
+        this.logger,
       );
-    } else {
-      // No id was reserved, which is simply a caller that does not go through
-      // `buildAgentNamespace.spawn` (the resume path is one). Nothing is wrong
-      // — there is just no uniqueness to build a stable name from — so this is
-      // `debug`, not a warning about a misconfiguration that does not exist.
-      this.logger.debug(
-        '[PtahCliRegistry] No reserved agent id for this spawn — the CLI ' +
-          'derives the session name',
-        { agentConfigId: id },
+      await this.syncHarnessToPolicy(capabilityPolicy, cwd);
+      const assembly = await this.spawnOptionsService.assembleSpawnOptions(
+        authEnv,
+        cwd,
+        // The tier is already resolved above — hand the identity clarification
+        // the same model the spawn runs on rather than letting it guess a tier.
+        model || undefined,
+        {
+          parentSessionId: options?.parentSessionId,
+          // The agent's OWN session id, which only exists when resuming. NOT the
+          // parent's — see `PtahSpawnSessionContext.ownSessionId`.
+          ownSessionId: options?.resumeSessionId,
+        },
+        options?.agentId,
+        options?.role,
+        capabilityPolicy,
+        undefined,
+        options?.phase,
       );
-    }
+      const {
+        outputCallbacks,
+        segmentBuffer: _segmentBuffer,
+        segmentCallbacks: _segmentCallbacks,
+        streamEventBuffer: _streamEventBuffer,
+        streamEventCallbacks: _streamEventCallbacks,
+        onSegment,
+        emitSegment,
+        emitOutput,
+        onStreamEvent,
+        emitStreamEvent,
+        dispose: disposeCallbacks,
+      } = this.createCallbackInfrastructure();
 
-    const sdkQuery = queryFn({
-      prompt: mailbox.prompt,
-      options: {
+      this.logger.info(
+        `[PtahCliRegistry] Building spawn options for "${agentConfig.name}"`,
+        {
+          cwd,
+          modelTier: tier,
+          sdkModel: model,
+          resumeSessionId: options?.resumeSessionId ?? null,
+          mcpEnabled: Object.keys(assembly.mcpServers).length > 0,
+          hasSystemPrompt: !!assembly.systemPromptContent,
+        },
+      );
+      if (authEnv.ANTHROPIC_AUTH_TOKEN === CODEX_PROXY_TOKEN_PLACEHOLDER) {
+        throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+          providerId: 'openai-codex',
+        });
+      }
+      const queryFn = await this.moduleLoader.getQueryFunction();
+      const abortController = new AbortController();
+      // The resolved policy decides, so a saved Plan lane default also gets
+      // the "BLOCKED: plan mode" instruction (final review finding 2).
+      const mailbox = createPromptMailbox(
+        withLanePlanModeInstruction(task, lanePolicy.requested.permission),
+      );
+      const effectiveOptions = buildClaudeSdkLaneOptions({
+        assembly,
+        ...(options?.phase ? { phase: options.phase } : {}),
+        authEnv,
         abortController,
         model,
         cwd,
-        systemPrompt:
-          assembly.systemPromptMode === 'standalone' &&
-          assembly.systemPromptContent
-            ? assembly.systemPromptContent
-            : {
-                type: 'preset' as const,
-                preset: 'claude_code' as const,
-                append: assembly.systemPromptContent,
-              },
-        tools: {
-          type: 'preset' as const,
-          preset: 'claude_code' as const,
-        },
-        mcpServers: assembly.mcpServers,
-        // Output-style FLAG tier (TASK_2026_197). `buildFlagSettings` is the
-        // ONE builder of this object — hand-rolling `{ outputStyle: name }`
-        // here would be a second flag-tier definition, and it omits the
-        // `outputStyle`-key-absent rule that stops a spawn from clobbering a
-        // style the user chose for their own CLI sessions (G4b).
-        //
-        // It also carries `PTAH_DISABLE_SDK_AUTO_MEMORY`, which spawns did not
-        // send before. That is deliberate: Ptah runs its own memory curator,
-        // and a spawned agent writing SDK auto-memory was an inconsistency
-        // with every other session Ptah starts.
-        //
-        // Auto-compaction keys ride the same builder: the pinned runtime reads
-        // `autoCompactEnabled` / `autoCompactWindow` from this flag tier, and
-        // there is no `Options.compactionControl` (see auto-compact-control.ts).
-        // Serialized through `buildFlagSettingsArg` rather than
-        // `buildFlagSettings` so `crossSessionInbound: 'accept'` can ride
-        // along: the installed `Settings` interface models no such key, and
-        // `accept` is what makes a turn injected by a peer session ARRIVE
-        // instead of being held until it expires (TASK_2026_402 Req 1.1). The
-        // chat path already sends it; without it here, only half the fleet
-        // could receive one.
-        settings: buildFlagSettingsArg(
-          { outputStyleName: assembly.outputStyleName },
-          'accept',
-          this.logger,
-          assembly.autoCompact,
-        ),
-        extraArgs,
-        ...this.resolvePermissionOptions(
-          blankToUndefined(options?.resumeSessionId) ??
-            blankToUndefined(options?.parentSessionId) ??
-            `ptah-cli:${id}`,
-          () => agentIdHolder.value,
-        ),
-        settingSources: ['user', 'project', 'local'] as const,
-        includePartialMessages: true,
-        persistSession: true,
-        ...(options?.resumeSessionId && { resume: options.resumeSessionId }),
-        env: buildSafeEnv(authEnv),
-        stderr: handleChildStderr,
-        spawnClaudeCodeProcess: (spawnOptions) =>
-          this.processSpawner.spawn(spawnOptions, {
-            onStderr: handleChildStderr,
-          }),
-        hooks: assembly.hooks,
-        pathToClaudeCodeExecutable:
-          (await this.moduleLoader.getCliJsPath()) ?? undefined,
-      } as Options,
-    });
-    let resolvedSessionId: string | null = null;
-    const sessionResolvedCallbacks: Array<(sessionId: string) => void> = [];
-    const pendingTurns: Array<(exitCode: number) => void> = [];
-    const enqueueTurn = (): Promise<number> =>
-      new Promise<number>((resolve) => {
-        pendingTurns.push(resolve);
+        effort: options?.reasoningEffort || agentConfig.reasoningEffort || undefined,
+        agentName: agentConfig.name,
+        agentId: options?.agentId,
+        routingId: `ptah-cli:${id}`,
+        resumeSessionId: options?.resumeSessionId,
+        parentSessionId: options?.parentSessionId,
+        cliAgentResolver: () => agentIdHolder.value,
+        permissionHandler: this.permissionHandler,
+        lanePermissionLevel: lanePolicy.requested.permission,
+        logger: this.logger,
+        processSpawner: this.processSpawner,
+        executable: (await this.moduleLoader.getCliJsPath()) ?? undefined,
+        laneToolGate: options?.laneToolGate,
       });
-    const turn1Done = enqueueTurn();
-    const streamLoop = new PtahCliStreamLoop({
+      options?.checkResumeOwner?.();
+      const potentialCapabilities = this.capabilities(
+        agentConfig.providerId,
+        lanePolicy.requested.permission,
+      );
+      const { handle, setAgentId: attachAgentId } = new ClaudeSdkLaneRunner(
+        this.logger,
+        this.messageTransformer,
+      ).run({
+        queryFn,
+        options: {
+          ...effectiveOptions,
+          abortController,
+          ...(lanePolicy.cli === 'ptah-cli' && lanePolicy.permissionMode
+            ? {
+                permissionMode: lanePolicy.permissionMode,
+                allowDangerouslySkipPermissions:
+                  lanePolicy.allowDangerouslySkipPermissions ?? false,
+              }
+            : {}),
+        },
+        mailbox,
+        providerId: agentConfig.providerId,
+        agentName: agentConfig.name,
+        agentIdHolder,
+        lanePlanLimits: this.createLanePlanLimits(id, agentConfig.providerId),
+        outputCallbacks,
+        onSegment,
+        onStreamEvent,
+        emitOutput,
+        emitSegment,
+        emitStreamEvent,
+        disposeCallbacks,
+        stopProxy,
+        imageInput: potentialCapabilities.turnInput?.images,
+        // The runner exposes steer only when the manifest supports it.
+        manifestSteer: potentialCapabilities.messaging.steer,
+      });
+
+      this.logger.info(
+        `[PtahCliRegistry] Spawned headless agent "${agentConfig.name}" (${id}) ` +
+          `with model ${model || '(unresolved)'} (tier: ${tier})`,
+      );
+
+      return {
+        handle: options?.laneToolGate
+          ? { ...handle, honorsLaneToolGate: true }
+          : handle,
+        agentName: agentConfig.name,
+        potentialCapabilities,
+        effectivePolicy: lanePolicy.requested,
+        toolProfileApplied: Boolean(
+          options?.phase?.toolProfile.disallowedTools.length &&
+            assembly.mcpServers['ptah'] &&
+            options.phase.toolProfile.disallowedTools.every((name) =>
+              effectiveOptions.disallowedTools?.includes(name),
+            ),
+        ),
+        /** Call this AFTER spawnFromSdkHandle() returns with the agentId.
+         *  Populates the lazy resolver used by SdkPermissionHandler to route
+         *  CLI agent permissions to the agent monitor panel. */
+        setAgentId: attachAgentId,
+      };
+    } catch (error: unknown) {
+      await stopProxy();
+      throw error;
+    }
+  }
+
+  /**
+   * The plan-limit side of one lane (TASK_2026_596, Component 10): its owner
+   * read and the ledger its stream signals go to. Looked up at spawn like the
+   * capability resolver, for the same reason — the ledger and the manager are
+   * whole graphs the registry's construction must not depend on. A host
+   * missing any of them gets a lane with no owner and no ledger writes.
+   */
+  private createLanePlanLimits(
+    ptahCliId: string,
+    providerId: string,
+  ): PtahCliLanePlanLimits {
+    const manager = this.lookupOptional<
+      Pick<AgentProcessManager, 'recordQuotaOwner'>
+    >(TOKENS.AGENT_PROCESS_MANAGER);
+    return new PtahCliLanePlanLimits({
       logger: this.logger,
-      messageTransformer: this.messageTransformer,
-      emitOutput,
-      emitSegment,
-      emitStreamEvent,
-      agentName: agentConfig.name,
-      onSessionResolved: (sessionId: string) => {
-        resolvedSessionId = sessionId;
-        for (const cb of sessionResolvedCallbacks) {
-          cb(sessionId);
-        }
-      },
-      onTurnComplete: (exitCode: number) => {
-        const resolve = pendingTurns.shift();
-        if (resolve) {
-          resolve(exitCode);
-        }
-      },
+      ledger: this.lookupOptional<LanePlanLimitWriter>(
+        AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER,
+      ),
+      owners: this.lookupOptional<LaneOwnerReader>(
+        CLI_AGENT_RUNTIME_TOKENS.LANE_OWNER_RESOLVER,
+      ),
+      recordOwner: manager
+        ? (agentId, owner) => manager.recordQuotaOwner(agentId, owner)
+        : null,
+      ptahCliId,
+      providerId,
     });
-    streamLoop.run(sdkQuery).then((exitCode) => {
-      disposeCallbacks();
-      void stopProxy();
-      sessionResolvedCallbacks.length = 0;
-      while (pendingTurns.length > 0) {
-        const resolve = pendingTurns.shift();
-        resolve?.(exitCode);
-      }
-    });
+  }
 
-    // No `getPid`, deliberately, and it is not an oversight the way it looks.
-    // Every other adapter here spawns its own `child_process` and can hand the
-    // manager a PID to tree-kill. This path does not spawn anything: `query()`
-    // owns the `claude` child, exposes no handle to it anywhere in the SDK's
-    // public surface, and reaps it itself when `abortController` fires — which
-    // is also what closes the prompt mailbox above and ends the stream loop. So
-    // for this handle the abort IS the kill, and `AgentProcessManager.killProcess`
-    // waits on `done` rather than tree-killing a PID it cannot be given.
-    // Inventing one (e.g. from a process scan) would be guessing at which
-    // `claude.exe` on the machine is ours.
-    const handle: SdkHandle = {
-      abort: abortController,
-      done: turn1Done,
-      onOutput: (callback) => {
-        outputCallbacks.push(callback);
-      },
-      onSegment,
-      onStreamEvent,
-      onSessionResolved: (callback) => {
-        sessionResolvedCallbacks.push(callback);
-        if (resolvedSessionId) {
-          callback(resolvedSessionId);
-        }
-      },
-      supportsContinuation: () => true,
-      continue: (message: string) => {
-        const done = enqueueTurn();
-        this.logger.info(
-          `[PtahCliRegistry] continue() pushing follow-up turn for "${agentConfig.name}"`,
-          { sessionId: resolvedSessionId, messageLength: message.length },
+  /**
+   * Look `token` up in the container at call time; `null` when there is no
+   * container, the token is not registered, or building it throws. Every
+   * caller treats `null` as the narrower path (unverified policy, bare
+   * preflight), so a failed lookup can never widen a spawn.
+   *
+   * Lazy on purpose, unlike `SessionLifecycleManager`'s plain optional
+   * `@inject` of the same resolver: injecting it would construct the resolver
+   * (and its backoff/store graph) whenever the registry is constructed, which
+   * couples registry boot — and every smoke spec that resolves the registry —
+   * to that whole graph. A spawn-time lookup builds it only when a Ptah CLI
+   * agent actually starts, and a construction failure there fails closed.
+   * The container itself is optional, unlike the other `DI_CONTAINER`
+   * injections, because a required one would make each of the ~13 specs that
+   * construct this registry register one; all three hosts register it
+   * unconditionally (apps/ptah-extension-vscode/src/di/container.ts:40,
+   * apps/ptah-electron/src/di/container.ts:40,
+   * libs/backend/cli-engine/src/lib/container.ts:357).
+   */
+  private lookupOptional<T>(token: symbol): T | null {
+    if (this.container === null || !this.container.isRegistered(token, true)) {
+      return null;
+    }
+    try {
+      return this.container.resolve<T>(token);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn below; the caller treats
+      // `null` as "not available" and the spawn fails closed.
+      this.logger.warn(
+        `[PtahCliRegistry] Could not resolve ${String(token)} (ignored): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Bring the on-disk harness in line with `policy` before the raw CLI reads
+   * it (TASK_2026_560, C5).
+   *
+   * - Unverified: no harness pass at all. The reconciler freezes on an unknown
+   *   policy, and the spawn already runs with `skills: []`.
+   * - Verified: `HarnessPolicySync.apply` with the set's fingerprint. An
+   *   unacknowledged pass is logged and the spawn continues, because the flag
+   *   tier's `skillOverrides` already denies every disabled skill. Without a
+   *   registered sync the bare preflight runs, as before this task.
+   *
+   * The catch mirrors `runHarnessPreflight`: the sync is built on a port that
+   * never throws, but a broken implementation must not cost a valid spawn.
+   */
+  private async syncHarnessToPolicy(
+    policy: EffectiveCapabilitySet,
+    cwd: string,
+  ): Promise<void> {
+    if (policy.status !== 'verified') {
+      this.logger.warn(
+        '[PtahCliRegistry] Capability policy is unverified — harness sync skipped; the agent runs with Ptah tools only and no skills',
+        { cwd, reasons: policy.reasons },
+      );
+      return;
+    }
+    const harnessPolicySync = this.lookupOptional<
+      Pick<HarnessPolicySync, 'apply'>
+    >(SDK_TOKENS.SDK_HARNESS_POLICY_SYNC);
+    if (harnessPolicySync === null) {
+      await this.runHarnessPreflight(cwd);
+      return;
+    }
+    try {
+      const { acknowledged } = await harnessPolicySync.apply(
+        policy.physicalRoot,
+        policy.harnessFingerprint,
+      );
+      if (!acknowledged) {
+        this.logger.warn(
+          '[PtahCliRegistry] Harness did not acknowledge the capability policy (spawn continues; skillOverrides still denies disabled skills)',
+          {
+            physicalRoot: policy.physicalRoot,
+            fingerprint: policy.harnessFingerprint,
+          },
         );
-        mailbox.push(message, resolvedSessionId ?? undefined);
-        return Promise.resolve({ done });
-      },
-    };
-
-    this.logger.info(
-      `[PtahCliRegistry] Spawned headless agent "${agentConfig.name}" (${id}) ` +
-        `with model ${model || '(unresolved)'} (tier: ${tier})`,
-    );
-
-    return {
-      handle,
-      agentName: agentConfig.name,
-      /** Call this AFTER spawnFromSdkHandle() returns with the agentId.
-       *  Populates the lazy resolver used by SdkPermissionHandler to route
-       *  CLI agent permissions to the agent monitor panel. */
-      setAgentId: (agentId: string) => {
-        agentIdHolder.value = agentId;
-      },
-    };
+      }
+    } catch (error: unknown) {
+      this.logger.warn(
+        `[PtahCliRegistry] Harness policy sync failed (ignored): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   /**
@@ -1001,24 +1268,33 @@ export class PtahCliRegistry {
     id: string,
     agentConfig: PtahCliConfig,
     provider: AnthropicProvider,
-    apiKey: string,
+    credential: AgentCredential,
     effectiveTiers: PtahCliConfig['tierMappings'],
     leaseKey: string | undefined,
   ): Promise<AuthEnv> {
     const isPooled =
-      provider.requiresProxy === true && provider.authType !== 'none';
+      provider.requiresProxy === true &&
+      provider.authType !== 'none' &&
+      !usesDirectAgentKey(provider, credential);
     if (!isPooled) {
       const { authEnv } = await this.buildProxyAuthEnv(
         agentConfig,
         provider,
-        apiKey,
+        credential,
+        effectiveTiers,
       );
+      // The tab moved to an un-pooled profile: give back the lease it held, AFTER the
+      // replacement env is built so a failure keeps the old profile intact.
+      // Other holders of that lease keep their reference.
+      if (leaseKey !== undefined) {
+        await this.releaseProfile(leaseKey);
+      }
       return authEnv;
     }
 
     const fingerprint = this.proxyFingerprint(
       agentConfig,
-      apiKey,
+      credential,
       effectiveTiers,
     );
     const held =
@@ -1065,10 +1341,13 @@ export class PtahCliRegistry {
       }
     }
 
+    // The tiers written to the env are the ones in the fingerprint: a catalog
+    // that warms while the proxy starts must not make the two disagree.
     const { authEnv, stopProxy } = await this.buildProxyAuthEnv(
       agentConfig,
       provider,
-      apiKey,
+      credential,
+      effectiveTiers,
     );
     const lease: ProfileProxyLease = {
       fingerprint,
@@ -1091,89 +1370,17 @@ export class PtahCliRegistry {
    */
   private proxyFingerprint(
     agentConfig: PtahCliConfig,
-    apiKey: string,
+    credential: AgentCredential,
     effectiveTiers: PtahCliConfig['tierMappings'],
   ): string {
     return [
       agentConfig.providerId,
-      apiKey,
+      credential.kind,
+      credential.kind === 'instance-key' ? credential.key : '',
       effectiveTiers?.sonnet ?? '',
       effectiveTiers?.opus ?? '',
       effectiveTiers?.haiku ?? '',
     ].join('\u0000');
-  }
-
-  /**
-   * Resolve SDK permission options based on user's current autopilot level.
-   *
-   * When the user is in YOLO mode, we use `bypassPermissions` so the SDK
-   * auto-approves ALL tools without calling canUseTool. This eliminates
-   * permission-handling overhead and prevents potential deadlocks where a
-   * subagent's Bash permission request blocks while the parent session waits.
-   *
-   * For other modes ('ask', 'auto-edit'), we keep `default` and provide
-   * the canUseTool callback so the user sees permission prompts.
-   *
-   * @param routingId - The caller's RAW routing id, which may not be a session
-   *   at all: a spawn with neither a resume nor a parent falls back to
-   *   `ptah-cli:${id}`. It is parsed here exactly once — see the body.
-   */
-  private resolvePermissionOptions(
-    routingId: string,
-    cliAgentResolver?: () => string | undefined,
-  ): {
-    permissionMode: string;
-    canUseTool?: ReturnType<SdkPermissionHandler['createCallback']>;
-    allowDangerouslySkipPermissions?: boolean;
-  } {
-    const level = this.permissionHandler.getPermissionLevel();
-    const LEVEL_TO_SDK_MODE: Record<string, string> = {
-      yolo: 'bypassPermissions',
-      'auto-edit': 'acceptEdits',
-      ask: 'default',
-      plan: 'plan',
-    };
-
-    const sdkMode = LEVEL_TO_SDK_MODE[level] ?? 'default';
-
-    if (sdkMode === 'bypassPermissions') {
-      this.logger.info(
-        '[PtahCliRegistry] YOLO mode: using bypassPermissions for subagent',
-      );
-      return {
-        permissionMode: sdkMode,
-        allowDangerouslySkipPermissions: true,
-      };
-    }
-
-    // Two wrong branches used to live here. A non-UUID routing id (`''` from a
-    // caller that minted an empty parent session) collapsed to `undefined`,
-    // which makes the request unroutable and auto-denies every tool prompt on
-    // timeout; anything else non-UUID (the `ptah-cli:${id}` fallback) reached
-    // `SessionId.from`, which THROWS — taking the whole spawn down. Parse once,
-    // keep the raw id as the routing hint so out-of-band observers can still
-    // match the prompt, and say out loud when there is no routable surface.
-    const routableSessionId = SessionId.safeParse(routingId) ?? undefined;
-    if (!routableSessionId) {
-      this.logger.warn(
-        `[PtahCliRegistry] Spawned agent has no routable session id — tool prompts reach the agent monitor panel only, and auto-deny on timeout if that panel is not listening`,
-        { routingHint: routingId, sdkMode, level },
-      );
-    }
-    this.logger.info(
-      `[PtahCliRegistry] Permission mode for subagent: ${sdkMode} (level: ${level})`,
-      { sessionId: routableSessionId ?? null, hasCanUseTool: true },
-    );
-    return {
-      permissionMode: sdkMode,
-      canUseTool: this.permissionHandler.createCallback(
-        routableSessionId,
-        cliAgentResolver,
-        undefined,
-        undefined,
-        routingId,
-      ),
-    };
   }
 
   /**
@@ -1194,18 +1401,28 @@ export class PtahCliRegistry {
   private async buildProxyAuthEnv(
     agentConfig: PtahCliConfig,
     provider: AnthropicProvider,
-    apiKey: string,
+    credential: AgentCredential,
+    tiers: PtahCliConfig['tierMappings'] = this.resolveEffectiveTiers(
+      agentConfig,
+      credential,
+    ),
   ): Promise<{ authEnv: AuthEnv; stopProxy: () => Promise<void> }> {
     const noopStop = async (): Promise<void> => {
       /* nothing to tear down for the direct-baseUrl path */
     };
+    const apiKey = credential.key;
 
     // Every provider that speaks OpenAI and needs a translation proxy takes the
     // proxy path — remote apiKey (Sakana) AND local (LM Studio). Anthropic-native
     // providers (Ollama, requiresProxy:false) keep the direct base-URL path.
-    if (provider.requiresProxy !== true) {
+    // So does an OAuth provider with a key fallback when the agent carries its
+    // own key, which the provider accepts directly.
+    if (
+      provider.requiresProxy !== true ||
+      usesDirectAgentKey(provider, credential)
+    ) {
       return {
-        authEnv: this.buildAuthEnv(agentConfig, provider, apiKey),
+        authEnv: this.buildAuthEnv(agentConfig, provider, apiKey, tiers),
         stopProxy: noopStop,
       };
     }
@@ -1216,11 +1433,24 @@ export class PtahCliRegistry {
         `[PtahCliRegistry] No proxy factory for proxy-requiring provider '${provider.id}'; falling back to direct base URL`,
       );
       return {
-        authEnv: this.buildAuthEnv(agentConfig, provider, apiKey),
+        authEnv: this.buildAuthEnv(agentConfig, provider, apiKey, tiers),
         stopProxy: noopStop,
       };
     }
 
+    return this.startProxyAuthEnv(agentConfig, provider, created, tiers);
+  }
+
+  /**
+   * Start a per-agent proxy and aim an AuthEnv at it with its placeholder
+   * token and the agent's tier env. The returned `stopProxy` is idempotent.
+   */
+  private async startProxyAuthEnv(
+    agentConfig: PtahCliConfig,
+    provider: AnthropicProvider,
+    created: { proxy: ITranslationProxy; placeholder: string },
+    tiers: PtahCliConfig['tierMappings'],
+  ): Promise<{ authEnv: AuthEnv; stopProxy: () => Promise<void> }> {
     const { proxy, placeholder } = created;
     const { url: proxyUrl } = await proxy.start();
     this.logger.info(
@@ -1230,7 +1460,7 @@ export class PtahCliRegistry {
     const authEnv = createEmptyAuthEnv();
     authEnv.ANTHROPIC_BASE_URL = proxyUrl;
     authEnv.ANTHROPIC_AUTH_TOKEN = placeholder;
-    this.applyTierEnv(authEnv, agentConfig, provider);
+    this.applyTierEnv(authEnv, provider, tiers);
 
     const stopProxy = async (): Promise<void> => {
       if (!proxy.isRunning()) {
@@ -1241,7 +1471,7 @@ export class PtahCliRegistry {
         this.logger.info(
           `[PtahCliRegistry] Stopped ${provider.name} translation proxy for agent "${agentConfig.name}"`,
         );
-      } catch (error) {
+      } catch (error: unknown) {
         this.logger.warn(
           `[PtahCliRegistry] Failed to stop ${provider.name} proxy: ${
             error instanceof Error ? error.message : String(error)
@@ -1263,6 +1493,12 @@ export class PtahCliRegistry {
     provider: AnthropicProvider,
     apiKey: string,
   ): { proxy: ITranslationProxy; placeholder: string } | undefined {
+    if (isOpenCodeProviderId(provider.id)) {
+      return {
+        proxy: createOpenCodeProxyForKey(provider.id, apiKey, this.logger),
+        placeholder: OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+      };
+    }
     if (provider.id === 'sakana') {
       return {
         proxy: createSakanaProxyForKey(apiKey, this.logger),
@@ -1280,14 +1516,14 @@ export class PtahCliRegistry {
 
   /**
    * Apply per-agent tier env vars to an AuthEnv (shared by the direct and proxy
-   * auth-env paths).
+   * auth-env paths). `effectiveTiers` is the caller's one resolution, so the
+   * env and whatever else the caller derives from it agree.
    */
   private applyTierEnv(
     authEnv: AuthEnv,
-    agentConfig: PtahCliConfig,
     provider: AnthropicProvider,
+    effectiveTiers: PtahCliConfig['tierMappings'],
   ): void {
-    const effectiveTiers = this.resolveEffectiveTiers(agentConfig, provider);
     if (effectiveTiers) {
       if (effectiveTiers.sonnet) {
         authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL = effectiveTiers.sonnet;
@@ -1298,6 +1534,12 @@ export class PtahCliRegistry {
       if (effectiveTiers.haiku) {
         authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = effectiveTiers.haiku;
       }
+      // Providers whose live ids the runtime does not recognise
+      // declare effort and thinking for every live model.
+      Object.assign(
+        authEnv,
+        buildTierCapabilityEnv(provider.id, effectiveTiers),
+      );
     }
   }
 
@@ -1308,6 +1550,10 @@ export class PtahCliRegistry {
     agentConfig: PtahCliConfig,
     provider: AnthropicProvider,
     apiKey: string,
+    tiers: PtahCliConfig['tierMappings'] = this.resolveEffectiveTiers(
+      agentConfig,
+      { kind: 'instance-key', key: apiKey },
+    ),
   ): AuthEnv {
     const authEnv = createEmptyAuthEnv();
 
@@ -1328,10 +1574,12 @@ export class PtahCliRegistry {
       provider.id === 'ollama-cloud' && apiKey !== OLLAMA_AUTH_TOKEN_PLACEHOLDER
         ? OLLAMA_CLOUD_DIRECT_BASE_URL
         : provider.baseUrl;
-    const authEnvVar = getProviderAuthEnvVar(agentConfig.providerId);
+    const authEnvVar = provider.id === 'anthropic-api'
+      ? 'ANTHROPIC_API_KEY'
+      : getProviderAuthEnvVar(agentConfig.providerId);
     authEnv[authEnvVar] = apiKey;
 
-    this.applyTierEnv(authEnv, agentConfig, provider);
+    this.applyTierEnv(authEnv, provider, tiers);
 
     return authEnv;
   }
@@ -1431,36 +1679,50 @@ export class PtahCliRegistry {
   /**
    * Resolve effective tier mappings for a Ptah CLI agent.
    *
-   * Priority (highest wins):
-   * 1. Per-agent tierMappings stored in PtahCliConfig
-   * 2. Main agent settings from ProviderModelsService
-   * 3. Provider's first static model as sonnet fallback
+   * Per tier, the per-agent `tierMappings` win, then the `cliAgent` scope of
+   * the main settings. What is still empty resolves through
+   * `ProviderModelsService.resolveEffectiveTiers`: the registry preference
+   * when it is live (or no catalogue is on hand), else the closest live id,
+   * else the tier derived from the live catalogue.
+   *
+   * With the run's `credential`, the catalogue must be one listed under that
+   * credential: two agents of one provider with different keys never take
+   * tiers from each other's list. No matching catalogue leaves those tiers
+   * unresolved.
    */
   private resolveEffectiveTiers(
     agentConfig: PtahCliConfig,
-    provider: AnthropicProvider,
+    credential?: AgentCredential,
   ): PtahCliConfig['tierMappings'] {
     const mainTiers = this.providerModels.getModelTiers(
       agentConfig.providerId,
       'cliAgent',
     );
     const agentTiers = agentConfig.tierMappings;
-    const providerDefaults = provider.defaultTiers;
-    const defaultSonnet = provider.staticModels?.[0]?.id ?? undefined;
-
-    const sonnet =
-      agentTiers?.sonnet ||
-      mainTiers.sonnet ||
-      providerDefaults?.sonnet ||
-      defaultSonnet ||
-      undefined;
-    const opus =
-      agentTiers?.opus || mainTiers.opus || providerDefaults?.opus || undefined;
-    const haiku =
-      agentTiers?.haiku ||
-      mainTiers.haiku ||
-      providerDefaults?.haiku ||
-      undefined;
+    const userTiers = {
+      sonnet: agentTiers?.sonnet || mainTiers.sonnet,
+      opus: agentTiers?.opus || mainTiers.opus,
+      haiku: agentTiers?.haiku || mainTiers.haiku,
+    };
+    const resolved = credential
+      ? this.providerModels.resolveEffectiveTiers(
+          agentConfig.providerId,
+          userTiers,
+          // The model listing sends no key for a key-less local agent, so the
+          // placeholder token maps to no key here too.
+          {
+            apiKey:
+              credential.kind === 'instance-key' &&
+              credential.key !== OLLAMA_AUTH_TOKEN_PLACEHOLDER
+                ? credential.key
+                : null,
+          },
+        )
+      : this.providerModels.resolveEffectiveTiers(
+          agentConfig.providerId,
+          userTiers,
+        );
+    const { sonnet, opus, haiku } = resolved;
 
     if (!sonnet && !opus && !haiku) {
       return undefined;
@@ -1486,15 +1748,60 @@ export class PtahCliRegistry {
    * Build default tier mappings for a new agent.
    *
    * Returns undefined so the runtime cascade in resolveEffectiveTiers can
-   * resolve tiers in the right order: agentTiers → mainTiers → provider.defaultTiers
-   * → staticModels[0]. Pre-filling a partial mapping here would shadow the
-   * user's globally-configured tier choices (e.g. Ollama defaults to
-   * staticModels[0]='llama3.1:8b' even when the user has selected
-   * 'qwen3:8b'/'devstral'/'qwen3:32b' via the model mapping modal).
+   * resolve tiers in the right order: agentTiers → cliAgent tiers → the
+   * provider's live-checked preference → the live-derived tier. Pre-filling a
+   * mapping here would freeze today's answer and shadow the user's
+   * globally-configured tier choices made later in the model mapping modal.
    */
   private buildDefaultTierMappings(
     _provider: AnthropicProvider,
   ): PtahCliConfig['tierMappings'] {
     return undefined;
   }
+}
+
+/**
+ * How one run of a Ptah CLI agent authenticates: its own key (or a local
+ * provider's fixed placeholder).
+ */
+type AgentCredential = { readonly kind: 'instance-key'; readonly key: string };
+
+/**
+ * The refusal for Codex in a Ptah CLI agent: only the native Codex runtime
+ * serves Codex chat. Matches the shared refusal text in auth-providers.
+ */
+const CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE =
+  'Codex chat requires a host with the native Codex runtime.';
+
+/**
+ * Tokens the registry and the host proxies use internally for SDK-facing
+ * auth. Saving one as an instance key would only ever mislead the route, so
+ * it is rejected at input.
+ */
+const RESERVED_PROXY_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
+  OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+  SAKANA_PROXY_TOKEN_PLACEHOLDER,
+  LOCAL_PROXY_TOKEN_PLACEHOLDER,
+  OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+]);
+
+function assertNotReservedKey(apiKey: string): void {
+  if (RESERVED_PROXY_PLACEHOLDERS.has(apiKey.trim())) {
+    throw new SdkError(
+      'This value is reserved by Ptah and cannot be used as an API key',
+    );
+  }
+}
+
+/**
+ * An OAuth provider that also accepts an API key (`apiKeyFallback`) is
+ * reached by a Ptah CLI agent that HAS its own key with that key against the
+ * provider's direct base URL.
+ */
+function usesDirectAgentKey(
+  provider: AnthropicProvider,
+  credential: AgentCredential,
+): boolean {
+  return provider.apiKeyFallback === true && credential.kind === 'instance-key';
 }

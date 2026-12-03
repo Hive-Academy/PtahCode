@@ -28,13 +28,14 @@ import {
 import {
   ANTHROPIC_PROVIDERS,
   getAnthropicProvider,
+  isProviderSessionProviderId,
   type AnthropicProvider,
 } from '../providers/provider-registry';
 
 /**
  * `ANTHROPIC_PROVIDERS` is declared `as const satisfies readonly
  * AnthropicProvider[]`, so its element type is a union of literal shapes —
- * entries that omit `authType` entirely (moonshot, z-ai) have no property in
+ * entries that omit `authType` entirely (z-ai) have no property in
  * common with `resolveStrategy`'s all-optional parameter and trip TypeScript's
  * weak-type check. Widening to the declared interface (the same thing
  * production callers like `AuthManager` receive from `getAnthropicProvider`)
@@ -178,12 +179,17 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
   const EXPECTED_ROUTE_BY_PROVIDER_ID: Record<string, AuthStrategyType> = {
     // API-key providers — unchanged by TASK_2026_172.
     openrouter: 'api-key', // authType 'apiKey' + requiresProxy true
-    moonshot: 'api-key', // authType undefined (defaults to key)
     'z-ai': 'api-key', // authType undefined (defaults to key)
     sakana: 'api-key', // apiKey + requiresProxy true → proxy started inside ApiKeyStrategy
     requesty: 'api-key', // apiKey + requiresProxy FALSE → native Messages passthrough (TASK_2026_236)
+    // OpenCode Zen / Go — apiKey + requiresProxy true, the Sakana route. The
+    // proxy is NOT here to translate a single protocol: each subscription
+    // serves its models over Anthropic Messages, OpenAI chat completions AND
+    // OpenAI Responses, picked per model id, so the local proxy is what gives
+    // the SDK one stable base URL across all three (TASK_2026_526).
+    'opencode-zen': 'api-key',
+    'opencode-go': 'api-key',
     // OAuth + translation proxy — unchanged.
-    'github-copilot': 'oauth-proxy',
     'openai-codex': 'oauth-proxy',
     // Local providers — unchanged. These are the routes claude-cli must NOT share.
     ollama: 'local-native',
@@ -193,8 +199,26 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     'claude-cli': 'cli',
   };
 
-  it('covers every provider in the registry (no unrouted entries)', () => {
-    const registryIds = REGISTRY.map((p) => p.id).sort();
+  /**
+   * Provider-session entries run as their own native chat runtime and are
+   * refused on every Claude-SDK path before a strategy is chosen
+   * (`providerSessionNativeRuntimeRequired` in auth-providers), so they carry
+   * no route here.
+   */
+  const SDK_REGISTRY = REGISTRY.filter(
+    (p) => !isProviderSessionProviderId(p.id),
+  );
+
+  it('names exactly the provider-session entries that bypass strategy routing', () => {
+    expect(
+      REGISTRY.filter((p) => isProviderSessionProviderId(p.id)).map(
+        (p) => p.id,
+      ),
+    ).toEqual(['antigravity-cli', 'copilot-cli', 'kimi-cli']);
+  });
+
+  it('covers every Claude-SDK provider in the registry (no unrouted entries)', () => {
+    const registryIds = SDK_REGISTRY.map((p) => p.id).sort();
     const pinnedIds = Object.keys(EXPECTED_ROUTE_BY_PROVIDER_ID).sort();
     expect(registryIds).toEqual(pinnedIds);
   });
@@ -215,14 +239,15 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     expect(nativeAuthProviders).toEqual(['claude-cli']);
   });
 
-  it('the API-key provider set is exactly {openrouter, moonshot, z-ai, sakana, requesty} — regression guard for acceptance criterion 2', () => {
-    const apiKeyRouted = REGISTRY.filter(
+  it('the API-key provider set is exactly {openrouter, z-ai, sakana, requesty, opencode-zen, opencode-go} — regression guard for acceptance criterion 2', () => {
+    const apiKeyRouted = SDK_REGISTRY.filter(
       (p) => resolveStrategy('thirdParty', p) === 'api-key',
     )
       .map((p) => p.id)
       .sort();
     expect(apiKeyRouted).toEqual([
-      'moonshot',
+      'opencode-go',
+      'opencode-zen',
       'openrouter',
       'requesty',
       'sakana',
@@ -249,9 +274,9 @@ describe('normalizeAuthMethod → resolveStrategy end-to-end', () => {
     { raw: 'thirdParty', method: 'thirdParty' },
     { raw: 'oauth', method: 'thirdParty' },
     { raw: 'openrouter', method: 'thirdParty' },
-    { raw: 'nonsense', method: 'apiKey' },
-    { raw: undefined, method: 'apiKey' },
-    { raw: 42, method: 'apiKey' },
+    { raw: 'nonsense', method: 'claudeCli' },
+    { raw: undefined, method: 'claudeCli' },
+    { raw: 42, method: 'claudeCli' },
   ];
 
   it.each(cases)('normalizes %j → $method', ({ raw, method }) => {

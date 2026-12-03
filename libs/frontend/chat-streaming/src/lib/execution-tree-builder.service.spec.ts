@@ -204,6 +204,9 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
       onAgentCompleted: jest.fn(),
       getSubagent: jest.fn().mockReturnValue(undefined),
       onTaskToolResult: jest.fn(),
+      onBackgroundAgentStarted: jest.fn(),
+      onBackgroundAgentCompleted: jest.fn(),
+      onBackgroundAgentStopped: jest.fn(),
     } as unknown as AgentMonitorStore;
 
     TestBed.configureTestingModule({
@@ -245,6 +248,27 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
     expect(second).toBe(first);
     expect(first).toHaveLength(1);
     expect(first[0].children.map((c) => c.content)).toEqual(['hello']);
+  });
+
+  it('reuses the cached tree when the same state arrives as a new shallow copy', () => {
+    feed(messageStart('msg-a', 'assistant'));
+    feed(toolStart('msg-a', 'toolu_1'));
+    feed(textDelta('msg-a', 0, 'hello'));
+
+    // `BatchedUpdateService` publishes `{ ...state }` on every flush. With no
+    // write in between, two copies share every container and must hit.
+    const first = builder.buildTree({ ...state }, 'k');
+    const builds = spyOnMessageBuilds();
+    const second = builder.buildTree({ ...state }, 'k');
+
+    expect(second).toBe(first);
+    expect(builds).not.toHaveBeenCalled();
+
+    // A write between copies still moves the digest.
+    feed(textDelta('msg-a', 1, ' world'));
+    const third = builder.buildTree({ ...state }, 'k');
+    expect(third).not.toBe(first);
+    expect(findByType(third, 'text')?.content).toBe('hello world');
   });
 
   it('rebuilds ONLY the message that received deltas — 1 000 of them', () => {
@@ -413,6 +437,129 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
     const agent = findByType(after, 'agent');
     expect(agent?.agentType).toBe('general-purpose');
     expect(findByType(after, 'text')?.content).toBe('submore');
+  });
+
+  it('keys a hook-fallback agent node by the Task tool id, not the hook UUID', () => {
+    feed(messageStart('msg-root', 'assistant'));
+    feed({
+      ...toolStart('msg-root', 'toolu_task'),
+      toolName: 'Task',
+      isTaskTool: true,
+    } as ToolStartEvent);
+    feed(
+      toolDelta(
+        'msg-root',
+        'toolu_task',
+        JSON.stringify({ subagent_type: 'code-style-reviewer' }),
+      ),
+    );
+    // A hook agent_start carries no parentToolUseId, and its own toolCallId
+    // is a hook UUID. Only the subagent_type fallback can match it to the
+    // Task tool (PR #751 review 4309313434).
+    feed({
+      id: 'evt-hook-agent-start',
+      eventType: 'agent_start',
+      timestamp: nextTimestamp(),
+      sessionId: SESSION_ID,
+      source: 'stream',
+      messageId: 'msg-root',
+      toolCallId: 'hook-8f2c-agent-start',
+      agentType: 'code-style-reviewer',
+      agentDescription: 'Review the diff',
+      agentId: 'agent-hook',
+    } as FlatStreamEventUnion);
+
+    const tree = builder.buildTree(state, 'k');
+    const agent = findByType(tree, 'agent');
+    expect(agent).toBeDefined();
+    // The inline bubble keys SubagentExecutionStore and the monitor by the
+    // Task tool_use id, so the agent node must carry it — not the hook UUID.
+    expect(agent?.toolCallId).toBe('toolu_task');
+  });
+
+  it('selects subagent roots by parent tool and invalidates their digest on a delta', () => {
+    feed(messageStart('msg-main', 'assistant'));
+    feed(textDelta('msg-main', 0, 'main'));
+    feed({
+      ...messageStart('msg-agent', 'assistant'),
+      parentToolUseId: 'toolu_agent',
+    } as MessageStartEvent);
+    feed(textDelta('msg-agent', 0, 'first'));
+    feed(toolStart('msg-agent', 'toolu_nested'));
+    feed({
+      id: 'evt-agent-nested',
+      eventType: 'agent_start',
+      timestamp: nextTimestamp(),
+      sessionId: SESSION_ID,
+      source: 'stream',
+      messageId: 'msg-agent',
+      parentToolUseId: 'toolu_nested',
+      toolCallId: 'toolu_nested',
+      agentType: 'general-purpose',
+      agentDescription: 'Nested work',
+      agentId: 'agent-nested',
+    } as FlatStreamEventUnion);
+    feed({
+      ...messageStart('msg-nested', 'assistant'),
+      parentToolUseId: 'toolu_nested',
+    } as MessageStartEvent);
+    feed(textDelta('msg-nested', 0, 'nested'));
+
+    expect(builder.buildTree(state, 'default-roots')).toHaveLength(1);
+    const before = builder.buildTree(state, 'agent-roots', {
+      rootParentToolUseId: 'toolu_agent',
+    });
+    expect(before).toHaveLength(1);
+    expect(findByType(before, 'text')?.content).toBe('first');
+    expect(findByType(before, 'agent')?.toolCallId).toBe('toolu_nested');
+
+    feed(textDelta('msg-agent', 1, ' second'));
+    const after = builder.buildTree(state, 'agent-roots', {
+      rootParentToolUseId: 'toolu_agent',
+    });
+    expect(after).not.toBe(before);
+    expect(findByType(after, 'text')?.content).toBe('first second');
+
+    feed(textDelta('msg-nested', 1, ' work'));
+    const afterNested = builder.buildTree(state, 'agent-roots', {
+      rootParentToolUseId: 'toolu_agent',
+    });
+    expect(afterNested[0]).not.toBe(after[0]);
+    expect(afterNested).toHaveLength(1);
+    const nestedAgent = findByType(afterNested, 'agent');
+    expect(findByType(nestedAgent?.children ?? [], 'text')?.content).toBe(
+      'nested work',
+    );
+  });
+
+  it('keeps parent-linked tool calls in a subagent execution root', () => {
+    feed({
+      ...messageStart('msg-agent', 'assistant'),
+      parentToolUseId: 'toolu_task',
+    });
+    feed({
+      ...toolStart('msg-agent', 'toolu_read'),
+      parentToolUseId: 'toolu_task',
+    });
+
+    const before = builder.buildTree(state, 'subagent-tools', {
+      rootParentToolUseId: 'toolu_task',
+    });
+    expect(before).toHaveLength(1);
+    expect(
+      before[0].children.filter((node) => node.type === 'tool'),
+    ).toHaveLength(1);
+
+    feed({
+      ...toolStart('msg-agent', 'toolu_grep'),
+      parentToolUseId: 'toolu_task',
+    });
+    const after = builder.buildTree(state, 'subagent-tools', {
+      rootParentToolUseId: 'toolu_task',
+    });
+    expect(
+      after[0].children.filter((node) => node.type === 'tool'),
+    ).toHaveLength(2);
   });
 
   it('drops an evicted message from messageEventIds when the cap bites', () => {
@@ -596,6 +743,40 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
     expect(rebuildMs).toBeLessThan(sweepMs * rebuilds * 8);
   });
 
+  describe('tab-scoped cache release', () => {
+    const cachedKeys = (): string[] => [
+      ...(
+        builder as unknown as { treeCache: Map<string, unknown> }
+      ).treeCache.keys(),
+    ];
+
+    beforeEach(() => {
+      feed(messageStart('m1', 'assistant'));
+      feed(textDelta('m1', 1, 'hello'));
+      for (const key of [
+        'tab-T',
+        'history-page-T',
+        'history-page-OTHER',
+        'tab-OTHER',
+      ]) {
+        builder.buildTree(state, key);
+      }
+    });
+
+    it('clearForClosedTab releases the tab and history-page memos of that tab only', () => {
+      builder.clearForClosedTab('T');
+
+      expect(cachedKeys().sort()).toEqual(['history-page-OTHER', 'tab-OTHER']);
+    });
+
+    it('clearForTab keeps the history-page memo of a still-open tab', () => {
+      builder.clearForTab('T');
+
+      expect(cachedKeys()).toContain('history-page-T');
+      expect(cachedKeys()).not.toContain('tab-T');
+    });
+  });
+
   /**
    * THE ORACLE (TASK_2026_333).
    *
@@ -687,11 +868,16 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
      *
      * The throwaway key is dropped again so a long replay cannot push the LRU
      * past `MAX_CACHE_SIZE` and evict the incremental entry it is testing.
+     *
+     * `input` defaults to the live state; pass `{ ...state }` to build the
+     * shallow copy `BatchedUpdateService` publishes on every flush.
      */
-    const expectEquivalent = (): ExecutionNode[] => {
-      const incremental = builder.buildTree(state, INCREMENTAL_KEY);
+    const expectEquivalent = (
+      input: StreamingState = state,
+    ): ExecutionNode[] => {
+      const incremental = builder.buildTree(input, INCREMENTAL_KEY);
       const freshKey = `oracle-fresh-${++freshBuilds}`;
-      const fresh = builder.buildTree(state, freshKey);
+      const fresh = builder.buildTree(input, freshKey);
       builder.clearCache(freshKey);
       expect(shapeOf(incremental)).toEqual(shapeOf(fresh));
       expect(fingerprintTree(incremental)).toEqual(fingerprintTree(fresh));
@@ -957,6 +1143,82 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
       const after = expectEquivalent();
       expect(findByType(after, 'text')?.content).toBe('world');
     });
+
+    it('never reuses a fresh StreamingState delivered as a flush copy', () => {
+      feed(messageStart('msg-a', 'assistant'));
+      feed(textDelta('msg-a', 0, 'hello'));
+
+      const before = expectEquivalent({ ...state });
+      expect(findByType(before, 'text')?.content).toBe('hello');
+
+      // The TASK_2026_336 swap, delivered the way `BatchedUpdateService`
+      // publishes it: a shallow copy of the FRESH state. The copy shares the
+      // fresh state's containers, not the replaced one's, so the identity
+      // gate still rejects the cached folds.
+      state = createEmptyStreamingState();
+      feed(messageStart('msg-a', 'assistant'));
+      feed(textDelta('msg-a', 0, 'world'));
+
+      const after = expectEquivalent({ ...state });
+      expect(findByType(after, 'text')?.content).toBe('world');
+    });
+
+    /** One root, two agent tools, one streaming message per agent. */
+    const seedSiblingAgents = (): void => {
+      feed(messageStart('msg-root', 'assistant'));
+      feed(toolStart('msg-root', 'toolu_a'));
+      feed(agentStart('msg-root', 'toolu_a', 'agent-a'));
+      feed(toolStart('msg-root', 'toolu_b'));
+      feed(agentStart('msg-root', 'toolu_b', 'agent-b'));
+      feed({
+        ...messageStart('sub-a', 'assistant'),
+        parentToolUseId: 'toolu_a',
+      } as MessageStartEvent);
+      feed(textDelta('sub-a', 0, 'alpha'));
+      feed({
+        ...messageStart('sub-b', 'assistant'),
+        parentToolUseId: 'toolu_b',
+      } as MessageStartEvent);
+      feed(textDelta('sub-b', 0, 'beta'));
+    };
+
+    it('one sub-agent token delta does not rebuild sibling sub-agent subtrees', () => {
+      seedSiblingAgents();
+      const before = expectEquivalent({ ...state });
+      const agentA = agentNodeFor(before, 'toolu_a');
+      const agentB = agentNodeFor(before, 'toolu_b');
+      expect(findByType(agentA?.children ?? [], 'text')?.content).toBe('alpha');
+      expect(findByType(agentB?.children ?? [], 'text')?.content).toBe('beta');
+
+      const builds = spyOnMessageBuilds();
+      feed(textDelta('sub-a', 1, ' more'));
+      const after = builder.buildTree({ ...state }, INCREMENTAL_KEY);
+      const built = builds.mock.calls.map(([messageId]) => messageId);
+
+      expect(built).toContain('msg-root');
+      expect(built).toContain('sub-a');
+      expect(built).not.toContain('sub-b');
+      expect(agentNodeFor(after, 'toolu_b')).toBe(agentB);
+      const rebuiltA = agentNodeFor(after, 'toolu_a');
+      expect(rebuiltA).not.toBe(agentA);
+      expect(findByType(rebuiltA?.children ?? [], 'text')?.content).toBe(
+        'alpha more',
+      );
+
+      // The memoized sibling must still agree with a full rebuild.
+      expectEquivalent({ ...state });
+    });
+
+    it('reuses a memoized sibling across repeated deltas', () => {
+      seedSiblingAgents();
+      const agentB = agentNodeFor(expectEquivalent({ ...state }), 'toolu_b');
+
+      for (let seq = 1; seq <= 5; seq++) {
+        feed(textDelta('sub-a', seq, '.'));
+        const tree = expectEquivalent({ ...state });
+        expect(agentNodeFor(tree, 'toolu_b')).toBe(agentB);
+      }
+    });
   });
 
   /**
@@ -967,8 +1229,8 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
    * while the node keeps rendering the old value — so what it folds, and what
    * it deliberately does not, is a contract rather than an implementation
    * detail. Exercised directly because no builder in this repo populates
-   * `summaryContent` / `toolCount` on a node today: they arrive on persisted
-   * and restored trees, which is precisely why "today's producers move them
+   * `toolCount` on a node today: it arrives on persisted
+   * and restored trees, which is precisely why "today's producers move it
    * alongside cost" is not an invariant worth relying on.
    */
   describe('fingerprintNode — what the per-node reuse key folds', () => {
@@ -1003,19 +1265,6 @@ describe('ExecutionTreeBuilderService — incremental rebuild', () => {
         isCollapsed: false,
         ...overrides,
       }) as ExecutionNode;
-
-    it('separates two cards that differ only in summaryContent', () => {
-      // The agent file watcher appends to `agentSummaryAccumulators`, keyed by
-      // agentId — it moves no cost, no duration and no token total.
-      expect(fingerprintOf(agentCard({ summaryContent: undefined }))).not.toBe(
-        fingerprintOf(agentCard({ summaryContent: 'reading the router' })),
-      );
-      expect(
-        fingerprintOf(agentCard({ summaryContent: 'reading the router' })),
-      ).not.toBe(
-        fingerprintOf(agentCard({ summaryContent: 'reading the builder' })),
-      );
-    });
 
     it('separates two cards that differ only in toolCount', () => {
       expect(fingerprintOf(agentCard({ toolCount: undefined }))).not.toBe(

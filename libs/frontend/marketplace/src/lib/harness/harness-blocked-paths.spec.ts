@@ -1,3 +1,4 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 /**
  * Blocked-paths disclosure specs.
  *
@@ -32,6 +33,10 @@ import {
 } from '@ptah-extension/shared';
 import { HarnessHealthBadgeComponent } from './harness-health-badge.component';
 
+function overlay(): HTMLElement {
+  return TestBed.inject(OverlayContainer).getContainerElement();
+}
+
 function ok<T>(data: T) {
   return {
     success: true,
@@ -59,7 +64,7 @@ function makeTarget(
     missing: [],
     foreign: [],
     writeFailed: [],
-    overwrittenLocalEdit: [],
+    keptLocalEdit: [],
     removed: [],
     durationMs: 8,
     ...over,
@@ -88,7 +93,7 @@ describe('harness health card — blocked-paths disclosure', () => {
   };
 
   const testId = (id: string): HTMLElement | null =>
-    host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    host.querySelector<HTMLElement>(`[data-testid="${id}"]`) ?? overlay().querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
   /**
    * Rendered text with runs of whitespace collapsed. Template line wrapping is

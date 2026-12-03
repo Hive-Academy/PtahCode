@@ -31,7 +31,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
 import { PTAH_CORE_SYSTEM_PROMPT } from '@ptah-extension/agent-sdk';
-import { PTAH_SYSTEM_PROMPT } from './ptah-system-prompt.constant';
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
 import {
   buildAgentSpawnTool,
@@ -67,7 +66,6 @@ function agentFacingStrings(): ReadonlyArray<readonly [string, string]> {
     { description?: string }
   >;
   return [
-    ['PTAH_SYSTEM_PROMPT', PTAH_SYSTEM_PROMPT],
     // The one that is actually appended to every top-level `query()`. It was
     // absent from this list while it hardcoded a three-vendor roster AND a
     // priority order — the exact assertion the suite was written to stop, in the
@@ -105,11 +103,10 @@ describe('agent-facing strings name no vendor as available', () => {
 });
 
 describe('the system CLI family is derived, not written down', () => {
-  it('spawn advertises exactly the adapters SYSTEM_CLI_TYPES ships', () => {
+  it('spawn distinguishes the supported enum from installed agents', () => {
     const description = buildAgentSpawnTool().description;
-    for (const cli of SYSTEM_CLI_TYPES) {
-      expect(description).toContain(cli);
-    }
+    expect(description).toContain('cli enum lists supported adapters, not installed agents');
+    expect(description).toContain('ptah_agent_list');
   });
 
   it('the spawn enum stays the source the description was built from', () => {
@@ -122,10 +119,9 @@ describe('the system CLI family is derived, not written down', () => {
     expect(cli.enum).toEqual([...SYSTEM_CLI_TYPES]);
   });
 
-  it('the system prompt lists every shipped adapter', () => {
-    for (const cli of SYSTEM_CLI_TYPES) {
-      expect(PTAH_SYSTEM_PROMPT).toContain(cli);
-    }
+  it('the core prompt sends selection to the runtime roster', () => {
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('call `ptah_agent_list`');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('never rank the results');
   });
 
   /**
@@ -194,8 +190,7 @@ function findRepoRoot(): string {
 const REPO_ROOT = findRepoRoot();
 
 const ASSET_ROOTS = [
-  'libs/backend/agent-generation/templates/agents',
-  'apps/ptah-extension-vscode/assets/plugins',
+  'plugins',
 ] as const;
 
 function walkMarkdown(dir: string): string[] {
@@ -322,7 +317,7 @@ describe('agent-readable assets assert no roster', () => {
     expect(missing).toEqual([]);
   });
 
-  it('actually scanned both asset trees (a zero-file scan is a lie)', () => {
+  it('actually scanned the plugin tree (a zero-file scan is a lie)', () => {
     const files = assetMarkdownFiles();
     for (const root of ASSET_ROOTS) {
       expect(files.some((f) => f.startsWith(root))).toBe(true);

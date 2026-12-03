@@ -6,8 +6,7 @@
  */
 
 import * as path from 'path';
-import { readFile, stat as readStat } from 'fs/promises';
-import { resolveWorktreePath } from '../utils/worktree-path';
+import { readFile, realpath, stat as readStat } from 'fs/promises';
 import { createHash } from 'crypto';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type { Logger } from '../logging';
@@ -15,17 +14,23 @@ import {
   execGit,
   execGitBuffer,
   GitOutputLimitError,
+  GitQueueDeadlineError,
+  GitTimeoutError,
+  isIndexLockFailure,
   GIT_STATUS_MAX_OUTPUT_BYTES,
-  WORKTREE_GIT_TIMEOUT_MS,
+  GIT_STATUS_TIMEOUT_MS,
   type ExecGitOptions,
   type ExecGitResult,
   type ExecGitBufferResult,
 } from '../utils/exec-git';
 import {
-  parseWorktreeList,
-  type GitBranchInfo,
   type GitFileStatus,
   type GitInfoResult,
+  type GitStatusUnavailableReason,
+  type GitMutationFailureCode,
+  GIT_LOCKED_MESSAGE,
+  GIT_HOOK_TIMEOUT_MS,
+  GIT_DIFF_MAX_SIDE_BYTES,
   type GitWorktreeInfo,
   type GitStageResult,
   type GitUnstageResult,
@@ -33,8 +38,17 @@ import {
   type GitCommitResult,
   type GitShowFileResult,
   type GitPushResult,
+  type GitPrStatusResult,
+  type GitOperationAbortResult,
+  type GitOperationContinueResult,
+  type GitPullResult,
+  type GitFetchResult,
+  type GitStashMutationResult,
+  type GitStashShowResult,
+  type GitStashFileEntry,
   type BranchRef,
   type GitBranchesResult,
+  type GitCheckoutParams,
   type GitCheckoutResult,
   type StashEntry,
   type GitStashListResult,
@@ -54,11 +68,199 @@ import {
   type GitApplyHunksResult,
   type GitReviewChangesResult,
   type GitReviewFileResult,
+  type GitLogResult,
 } from '@ptah-extension/shared';
 import {
   GitReviewReaderService,
   type ReviewFileRequest,
 } from './git-review-reader.service';
+import { parseStatusV2Z } from './git/git-status-parser';
+import { GitRepoWriteLock } from './git/git-write-lock';
+import { GitRootCache } from './git/git-root-cache';
+import { GitInfoReadCache } from './git/git-info-read-cache';
+import {
+  GitCommitRunner,
+  type GitCommitRunOptions,
+} from './git/git-commit-runner';
+import { GitOperationRegistry } from './git/git-operation.registry';
+import {
+  GitStagedPatchReader,
+  type StagedPatchRead,
+} from './git/git-staged-patch.reader';
+import { GitHubPrStatusReader } from './git/github-pr-status.reader';
+import { GitRemoteSync } from './git/git-remote-sync';
+import { AgentWorktreeAdmin } from './git/agent-worktree-admin';
+import { GitFolderProbe } from './git/git-folder-probe';
+import { GitProbeReader } from './git/git-probe-reader';
+import type { CommonDirRead, WorktreeListRead } from './git/git-probe-outcome';
+import { GitRepoOperationReader } from './git/git-repo-operation.reader';
+import { GitHistoryReader } from './git/git-history.reader';
+import {
+  GitOperationActions,
+  type GitConflictStagesResult,
+} from './git/git-operation-actions';
+import { classifyBlobBytes } from './git/git-blob-classifier';
+import { thrownOutcome, writeOutcome } from './git/git-mutation-outcome';
+import { assertSafeRef, assertSafeRevision } from './git/git-ref-guard';
+import {
+  EMPTY_TREE_SHA,
+  GitChangeSetNumstatReader,
+  type ChangeSetLineCounts,
+} from './git/git-change-set-numstat.reader';
+
+/** Working-tree status: NUL-terminated, verbatim paths, no C-quoting. */
+const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
+const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
+
+/**
+ * After a status read for a root timed out, watcher-driven refreshes for
+ * that root are skipped for this long. On the stalled host that produced the
+ * timeouts, an immediate retry only queues more git children behind the
+ * same stall; a user-driven read always runs and a success clears the window.
+ */
+export const GIT_STATUS_TIMEOUT_BACKOFF_MS = 30_000;
+
+/**
+ * Wall clock the status-timeout backoff window reads. A module-level seam
+ * (never a constructor parameter: tsyringe resolves those), so specs can move
+ * time without fake timers.
+ */
+let gitInfoNowMs: () => number = () => Date.now();
+
+/** Test seam: replace the wall clock the backoff window reads. */
+export function setGitInfoClockForTests(now: () => number): void {
+  gitInfoNowMs = now;
+}
+
+/** Test seam: restore the real wall clock. */
+export function resetGitInfoClockForTests(): void {
+  gitInfoNowMs = () => Date.now();
+}
+
+/**
+ * git's exit-128 refusal that a directory is not a repository. Shared by the
+ * repository probe and the status pipeline, which classifies the same
+ * refusal from `git status` stderr and so needs no probe spawn of its own.
+ */
+function refusedAsNotARepository(exitCode: number, stderr: string): boolean {
+  return exitCode === 128 && /not a git repository/i.test(stderr);
+}
+
+/**
+ * Why a status read produced no answer. The watcher and the UI keep the last
+ * good list on any of these; none of them means "not a repository".
+ */
+function unavailableReason(
+  error: unknown,
+  stderr = '',
+): GitStatusUnavailableReason {
+  if (error instanceof GitOutputLimitError) return 'output-too-large';
+  // A call dropped from a saturated queue is a timeout too: it opens the same
+  // backoff, so the watcher does not queue another run behind the backlog.
+  if (
+    error instanceof GitTimeoutError ||
+    error instanceof GitQueueDeadlineError
+  ) {
+    return 'timeout';
+  }
+  return isIndexLockFailure(stderr) ? 'locked' : 'error';
+}
+
+/** A diff side whose text is not shipped: no patch, no hunks (RC12). */
+function isUnpatchable(side: GitBlobRead): boolean {
+  return side.outcome === 'too-large' || side.outcome === 'lfs-pointer';
+}
+
+function statusUnavailable(reason: GitStatusUnavailableReason): GitInfoResult {
+  return {
+    isGitRepo: true,
+    branch: { branch: '', upstream: null, ahead: 0, behind: 0 },
+    files: [],
+    statusUnavailable: reason,
+  };
+}
+
+/** Client-facing discard failure when git status could not be read. */
+const DISCARD_STATUS_FAILED =
+  'Could not read file status; nothing was discarded.';
+
+/**
+ * Most path characters one discard command line carries. Windows caps a
+ * command line at 32,767 characters; batches this size leave ample room for
+ * git's own arguments and any quoting the spawn adds.
+ */
+const DISCARD_ARGV_CHUNK_CHARS = 8000;
+
+/**
+ * Split `paths` into consecutive batches whose summed length (plus one
+ * separator each) stays within `maxChars`. A single longer path gets a batch
+ * of its own rather than being dropped.
+ */
+export function chunkPathsByLength(
+  paths: readonly string[],
+  maxChars: number = DISCARD_ARGV_CHUNK_CHARS,
+): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let size = 0;
+  for (const path of paths) {
+    const cost = path.length + 1;
+    if (current.length > 0 && size + cost > maxChars) {
+      chunks.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(path);
+    size += cost;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/**
+ * Whether `file`, with every symbolic link resolved, still lies inside
+ * `root` (also resolved). A symlink in the worktree must not let a diff read
+ * a file outside it. A file the real disk cannot resolve (a virtual file
+ * system behind the reader port) has no link to follow and passes.
+ */
+async function isInsideRoot(root: string, file: string): Promise<boolean> {
+  let realFile: string;
+  try {
+    realFile = await realpath(file);
+  } catch {
+    // degradation-audit: optional-capability - not on the real disk, so no
+    // symlink can redirect it; the reader port is the only way in.
+    return true;
+  }
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const relative = path.relative(realRoot, realFile);
+  return (
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+/** What a discard runs: checkout, rename-restore and clean path sets. */
+interface DiscardPlan {
+  trackedPaths: string[];
+  renamePaths: string[];
+  untrackedPaths: string[];
+}
+
+/** A discard status read that failed before anything was touched. */
+interface DiscardReadFailure {
+  error: string;
+  code: GitMutationFailureCode;
+}
+
+/** `index.lock` stayed held by another process through every retry. */
+class IndexLockedError extends Error {}
+
+/** `probeRepo`'s answer: definite, or unknown with the reason git gave none. */
+type RepoProbe =
+  | { state: 'yes' | 'no' }
+  | { state: 'unknown'; reason: GitStatusUnavailableReason };
 
 /**
  * git's own binary heuristic: a NUL byte anywhere in the first 8000 bytes.
@@ -96,8 +298,20 @@ const BINARY_PATCH_MARKER = /^Binary files .* differ$/m;
  */
 const APPLY_OFFSET_RE = /\(offset (-?\d+) lines?\)/g;
 
-/** `git diff` flags shared by the read path and the write path. */
-const DIFF_FLAGS = ['-U3', '--no-color', '--no-ext-diff'] as const;
+/**
+ * `git diff` flags shared by the read path and the write path. The explicit
+ * prefixes override `diff.noprefix` / `diff.srcPrefix` / `diff.dstPrefix`, and
+ * `--no-textconv` defeats textconv drivers: the patch must be one `git apply`
+ * accepts, whatever the user's diff config says.
+ */
+const DIFF_FLAGS = [
+  '-U3',
+  '--no-color',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+] as const;
 
 /**
  * Positional (non-flag) arguments after the git verb.
@@ -125,8 +339,8 @@ function positionalArgs(args: readonly string[]): string[] {
  * Read commands MUST answer `false` or they invalidate the very entry they were
  * about to populate — which is why the allowlist below is exactly the set of
  * verbs this service spawns on its read paths, plus the read-only plumbing
- * (`rev-list`, `cat-file`, `ls-files`, `ls-tree`, `merge-base`) that has no
- * writing form at all.
+ * (`rev-list`, `cat-file`, `ls-files`, `ls-tree`, `merge-base`,
+ * `check-ignore`) that has no writing form at all.
  *
  * Four verbs are read-only only in some forms and are told apart by their
  * arguments rather than being trusted wholesale:
@@ -138,10 +352,16 @@ function positionalArgs(args: readonly string[]): string[] {
  *   `symbolic-ref HEAD refs/heads/x` REPOINTS HEAD, which is precisely what the
  *   branch cache holds. Two positionals is the write form.
  *
+ * Leading `-c <key>=<value>` config pairs are skipped before the verb is read,
+ * so `git -c core.x=y commit` classifies as `commit`, not as `-c`.
+ *
  * Exported for the classification table in `git-info.service.spec.ts`. It is
  * not re-exported from the lib barrel.
  */
-export function isMutatingGitCommand(args: readonly string[]): boolean {
+export function isMutatingGitCommand(argv: readonly string[]): boolean {
+  let verbAt = 0;
+  while (argv[verbAt] === '-c' && verbAt + 2 < argv.length) verbAt += 2;
+  const args = verbAt === 0 ? argv : argv.slice(verbAt);
   const [command, sub] = args;
   switch (command) {
     // Unconditionally read-only: these verbs have no writing form.
@@ -156,6 +376,7 @@ export function isMutatingGitCommand(args: readonly string[]): boolean {
     case 'ls-files':
     case 'ls-tree':
     case 'merge-base':
+    case 'check-ignore':
       return false;
     case 'stash':
       return sub !== 'list' && sub !== 'show';
@@ -169,6 +390,114 @@ export function isMutatingGitCommand(args: readonly string[]): boolean {
     default:
       return true;
   }
+}
+
+/** A usable `stash@{N}` ordinal: a non-negative safe integer. */
+function isStashIndex(index: number): boolean {
+  return Number.isSafeInteger(index) && index >= 0;
+}
+
+function stashRef(index: number): string {
+  return `stash@{${index}}`;
+}
+
+/** Why git refused a switch: the paths in the way, and whether any is untracked. */
+interface SwitchRefusal {
+  paths: string[];
+  untracked: boolean;
+}
+
+/**
+ * Paths git names when it refuses a switch because local files would be
+ * overwritten. `execGit` pins `LC_ALL=C`, so the English text is stable.
+ *
+ * - List form (plain `switch`): a header ending "would be overwritten by
+ *   <op>:" — "Your local changes to the following files…" for tracked files,
+ *   "The following untracked working tree files…" for untracked ones — then
+ *   one tab-indented path per line.
+ * - Single-line form (`switch --discard-changes`, which discards tracked
+ *   changes but still refuses an untracked file in the way): `error: Untracked
+ *   working tree file '<path>' would be overwritten by <op>.` Git stops at the
+ *   first such file, so only that one is named.
+ */
+function parseSwitchRefusal(stderr: string): SwitchRefusal {
+  const paths: string[] = [];
+  let untracked = false;
+  let inList = false;
+  for (const line of stderr.split(/\r?\n/)) {
+    const single =
+      /^error: Untracked working tree file '(.+)' would be overwritten by \S+\.$/.exec(
+        line,
+      );
+    if (single) {
+      paths.push(single[1]);
+      untracked = true;
+      inList = false;
+    } else if (/would be overwritten by \S+:$/.test(line)) {
+      inList = true;
+      untracked ||= line.includes('untracked working tree files');
+    } else if (inList && line.startsWith('\t')) {
+      paths.push(line.slice(1));
+    } else {
+      inList = false;
+    }
+  }
+  return { paths, untracked };
+}
+
+/** Shown when the installed git predates `git switch` / `--end-of-options`. */
+const GIT_TOO_OLD_MESSAGE = 'Git 2.24 or later is required for this action.';
+
+/**
+ * Whether a failed `git switch` failed because git is older than 2.24:
+ * `switch` arrived in 2.23 and `--end-of-options` in 2.24.
+ */
+function isGitTooOldForSwitch(stderr: string): boolean {
+  return (
+    stderr.includes("'switch' is not a git command") ||
+    /unknown option .end-of-options'/.test(stderr)
+  );
+}
+
+/**
+ * Parse `git diff --name-status -z -M` output into stash file entries.
+ *
+ * Each record is a status token followed by one path, or two (source, then
+ * destination) for a rename or copy. A copy is reported as an addition of its
+ * destination and a type change as a modification, since the wire union
+ * carries `A | M | D | R` only.
+ */
+export function parseStashNameStatus(output: string): GitStashFileEntry[] {
+  const tokens = output.split('\0');
+  const files: GitStashFileEntry[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const status = tokens[i];
+    i += 1;
+    if (!status) continue;
+    const code = status.charAt(0);
+    if (code === 'R' || code === 'C') {
+      const oldPath = tokens[i];
+      const newPath = tokens[i + 1];
+      i += 2;
+      if (!oldPath || !newPath) break;
+      files.push(
+        code === 'R'
+          ? { path: newPath, status: 'R', oldPath }
+          : { path: newPath, status: 'A' },
+      );
+      continue;
+    }
+    const filePath = tokens[i];
+    i += 1;
+    if (!filePath) break;
+    if (code === 'A' || code === 'D') {
+      files.push({ path: filePath, status: code });
+    } else {
+      files.push({ path: filePath, status: 'M' });
+    }
+  }
+  return files;
 }
 
 /**
@@ -237,6 +566,12 @@ export interface DiffFileRequest {
   originalPath?: string;
 }
 
+/** Options for {@link GitInfoService.commit}. */
+export interface GitCommitOptions extends GitCommitRunOptions {
+  /** Registers the commit for {@link GitInfoService.cancelOperation}. */
+  readonly operationId?: string;
+}
+
 /** Request shape for {@link GitInfoService.applyHunks}. */
 export interface ApplyHunksRequest extends DiffFileRequest {
   operation: GitApplyHunksOperation;
@@ -280,9 +615,39 @@ interface ReadFlight {
  * Removing the assumption (rather than stating it) means resolving the top
  * level once via `git rev-parse --show-toplevel` and using it as the cwd for
  * every invocation. That is a larger change and is deliberately not made here.
+ *
+ * **Write lock (TASK_2026_576 RC6).** Stage, unstage, discard, commit,
+ * checkout, applyHunks, stash apply/pop/drop and pull each run as ONE
+ * `writeLock.run()` body per repository — its reads, its writes and its
+ * rollback. Push, fetch and `worktree add`/`remove` are not locked;
+ * `worktree prune` and the agent-worktree exclude write are (see
+ * `AgentWorktreeAdmin`). Two invariants
+ * every locked body keeps:
+ * - it calls only private helpers and read methods, never another locked
+ *   public method (a nested `run` throws `GitReentrantLockError`);
+ * - it awaits everything it starts before returning — no `void` promise,
+ *   timer or event callback that spawns git — or that work would run outside
+ *   the FIFO while still carrying the lock's reentrance context.
+ * Mutating spawns go through `writeLock.execWrite`, which absorbs a short
+ * `index.lock` held by another process and otherwise reports `LOCKED`.
  */
 export class GitInfoService {
   private readonly reviewReader: GitReviewReaderService;
+  private readonly writeLock = new GitRepoWriteLock({
+    exec: (args, cwd, options) => this.execGit(args, cwd, options),
+  });
+  private readonly commitRunner: GitCommitRunner;
+  private readonly remoteSync: GitRemoteSync;
+  private readonly worktreeAdmin: AgentWorktreeAdmin;
+  private readonly folderProbe: GitFolderProbe;
+  private readonly operationReader: GitRepoOperationReader;
+  private readonly operationActions: GitOperationActions;
+  private readonly changeSetNumstat: GitChangeSetNumstatReader;
+  private readonly stagedPatch: GitStagedPatchReader;
+  private readonly historyReader: GitHistoryReader;
+  private readonly prStatusReader: GitHubPrStatusReader;
+  private readonly operations = new GitOperationRegistry();
+  private readonly infoCache: GitInfoReadCache;
 
   /**
    * @param spawner Optional `IProcessSpawner`. When a host supplies one, every
@@ -298,15 +663,67 @@ export class GitInfoService {
     private readonly spawner?: IProcessSpawner,
     reviewReader?: GitReviewReaderService,
   ) {
+    this.infoCache = new GitInfoReadCache(logger);
     this.reviewReader =
       reviewReader ?? new GitReviewReaderService(logger, spawner);
+    const deps = {
+      exec: (args: string[], cwd: string, options?: ExecGitOptions) =>
+        this.execGit(args, cwd, options),
+      writeLock: this.writeLock,
+      logger,
+    };
+    this.commitRunner = new GitCommitRunner(deps);
+    this.remoteSync = new GitRemoteSync(deps);
+    this.worktreeAdmin = new AgentWorktreeAdmin(deps);
+    this.folderProbe = new GitFolderProbe({ reader: new GitProbeReader(deps) });
+    this.operationReader = new GitRepoOperationReader(deps);
+    this.operationActions = new GitOperationActions({
+      ...deps,
+      execBuffer: (args, cwd, options) =>
+        this.execGitBuffer(args, cwd, options),
+      operationReader: this.operationReader,
+      resolveRepositoryRoot: (workspacePath) =>
+        this.resolveRepositoryRoot(workspacePath),
+    });
+    this.changeSetNumstat = new GitChangeSetNumstatReader({
+      exec: deps.exec,
+      logger,
+      parseNumstat: (stdout) => this.parseNumstat(stdout),
+      resolveRepositoryRoot: (workspacePath) =>
+        this.resolveRepositoryRoot(workspacePath),
+      countUntracked: (repositoryRoot, relativePath) =>
+        this.readUntrackedNumstat(repositoryRoot, relativePath),
+      maxUntrackedFiles: MAX_UNTRACKED_NUMSTAT_FILES,
+    });
+    this.stagedPatch = new GitStagedPatchReader({
+      exec: deps.exec,
+      logger,
+      diffFlags: DIFF_FLAGS,
+    });
+    this.historyReader = new GitHistoryReader({ exec: deps.exec, logger });
+    this.prStatusReader = new GitHubPrStatusReader({
+      spawner,
+      logger,
+      exec: deps.exec,
+    });
   }
 
   /**
-   * Workspaces already told their status output passed the cap. One entry
-   * per workspace root that ever hit it; bounded like `invalidatedAt`.
+   * `${kind}|${workspacePath}` for status warnings already logged once (output
+   * past the cap, unparseable records); bounded like `invalidatedAt`.
    */
-  private readonly outputLimitLogged = new Set<string>();
+  private readonly statusWarned = new Set<string>();
+
+  /**
+   * Workspace roots whose last status read timed out, and the wall-clock ms
+   * after which a watcher-driven refresh may run again. Retrying such a root
+   * right away only queues more git children behind the same stalled host, so
+   * {@link refreshGitInfo} skips the root for
+   * {@link GIT_STATUS_TIMEOUT_BACKOFF_MS}; a user-driven `getGitInfo` never
+   * skips, and a successful read deletes the entry — so this holds only roots
+   * inside the window, bounded like `invalidatedAt`.
+   */
+  private readonly statusTimeoutBackoffUntil = new Map<string, number>();
 
   /**
    * Settled results of the cheap-to-invalidate read methods, held until
@@ -320,6 +737,7 @@ export class GitInfoService {
    * single-flight only.
    */
   private readonly readCache = new Map<string, unknown>();
+  private readonly rootCache = new GitRootCache();
 
   /**
    * One flight record per read key (same keys as {@link readCache}): the
@@ -366,7 +784,11 @@ export class GitInfoService {
    */
   invalidateReadCache(workspacePath?: string): void {
     this.cacheGeneration++;
+    this.infoCache.invalidate(workspacePath);
     this.reviewReader.invalidate(workspacePath);
+    // A mutation or watcher event can replace the repository at this path.
+    this.rootCache.invalidate(workspacePath);
+    this.folderProbe.invalidate(workspacePath);
     if (!workspacePath) {
       this.invalidatedAllAt = this.cacheGeneration;
       this.readCache.clear();
@@ -392,12 +814,48 @@ export class GitInfoService {
    * Nobody is waiting on this run — the watcher calls it — so a run it starts
    * spawns its git children at background OS priority. A `getGitInfo` caller
    * that joins such a run shares its priority.
+   *
+   * Skipped while the status-timeout backoff for `workspacePath` is open:
+   * after a timeout, an immediate retry only queues more git children behind
+   * the same stalled host, so this returns `statusUnavailable('timeout')`
+   * (the UI keeps the last good list) without spawning anything. The read
+   * caches are still invalidated — a change did happen — and the git watcher,
+   * the only background caller, asks {@link statusBackoffRemainingMs} to
+   * schedule its own follow-up push for when the window closes, so the
+   * skipped change is still broadcast then. A user-driven `getGitInfo` never
+   * skips, and a successful read closes the window.
    */
   refreshGitInfo(workspacePath: string): Promise<GitInfoResult> {
+    if (this.statusBackoffRemainingMs(workspacePath) > 0) {
+      this.logger.debug(
+        `[GitInfoService] skipping background refresh for ` +
+          `${workspacePath}: git status timed out within the last ` +
+          `${GIT_STATUS_TIMEOUT_BACKOFF_MS / 1000} s`,
+      );
+      // The read caches drop exactly as on the non-skipped path: a change did
+      // happen, and the watcher's follow-up push reads them fresh.
+      this.invalidateReadCache(workspacePath);
+      return Promise.resolve(statusUnavailable('timeout'));
+    }
     this.invalidateReadCache(workspacePath);
-    return this.singleFlight(`info|${workspacePath}|`, workspacePath, () =>
+    return this.infoCache.refresh(workspacePath, () =>
       this.computeGitInfo(workspacePath, 'background'),
     );
+  }
+
+  /**
+   * How much longer the status-timeout backoff for `workspacePath` stays open,
+   * in ms; 0 when no backoff is open (or it has already expired).
+   *
+   * The git watcher asks this after a skipped refresh so IT can schedule the
+   * follow-up push for when the window closes: the follow-up belongs to the
+   * pusher, not to this service, because only the pusher can drain its
+   * causes and broadcast the fresh status to the renderer.
+   */
+  statusBackoffRemainingMs(workspacePath: string): number {
+    const backoffUntil = this.statusTimeoutBackoffUntil.get(workspacePath);
+    if (backoffUntil === undefined) return 0;
+    return Math.max(backoffUntil - gitInfoNowMs(), 0);
   }
 
   /** The newest invalidation counter that covers `workspacePath`. */
@@ -512,82 +970,124 @@ export class GitInfoService {
   }
 
   async getGitInfo(workspacePath: string): Promise<GitInfoResult> {
-    return this.singleFlight(`info|${workspacePath}|`, workspacePath, () =>
-      this.computeGitInfo(workspacePath),
-    );
+    return this.infoCache.read(workspacePath, () => this.computeGitInfo(workspacePath));
   }
 
+  /**
+   * One status refresh: `git status` first, then the staged/worktree numstat
+   * reads and the operation markers, all under {@link GIT_STATUS_TIMEOUT_MS}.
+   *
+   * The status run doubles as the repository probe: git's own exit-128
+   * "not a git repository" refusal — the same classification
+   * {@link probeRepo} makes — needs no probe spawn of its own, so one
+   * refresh spawns one git child fewer. Anything else git could not answer
+   * (a timeout, a missing binary) is reported as unavailable, never as
+   * "not a repository".
+   */
   private async computeGitInfo(
     workspacePath: string,
     priority: ExecGitOptions['priority'] = 'normal',
   ): Promise<GitInfoResult> {
-    const isRepo = await this.isGitRepo(workspacePath, priority);
-    if (!isRepo) {
-      return {
-        isGitRepo: false,
-        branch: { branch: '', upstream: null, ahead: 0, behind: 0 },
-        files: [],
-      };
-    }
-
     try {
-      const { stdout, exitCode } = await this.execGit(
-        ['status', '--porcelain=v2', '--branch', '--untracked-files=all'],
+      const { stdout, stderr, exitCode } = await this.execGit(
+        [...STATUS_ARGS],
         workspacePath,
-        { priority, maxOutputBytes: GIT_STATUS_MAX_OUTPUT_BYTES },
+        {
+          priority,
+          maxOutputBytes: GIT_STATUS_MAX_OUTPUT_BYTES,
+          timeoutMs: GIT_STATUS_TIMEOUT_MS,
+        },
       );
 
-      if (exitCode !== 0) {
-        this.logger.warn('[GitInfoService] git status exited with code', {
-          exitCode,
-          workspacePath,
-        } as unknown as Error);
+      if (refusedAsNotARepository(exitCode, stderr)) {
+        // git answered definitively; any timeout backoff on this root is over.
+        this.statusTimeoutBackoffUntil.delete(workspacePath);
         return {
-          isGitRepo: true,
+          isGitRepo: false,
           branch: { branch: '', upstream: null, ahead: 0, behind: 0 },
           files: [],
         };
       }
 
-      const branch = this.parseBranchInfo(stdout);
-      const files = this.parseFileStatus(stdout);
-      const [stagedStats, worktreeStats] = await Promise.all([
+      if (exitCode !== 0) {
+        this.logger.warn(
+          `[GitInfoService] git status exited with code ${exitCode} for ${workspacePath}`,
+        );
+        return statusUnavailable(unavailableReason(undefined, stderr));
+      }
+
+      const parsed = parseStatusV2Z(stdout);
+      if (parsed.skippedRecords > 0) {
+        this.warnOnce(
+          `skipped|${workspacePath}`,
+          `[GitInfoService] git status for ${workspacePath} had ` +
+            `${parsed.skippedRecords} unparseable record(s); they were left out`,
+        );
+      }
+      const branch = parsed.branch;
+      // `!` (ignored) records are never changes, whatever flags produced them.
+      const files = parsed.files.filter((file) => file.status !== '!');
+      const [stagedStats, worktreeStats, operation] = await Promise.all([
         this.readNumstat(workspacePath, true, priority),
         this.readNumstat(workspacePath, false, priority),
+        this.operationReader.readRepoOperation(workspacePath, files, priority),
       ]);
+      // The operation ended outside Ptah too: drop its merge-tool stage files.
+      if (!operation) {
+        await this.operationActions.releaseConflictStages(workspacePath);
+      }
       let untrackedRead = 0;
+      // Status paths are repository-root relative, so an untracked file is
+      // read from the top level, not from a workspace that is a subdirectory.
+      // Resolved once, and only when an untracked file needs counting.
+      let repositoryRoot: string | undefined;
       for (const file of files) {
         const stat = (file.staged ? stagedStats : worktreeStats).get(file.path);
         if (stat) Object.assign(file, stat);
         else if (!file.staged && file.status === '??' && !file.isDirectory) {
+          if (untrackedRead++ >= MAX_UNTRACKED_NUMSTAT_FILES) {
+            Object.assign(file, { additions: null, deletions: null });
+            continue;
+          }
+          repositoryRoot ??=
+            (await this.resolveRepositoryRoot(workspacePath, priority)) ??
+            workspacePath;
           Object.assign(
             file,
-            untrackedRead++ < MAX_UNTRACKED_NUMSTAT_FILES
-              ? await this.readUntrackedNumstat(workspacePath, file.path)
-              : { additions: null, deletions: null },
+            await this.readUntrackedNumstat(repositoryRoot, file.path),
           );
         }
       }
 
-      return { isGitRepo: true, branch, files };
+      // git answered; any timeout backoff on this root is over.
+      this.statusTimeoutBackoffUntil.delete(workspacePath);
+      return {
+        isGitRepo: true,
+        branch,
+        files,
+        ...(operation && { operation }),
+      };
     } catch (error: unknown) {
       if (error instanceof GitOutputLimitError) {
         // Not a failure to retry and not a clean tree: the repository's own
         // status is too large to read. Said once per workspace, because the
         // watcher would otherwise repeat it on every refresh.
-        if (!this.outputLimitLogged.has(workspacePath)) {
-          this.outputLimitLogged.add(workspacePath);
-          this.logger.warn(
-            `[GitInfoService] git status output for ${workspacePath} passed ` +
-              `${error.limitBytes} bytes; status is unavailable for this repository`,
-          );
-        }
-        return {
-          isGitRepo: true,
-          branch: { branch: '', upstream: null, ahead: 0, behind: 0 },
-          files: [],
-          statusUnavailable: 'output-too-large',
-        };
+        this.warnOnce(
+          `limit|${workspacePath}`,
+          `[GitInfoService] git status output for ${workspacePath} passed ` +
+            `${error.limitBytes} bytes; status is unavailable for this repository`,
+        );
+        return statusUnavailable('output-too-large');
+      }
+      const reason = unavailableReason(error);
+      if (reason === 'timeout') {
+        // Retrying this root right now would only queue more git children
+        // behind the same stalled host: skip watcher-driven refreshes of
+        // this root for the backoff window.
+        this.statusTimeoutBackoffUntil.set(
+          workspacePath,
+          gitInfoNowMs() + GIT_STATUS_TIMEOUT_BACKOFF_MS,
+        );
       }
       // INLINE, not context. `Logger.error`'s console transport renders only
       // `context.error` (the slot for a real `Error` instance) and
@@ -601,12 +1101,14 @@ export class GitInfoService {
         `[GitInfoService] getGitInfo failed for ${workspacePath}: ${message}`,
         error instanceof Error ? error : undefined,
       );
-      return {
-        isGitRepo: true,
-        branch: { branch: '', upstream: null, ahead: 0, behind: 0 },
-        files: [],
-      };
+      return statusUnavailable(reason);
     }
+  }
+
+  private warnOnce(key: string, message: string): void {
+    if (this.statusWarned.has(key)) return;
+    this.statusWarned.add(key);
+    this.logger.warn(message);
   }
 
   /** Read a PR-style comparison without checking out either ref. */
@@ -626,102 +1128,67 @@ export class GitInfoService {
     return this.reviewReader.reviewFile(workspacePath, request);
   }
 
+  /**
+   * `git worktree list`, with each entry's `locked`/`prunable` labels. See
+   * {@link AgentWorktreeAdmin}.
+   */
   async getWorktrees(workspacePath: string): Promise<GitWorktreeInfo[]> {
-    try {
-      const { stdout, exitCode } = await this.execGit(
-        ['worktree', 'list', '--porcelain', '-z'],
-        workspacePath,
-        { timeoutMs: WORKTREE_GIT_TIMEOUT_MS },
-      );
-
-      if (exitCode !== 0) {
-        return [];
-      }
-
-      return parseWorktreeList(stdout);
-    } catch (error) {
-      this.logger.error('[GitInfoService] getWorktrees failed', {
-        workspacePath,
-        error: error instanceof Error ? error.message : String(error),
-      } as unknown as Error);
-      return [];
-    }
+    return this.worktreeAdmin.list(workspacePath);
   }
 
+  /** Shared, cached `git worktree list` outcome; see {@link GitFolderProbe}. */
+  probeWorktreeList(
+    folder: string,
+    signal?: AbortSignal,
+  ): Promise<WorktreeListRead> {
+    return this.folderProbe.readList(folder, signal);
+  }
+
+  /** Shared, cached `--git-common-dir` outcome; see {@link GitFolderProbe}. */
+  probeCommonDir(dir: string, signal?: AbortSignal): Promise<CommonDirRead> {
+    return this.folderProbe.readCommonDir(dir, signal);
+  }
+
+  probeEpoch(): number {
+    return this.folderProbe.epoch();
+  }
+
+  /** Drop probe answers covering `root`, or every answer when omitted. */
+  invalidateProbeReadCache(root?: string): void {
+    this.folderProbe.invalidate(root);
+  }
+
+  /**
+   * `git worktree add`. A target under `<workspace>/.claude-worktrees/` also
+   * gets that directory excluded in `info/exclude` (once; a failure there is
+   * warned and does not fail the add).
+   */
   async addWorktree(
     workspacePath: string,
     params: { branch: string; path?: string; createBranch?: boolean },
   ): Promise<{ success: boolean; worktreePath?: string; error?: string }> {
-    try {
-      const worktreePath = resolveWorktreePath(
-        workspacePath,
-        params.branch,
-        params.path,
-      );
-
-      const args = ['worktree', 'add'];
-      if (params.createBranch) {
-        args.push('-b', params.branch, worktreePath);
-      } else {
-        args.push(worktreePath, params.branch);
-      }
-
-      const { exitCode, stderr } = await this.execGit(args, workspacePath, {
-        timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-      });
-
-      if (exitCode !== 0) {
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to add worktree',
-        };
-      }
-
-      return { success: true, worktreePath };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error('[GitInfoService] addWorktree failed', {
-        workspacePath,
-        branch: params.branch,
-        error: message,
-      } as unknown as Error);
-      return { success: false, error: message };
-    }
+    return this.worktreeAdmin.add(workspacePath, params);
   }
 
+  /**
+   * `git worktree remove [--force] -- <path>`. A forced removal of a locked
+   * worktree is refused.
+   */
   async removeWorktree(
     workspacePath: string,
     worktreePath: string,
     force?: boolean,
   ): Promise<{ success: boolean; error?: string }> {
-    try {
-      const args = ['worktree', 'remove'];
-      if (force) {
-        args.push('--force');
-      }
-      args.push(worktreePath);
+    return this.worktreeAdmin.remove(workspacePath, worktreePath, force);
+  }
 
-      const { exitCode, stderr } = await this.execGit(args, workspacePath, {
-        timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-      });
-
-      if (exitCode !== 0) {
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to remove worktree',
-        };
-      }
-
-      return { success: true };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error('[GitInfoService] removeWorktree failed', {
-        workspacePath,
-        worktreePath,
-        error: message,
-      } as unknown as Error);
-      return { success: false, error: message };
-    }
+  /** `git worktree prune`: drop the admin entries of vanished worktrees. */
+  async pruneWorktrees(workspacePath: string): Promise<{
+    success: boolean;
+    error?: string;
+    code?: GitMutationFailureCode;
+  }> {
+    return this.worktreeAdmin.prune(workspacePath);
   }
 
   /**
@@ -734,28 +1201,23 @@ export class GitInfoService {
   ): Promise<GitStageResult> {
     try {
       this.validatePaths(paths);
-
-      const { exitCode, stderr } = await this.execGit(
-        ['add', '--', ...paths],
-        workspacePath,
+      return await this.writeLock.run(workspacePath, async () =>
+        writeOutcome(
+          await this.writeLock.execWrite(
+            ['add', '--', ...paths],
+            workspacePath,
+          ),
+          'Failed to stage files',
+        ),
       );
-
-      if (exitCode !== 0) {
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to stage files',
-        };
-      }
-
-      return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] stageFiles failed', {
         workspacePath,
         paths,
-        error: message,
+        error: outcome.error,
       } as unknown as Error);
-      return { success: false, error: message };
+      return outcome;
     }
   }
 
@@ -769,171 +1231,371 @@ export class GitInfoService {
   ): Promise<GitUnstageResult> {
     try {
       this.validatePaths(paths);
-
-      const { exitCode, stderr } = await this.execGit(
-        ['reset', 'HEAD', '--', ...paths],
-        workspacePath,
+      return await this.writeLock.run(workspacePath, async () =>
+        writeOutcome(
+          await this.writeLock.execWrite(
+            ['reset', 'HEAD', '--', ...paths],
+            workspacePath,
+          ),
+          'Failed to unstage files',
+        ),
       );
-
-      if (exitCode !== 0) {
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to unstage files',
-        };
-      }
-
-      return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] unstageFiles failed', {
         workspacePath,
         paths,
-        error: message,
+        error: outcome.error,
       } as unknown as Error);
-      return { success: false, error: message };
+      return outcome;
     }
   }
 
   /**
-   * Discard working tree changes for files.
-   * For tracked files: git checkout -- <paths...>
-   * For untracked files: git clean -f -- <paths...>
+   * Discard working tree changes for files, classified by the same `-z`
+   * status parser as `getGitInfo` (verbatim paths, never trimmed):
+   * - staged rename: `git restore --staged --worktree --source=HEAD -- <origPath> <path>`
+   * - other tracked: `git checkout -- <paths...>`
+   * - untracked: `git clean -f -- <paths...>`
+   *
+   * With `worktreeOnly` (discard all) the index is never touched: renames are
+   * not expanded, tracked paths with an unstaged change are checked out from
+   * the index, untracked paths are cleaned and unmerged paths are skipped.
+   *
+   * Every status read and write runs in {@link chunkPathsByLength} batches
+   * so no command line nears the Windows length limit.
    *
    * WARNING: This is a destructive operation that cannot be undone.
    */
   async discardChanges(
     workspacePath: string,
     paths: string[],
+    options: { worktreeOnly?: boolean } = {},
   ): Promise<GitDiscardResult> {
     try {
       this.validatePaths(paths);
-      const { stdout: statusOutput } = await this.execGit(
-        ['status', '--porcelain', '--', ...paths],
-        workspacePath,
-      );
-
-      const untrackedPaths: string[] = [];
-      const trackedPaths: string[] = [];
-
-      for (const line of statusOutput.split('\n')) {
-        if (!line.trim()) continue;
-        if (line.startsWith('?? ')) {
-          untrackedPaths.push(line.substring(3).trim());
-        } else {
-          trackedPaths.push(line.substring(3).trim());
-        }
-      }
-      if (trackedPaths.length > 0) {
-        const { exitCode, stderr } = await this.execGit(
-          ['checkout', '--', ...trackedPaths],
-          workspacePath,
-        );
-
-        if (exitCode !== 0) {
-          return {
-            success: false,
-            error: stderr.trim() || 'Failed to discard tracked file changes',
-          };
-        }
-      }
-      if (untrackedPaths.length > 0) {
-        this.logger.warn(
-          '[GitInfoService] Removing untracked files via git clean (irreversible)',
-          {
-            workspacePath,
-            paths: untrackedPaths,
-          } as unknown as Error,
-        );
-
-        const { exitCode, stderr } = await this.execGit(
-          ['clean', '-f', '--', ...untrackedPaths],
-          workspacePath,
-        );
-
-        if (exitCode !== 0) {
-          return {
-            success: false,
-            error: stderr.trim() || 'Failed to remove untracked files',
-          };
-        }
-      }
-
-      return { success: true };
+      // One lock scope for the status reads AND the writes: a write landing
+      // between classification and discard would be discarded blind.
+      return await this.writeLock.run(workspacePath, async () => {
+        const plan = options.worktreeOnly
+          ? await this.classifyWorktreeOnly(workspacePath, paths)
+          : await this.classifyForDiscard(workspacePath, paths);
+        if ('error' in plan) return { success: false, ...plan };
+        return this.runDiscard(workspacePath, plan);
+      });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] discardChanges failed', {
         workspacePath,
         paths,
-        error: message,
+        error: outcome.error,
       } as unknown as Error);
-      return { success: false, error: message };
+      return outcome;
     }
   }
 
+  /** `discardChanges`' locked writes: checkout, restore, clean — in batches. */
+  private async runDiscard(
+    workspacePath: string,
+    { trackedPaths, renamePaths, untrackedPaths }: DiscardPlan,
+  ): Promise<GitDiscardResult> {
+    const steps: Array<[string[], string[], string]> = [
+      [['checkout'], trackedPaths, 'Failed to discard tracked file changes'],
+      [
+        ['restore', '--staged', '--worktree', '--source=HEAD'],
+        renamePaths,
+        'Failed to discard staged renames',
+      ],
+      [['clean', '-f'], untrackedPaths, 'Failed to remove untracked files'],
+    ];
+    if (untrackedPaths.length > 0) {
+      this.logger.warn(
+        '[GitInfoService] Removing untracked files via git clean (irreversible)',
+        { workspacePath, paths: untrackedPaths } as unknown as Error,
+      );
+    }
+    for (const [command, stepPaths, fallback] of steps) {
+      for (const chunk of chunkPathsByLength(stepPaths)) {
+        const outcome = writeOutcome(
+          await this.writeLock.execWrite(
+            [...command, '--', ...chunk],
+            workspacePath,
+          ),
+          fallback,
+        );
+        if (!outcome.success) return outcome;
+      }
+    }
+    return { success: true };
+  }
+
+  /** Logs a failed discard status read and maps it to a typed failure. */
+  private discardReadFailure(
+    workspacePath: string,
+    stderr: string,
+    exitCode: number,
+  ): DiscardReadFailure {
+    this.logger.warn(
+      `[GitInfoService] discard status read failed for ${workspacePath} (exit ${exitCode}): ${stderr.trim()}`,
+    );
+    return isIndexLockFailure(stderr)
+      ? { code: 'LOCKED', error: GIT_LOCKED_MESSAGE }
+      : { code: 'GIT_ERROR', error: DISCARD_STATUS_FAILED };
+  }
+
   /**
-   * Create a commit with the given message.
-   * Runs: git commit -m "<message>"
-   * Parses the commit hash from the output.
+   * Pathspec-limited `status -z --untracked-files=all` over `paths`, one read
+   * per {@link chunkPathsByLength} batch, parsed and concatenated.
+   */
+  private async readDiscardStatus(
+    workspacePath: string,
+    paths: readonly string[],
+  ): Promise<{ files: GitFileStatus[] } | DiscardReadFailure> {
+    const files: GitFileStatus[] = [];
+    for (const chunk of chunkPathsByLength(paths)) {
+      const status = await this.execGit(
+        [...STATUS_Z, '--untracked-files=all', '--', ...chunk],
+        workspacePath,
+      );
+      if (status.exitCode !== 0) {
+        return this.discardReadFailure(
+          workspacePath,
+          status.stderr,
+          status.exitCode,
+        );
+      }
+      files.push(...parseStatusV2Z(status.stdout).files);
+    }
+    return { files };
+  }
+
+  /**
+   * Discard all's plan: the working tree only. A tracked path qualifies only
+   * through an unstaged side (`checkout --` restores it from the index, so a
+   * staged rename or edit survives); an unmerged path is skipped rather than
+   * failing the batch; nothing is restored from HEAD.
+   */
+  private async classifyWorktreeOnly(
+    workspacePath: string,
+    paths: string[],
+  ): Promise<DiscardPlan | DiscardReadFailure> {
+    const read = await this.readDiscardStatus(workspacePath, paths);
+    if ('error' in read) return read;
+    const unmerged = new Set(
+      read.files.filter((file) => file.status === 'U').map((file) => file.path),
+    );
+    const tracked = new Set<string>();
+    const untracked = new Set<string>();
+    for (const file of read.files) {
+      if (file.status === '!' || file.staged || unmerged.has(file.path)) {
+        continue;
+      }
+      if (file.status === '??') untracked.add(file.path);
+      else tracked.add(file.path);
+    }
+    if (unmerged.size > 0) {
+      this.logger.info(
+        `[GitInfoService] discard all skipped ${unmerged.size} unmerged path(s) in ${workspacePath}`,
+      );
+    }
+    return {
+      trackedPaths: [...tracked],
+      renamePaths: [],
+      untrackedPaths: [...untracked],
+    };
+  }
+
+  /**
+   * Split `paths` into checkout, staged-rename (`origPath, path` pairs) and
+   * clean sets. A pathspec hides a rename whose other side it does not name —
+   * the UI sends only the new path, which then reads as a staged add — so a
+   * staged add is looked up once in the unfiltered, tracked-only status.
+   * Either read failing fails the whole discard before anything is touched:
+   * without the rename's source, `checkout` would "succeed" doing nothing.
+   */
+  private async classifyForDiscard(
+    workspacePath: string,
+    paths: string[],
+  ): Promise<DiscardPlan | DiscardReadFailure> {
+    const read = await this.readDiscardStatus(workspacePath, paths);
+    if ('error' in read) return read;
+    const tracked = new Set<string>();
+    const untracked = new Set<string>();
+    const stagedAdds = new Set<string>();
+    for (const file of read.files) {
+      if (file.status === '!') continue; // ignored: never a change
+      if (file.status === '??') untracked.add(file.path);
+      else tracked.add(file.path);
+      if (file.staged && (file.status === 'A' || file.status === 'R')) {
+        stagedAdds.add(file.path);
+      }
+    }
+    const renamePaths: string[] = [];
+    if (stagedAdds.size > 0) {
+      const all = await this.execGit(
+        [...STATUS_Z, '--untracked-files=no'],
+        workspacePath,
+        { maxOutputBytes: GIT_STATUS_MAX_OUTPUT_BYTES },
+      );
+      if (all.exitCode !== 0) {
+        return this.discardReadFailure(workspacePath, all.stderr, all.exitCode);
+      }
+      for (const file of parseStatusV2Z(all.stdout).files) {
+        if (
+          file.staged &&
+          file.status === 'R' &&
+          file.origPath &&
+          stagedAdds.has(file.path)
+        ) {
+          renamePaths.push(file.origPath, file.path);
+          // `restore` also resets any worktree edit on the renamed path.
+          tracked.delete(file.path);
+          tracked.delete(file.origPath);
+        }
+      }
+    }
+    return {
+      trackedPaths: [...tracked],
+      renamePaths,
+      untrackedPaths: [...untracked],
+    };
+  }
+
+  /**
+   * Create a commit: `git commit -m <message>`, hooks included, with
+   * {@link GIT_HOOK_TIMEOUT_MS} to finish. A non-zero exit with a commit hook
+   * installed is `HOOK_FAILED` carrying the hook's output verbatim; a commit
+   * Ptah stopped is `TIMEOUT` / `CANCELLED`, after which its own leftover
+   * `index.lock` is recovered (see `GitCommitRunner`). The hash and
+   * subject are read back from git, never parsed from its chatter.
+   *
+   * `onOutput` sees the output live. With an `operationId` the commit can be
+   * stopped by {@link cancelOperation} from the moment it is queued until it
+   * settles; an id already in use is refused without running.
    */
   async commit(
     workspacePath: string,
     message: string,
+    options: GitCommitOptions = {},
   ): Promise<GitCommitResult> {
+    const trimmedMessage = message.trim();
+    if (!trimmedMessage) {
+      return { success: false, error: 'Commit message cannot be empty' };
+    }
+    if (options.signal?.aborted) {
+      return { success: false, code: 'CANCELLED', error: 'Commit cancelled.' };
+    }
+    const operation = this.operations.start(
+      options.operationId,
+      options.signal,
+    );
+    if (!operation) {
+      return {
+        success: false,
+        code: 'GIT_ERROR',
+        error: 'An operation with this id is already running.',
+      };
+    }
     try {
-      const trimmedMessage = message.trim();
-      if (!trimmedMessage) {
-        return { success: false, error: 'Commit message cannot be empty' };
-      }
-
-      const { stdout, exitCode, stderr } = await this.execGit(
-        ['commit', '-m', trimmedMessage],
-        workspacePath,
+      return await this.writeLock.run(workspacePath, () =>
+        this.commitRunner.run(workspacePath, trimmedMessage, {
+          signal: operation.signal,
+          onOutput: options.onOutput,
+        }),
       );
-
-      if (exitCode !== 0) {
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to create commit',
-        };
-      }
-      const hashMatch = stdout.match(/\[[\w/.-]+ ([0-9a-f]+)\]/);
-      const commitHash = hashMatch?.[1];
-
-      return { success: true, commitHash };
-    } catch (error) {
-      const message_ = error instanceof Error ? error.message : String(error);
+    } catch (error: unknown) {
+      const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] commit failed', {
         workspacePath,
-        error: message_,
+        error: outcome.error,
       } as unknown as Error);
-      return { success: false, error: message_ };
+      return outcome;
+    } finally {
+      operation.settle();
     }
   }
 
   /**
-   * Push the current branch to its upstream remote.
-   * Runs: git push
-   * Uses the longer worktree timeout since push is a network operation.
+   * Stop the running operation started with `operationId` (a commit). True
+   * when one was running; its own result then reports `CANCELLED`, and a
+   * commit killed while holding `index.lock` has that lock recovered.
    */
+  cancelOperation(operationId: string): boolean {
+    return this.operations.cancel(operationId);
+  }
+
+  /**
+   * The staged diff (`git diff --cached`, the patch flags), capped at 48 KiB
+   * with a closing truncation note: see {@link GitStagedPatchReader}.
+   */
+  readStagedPatch(workspacePath: string): Promise<StagedPatchRead> {
+    return this.stagedPatch.read(workspacePath);
+  }
+
+  /**
+   * The branch's commits since its base, or the recent commits when no base
+   * applies: see {@link GitHistoryReader}. Never throws.
+   */
+  getLog(workspacePath: string): Promise<GitLogResult> {
+    return this.historyReader.read(workspacePath);
+  }
+
+  /**
+   * GitHub PR status for the given branch: see {@link GitHubPrStatusReader}.
+   */
+  readPrStatus(
+    workspaceRoot: string,
+    branch: string,
+  ): Promise<GitPrStatusResult> {
+    return this.prStatusReader.read(workspaceRoot, branch);
+  }
+
+  /**
+   * Abort the merge, rebase or cherry-pick in progress, re-detected here —
+   * never named by the caller. See {@link GitOperationActions}.
+   */
+  abortOperation(workspacePath: string): Promise<GitOperationAbortResult> {
+    return this.operationActions.abort(workspacePath);
+  }
+
+  /**
+   * Continue the operation in progress without opening an editor; refused
+   * (`conflicts-remain`) while any path is unmerged.
+   */
+  continueOperation(
+    workspacePath: string,
+  ): Promise<GitOperationContinueResult> {
+    return this.operationActions.continue(workspacePath);
+  }
+
+  /**
+   * Write `relativePath`'s base/local/remote stages to temp files for an
+   * external merge tool; removed when the operation ends.
+   */
+  materializeConflictStages(
+    workspacePath: string,
+    relativePath: string,
+  ): Promise<GitConflictStagesResult> {
+    return this.operationActions.materializeConflictStages(
+      workspacePath,
+      relativePath,
+    );
+  }
+
+  /** Push, pull and fetch: see {@link GitRemoteSync} (pull is locked). */
   async push(workspacePath: string): Promise<GitPushResult> {
-    try {
-      const { exitCode, stderr } = await this.execGit(['push'], workspacePath, {
-        timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-      });
+    const result = await this.remoteSync.push(workspacePath);
+    // The pushed commits get new checks: a cached PR status is stale now.
+    if (result.success) this.prStatusReader.invalidate(workspacePath);
+    return result;
+  }
 
-      if (exitCode !== 0) {
-        return { success: false, error: stderr.trim() || 'git push failed' };
-      }
+  pull(workspacePath: string): Promise<GitPullResult> {
+    return this.remoteSync.pull(workspacePath);
+  }
 
-      return { success: true };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error('[GitInfoService] push failed', {
-        workspacePath,
-        error: message,
-      } as unknown as Error);
-      return { success: false, error: message };
-    }
+  fetch(workspacePath: string): Promise<GitFetchResult> {
+    return this.remoteSync.fetch(workspacePath);
   }
 
   /**
@@ -990,8 +1652,9 @@ export class GitInfoService {
    * for a broken repository.
    *
    * ```
-   * git show <rev>:<path>
-   *   exit 0    -> 'content' (or 'binary' when the bytes contain NUL)
+   * git show <rev>:<path>        (stopped past GIT_DIFF_MAX_SIDE_BYTES)
+   *   past cap  -> 'too-large', size from `git cat-file -s`
+   *   exit 0    -> classifyBlobBytes: 'lfs-pointer', 'binary' or 'content'
    *   exit 128  -> git rev-parse --verify --quiet <rev>:<path>
    *                  exit 0     -> 'error'/'submodule' (a gitlink: the spec
    *                                resolves, but to a commit, not a blob)
@@ -1018,19 +1681,14 @@ export class GitInfoService {
     const spec = `${rev}:${relativePath}`;
 
     try {
-      // Uncapped: a blob is one file the user opened, and a large binary one
-      // must still classify as `binary` with its byte length rather than fail
-      // (the default cap exists for unbounded listings, not single blobs).
+      // Capped at the per-side limit: a bigger blob is never shipped, so its
+      // bytes are not worth reading. Past the cap git is stopped and the side
+      // becomes `too-large`.
       const show = await this.execGitBuffer(['show', spec], workspacePath, {
-        maxOutputBytes: Number.POSITIVE_INFINITY,
+        maxOutputBytes: GIT_DIFF_MAX_SIDE_BYTES,
       });
 
-      if (show.exitCode === 0) {
-        if (show.stdout.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-          return { outcome: 'binary', byteLength: show.stdout.byteLength };
-        }
-        return { outcome: 'content', content: show.stdout.toString('utf8') };
-      }
+      if (show.exitCode === 0) return classifyBlobBytes(show.stdout);
 
       const probe = await this.execGit(
         ['rev-parse', '--verify', '--quiet', spec],
@@ -1067,6 +1725,16 @@ export class GitInfoService {
         relativePath,
       );
     } catch (error: unknown) {
+      if (error instanceof GitOutputLimitError) {
+        return {
+          outcome: 'too-large',
+          byteLength: await this.blobSize(
+            workspacePath,
+            spec,
+            error.limitBytes,
+          ),
+        };
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error('[GitInfoService] readBlob threw', {
         workspacePath,
@@ -1075,6 +1743,121 @@ export class GitInfoService {
         error: message,
       } as unknown as Error);
       return this.gitReadError(this.classifyExecError(error), relativePath);
+    }
+  }
+
+  /**
+   * The repository's top-level directory for `workspacePath` (`git rev-parse
+   * --show-toplevel`), or null when `workspacePath` is not in a work tree or
+   * git could not answer. Status, numstat and change-set paths are relative
+   * to it — not to a workspace folder that is a repository subdirectory.
+   */
+  async resolveRepositoryRoot(
+    workspacePath: string,
+    priority?: ExecGitOptions['priority'],
+  ): Promise<string | null> {
+    return this.rootCache.resolve(workspacePath, () =>
+      this.probeRepositoryRoot(workspacePath, priority),
+    );
+  }
+
+  private async probeRepositoryRoot(
+    workspacePath: string,
+    priority?: ExecGitOptions['priority'],
+  ): Promise<string | null> {
+    try {
+      const { stdout, exitCode } = await this.execGit(
+        ['rev-parse', '--show-toplevel'],
+        workspacePath,
+        priority ? { priority } : undefined,
+      );
+      const topLevel = stdout.replace(/\r?\n$/, '');
+      return exitCode === 0 && path.isAbsolute(topLevel)
+        ? path.normalize(topLevel)
+        : null;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; every caller falls back to
+      // the workspace path, which is the top level whenever the workspace is.
+      this.logger.warn(
+        `[GitInfoService] could not resolve the repository top level for ${workspacePath}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The HEAD side of a file for a read-only diff view: `git show
+   * <HEAD sha>:<path>`, capped at `GIT_DIFF_MAX_SIDE_BYTES` like
+   * {@link readBlob} (past it the side is `too-large`). On an unborn branch
+   * HEAD is the empty tree, so every path is `absent`. Rejects an invalid
+   * path before spawning git, as {@link readBlob} does.
+   *
+   * `relativePath` is repository-root relative (`<sha>:<path>` is resolved
+   * from the top level), so `workspacePath` may be any directory inside the
+   * work tree, a repository subdirectory included.
+   */
+  async readHeadText(
+    workspacePath: string,
+    relativePath: string,
+  ): Promise<GitBlobRead> {
+    this.validatePathSegment(relativePath);
+    let head: string | null;
+    try {
+      head = await this.resolveHeadSha(workspacePath);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        '[GitInfoService] readHeadText could not resolve HEAD',
+        {
+          workspacePath,
+          relativePath,
+          error: message,
+        } as unknown as Error,
+      );
+      return this.gitReadError(this.classifyExecError(error), relativePath);
+    }
+    return this.readBlob(workspacePath, head ?? EMPTY_TREE_SHA, relativePath);
+  }
+
+  /**
+   * Line counts against HEAD (the empty tree on an unborn branch) for the
+   * paths one agent turn changed, untracked files included. Every requested
+   * path gets an entry; a count git could not produce is `null` with `binary`
+   * unset, which the change-set recorder reports as counts unavailable. Pass
+   * a rename's `origPath` too, or git sees only the added side.
+   */
+  readChangeSetNumstat(
+    workspacePath: string,
+    paths: readonly string[],
+  ): Promise<Map<string, ChangeSetLineCounts>> {
+    return this.changeSetNumstat.read(workspacePath, paths);
+  }
+
+  /**
+   * Byte size of the blob at `spec`, read only after `git show` passed the
+   * per-side cap. When git cannot say, `atLeast` (the cap that was passed) is
+   * the honest lower bound.
+   */
+  private async blobSize(
+    workspacePath: string,
+    spec: string,
+    atLeast: number,
+  ): Promise<number> {
+    try {
+      const { stdout, exitCode } = await this.execGit(
+        ['cat-file', '-s', spec],
+        workspacePath,
+      );
+      const size = Number(stdout.trim());
+      return exitCode === 0 && Number.isSafeInteger(size) && size > atLeast
+        ? size
+        : atLeast;
+    } catch {
+      // degradation-audit: optional-capability - only the reported size is
+      // less precise; the side is still refused as too large.
+      return atLeast;
     }
   }
 
@@ -1159,12 +1942,17 @@ export class GitInfoService {
 
       // Read after both sides, so the token below covers the patch bytes that
       // were current at the *end* of this read rather than the start of it.
-      const patch = await this.readPatch(
-        workspacePath,
-        comparison,
-        modifiedPath,
-        originalPath,
-      );
+      // A side that is too large or a Git LFS pointer has no patch: its text
+      // is not shipped, so there are no hunks to show or apply.
+      const patch =
+        isUnpatchable(original) || isUnpatchable(modified)
+          ? null
+          : await this.readPatch(
+              workspacePath,
+              comparison,
+              modifiedPath,
+              originalPath,
+            );
 
       return {
         path: modifiedPath,
@@ -1376,6 +2164,29 @@ export class GitInfoService {
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
   ): Promise<GitApplyHunksResult> {
+    try {
+      // The whole ladder — snapshot, restore point, check, apply, verify,
+      // rollback — is one lock scope; every step is awaited inside it.
+      return await this.writeLock.run(workspacePath, () =>
+        this.applyHunksLocked(workspacePath, request, fileSystem),
+      );
+    } catch (error: unknown) {
+      this.logger.error('[GitInfoService] applyHunks could not take the lock', {
+        workspaceRoot: workspacePath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return this.applyFailure(
+        'UNKNOWN',
+        'The selected changes could not be applied.',
+      );
+    }
+  }
+
+  private async applyHunksLocked(
+    workspacePath: string,
+    request: ApplyHunksRequest,
+    fileSystem: WorktreeFileAccess,
+  ): Promise<GitApplyHunksResult> {
     const modifiedPath = request.path;
     const originalPath = request.originalPath ?? request.path;
     const { comparison, operation } = request;
@@ -1443,6 +2254,14 @@ export class GitInfoService {
         // [AC10] Binary is the expected reason for a hunkless diff, but not
         // the only one: an untracked file produces no `git diff` output at
         // all, and calling that "binary" would be a user-visible lie.
+        // A side too large to ship, or a Git LFS pointer, is refused the
+        // same way: there is no text to select hunks from.
+        if (isUnpatchable(before.original) || isUnpatchable(before.modified)) {
+          return this.applyFailure(
+            'BINARY_UNSUPPORTED',
+            'Files that are too large or stored in Git LFS have no hunks to stage or revert.',
+          );
+        }
         const isBinary =
           before.original.outcome === 'binary' ||
           before.modified.outcome === 'binary' ||
@@ -1592,7 +2411,7 @@ export class GitInfoService {
         );
       }
 
-      const applied = await this.execGit(
+      const applied = await this.applyWrite(
         [...applyArgs, '--verbose', '-'],
         workspacePath,
         { stdin: patch },
@@ -1690,6 +2509,12 @@ export class GitInfoService {
 
       return { success: true, snapshotToken: after.snapshotToken };
     } catch (error: unknown) {
+      if (error instanceof IndexLockedError) {
+        return this.applyFailure(
+          'APPLY_FAILED',
+          `${GIT_LOCKED_MESSAGE} Nothing was changed.`,
+        );
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error('[GitInfoService] applyHunks threw', {
         workspaceRoot: workspacePath,
@@ -1704,6 +2529,22 @@ export class GitInfoService {
         'The selected changes could not be applied.',
       );
     }
+  }
+
+  /**
+   * One index write of the applyHunks ladder. A lock another process kept
+   * past every retry throws {@link IndexLockedError}: git took no lock, so
+   * that write changed nothing (a rollback's `read-tree` reports it as a
+   * failed restore instead).
+   */
+  private async applyWrite(
+    args: string[],
+    workspacePath: string,
+    options?: ExecGitOptions,
+  ): Promise<ExecGitResult> {
+    const run = await this.writeLock.execWrite(args, workspacePath, options);
+    if (run.code === 'LOCKED') throw new IndexLockedError(run.message);
+    return run;
   }
 
   /** A refusal. Never carries a snapshot token — see {@link GitApplyHunksResult}. */
@@ -1758,7 +2599,7 @@ export class GitInfoService {
    * is the case where a rollback could not be honoured anyway.
    */
   private async writeIndexTree(workspacePath: string): Promise<string | null> {
-    const { stdout, stderr, exitCode } = await this.execGit(
+    const { stdout, stderr, exitCode } = await this.applyWrite(
       ['write-tree'],
       workspacePath,
     );
@@ -1786,7 +2627,7 @@ export class GitInfoService {
   ): Promise<boolean> {
     try {
       if (indexRestoreTree !== null) {
-        const { exitCode, stderr } = await this.execGit(
+        const { exitCode, stderr } = await this.applyWrite(
           ['read-tree', indexRestoreTree],
           workspacePath,
         );
@@ -1845,18 +2686,28 @@ export class GitInfoService {
       if (!(await fileReader.exists(absolutePath))) {
         return { outcome: 'absent' };
       }
+      if (!(await isInsideRoot(workspacePath, absolutePath))) {
+        this.logger.warn(
+          `[GitInfoService] refused a worktree read that resolves outside ${workspacePath}`,
+        );
+        return this.gitReadError('permission-denied', relativePath);
+      }
+
+      // Stat first so an oversized file is never read into memory.
+      const size = await readStat(absolutePath).then(
+        (stats) => (stats.isFile() ? stats.size : null),
+        // A path node cannot stat (a virtual file system behind the port):
+        // it is read through the port and classified by its bytes instead.
+        () => null,
+      );
+      if (size !== null && size > GIT_DIFF_MAX_SIDE_BYTES) {
+        return { outcome: 'too-large', byteLength: size };
+      }
 
       const bytes = await fileReader.readFileBytes(absolutePath);
-      const buffer = Buffer.from(
-        bytes.buffer,
-        bytes.byteOffset,
-        bytes.byteLength,
+      return classifyBlobBytes(
+        Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
       );
-
-      if (buffer.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-        return { outcome: 'binary', byteLength: buffer.byteLength };
-      }
-      return { outcome: 'content', content: buffer.toString('utf8') };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error('[GitInfoService] worktree read failed', {
@@ -1903,6 +2754,11 @@ export class GitInfoService {
 
   /** Map a thrown spawn/timeout failure onto a read error code. */
   private classifyExecError(error: unknown): GitReadErrorCode {
+    if (
+      error instanceof GitQueueDeadlineError ||
+      error instanceof GitTimeoutError
+    )
+      return 'timeout';
     if (!(error instanceof Error)) return 'unknown';
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return 'git-missing';
@@ -1991,6 +2847,10 @@ export class GitInfoService {
         return `content:${blob.content}`;
       case 'binary':
         return `binary:${blob.byteLength}`;
+      case 'too-large':
+        return `too-large:${blob.byteLength}`;
+      case 'lfs-pointer':
+        return `lfs-pointer:${blob.oid}:${blob.size}`;
       case 'absent':
         return 'absent';
       case 'error':
@@ -2015,6 +2875,10 @@ export class GitInfoService {
   /**
    * Validate a single path: must be non-empty, no '..' segments.
    * Throws on invalid input.
+   *
+   * A traversal check only: it does not stop a value being read as a git
+   * option (`-b`, `--output=/tmp/x` pass it). Paths go after `--`; refs go
+   * through `assertSafeRef`/`assertSafeRevision` and `--end-of-options`.
    */
   private validatePathSegment(filePath: string): void {
     if (!filePath || !filePath.trim()) {
@@ -2199,67 +3063,238 @@ export class GitInfoService {
   }
 
   /**
-   * Checkout a branch, creating it if requested.
+   * Switch branches with `git switch` semantics (TASK_2026_576 RC9).
    *
-   * Security: `validatePathSegment(branch)` is called before any git operation.
-   * Dirty-tree guard: if `force` is not set and the working tree has changes,
-   * returns `{ success: false, dirty: true }` without running checkout.
+   * - `createNew`: `switch -c <branch>` — local changes, untracked files
+   *   included, are carried onto the new branch.
+   * - otherwise git itself decides whether local changes block the switch
+   *   (no `status --porcelain` pre-check). A refusal is reported as
+   *   `{ dirty: true, conflictingPaths }` parsed from git's own list.
+   * - `force`: `switch --discard-changes` (takes precedence over `stash`).
+   * - `options.stash`: `stash push --include-untracked`, then switch. On
+   *   success the entry's SHA is returned as `stashRef`; if the switch fails
+   *   the entry is popped back, and if that pop fails too both errors are
+   *   reported and the entry is kept.
+   * - `options.track` with a remote-tracking ref `origin/x`: switch to local
+   *   `x` when it exists, else `switch --track origin/x`. A `branch` that is
+   *   not a remote-tracking ref is refused with an error. `git switch` never
+   *   detaches HEAD without `--detach`, which is never passed.
+   *
+   * Security: `assertSafeRef(branch)` runs before any git operation, and the
+   * branch is either `-c`'s bound value or follows `--end-of-options`.
    */
   async checkout(
     workspacePath: string,
     branch: string,
     createNew?: boolean,
     force?: boolean,
+    options: Pick<GitCheckoutParams, 'stash' | 'track'> = {},
   ): Promise<GitCheckoutResult> {
     try {
       try {
-        this.validatePathSegment(branch);
+        assertSafeRef(branch);
       } catch {
         return { success: false, error: 'Invalid branch name' };
       }
 
-      if (!force) {
-        const { stdout: statusOut, exitCode: statusCode } = await this.execGit(
-          ['status', '--porcelain'],
-          workspacePath,
-        );
-        if (statusCode === 0 && statusOut.trim()) {
-          return { success: false, dirty: true };
+      return await this.writeLock.run(workspacePath, async () => {
+        if (createNew) {
+          return this.runSwitch(workspacePath, ['switch', '-c', branch]);
         }
-      }
-
-      const args = ['checkout'];
-      if (force) args.push('--force');
-      if (createNew) args.push('-b');
-      args.push(branch);
-
-      const { exitCode, stderr } = await this.execGit(args, workspacePath);
-      if (exitCode !== 0) {
-        return { success: false, error: stderr.trim() || 'checkout failed' };
-      }
-
-      return { success: true };
+        const target = options.track
+          ? await this.resolveTrackTarget(workspacePath, branch)
+          : ['--end-of-options', branch];
+        if (target === null) {
+          return {
+            success: false,
+            error: `'${branch}' is not a remote-tracking branch`,
+          };
+        }
+        if (force) {
+          return this.runSwitch(
+            workspacePath,
+            ['switch', '--discard-changes', ...target],
+            true,
+          );
+        }
+        if (options.stash) {
+          return this.stashAndSwitch(workspacePath, branch, target);
+        }
+        return this.runSwitch(workspacePath, ['switch', ...target]);
+      });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] checkout failed', {
         workspacePath,
         branch,
-        error: message,
+        error: outcome.error,
       } as unknown as Error);
-      return { success: false, error: message };
+      return outcome;
     }
   }
 
   /**
+   * One `git switch`; an overwrite refusal becomes `dirty` + paths. After
+   * `--discard-changes` (`discarding`) only untracked files can still be in
+   * the way; they are never deleted, so the error asks the user to move them.
+   * A git too old for `switch` / `--end-of-options` gets a clear message.
+   */
+  private async runSwitch(
+    workspacePath: string,
+    args: string[],
+    discarding = false,
+  ): Promise<GitCheckoutResult> {
+    const run = await this.writeLock.execWrite(args, workspacePath, {
+      timeoutMs: GIT_HOOK_TIMEOUT_MS,
+    });
+    const outcome: GitCheckoutResult = writeOutcome(run, 'git switch failed');
+    if (outcome.success || run.code !== 'COMPLETED') return outcome;
+    if (isGitTooOldForSwitch(run.stderr)) {
+      return { ...outcome, error: GIT_TOO_OLD_MESSAGE };
+    }
+    const { paths: conflictingPaths, untracked } = parseSwitchRefusal(
+      run.stderr,
+    );
+    if (conflictingPaths.length === 0) return outcome;
+    const error =
+      discarding && untracked
+        ? `Untracked files block this switch: ${conflictingPaths.join(', ')}. ` +
+          'Move or delete them, then try again.'
+        : outcome.error;
+    return { ...outcome, error, dirty: true, conflictingPaths };
+  }
+
+  /**
+   * The `switch` arguments for `track`: a remote-tracking ref `origin/x`
+   * becomes local `x` when that branch exists, otherwise `--track origin/x`
+   * (git names the new branch `x`). `null` when `branch` is not a
+   * remote-tracking ref: `track` is then refused rather than switching to a
+   * local branch that happens to carry the same name.
+   */
+  private async resolveTrackTarget(
+    workspacePath: string,
+    branch: string,
+  ): Promise<string[] | null> {
+    const slash = branch.indexOf('/');
+    if (slash <= 0) return null;
+    const remote = await this.execGit(
+      ['rev-parse', '--verify', '--quiet', `refs/remotes/${branch}`],
+      workspacePath,
+    );
+    if (remote.exitCode !== 0) return null;
+    const local = branch.slice(slash + 1);
+    const existing = await this.execGit(
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${local}`],
+      workspacePath,
+    );
+    return existing.exitCode === 0
+      ? ['--end-of-options', local]
+      : ['--track', '--end-of-options', branch];
+  }
+
+  /**
+   * `stash push --include-untracked`, then switch. A clean tree creates no
+   * entry (git exits 0 with "No local changes to save"), so the entry is
+   * recognised by `refs/stash` moving, never by parsing git's message.
+   */
+  private async stashAndSwitch(
+    workspacePath: string,
+    branch: string,
+    target: string[],
+  ): Promise<GitCheckoutResult> {
+    const before = await this.readStashTip(workspacePath);
+    const pushed = writeOutcome(
+      await this.writeLock.execWrite(
+        [
+          'stash',
+          'push',
+          '--include-untracked',
+          '-m',
+          `ptah: before switching to ${branch}`,
+        ],
+        workspacePath,
+        { timeoutMs: GIT_HOOK_TIMEOUT_MS },
+      ),
+      'git stash push failed',
+    );
+    if (!pushed.success) return pushed;
+    const after = await this.readStashTip(workspacePath);
+    const saved = after !== undefined && after !== before ? after : undefined;
+
+    const switched = await this.runSwitch(workspacePath, ['switch', ...target]);
+    if (switched.success) {
+      return saved ? { ...switched, stashRef: saved } : switched;
+    }
+    if (!saved) return switched;
+
+    const restored = await this.popStashEntry(workspacePath, saved);
+    if (restored.success) return switched;
+    this.logger.warn(
+      '[GitInfoService] switch failed and the stash could not be restored',
+      {
+        workspacePath,
+        branch,
+        stash: saved,
+        error: restored.error,
+      } as unknown as Error,
+    );
+    return {
+      ...switched,
+      error:
+        `${switched.error ?? 'git switch failed'}\n` +
+        `Restoring your stashed changes also failed: ${restored.error ?? 'git stash pop failed'}\n` +
+        `Your changes are kept in the stash (${saved.slice(0, 7)}).`,
+      stashRef: saved,
+    };
+  }
+
+  /** SHA of `refs/stash`, or undefined when there is no stash. */
+  private async readStashTip(
+    workspacePath: string,
+  ): Promise<string | undefined> {
+    const tip = await this.execGit(
+      ['rev-parse', '--verify', '--quiet', 'refs/stash'],
+      workspacePath,
+    );
+    const sha = tip.stdout.trim();
+    return tip.exitCode === 0 && sha ? sha : undefined;
+  }
+
+  /**
+   * Pop the entry whose commit is `sha`, found by position at pop time: the
+   * stash stack is shared with every other git client of this repository.
+   */
+  private async popStashEntry(
+    workspacePath: string,
+    sha: string,
+  ): Promise<GitCheckoutResult> {
+    const list = await this.execGit(
+      ['stash', 'list', '--format=%H'],
+      workspacePath,
+    );
+    const index = list.stdout.split(/\r?\n/).indexOf(sha);
+    if (list.exitCode !== 0 || index < 0) {
+      return { success: false, error: 'The stash entry was not found' };
+    }
+    return writeOutcome(
+      await this.writeLock.execWrite(
+        ['stash', 'pop', stashRef(index)],
+        workspacePath,
+        { timeoutMs: GIT_HOOK_TIMEOUT_MS },
+      ),
+      'git stash pop failed',
+    );
+  }
+
+  /**
    * List all stash entries.
-   * Runs: git stash list --format=%gd%x09%s%x09%ct
-   * Tab (%x09) is used as the field separator — it cannot appear in stash
-   * messages entered via the CLI, so there is no collision with message content.
+   * Runs: git stash list --format=%gd%x09%H%x09%ct%x09%s
+   * Fixed fields come before the variable-length message, so a tab in the
+   * message cannot displace the commit hash or timestamp.
+   * Not cached so external stash mutations (e.g. `git stash drop`) are immediately visible.
    */
   async stashList(workspacePath: string): Promise<GitStashListResult> {
-    return this.cachedRead(`stash|${workspacePath}|`, workspacePath, () =>
-      this.computeStashList(workspacePath),
-    );
+    return this.computeStashList(workspacePath);
   }
 
   private async computeStashList(
@@ -2267,7 +3302,7 @@ export class GitInfoService {
   ): Promise<GitStashListResult> {
     try {
       const { stdout, exitCode } = await this.execGit(
-        ['stash', 'list', '--format=%gd%x09%s%x09%ct'],
+        ['stash', 'list', '--format=%gd%x09%H%x09%ct%x09%s'],
         workspacePath,
       );
 
@@ -2282,13 +3317,14 @@ export class GitInfoService {
 
         const parts = trimmed.split('\t');
         const ref = parts[0] ?? '';
-        const message = parts[1] ?? '';
+        const hash = parts[1] ?? '';
         const timeRaw = parts[2] ?? '';
+        const message = parts.slice(3).join('\t');
         const indexMatch = ref.match(/stash@\{(\d+)\}/);
         const index = indexMatch ? parseInt(indexMatch[1], 10) : 0;
         const time = timeRaw ? parseInt(timeRaw, 10) * 1000 : undefined;
 
-        entries.push({ index, message, time });
+        entries.push({ index, hash, message, time });
       }
 
       return { count: entries.length, entries };
@@ -2298,6 +3334,188 @@ export class GitInfoService {
         error: error instanceof Error ? error.message : String(error),
       } as unknown as Error);
       return { count: 0, entries: [] };
+    }
+  }
+
+  /** Runs: git stash apply stash@{index} — the entry is kept. */
+  async stashApply(
+    workspacePath: string,
+    index: number,
+    expectedHash?: string,
+  ): Promise<GitStashMutationResult> {
+    return this.runStashMutation(workspacePath, 'apply', index, expectedHash);
+  }
+
+  /**
+   * Runs: git stash pop stash@{index}. On a conflict git applies what it can
+   * and KEEPS the entry, exiting non-zero; that is reported as a failure.
+   */
+  async stashPop(
+    workspacePath: string,
+    index: number,
+    expectedHash?: string,
+  ): Promise<GitStashMutationResult> {
+    return this.runStashMutation(workspacePath, 'pop', index, expectedHash);
+  }
+
+  /** Runs: git stash drop stash@{index} (destructive). */
+  async stashDrop(
+    workspacePath: string,
+    index: number,
+    expectedHash?: string,
+  ): Promise<GitStashMutationResult> {
+    return this.runStashMutation(workspacePath, 'drop', index, expectedHash);
+  }
+
+  private async runStashMutation(
+    workspacePath: string,
+    verb: 'apply' | 'pop' | 'drop',
+    index: number,
+    expectedHash?: string,
+  ): Promise<GitStashMutationResult> {
+    if (!isStashIndex(index)) {
+      return { success: false, error: 'Invalid stash index' };
+    }
+    const ref = stashRef(index);
+    try {
+      return await this.writeLock.run(workspacePath, async () => {
+        if (expectedHash) {
+          const verify = await this.execGit(
+            ['rev-parse', '--verify', ref],
+            workspacePath,
+          );
+          if (
+            verify.exitCode !== 0 ||
+            verify.stdout.trim() !== expectedHash.trim()
+          ) {
+            return {
+              success: false,
+              error: 'The stash list changed. Refresh and try again.',
+            };
+          }
+        }
+        return writeOutcome(
+          await this.writeLock.execWrite(['stash', verb, ref], workspacePath, {
+            timeoutMs: GIT_HOOK_TIMEOUT_MS,
+          }),
+          `git stash ${verb} failed`,
+        );
+      });
+    } catch (error) {
+      const outcome = thrownOutcome(error);
+      this.logger.error(`[GitInfoService] stash ${verb} failed`, {
+        workspacePath,
+        index,
+        error: outcome.error,
+      } as unknown as Error);
+      return outcome;
+    }
+  }
+
+  /**
+   * Files one stash entry changed, relative to the commit it was made on.
+   *
+   * Runs: git diff --name-status -z -M stash@{N}^1 stash@{N}
+   *
+   * `git diff` rather than `git stash show`, so `stash.showStat` /
+   * `stash.showIncludeUntracked` config cannot change the output shape. The
+   * listed paths are exactly what `git:reviewChanges` with base
+   * `stash@{N}^1` and head `stash@{N}` issues for `git:reviewFile`. Untracked
+   * files stored in a `-u` stash (the third parent) are added as status 'A'.
+   */
+  async stashShow(
+    workspacePath: string,
+    index: number,
+    expectedHash?: string,
+  ): Promise<GitStashShowResult> {
+    if (!isStashIndex(index)) {
+      return { success: false, files: [], error: 'Invalid stash index' };
+    }
+    const ref = stashRef(index);
+    try {
+      if (expectedHash) {
+        const verify = await this.execGit(
+          ['rev-parse', '--verify', ref],
+          workspacePath,
+        );
+        if (
+          verify.exitCode !== 0 ||
+          verify.stdout.trim() !== expectedHash.trim()
+        ) {
+          return {
+            success: false,
+            files: [],
+            error: 'The stash list changed. Refresh and try again.',
+          };
+        }
+      }
+
+      const exists = await this.execGit(
+        ['rev-parse', '--verify', '--quiet', ref],
+        workspacePath,
+      );
+      if (exists.exitCode !== 0) {
+        return { success: false, files: [], error: 'Stash entry not found' };
+      }
+
+      const { stdout, exitCode, stderr } = await this.execGit(
+        [
+          'diff',
+          '--no-color',
+          '--no-ext-diff',
+          '--name-status',
+          '-z',
+          '-M',
+          `${ref}^1`,
+          ref,
+        ],
+        workspacePath,
+      );
+      if (exitCode !== 0) {
+        this.logger.error('[GitInfoService] stashShow diff failed', {
+          workspacePath,
+          index,
+          stderr,
+        } as unknown as Error);
+        return {
+          success: false,
+          files: [],
+          error: 'The stash contents could not be read',
+        };
+      }
+      const files = parseStashNameStatus(stdout);
+
+      const hasUntracked = await this.execGit(
+        ['rev-parse', '--verify', '--quiet', `${ref}^3`],
+        workspacePath,
+      );
+      if (hasUntracked.exitCode === 0) {
+        const untracked = await this.execGit(
+          ['ls-tree', '-r', '--name-only', '-z', `${ref}^3`],
+          workspacePath,
+        );
+        if (untracked.exitCode === 0 && untracked.stdout) {
+          for (const untrackedPath of untracked.stdout.split('\0')) {
+            if (untrackedPath) {
+              files.push({ path: untrackedPath, status: 'A' });
+            }
+          }
+        }
+      }
+
+      return { success: true, files };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error('[GitInfoService] stashShow failed', {
+        workspacePath,
+        index,
+        error: message,
+      } as unknown as Error);
+      return {
+        success: false,
+        files: [],
+        error: 'The stash contents could not be read',
+      };
     }
   }
 
@@ -2432,11 +3650,11 @@ export class GitInfoService {
 
   /**
    * Get the last commit for a given ref (defaults to HEAD).
-   * Runs: git log -1 --format='%H%n%h%n%s%n%an%n%ae%n%ct%n%b' <ref>
+   * Runs: git log -1 --format='%H%n%h%n%s%n%an%n%ae%n%ct%n%b' --end-of-options <ref>
    *
-   * Security: `ref` is validated via `validatePathSegment` before being passed
-   * to execGit. This prevents git flag injection (e.g. --upload-pack=...) from
-   * a crafted frontend request, consistent with the guard applied to `checkout`.
+   * Security: `ref` must pass `assertSafeRevision` (no leading `-`, so no
+   * `--output=...` from a crafted frontend request) and follows
+   * `--end-of-options`; a refused ref gets the empty result.
    */
   async getLastCommit(
     workspacePath: string,
@@ -2463,14 +3681,20 @@ export class GitInfoService {
       time: 0,
     };
     try {
-      this.validatePathSegment(ref);
+      assertSafeRevision(ref);
     } catch {
       return emptyResult;
     }
 
     try {
       const { stdout, exitCode } = await this.execGit(
-        ['log', '-1', '--format=%H%n%h%n%s%n%an%n%ae%n%ct%n%b', ref],
+        [
+          'log',
+          '-1',
+          '--format=%H%n%h%n%s%n%an%n%ae%n%ct%n%b',
+          '--end-of-options',
+          ref,
+        ],
         workspacePath,
       );
 
@@ -2511,19 +3735,36 @@ export class GitInfoService {
     workspacePath: string,
     priority: ExecGitOptions['priority'] = 'normal',
   ): Promise<boolean> {
+    return (await this.probeRepo(workspacePath, priority)).state === 'yes';
+  }
+
+  /**
+   * Tri-state repository probe. Only git's own "not a git repository" (exit
+   * 128) or an explicit `false` is a `no`; a timeout, a missing binary, a
+   * spawn error or any other exit is `unknown`, which callers must never
+   * report as "not a repository".
+   */
+  private async probeRepo(
+    workspacePath: string,
+    priority: ExecGitOptions['priority'],
+  ): Promise<RepoProbe> {
     try {
-      const { stdout, exitCode } = await this.execGit(
+      const { stdout, stderr, exitCode } = await this.execGit(
         ['rev-parse', '--is-inside-work-tree'],
         workspacePath,
         { priority },
       );
-      return exitCode === 0 && stdout.trim() === 'true';
-    } catch {
-      // degradation-audit: optional-capability - this is the probe that asks
-      // whether git is usable here at all; false means "treat this folder as
-      // not a repository", which is exactly the answer a missing git binary
-      // or a non-repo path should produce.
-      return false;
+      if (exitCode === 0) {
+        return { state: stdout.trim() === 'true' ? 'yes' : 'no' };
+      }
+      if (exitCode === 128 && /not a git repository/i.test(stderr)) {
+        return { state: 'no' };
+      }
+      return { state: 'unknown', reason: unavailableReason(undefined, stderr) };
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - git could not answer at all;
+      // the caller reports status as unavailable with this reason.
+      return { state: 'unknown', reason: unavailableReason(error) };
     }
   }
 
@@ -2579,16 +3820,27 @@ export class GitInfoService {
     const args = ['diff'];
     if (staged) args.push('--cached');
     args.push('--numstat', '-z', '--find-renames', '--find-copies', '--');
-    const result = await this.execGit(args, workspacePath, { priority });
+    // Same budget as the status read it follows: both answer in well under a
+    // second unless the host itself is stalled, which is what the budget
+    // rides out.
+    const result = await this.execGit(args, workspacePath, {
+      priority,
+      timeoutMs: GIT_STATUS_TIMEOUT_MS,
+    });
     return result.exitCode === 0 ? this.parseNumstat(result.stdout) : new Map();
   }
 
+  /**
+   * Line counts of one untracked file read from disk. `repositoryRoot` is the
+   * top level `relativePath` is relative to (status and `ls-files --full-name`
+   * report root-relative paths); the file must stay inside it.
+   */
   private async readUntrackedNumstat(
-    workspacePath: string,
+    repositoryRoot: string,
     relativePath: string,
   ): Promise<Pick<GitFileStatus, 'additions' | 'deletions' | 'binary'>> {
-    const absolutePath = path.resolve(workspacePath, relativePath);
-    const relative = path.relative(workspacePath, absolutePath);
+    const absolutePath = path.resolve(repositoryRoot, relativePath);
+    const relative = path.relative(repositoryRoot, absolutePath);
     if (relative.startsWith('..') || path.isAbsolute(relative)) {
       return { additions: null, deletions: null };
     }
@@ -2643,150 +3895,5 @@ export class GitInfoService {
       });
     }
     return result;
-  }
-
-  /**
-   * Parse branch info from git status --porcelain=v2 --branch output.
-   * Lines starting with # contain branch metadata:
-   *   # branch.oid <commit>
-   *   # branch.head <branch-name>
-   *   # branch.upstream <upstream>
-   *   # branch.ab +<ahead> -<behind>
-   */
-  private parseBranchInfo(output: string): GitBranchInfo {
-    const info: GitBranchInfo = {
-      branch: '',
-      upstream: null,
-      ahead: 0,
-      behind: 0,
-    };
-
-    const lines = output.split('\n');
-    for (const line of lines) {
-      if (line.startsWith('# branch.head ')) {
-        const head = line.substring('# branch.head '.length);
-        info.branch = head === '(detached)' ? 'HEAD' : head;
-      } else if (line.startsWith('# branch.upstream ')) {
-        info.upstream = line.substring('# branch.upstream '.length);
-      } else if (line.startsWith('# branch.ab ')) {
-        const match = line.match(/# branch\.ab \+(\d+) -(\d+)/);
-        if (match) {
-          info.ahead = parseInt(match[1], 10);
-          info.behind = parseInt(match[2], 10);
-        }
-      }
-    }
-
-    return info;
-  }
-
-  /**
-   * Parse file status from git status --porcelain=v2 output.
-   *
-   * Format for ordinary changed entries (type 1):
-   *   1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-   *
-   * Format for renamed/copied entries (type 2):
-   *   2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path><tab><origPath>
-   *
-   * Format for unmerged entries:
-   *   u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
-   *
-   * Format for untracked entries:
-   *   ? <path>
-   *
-   * XY field: X=index status, Y=worktree status
-   */
-  private parseFileStatus(output: string): GitFileStatus[] {
-    const files: GitFileStatus[] = [];
-    const lines = output.split('\n');
-
-    for (const line of lines) {
-      if (line.startsWith('1 ')) {
-        const xy = line.substring(2, 4);
-        const indexStatus = xy[0];
-        const worktreeStatus = xy[1];
-
-        const parts = line.split(' ');
-        const filePath = parts.slice(8).join(' ');
-        if (indexStatus !== '.') {
-          files.push({
-            path: filePath,
-            status: this.mapStatusCode(indexStatus),
-            staged: true,
-          });
-        }
-        if (worktreeStatus !== '.') {
-          files.push({
-            path: filePath,
-            status: this.mapStatusCode(worktreeStatus),
-            staged: false,
-          });
-        }
-      } else if (line.startsWith('2 ')) {
-        const xy = line.substring(2, 4);
-        const indexStatus = xy[0];
-        const worktreeStatus = xy[1];
-
-        const tabIndex = line.indexOf('\t');
-        const beforeTab = tabIndex >= 0 ? line.substring(0, tabIndex) : line;
-        const beforeTabParts = beforeTab.split(' ');
-        const filePath = beforeTabParts.slice(9).join(' ');
-        // The post-tab segment is the pre-rename source path. Discarding it
-        // makes a staged rename undiffable: the original side must be read at
-        // HEAD under the OLD path, which exists nowhere else in this output.
-        const origPath =
-          tabIndex >= 0 ? line.substring(tabIndex + 1) : undefined;
-        if (indexStatus !== '.') {
-          files.push({
-            path: filePath,
-            status: this.mapStatusCode(indexStatus),
-            staged: true,
-            ...(origPath && { origPath }),
-          });
-        }
-        if (worktreeStatus !== '.') {
-          files.push({
-            path: filePath,
-            status: this.mapStatusCode(worktreeStatus),
-            staged: false,
-            ...(origPath && { origPath }),
-          });
-        }
-      } else if (line.startsWith('u ')) {
-        const parts = line.split(' ');
-        const filePath = parts.slice(10).join(' ');
-        files.push({ path: filePath, status: 'M', staged: false });
-      } else if (line.startsWith('? ')) {
-        const rawPath = line.substring(2);
-        const isDir = rawPath.endsWith('/');
-        const filePath = isDir ? rawPath.slice(0, -1) : rawPath;
-        files.push({
-          path: filePath,
-          status: '??',
-          staged: false,
-          ...(isDir && { isDirectory: true }),
-        });
-      }
-    }
-
-    return files;
-  }
-
-  private mapStatusCode(code: string): GitFileStatus['status'] {
-    switch (code) {
-      case 'M':
-        return 'M';
-      case 'A':
-        return 'A';
-      case 'D':
-        return 'D';
-      case 'R':
-        return 'R';
-      case 'C':
-        return 'C';
-      default:
-        return 'M';
-    }
   }
 }

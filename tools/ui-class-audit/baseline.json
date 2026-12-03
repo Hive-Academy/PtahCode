@@ -1,0 +1,877 @@
+{
+  "apps/ptah-extension-webview/src/app/app.html": {
+    "alert": 1,
+    "alert-error": 1
+  },
+  "apps/ptah-extension-webview/src/app/git-window/git-window.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/canvas/src/lib/canvas-detail/agent-dock-card.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/canvas/src/lib/canvas-detail/agent-dock-menu.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/canvas/src/lib/canvas-detail/canvas-lane-tabs.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/canvas/src/lib/canvas-detail/canvas-lane-view.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/canvas/src/lib/canvas-rail/canvas-empty-board.component.ts": {
+    "btn": 1,
+    "btn-primary": 1
+  },
+  "libs/frontend/canvas/src/lib/canvas-rail/canvas-inspector-dock.component.ts": {
+    "skeleton": 6
+  },
+  "libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts": {
+    "<dynamic>": 1,
+    "btn": 3,
+    "btn-ghost": 3,
+    "btn-sm": 3
+  },
+  "libs/frontend/chat-ui/src/lib/atoms/agent-avatar/agent-avatar.component.ts": {
+    "<dynamic>": 8
+  },
+  "libs/frontend/chat-ui/src/lib/atoms/skeleton-block.component.ts": {
+    "<dynamic>": 2,
+    "skeleton": 4
+  },
+  "libs/frontend/chat-ui/src/lib/atoms/split-handle.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/chat-ui/src/lib/atoms/tool-icon.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/atoms/typing-cursor.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/agent-card/agent-card-output.component.ts": {
+    "badge": 2,
+    "badge-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/agent-card/agent-card-permission.component.ts": {
+    "btn": 2,
+    "btn-error": 1,
+    "btn-outline": 1,
+    "btn-success": 1,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/agent-steer-input.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/boot-progress/boot-progress.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/chat-input/autopilot-popover.component.ts": {
+    "<dynamic>": 1,
+    "alert": 2,
+    "alert-error": 2,
+    "btn": 2,
+    "btn-ghost": 1,
+    "btn-primary": 1,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/compact-session/compact-session-activity.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/compact-session/compact-session-lanes.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/composer-compact-bar.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/lane-result/lane-result-card.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/permissions/deny-message-popover.component.ts": {
+    "btn": 2,
+    "btn-outline": 1,
+    "btn-warning": 2,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/permissions/permission-request-card.component.ts": {
+    "btn": 2,
+    "btn-info": 1,
+    "btn-success": 1,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/question-card.component.ts": {
+    "btn": 3,
+    "btn-info": 3,
+    "btn-outline": 2,
+    "btn-xs": 3
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/lane-subtotal-tile.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/lane-usage-tile.component.ts": {
+    "<dynamic>": 16
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/limits-alert.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/plan-limit-tile.component.ts": {
+    "<dynamic>": 7
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/plan-window-detail.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/session/session-stats-summary.component.html": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/setup-plugins/install-scope-field.component.ts": {
+    "btn": 1,
+    "btn-disabled": 1,
+    "btn-primary": 1,
+    "btn-sm": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/setup-plugins/mcp-directory-browser.component.ts": {
+    "alert": 2,
+    "alert-error": 1,
+    "alert-info": 1,
+    "alert-sm": 2,
+    "skeleton": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/setup-plugins/plugin-catalog-panel.component.ts": {
+    "btn": 2,
+    "btn-ghost": 2,
+    "btn-primary": 2,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/setup-plugins/skill-sh-browser.component.ts": {
+    "<dynamic>": 3,
+    "alert": 1,
+    "alert-error": 1,
+    "alert-sm": 1,
+    "btn": 2,
+    "btn-ghost": 2,
+    "btn-sm": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/thinking-block.component.ts": {
+    "card-body": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/tool-execution/tool-call-header.component.ts": {
+    "badge": 1,
+    "badge-sm": 1
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/turn-recap/turn-summary-chip.component.ts": {
+    "<dynamic>": 6
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/turn-recap/turn-summary-files.component.ts": {
+    "btn": 2,
+    "btn-ghost": 1,
+    "btn-primary": 1,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/turn-recap/turn-summary-tests.component.ts": {
+    "<dynamic>": 5
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/vitals/activity-grid.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat-ui/src/lib/molecules/vitals/staged-steps.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/organisms/artifacts/artifact-viewer.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat-ui/src/lib/organisms/mermaid/mermaid-diagram.component.ts": {
+    "btn": 2,
+    "btn-active": 2,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat-ui/src/lib/organisms/ptah-ui/ptah-ui-display-chip.component.ts": {
+    "btn": 1,
+    "btn-outline": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/chat/src/lib/components/atoms/session-organization-chips/session-organization-chips.component.ts": {
+    "<dynamic>": 6
+  },
+  "libs/frontend/chat/src/lib/components/file-suggestions/file-tag.component.ts": {
+    "badge": 1,
+    "badge-lg": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/agent-card/cli-agent-output.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/components/molecules/agent-continue-input/agent-continue-input.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/components/molecules/chat-input/chat-input.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-attach-menu.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-effort-picker.component.ts": {
+    "<dynamic>": 7
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-model-picker.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-voice-button.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/confirmation-dialog.component.ts": {
+    "btn": 1,
+    "btn-error": 1,
+    "btn-primary": 1,
+    "btn-warning": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/execution-header/execution-header.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/lane-composer/lane-composer.component.html": {
+    "<dynamic>": 5,
+    "btn": 1,
+    "btn-warning": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/mcp-server-list.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/mcp-status-chip.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/components/molecules/notifications/session-budget-banner.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/chat/src/lib/components/molecules/peer-session-send/peer-session-send-dialog.component.ts": {
+    "alert": 2,
+    "alert-error": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/previous-sessions-toolbar/previous-sessions-toolbar.component.ts": {
+    "btn": 3,
+    "btn-circle": 1,
+    "btn-ghost": 3,
+    "btn-sm": 1,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat/src/lib/components/molecules/send-to-messaging/send-to-messaging.component.ts": {
+    "<dynamic>": 1,
+    "btn": 2,
+    "btn-ghost": 2,
+    "btn-sm": 2
+  },
+  "libs/frontend/chat/src/lib/components/molecules/session-filter-bar/session-filter-bar.component.ts": {
+    "btn": 1,
+    "btn-circle": 1,
+    "btn-ghost": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/session-list-row/session-list-row.component.ts": {
+    "<dynamic>": 5
+  },
+  "libs/frontend/chat/src/lib/components/molecules/tool-execution/tool-call-item.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/components/organisms/agent-monitor-panel.component.ts": {
+    "btn": 2,
+    "btn-error": 1,
+    "btn-outline": 1,
+    "btn-success": 1,
+    "btn-xs": 2
+  },
+  "libs/frontend/chat/src/lib/components/organisms/execution/execution-node.component.ts": {
+    "alert": 1,
+    "alert-info": 1
+  },
+  "libs/frontend/chat/src/lib/components/organisms/execution/inline-agent-bubble.component.ts": {
+    "btn": 1,
+    "btn-ghost": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/chat/src/lib/components/organisms/execution/subagent-tile.component.ts": {
+    "badge": 1,
+    "badge-sm": 1,
+    "badge-warning": 1
+  },
+  "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-agent-row.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-agents-section.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/components/organisms/subagent-lane/subagent-lane.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/chat/src/lib/components/organisms/transcript/chat-transcript.component.html": {
+    "skeleton": 3
+  },
+  "libs/frontend/chat/src/lib/components/templates/app-shell.component.html": {
+    "btn": 6,
+    "btn-active": 3,
+    "btn-ghost": 4,
+    "btn-gold": 2,
+    "btn-primary": 1,
+    "btn-square": 1,
+    "btn-xs": 6
+  },
+  "libs/frontend/chat/src/lib/settings/advanced/codex-sandbox-setting.component.ts": {
+    "<dynamic>": 2,
+    "btn": 1,
+    "btn-outline": 1,
+    "btn-sm": 1
+  },
+  "libs/frontend/chat/src/lib/settings/feedback/settings-toast.component.ts": {
+    "btn": 1,
+    "btn-sm": 1,
+    "btn-warning": 1
+  },
+  "libs/frontend/chat/src/lib/settings/providers/accounts/account-detail-view.component.ts": {
+    "<dynamic>": 5,
+    "btn": 2,
+    "btn-error": 2,
+    "btn-outline": 2,
+    "btn-sm": 2
+  },
+  "libs/frontend/chat/src/lib/settings/providers/accounts/ambient-account-row.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/advanced-tab.component.html": {
+    "<dynamic>": 1,
+    "btn": 2,
+    "btn-outline": 2,
+    "btn-sm": 2,
+    "skeleton": 2
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.ts": {
+    "btn": 4,
+    "btn-outline": 2,
+    "btn-primary": 2,
+    "btn-sm": 4
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts": {
+    "<dynamic>": 2,
+    "btn": 4,
+    "btn-outline": 4,
+    "btn-sm": 4
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/kimi-code-login-progress.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.ts": {
+    "skeleton": 3
+  },
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 1
+  },
+  "libs/frontend/chat/src/lib/settings/providers/decision-model-key-field.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/settings/providers/decision-model-row.component.html": {
+    "<dynamic>": 6
+  },
+  "libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.html": {
+    "<dynamic>": 7
+  },
+  "libs/frontend/chat/src/lib/settings/providers/main-agent-scope-badges.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/chat/src/lib/settings/providers/provider-consumer-assignments.component.ts": {
+    "<dynamic>": 8
+  },
+  "libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts": {
+    "<dynamic>": 6
+  },
+  "libs/frontend/chat/src/lib/settings/providers/setting-scope-row.component.ts": {
+    "<dynamic>": 5
+  },
+  "libs/frontend/chat/src/lib/settings/ptah-ai/agent-orchestration-config.component.html": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/chat/src/lib/settings/ptah-ai/claude-lane-account-cell.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/settings/ptah-ai/cli-model-effort-popover.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/chat/src/lib/settings/ptah-ai/copilot-auto-approve-toggle.component.ts": {
+    "<dynamic>": 1,
+    "toggle": 1,
+    "toggle-success": 1,
+    "toggle-xs": 1
+  },
+  "libs/frontend/chat/src/lib/settings/ptah-ai/cursor-credential-popover.component.html": {
+    "<dynamic>": 2,
+    "btn": 1,
+    "btn-primary": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/command-center/src/lib/components/command-center-page.component.html": {
+    "alert": 1
+  },
+  "libs/frontend/command-center/src/lib/components/command-live-panel.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/command-center/src/lib/components/command-node-detail.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/command-center/src/lib/components/command-overlay.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/command-center/src/lib/components/command-pending-input.component.ts": {
+    "btn": 2,
+    "btn-warning": 2
+  },
+  "libs/frontend/command-center/src/lib/components/command-session-controls.component.ts": {
+    "input-sm": 1
+  },
+  "libs/frontend/command-center/src/lib/components/command-work-list.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/dashboard/src/lib/components/skill-selection-card/skill-selection-card.component.ts": {
+    "card-title": 1
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-alert.component.ts": {
+    "<dynamic>": 5
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-avatar.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-badge.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-chart.component.ts": {
+    "<dynamic>": 5
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-divider.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-progress.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-radial-progress.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-sparkline.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-stat.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/surface-layout.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/declarative-dashboard/src/lib/components/surface-renderer.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/changed-file-row-actions.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/changed-file-section-actions.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/changed-file-tree.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/comparison-bar.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/file-diff-section.component.ts": {
+    "<dynamic>": 2,
+    "skeleton": 2
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/file-section-header.component.ts": {
+    "<dynamic>": 3,
+    "btn": 1,
+    "btn-ghost": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/git-ui/src/lib/review-canvas/hunk-toolbar.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/git-ui/src/lib/shared/git-confirm-dialog.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/git-ui/src/lib/spot-editor/spot-editor.component.ts": {
+    "alert": 1,
+    "alert-error": 1
+  },
+  "libs/frontend/git-ui/src/lib/task/task-pr-panel.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 2
+  },
+  "libs/frontend/machines-ui/src/lib/components/machine-list/machine-list.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 3
+  },
+  "libs/frontend/machines-ui/src/lib/components/machine-status/machine-status.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/machines-ui/src/lib/components/machines-view/machines-view.component.ts": {
+    "skeleton": 3
+  },
+  "libs/frontend/machines-ui/src/lib/components/readiness-panel/readiness-panel.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/markdown/src/lib/markdown-block.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/marketplace/src/lib/external-consent-dialog.component.ts": {
+    "alert": 1,
+    "alert-error": 1,
+    "alert-sm": 1
+  },
+  "libs/frontend/marketplace/src/lib/external-install-report.component.ts": {
+    "alert": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/marketplace/src/lib/external-marketplaces.component.ts": {
+    "<dynamic>": 2,
+    "alert": 3,
+    "alert-error": 3,
+    "alert-sm": 3
+  },
+  "libs/frontend/marketplace/src/lib/harness/harness-health-badge.component.ts": {
+    "<dynamic>": 1,
+    "alert": 1,
+    "alert-error": 1,
+    "alert-sm": 1,
+    "btn": 1,
+    "btn-outline": 1,
+    "btn-warning": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/marketplace/src/lib/harness/harness-repair-dialog.component.ts": {
+    "alert": 1,
+    "alert-error": 1,
+    "alert-sm": 1,
+    "btn": 1,
+    "btn-sm": 1,
+    "btn-warning": 1
+  },
+  "libs/frontend/marketplace/src/lib/harness/harness-target-row.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/marketplace/src/lib/kept-items-repair-prompt.component.ts": {
+    "alert": 2,
+    "alert-error": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/marketplace/src/lib/oauth-surface.component.ts": {
+    "<dynamic>": 3,
+    "alert": 2,
+    "alert-error": 2,
+    "alert-sm": 2
+  },
+  "libs/frontend/marketplace/src/lib/pages/overview/overview-page.component.html": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/marketplace/src/lib/pages/servers/installed-servers-page.component.ts": {
+    "skeleton": 2
+  },
+  "libs/frontend/marketplace/src/lib/pages/servers/server-detail.component.html": {
+    "skeleton": 4
+  },
+  "libs/frontend/marketplace/src/lib/pages/skills/installed-library-stale-notice.component.ts": {
+    "alert": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/marketplace/src/lib/pages/skills/installed-skills-page.component.ts": {
+    "badge": 1,
+    "badge-sm": 1,
+    "skeleton": 3
+  },
+  "libs/frontend/marketplace/src/lib/pages/skills/plugin-config-home-notice.component.ts": {
+    "alert": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/marketplace/src/lib/pages/skills/skill-detail.component.ts": {
+    "badge": 1,
+    "badge-sm": 1,
+    "skeleton": 3
+  },
+  "libs/frontend/marketplace/src/lib/smithery-surface.component.ts": {
+    "<dynamic>": 2,
+    "alert": 3,
+    "alert-error": 2,
+    "alert-sm": 3,
+    "alert-warning": 1,
+    "skeleton": 2
+  },
+  "libs/frontend/marketplace/src/lib/ui/capability-toggle.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/marketplace/src/lib/ui/connector-card-actions.component.ts": {
+    "<dynamic>": 6
+  },
+  "libs/frontend/marketplace/src/lib/ui/coverage-matrix.component.ts": {
+    "<dynamic>": 3,
+    "skeleton": 1
+  },
+  "libs/frontend/marketplace/src/lib/ui/needs-attention.component.ts": {
+    "skeleton": 2
+  },
+  "libs/frontend/marketplace/src/lib/ui/provider-card-list.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 3
+  },
+  "libs/frontend/marketplace/src/lib/ui/provider-table.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 4
+  },
+  "libs/frontend/marketplace/src/lib/ui/source-band.component.ts": {
+    "<dynamic>": 4
+  },
+  "libs/frontend/marketplace/src/lib/ui/stat-card.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 2
+  },
+  "libs/frontend/marketplace/src/lib/ui/status-pill.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/marketplace/src/lib/ui/storefront-hero.component.ts": {
+    "<dynamic>": 5,
+    "skeleton": 2
+  },
+  "libs/frontend/memory-curator-ui/src/lib/components/corpus-list.component.ts": {
+    "btn": 1,
+    "btn-ghost": 1,
+    "btn-xs": 1,
+    "skeleton": 2
+  },
+  "libs/frontend/memory-curator-ui/src/lib/components/corpus-suggestions.component.ts": {
+    "skeleton": 3
+  },
+  "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/db-health-panel.component.ts": {
+    "alert": 1,
+    "alert-error": 1,
+    "alert-success": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/memory-curator-ui/src/lib/components/diagnostics/memory-diagnostics-accordion.component.ts": {
+    "alert": 2,
+    "alert-error": 2
+  },
+  "libs/frontend/memory-curator-ui/src/lib/components/timeline-view.component.ts": {
+    "alert": 1,
+    "alert-error": 1,
+    "skeleton": 2
+  },
+  "libs/frontend/messaging-gateway-ui/src/lib/components/gateway-platform-pane.component.ts": {
+    "alert": 1,
+    "alert-error": 1
+  },
+  "libs/frontend/messaging-gateway-ui/src/lib/components/messaging-gateway-tab.component.ts": {
+    "alert": 1,
+    "alert-error": 1
+  },
+  "libs/frontend/messaging-gateway-ui/src/lib/components/platform-bindings-panel.component.ts": {
+    "alert": 1,
+    "alert-error": 1,
+    "btn": 1,
+    "btn-outline": 1,
+    "btn-success": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/notification-center/src/lib/components/attention-permission-actions.component.ts": {
+    "btn": 3,
+    "btn-ghost": 3,
+    "btn-primary": 1,
+    "btn-sm": 3,
+    "input": 1,
+    "input-bordered": 1,
+    "input-sm": 1
+  },
+  "libs/frontend/onboarding/src/lib/home/path-tile.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/onboarding/src/lib/ready/provider-panel.component.ts": {
+    "<dynamic>": 1,
+    "skeleton": 2
+  },
+  "libs/frontend/onboarding/src/lib/ready/ready-strip.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/onboarding/src/lib/shared/item-status-card.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/onboarding/src/lib/shared/run-panel.component.ts": {
+    "btn": 1,
+    "btn-outline": 1,
+    "btn-sm": 1
+  },
+  "libs/frontend/onboarding/src/lib/shared/run-status-chip.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/review-runs-ui/src/lib/components/review-run-detail.component.ts": {
+    "<dynamic>": 3,
+    "alert": 2,
+    "alert-error": 2
+  },
+  "libs/frontend/review-runs-ui/src/lib/components/review-runs-list.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/review-runs-ui/src/lib/components/review-runs-page.component.ts": {
+    "alert": 2,
+    "alert-error": 2
+  },
+  "libs/frontend/setup-wizard/src/lib/components/agent-preview-dialog.component.ts": {
+    "alert": 4,
+    "alert-info": 1,
+    "alert-warning": 3
+  },
+  "libs/frontend/setup-wizard/src/lib/components/completion/grade-expectation.component.ts": {
+    "alert": 1,
+    "alert-info": 1
+  },
+  "libs/frontend/setup-wizard/src/lib/components/completion/library-stale-notice.component.ts": {
+    "alert": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/setup-wizard/src/lib/components/completion/outcome-summary.component.ts": {
+    "alert": 3,
+    "alert-error": 1,
+    "alert-info": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/setup-wizard/src/lib/components/confirmation-modal.component.ts": {
+    "<dynamic>": 1,
+    "btn": 1
+  },
+  "libs/frontend/setup-wizard/src/lib/components/generation-errors.component.ts": {
+    "alert": 1,
+    "alert-error": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/agent-model-editor.component.ts": {
+    "btn": 1,
+    "btn-warning": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/bulk-rebase-confirm.component.ts": {
+    "btn": 1,
+    "btn-sm": 1,
+    "btn-warning": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/clone-bulk-toolbar.component.ts": {
+    "btn": 1,
+    "btn-warning": 1,
+    "btn-xs": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/clone-card.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/clone-detail-drawer.component.ts": {
+    "<dynamic>": 1,
+    "btn": 2,
+    "btn-outline": 2,
+    "btn-warning": 2,
+    "btn-xs": 2
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/enhance-preview-drawer.component.ts": {
+    "alert": 2,
+    "alert-error": 2
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/provenance-badge.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/quarantined-agents-panel.component.ts": {
+    "alert": 1,
+    "alert-error": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/reconcile-guard.ts": {
+    "btn": 1,
+    "btn-sm": 1,
+    "btn-warning": 1
+  },
+  "libs/frontend/skill-synthesis-ui/src/lib/components/clones/skill-clones-view.component.ts": {
+    "alert": 4,
+    "alert-error": 3,
+    "alert-info": 2,
+    "alert-success": 1,
+    "alert-warning": 1,
+    "btn": 1,
+    "btn-sm": 1,
+    "btn-warning": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/board/task-card.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/tasks-ui/src/lib/components/board/task-column.component.ts": {
+    "<dynamic>": 2
+  },
+  "libs/frontend/tasks-ui/src/lib/components/board/task-list.component.ts": {
+    "<dynamic>": 1,
+    "badge": 1,
+    "badge-xs": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-activity.component.ts": {
+    "<dynamic>": 1,
+    "badge": 1,
+    "badge-ghost": 1,
+    "badge-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-detail-header.component.ts": {
+    "<dynamic>": 1,
+    "badge": 1,
+    "badge-ghost": 1,
+    "badge-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-detail.component.ts": {
+    "<dynamic>": 1,
+    "badge": 1,
+    "badge-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-folder-files.component.ts": {
+    "skeleton": 3
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-folder-overview.component.ts": {
+    "alert": 1,
+    "alert-warning": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-metadata-editor.component.ts": {
+    "<dynamic>": 1,
+    "badge": 1,
+    "badge-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/detail/task-relations.component.ts": {
+    "badge": 1,
+    "badge-ghost": 1,
+    "badge-outline": 1,
+    "badge-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/filter/task-filter-bar.component.ts": {
+    "<dynamic>": 1,
+    "btn": 1,
+    "btn-active": 1,
+    "btn-ghost": 1,
+    "btn-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/filter/task-view-menu.component.ts": {
+    "btn": 1,
+    "btn-active": 1,
+    "btn-ghost": 1,
+    "btn-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/task-board-header.component.ts": {
+    "btn": 1,
+    "btn-ghost": 1,
+    "btn-sm": 1
+  },
+  "libs/frontend/tasks-ui/src/lib/components/task-maintenance-dialog.component.ts": {
+    "badge": 2,
+    "badge-ghost": 2
+  },
+  "libs/frontend/thoth-shell/src/lib/components/thoth-shell.component.ts": {
+    "<dynamic>": 1
+  },
+  "libs/frontend/workspace-indexing/src/lib/workspace-indexing.component.html": {
+    "alert": 7,
+    "alert-error": 2,
+    "alert-info": 1,
+    "alert-warning": 2
+  }
+}

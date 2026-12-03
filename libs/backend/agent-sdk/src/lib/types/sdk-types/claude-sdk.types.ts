@@ -76,6 +76,7 @@ export type {
   SDKAssistantMessage,
   SDKAssistantMessageError,
   SDKAuthStatusMessage,
+  SDKBackgroundTasksChangedMessage,
   SDKCompactBoundaryMessage,
   SDKElicitationCompleteMessage,
   SDKFilesPersistedEvent,
@@ -160,6 +161,7 @@ import type {
   SDKRateLimitEvent,
   SDKPromptSuggestionMessage,
   SDKAPIRetryMessage,
+  SDKBackgroundTasksChangedMessage,
   SDKTaskStartedMessage,
   SDKTaskProgressMessage,
   SDKTaskUpdatedMessage,
@@ -419,6 +421,12 @@ export function isTaskStarted(msg: SDKMessage): msg is SDKTaskStartedMessage {
   );
 }
 
+export function isBackgroundTasksChanged(
+  msg: SDKMessage,
+): msg is SDKBackgroundTasksChangedMessage {
+  return msg.type === 'system' && 'subtype' in msg && msg.subtype === 'background_tasks_changed';
+}
+
 export function isTaskProgress(msg: SDKMessage): msg is SDKTaskProgressMessage {
   return (
     msg.type === 'system' && 'subtype' in msg && msg.subtype === 'task_progress'
@@ -489,6 +497,40 @@ export function isInterruptSentinelText(
   text: string | null | undefined,
 ): boolean {
   return typeof text === 'string' && text.trim() === SDK_INTERRUPT_SENTINEL;
+}
+
+/** Model id the SDK stamps on assistant entries it writes itself. */
+export const SDK_SYNTHETIC_MODEL = '<synthetic>';
+
+/** Text of the placeholder the SDK writes to close a turn that died mid-request. */
+export const SDK_NO_RESPONSE_PLACEHOLDER = 'No response requested.';
+
+/**
+ * True for the assistant entry the SDK inserts on resume to repair an open
+ * turn: model `<synthetic>` and only `No response requested.` text blocks.
+ * The model never said it, so it must not render as a reply. A real model
+ * reply with the same text has a real model id and does not match.
+ */
+export function isSyntheticNoResponsePlaceholder(message: unknown): boolean {
+  if (typeof message !== 'object' || message === null) return false;
+  const { model, content } = message as {
+    readonly model?: unknown;
+    readonly content?: unknown;
+  };
+  if (model !== SDK_SYNTHETIC_MODEL) return false;
+  if (!Array.isArray(content) || content.length === 0) return false;
+  return content.every((block: unknown) => {
+    if (typeof block !== 'object' || block === null) return false;
+    const { type, text } = block as {
+      readonly type?: unknown;
+      readonly text?: unknown;
+    };
+    return (
+      type === 'text' &&
+      typeof text === 'string' &&
+      text.trim() === SDK_NO_RESPONSE_PLACEHOLDER
+    );
+  });
 }
 
 export function isToolUseBlock(
@@ -620,17 +662,16 @@ export function isTeammateIdleHook(
 }
 
 /**
- * Extracts `terminal_reason` from a hook input via structural narrowing.
+ * Reads the outcome from a narrowed result message.
  *
- * SDK 0.3.150 does not expose `terminal_reason` on the typed hook input
- * interfaces today; this helper extracts it via an intersection cast typed
- * against `TerminalReason`. Drop the cast when the SDK exposes the field on
- * `BaseHookInput` (forward-compat consolidation per code-style review §6).
+ * SDK 0.3.278 declares `terminal_reason` on both result variants, not on
+ * BaseHookInput, StopHookInput or StopFailureHookInput. It is optional because
+ * older producers and synthetic results may omit the outcome.
  */
-export function narrowTerminalReason(input: HookInput): TerminalReason | null {
-  const candidate = (input as { terminal_reason?: TerminalReason })
-    .terminal_reason;
-  return candidate ?? null;
+export function narrowTerminalReason(
+  message: SDKResultMessage,
+): TerminalReason | null {
+  return message.terminal_reason ?? null;
 }
 
 export type FlatStreamEventType =

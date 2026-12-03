@@ -21,6 +21,7 @@ function asLogger(mock: MockLogger): Logger {
 
 function makeService(
   requestUserPermission: jest.Mock<Promise<PermissionResult>, unknown[]>,
+  approvals?: ConstructorParameters<typeof ExitPlanModeService>[3],
 ): {
   service: ExitPlanModeService;
   logger: MockLogger;
@@ -48,12 +49,25 @@ function makeService(
     requestUserPermission as unknown as ConstructorParameters<
       typeof ExitPlanModeService
     >[2],
+    approvals,
   );
 
   return { service, logger, sent };
 }
 
 describe('ExitPlanModeService', () => {
+  it('keeps approval allowed if notification fails and logs no plan text', async () => {
+    const delegate = jest.fn<Promise<PermissionResult>, unknown[]>()
+      .mockResolvedValue({ behavior: 'allow', updatedInput: { plan: 'private plan text' } });
+    const notifyAll = jest.fn(() => { throw new Error('private plan text'); });
+    const { service, logger } = makeService(delegate, { notifyAll });
+    await expect(service.handleExitPlanMode(
+      { plan: 'private plan text' }, 'tool', 'session' as never, undefined, 'tab' as never,
+    )).resolves.toMatchObject({ behavior: 'allow' });
+    expect(notifyAll).toHaveBeenCalledWith({ plan: 'private plan text', sessionId: 'session', tabId: 'tab' });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private plan text');
+  });
+
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -71,7 +85,6 @@ describe('ExitPlanModeService', () => {
     expect(delegate).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('Invalid ExitPlanMode input'),
-      expect.anything(),
     );
   });
 

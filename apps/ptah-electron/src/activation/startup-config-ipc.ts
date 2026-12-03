@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import * as path from 'path';
 import type { DependencyContainer } from 'tsyringe';
 import {
@@ -41,16 +41,67 @@ export function registerStartupConfigIpc(
  * What `preload.ts` reads out of the main process before Angular bootstraps.
  */
 export interface StartupConfig {
+  gpuCompositing: 'hardware' | 'software' | 'disabled';
   initialView: string | null;
   workspaceRoot: string;
   workspaceName: string;
+  /** TODO(streaming-p6): remove zone fallback flag after one stable release */
+  zoneChangeDetectionFallback: boolean;
+  /** True only in the unpackaged dev instance (`electron:serve`). */
+  isDevInstance: boolean;
 }
 
 const EMPTY_STARTUP_CONFIG: StartupConfig = {
+  gpuCompositing: 'hardware',
   initialView: null,
   workspaceRoot: '',
   workspaceName: '',
+  zoneChangeDetectionFallback: false,
+  isDevInstance: false,
 };
+
+export function readIsDevInstance(): boolean {
+  return !app.isPackaged && process.env['NODE_ENV'] === 'development';
+}
+
+function readZoneChangeDetectionFallback(): boolean {
+  return process.env['PTAH_ZONE_CHANGE_DETECTION_FALLBACK'] === '1';
+}
+
+function emptyStartupConfig(): StartupConfig {
+  return {
+    ...EMPTY_STARTUP_CONFIG,
+    gpuCompositing: gpuCompositingMode(),
+    zoneChangeDetectionFallback: readZoneChangeDetectionFallback(),
+    isDevInstance: readIsDevInstance(),
+  };
+}
+
+/**
+ * Map Chromium's `gpu_compositing` feature status onto the renderer's mode.
+ *
+ * Chromium reports `enabled*` (`enabled`, `enabled_on`, `enabled_force`, ...),
+ * `*_software` when compositing falls back to the CPU, and `disabled_*` /
+ * `unavailable_*` when it is off. The renderer turns glass blur off for both
+ * `software` and `disabled`, so only a status that positively says the GPU is
+ * not compositing may leave `hardware`. A missing or unrecognised status maps
+ * to `hardware`: turning glass off on a working GPU is a visible regression,
+ * while a wrong `hardware` on a GPU-less machine only costs blur performance.
+ */
+export function gpuCompositingModeFor(
+  status: string | undefined,
+): StartupConfig['gpuCompositing'] {
+  if (!status || status.startsWith('enabled')) return 'hardware';
+  if (status.endsWith('software')) return 'software';
+  if (status.startsWith('disabled') || status.startsWith('unavailable')) {
+    return 'disabled';
+  }
+  return 'hardware';
+}
+
+function gpuCompositingMode(): StartupConfig['gpuCompositing'] {
+  return gpuCompositingModeFor(app.getGPUFeatureStatus().gpu_compositing);
+}
 
 /**
  * Answer the config question for whatever container exists RIGHT NOW.
@@ -64,23 +115,27 @@ const EMPTY_STARTUP_CONFIG: StartupConfig = {
 export function readStartupConfig(
   container: DependencyContainer | null,
 ): StartupConfig {
-  if (!container) return { ...EMPTY_STARTUP_CONFIG };
+  if (!container) return emptyStartupConfig();
   try {
     const workspaceProvider = container.resolve<IWorkspaceProvider>(
       PLATFORM_TOKENS.WORKSPACE_PROVIDER,
     );
     const resolvedRoot = workspaceProvider.getWorkspaceRoot();
-    if (!resolvedRoot) return { ...EMPTY_STARTUP_CONFIG };
+    if (!resolvedRoot) return emptyStartupConfig();
     return {
+      gpuCompositing: gpuCompositingMode(),
       initialView: null,
       workspaceRoot: resolvedRoot,
       workspaceName: path.basename(resolvedRoot),
+      // TODO(streaming-p6): remove zone fallback flag after one stable release
+      zoneChangeDetectionFallback: readZoneChangeDetectionFallback(),
+      isDevInstance: readIsDevInstance(),
     };
   } catch (error: unknown) {
     console.error(
       '[Ptah Electron] get-startup-config read failed; answering empty:',
       error instanceof Error ? error.message : String(error),
     );
-    return { ...EMPTY_STARTUP_CONFIG };
+    return emptyStartupConfig();
   }
 }

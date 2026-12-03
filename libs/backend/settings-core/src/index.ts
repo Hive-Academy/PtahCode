@@ -2,7 +2,11 @@ export { SETTINGS_TOKENS } from './di/tokens';
 export type { SecretEnvelope } from './encryption/secret-envelope';
 export { encryptValue, decryptValue } from './encryption/secret-envelope';
 export { SecretsFileStore } from './encryption/secrets-file-store';
-export type { ISettingsStore } from './ports/settings-store.interface';
+export type {
+  ISettingsStore,
+  IGlobalBatchSettingsStore,
+} from './ports/settings-store.interface';
+export { isGlobalBatchSettingsStore } from './ports/settings-store.interface';
 export type { ISettingsMigrator } from './ports/settings-migrator.interface';
 export { defineSetting } from './schema/definition';
 export type {
@@ -63,6 +67,11 @@ export { ProviderSettings } from './repositories/provider-settings';
 export { GatewaySettings } from './repositories/gateway-settings';
 export { MemorySettings } from './repositories/memory-settings';
 export { SkillSynthesisSettings } from './repositories/skill-synthesis-settings';
+export {
+  AgentModelSettings,
+  AGENT_MODEL_SETTINGS_KEY,
+} from './repositories/agent-model-settings';
+export type { AgentModelScope } from './repositories/agent-model-settings';
 export { CronSettings } from './repositories/cron-settings';
 export { TasksSettings } from './repositories/tasks-settings';
 export {

@@ -25,17 +25,14 @@ import {
   isAgentDispatchTool,
   isAgentTaskType,
 } from '@ptah-extension/shared';
-import type { StreamingState } from '@ptah-extension/chat-types';
+import {
+  parseToolInputCached,
+  parseStreamingToolInputCached,
+  streamingToolInputHead,
+  type StreamingState,
+} from '@ptah-extension/chat-types';
 import { MAX_DEPTH } from '../execution-tree.constants';
 import type { BuilderDeps } from './builder-deps';
-
-/** Result of safe JSON parsing with error tracking. */
-interface ParseResult<T> {
-  success: boolean;
-  data?: T;
-  error?: string;
-  raw?: string;
-}
 
 export function collectTools(
   deps: BuilderDeps,
@@ -172,8 +169,17 @@ export function buildToolNode(
   const inputKey = `${toolStart.toolCallId}-input`;
   const inputString = state.toolInputAccumulators.get(inputKey) || '';
   let toolInput: Record<string, unknown> | undefined;
-  if (inputString && resultEvent) {
-    const result = parseToolInput(inputString);
+  if (inputString && !resultEvent) {
+    // Still streaming: render the fields recovered so far (cached, bounded).
+    toolInput =
+      parseStreamingToolInputCached(toolStart.toolCallId, inputString) ??
+      (toolStart.toolInput && Object.keys(toolStart.toolInput).length > 0
+        ? toolStart.toolInput
+        : { __raw: streamingToolInputHead(inputString) });
+  } else if (inputString) {
+    // Shared, cached parse: `result.data` is read-only and shared with other
+    // consumers of the same tool call.
+    const result = parseToolInputCached(toolStart.toolCallId, inputString);
     if (result.success) {
       toolInput = result.data;
     } else if (
@@ -196,12 +202,6 @@ export function buildToolNode(
         });
       }
     }
-  } else if (inputString) {
-    toolInput = {
-      __streaming: true,
-      __rawSnippet:
-        inputString.substring(0, 50) + (inputString.length > 50 ? '...' : ''),
-    } as Record<string, unknown>;
   } else if (
     toolStart.toolInput &&
     Object.keys(toolStart.toolInput).length > 0
@@ -224,6 +224,7 @@ export function buildToolNode(
     toolName: toolStart.toolName,
     toolCallId: toolStart.toolCallId,
     toolOutput: resultEvent?.output,
+    isError: resultEvent?.isError,
     isPermissionRequest: resultEvent?.isPermissionRequest,
   });
 }
@@ -263,18 +264,6 @@ export function buildToolChildren(
   }
 
   return children;
-}
-
-function parseToolInput(input: string): ParseResult<Record<string, unknown>> {
-  try {
-    const parsed = JSON.parse(input);
-    if (typeof parsed !== 'object' || parsed === null) {
-      return { success: false, error: 'Not an object', raw: input };
-    }
-    return { success: true, data: parsed };
-  } catch (e) {
-    return { success: false, error: String(e), raw: input };
-  }
 }
 
 /**
@@ -356,38 +345,7 @@ function tryBuildPlaceholderAgent(
   }
 
   const placeholderAgentId = hookAgentStart?.agentId;
-  const placeholderContentBlocks = placeholderAgentId
-    ? state.agentContentBlocksMap.get(placeholderAgentId) || []
-    : [];
-
-  const placeholderSummaryContent = placeholderAgentId
-    ? state.agentSummaryAccumulators.get(placeholderAgentId) || undefined
-    : state.agentSummaryAccumulators.get(toolStart.toolCallId) || undefined;
   const stableAgentId = `agent:${toolStart.toolCallId}`;
-
-  let finalPlaceholderChildren: ExecutionNode[];
-
-  if (placeholderContentBlocks.length > 0) {
-    finalPlaceholderChildren = deps.buildInterleavedChildren(
-      stableAgentId,
-      toolStart.timestamp,
-      placeholderContentBlocks,
-      agentChildren,
-    );
-  } else if (placeholderSummaryContent && placeholderSummaryContent.trim()) {
-    finalPlaceholderChildren = [...agentChildren];
-    const summaryTextNode = createExecutionNode({
-      id: `${stableAgentId}-summary-text`,
-      type: 'text',
-      status: 'complete',
-      content: placeholderSummaryContent,
-      children: [],
-      startTime: toolStart.timestamp,
-    });
-    finalPlaceholderChildren.unshift(summaryTextNode);
-  } else {
-    finalPlaceholderChildren = [...agentChildren];
-  }
   const placeholderStats = deps.agentStats.aggregateAgentStats(
     toolStart.toolCallId,
     state,
@@ -403,7 +361,7 @@ function tryBuildPlaceholderAgent(
     type: 'agent',
     status: 'streaming',
     content: agentDescription,
-    children: finalPlaceholderChildren,
+    children: [...agentChildren],
     startTime: toolStart.timestamp,
     agentType,
     agentDescription,

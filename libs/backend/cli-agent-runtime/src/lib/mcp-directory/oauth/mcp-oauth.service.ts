@@ -11,6 +11,11 @@
  *   5. Catch the `?code=&state=` redirect, validate `state`, exchange the code
  *      (+ verifier) for tokens, and store them encrypted.
  *
+ * Time bounds: every request is capped at `OAUTH_REQUEST_TIMEOUT_MS`, and
+ * steps 1-3 together at `OAUTH_DISCOVERY_DEADLINE_MS`, so `connect()` takes at
+ * most 45 s + callback timeout (300 s) + 15 s = 360 s. `probeDiscovery()` is
+ * capped at `OAUTH_PROBE_DEADLINE_MS` (25 s).
+ *
  * Tokens are never written to disk config — only non-secret metadata goes to
  * the plaintext manifest. Errors are sanitized by the caller before crossing
  * the RPC boundary; this service never logs a token.
@@ -27,7 +32,16 @@ import {
   discoverAuthorizationServer,
   discoverAuthServerMetadata,
   registerClient,
+  selectAuthorizationScope,
+  withRequestTimeout,
+  OAuthTimeoutError,
+  OAUTH_DISCOVERY_DEADLINE_MS,
+  OAUTH_PROBE_DEADLINE_MS,
+  OAUTH_REQUEST_TIMEOUT_MS,
+  OAUTH_TIMEOUT_ERROR_NAME,
+  type AuthServerMetadata,
   type FetchLike,
+  type ProtectedResourceDiscovery,
 } from './mcp-oauth-metadata';
 import type {
   McpOAuthTokenRecord,
@@ -68,12 +82,26 @@ export interface McpOAuthServiceDeps {
   openExternal?(url: string): Promise<boolean>;
   tokenStore: McpOAuthTokenStore;
   manifest: McpOAuthInstalledManifestStore;
+  /**
+   * Transport. Defaults to the global `fetch`. Either way it is wrapped with
+   * `withRequestTimeout`, so every request this service makes is bounded.
+   */
   fetchImpl?: FetchLike;
   logger?: McpOAuthLogger;
   /** Injectable clock for tests. */
   now?: () => number;
   callbackTimeoutMs?: number;
+  /** Per-request cap. Defaults to `OAUTH_REQUEST_TIMEOUT_MS`. */
+  requestTimeoutMs?: number;
+  /** Discovery + registration cap. Defaults to `OAUTH_DISCOVERY_DEADLINE_MS`. */
+  discoveryDeadlineMs?: number;
+  /** `probeDiscovery()` cap. Defaults to `OAUTH_PROBE_DEADLINE_MS`. */
+  probeDeadlineMs?: number;
 }
+
+/** The flow step a timeout is logged against. */
+type OAuthStep =
+  'discovery' | 'registration' | 'token-exchange' | 'probe-discovery';
 
 export interface ConnectOptions {
   serverUrl: string;
@@ -91,6 +119,47 @@ export interface ConnectOptions {
    */
   clientSecret?: string;
 }
+
+/**
+ * Process-wide, per-server lock for token-store commits. The MCP directory
+ * handler and the chat-start resolver each build their own `McpOAuthService`
+ * over the same secret slots, so an instance field could not order a
+ * disconnect in one against a refresh commit in the other.
+ */
+const serverCommitLocks = new Map<string, Promise<void>>();
+
+async function withServerCommitLock<T>(
+  serverKey: string,
+  commit: () => Promise<T>,
+): Promise<T> {
+  const previous = serverCommitLocks.get(serverKey) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  serverCommitLocks.set(serverKey, tail);
+  await previous;
+  try {
+    return await commit();
+  } finally {
+    release();
+    if (serverCommitLocks.get(serverKey) === tail) {
+      serverCommitLocks.delete(serverKey);
+    }
+  }
+}
+
+/**
+ * One refresh per server at a time, process-wide for the same reason as
+ * {@link serverCommitLocks}. Concurrent session starts would each send the
+ * same refresh token; with rotating refresh tokens the second is rejected,
+ * and every refresh is a secret write.
+ */
+const refreshesInFlight = new Map<
+  string,
+  Promise<McpOAuthTokenRecord | null>
+>();
 
 /** Build a stable, filesystem/config-safe key from a server URL. */
 export function deriveMcpOAuthServerKey(serverUrl: string): string {
@@ -114,6 +183,8 @@ export class McpOAuthService {
   private readonly logger?: McpOAuthLogger;
   private readonly now: () => number;
   private readonly callbackTimeoutMs: number;
+  private readonly discoveryDeadlineMs: number;
+  private readonly probeDeadlineMs: number;
 
   constructor(deps: McpOAuthServiceDeps) {
     this.httpServerProvider = deps.httpServerProvider;
@@ -121,12 +192,70 @@ export class McpOAuthService {
     this.openExternal = deps.openExternal;
     this.tokenStore = deps.tokenStore;
     this.manifest = deps.manifest;
-    this.fetchImpl =
-      deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+    this.fetchImpl = withRequestTimeout(
+      deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike),
+      deps.requestTimeoutMs ?? OAUTH_REQUEST_TIMEOUT_MS,
+    );
     this.logger = deps.logger;
     this.now = deps.now ?? (() => Date.now());
     this.callbackTimeoutMs =
       deps.callbackTimeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS;
+    this.discoveryDeadlineMs =
+      deps.discoveryDeadlineMs ?? OAUTH_DISCOVERY_DEADLINE_MS;
+    this.probeDeadlineMs = deps.probeDeadlineMs ?? OAUTH_PROBE_DEADLINE_MS;
+  }
+
+  /**
+   * Run one flow step, logging a timeout at warn with the server and step
+   * before it propagates. The error itself already carries user-facing copy.
+   */
+  private async timedStep<T>(
+    step: OAuthStep,
+    serverUrl: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await work();
+    } catch (error: unknown) {
+      if (
+        error instanceof OAuthTimeoutError ||
+        (error instanceof Error && error.name === OAUTH_TIMEOUT_ERROR_NAME)
+      ) {
+        this.logger?.warn('MCP OAuth: request timed out', {
+          serverUrl,
+          step,
+          url: error instanceof OAuthTimeoutError ? error.url : undefined,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Discover the protected resource (auth server + the scopes it asks for) and
+   * the authorization server's metadata within `signal`.
+   */
+  private discover(
+    serverUrl: string,
+    signal: AbortSignal,
+    step: OAuthStep = 'discovery',
+  ): Promise<{
+    meta: AuthServerMetadata;
+    resource: ProtectedResourceDiscovery;
+  }> {
+    return this.timedStep(step, serverUrl, async () => {
+      const resource = await discoverAuthorizationServer(
+        serverUrl,
+        this.fetchImpl,
+        signal,
+      );
+      const meta = await discoverAuthServerMetadata(
+        resource.authorizationServer,
+        this.fetchImpl,
+        signal,
+      );
+      return { meta, resource };
+    });
   }
 
   /**
@@ -173,11 +302,9 @@ export class McpOAuthService {
       options.serverKey?.trim() || deriveMcpOAuthServerKey(serverUrl);
     const name = options.name?.trim() || new URL(serverUrl).host;
 
-    const authServer = await discoverAuthorizationServer(
-      serverUrl,
-      this.fetchImpl,
-    );
-    const meta = await discoverAuthServerMetadata(authServer, this.fetchImpl);
+    // One deadline for everything before the browser callback wait.
+    const deadline = AbortSignal.timeout(this.discoveryDeadlineMs);
+    const { meta, resource } = await this.discover(serverUrl, deadline);
 
     const pkce = generatePkceChallenge();
 
@@ -190,10 +317,15 @@ export class McpOAuthService {
       let clientSecret: string | undefined;
       const preRegisteredClientId = options.clientId?.trim();
       if (meta.registrationEndpoint) {
-        const registered = await registerClient(
-          meta.registrationEndpoint,
-          redirectUri,
-          this.fetchImpl,
+        const registrationEndpoint = meta.registrationEndpoint;
+        const registered = await this.timedStep('registration', serverUrl, () =>
+          registerClient(
+            registrationEndpoint,
+            redirectUri,
+            this.fetchImpl,
+            undefined,
+            deadline,
+          ),
         );
         clientId = registered.clientId;
         clientSecret = registered.clientSecret;
@@ -217,7 +349,10 @@ export class McpOAuthService {
         );
       }
 
-      const scope = options.scope ?? meta.scopesSupported?.join(' ');
+      // Never the authorization server's `scopes_supported`: it lists every
+      // scope the server knows, and Clerk rejects a request for one the client
+      // was not granted (`invalid_scope`, TASK_2026_HIGGSFIELD).
+      const scope = selectAuthorizationScope(options.scope, resource);
       const authorizeUrl = this.buildAuthorizeUrl(meta.authorizationEndpoint, {
         clientId,
         redirectUri,
@@ -234,19 +369,23 @@ export class McpOAuthService {
 
       const code = await callback.waitForCode(this.callbackTimeoutMs);
 
-      const token = await this.exchangeCode({
-        tokenEndpoint: meta.tokenEndpoint,
-        code,
-        redirectUri,
-        codeVerifier: pkce.codeVerifier,
-        clientId,
-        clientSecret,
-        scope,
-        resource: serverUrl,
-      });
+      const token = await this.timedStep('token-exchange', serverUrl, () =>
+        this.exchangeCode({
+          tokenEndpoint: meta.tokenEndpoint,
+          code,
+          redirectUri,
+          codeVerifier: pkce.codeVerifier,
+          clientId,
+          clientSecret,
+          scope,
+          resource: serverUrl,
+        }),
+      );
 
-      await this.tokenStore.setToken(serverKey, token);
-      this.manifest.record({ serverKey, name, serverUrl });
+      await withServerCommitLock(serverKey, async () => {
+        await this.tokenStore.setToken(serverKey, token);
+        this.manifest.record({ serverKey, name, serverUrl });
+      });
       this.logger?.debug('MCP OAuth: connected', { serverKey });
       return { serverKey };
     } finally {
@@ -270,11 +409,11 @@ export class McpOAuthService {
   async probeDiscovery(
     serverUrl: string,
   ): Promise<{ dynamicRegistration: boolean }> {
-    const authServer = await discoverAuthorizationServer(
+    const { meta } = await this.discover(
       serverUrl,
-      this.fetchImpl,
+      AbortSignal.timeout(this.probeDeadlineMs),
+      'probe-discovery',
     );
-    const meta = await discoverAuthServerMetadata(authServer, this.fetchImpl);
     return { dynamicRegistration: Boolean(meta.registrationEndpoint) };
   }
 
@@ -295,8 +434,10 @@ export class McpOAuthService {
 
   /** Delete the tokens and manifest record for a server. */
   async disconnect(serverKey: string): Promise<void> {
-    this.manifest.remove(serverKey);
-    await this.tokenStore.deleteToken(serverKey);
+    await withServerCommitLock(serverKey, async () => {
+      this.manifest.remove(serverKey);
+      await this.tokenStore.deleteToken(serverKey);
+    });
   }
 
   /**
@@ -306,7 +447,9 @@ export class McpOAuthService {
    */
   async getFreshAccessToken(serverKey: string): Promise<string | null> {
     const token = await this.tokenStore.getToken(serverKey);
-    if (!token) return null;
+    // Checked after the read: `disconnect` removes the manifest record first,
+    // so a token still in the store while its deletion runs is not handed out.
+    if (!token || !this.manifest.has(serverKey)) return null;
     if (token.expiresAt && token.expiresAt - this.now() < EXPIRY_SKEW_MS) {
       const refreshed = await this.refresh(serverKey);
       return refreshed?.accessToken ?? null;
@@ -315,7 +458,21 @@ export class McpOAuthService {
   }
 
   /** Exchange the stored refresh token for a new access token. */
-  async refresh(serverKey: string): Promise<McpOAuthTokenRecord | null> {
+  refresh(serverKey: string): Promise<McpOAuthTokenRecord | null> {
+    const inFlight = refreshesInFlight.get(serverKey);
+    if (inFlight !== undefined) return inFlight;
+    const attempt = this.refreshOnce(serverKey).finally(() => {
+      if (refreshesInFlight.get(serverKey) === attempt) {
+        refreshesInFlight.delete(serverKey);
+      }
+    });
+    refreshesInFlight.set(serverKey, attempt);
+    return attempt;
+  }
+
+  private async refreshOnce(
+    serverKey: string,
+  ): Promise<McpOAuthTokenRecord | null> {
     const token = await this.tokenStore.getToken(serverKey);
     if (!token?.refreshToken) return null;
 
@@ -343,6 +500,8 @@ export class McpOAuthService {
     } catch (error: unknown) {
       this.logger?.warn('MCP OAuth: refresh request failed', {
         serverKey,
+        step: 'refresh',
+        tokenEndpoint: token.tokenEndpoint,
         error: error instanceof Error ? error.message : String(error),
       });
       return null;
@@ -352,7 +511,21 @@ export class McpOAuthService {
         serverKey,
         status: resp.status,
       });
-      return null;
+      // Another window or process may have rotated the refresh token first,
+      // which is why this one was rejected; its stored result is still valid
+      // while the server stays connected and the token is unexpired.
+      return withServerCommitLock(serverKey, async () => {
+        if (!this.manifest.has(serverKey)) return null;
+        const stored = await this.tokenStore.getToken(serverKey);
+        if (!stored || stored.refreshToken === token.refreshToken) return null;
+        if (
+          stored.expiresAt &&
+          stored.expiresAt - this.now() < EXPIRY_SKEW_MS
+        ) {
+          return null;
+        }
+        return stored;
+      });
     }
 
     const data = asRecord(await resp.json());
@@ -366,8 +539,19 @@ export class McpOAuthService {
       expiresAt: expiresIn ? this.now() + expiresIn * 1000 : undefined,
       scope: str(data['scope']) ?? token.scope,
     };
-    await this.tokenStore.setToken(serverKey, updated);
-    return updated;
+    // The connection may have changed while the token endpoint answered. A
+    // disconnect must not be undone, and a reconnect's newer token must not be
+    // overwritten by this refresh of the old one. The check and the write run
+    // under the same lock as connect/disconnect, so nothing interleaves.
+    return withServerCommitLock(serverKey, async () => {
+      if (!this.manifest.has(serverKey)) return null;
+      const current = await this.tokenStore.getToken(serverKey);
+      if (current?.refreshToken !== token.refreshToken) {
+        return current;
+      }
+      await this.tokenStore.setToken(serverKey, updated);
+      return updated;
+    });
   }
 
   private buildAuthorizeUrl(

@@ -1,12 +1,22 @@
 import crossSpawn from 'cross-spawn';
-import { spawn } from 'child_process';
 import * as os from 'os';
 import which from 'which';
-import type { IProcessSpawner } from '@ptah-extension/platform-core';
+import {
+  killProcessTree,
+  type IProcessSpawner,
+} from '@ptah-extension/platform-core';
 import type { Logger } from '../logging';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 10_000;
-export const WORKTREE_GIT_TIMEOUT_MS = 300_000;
+/**
+ * Budget for `git worktree add` / `remove` and other full-checkout calls.
+ *
+ * A checkout writes the whole tree (~15k files). On a contended spinning
+ * disk this was measured at 13 min, so the former 5 min budget killed git
+ * mid-checkout and left a locked, half-written worktree behind. 30 min
+ * covers slow disks; a hung git is still stopped eventually.
+ */
+export const WORKTREE_GIT_TIMEOUT_MS = 1_800_000;
 
 /** Combined stdout + stderr a git child may produce before it is killed. */
 export const DEFAULT_GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -17,6 +27,21 @@ export const DEFAULT_GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
  * thread; a status past this size is a repository nobody can review anyway.
  */
 export const GIT_STATUS_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Per-call budget for the three reads of one status refresh — `git status`
+ * plus the two `diff --numstat` calls `GitInfoService.computeGitInfo` makes.
+ *
+ * git answers these in well under a second even on a large repository
+ * (measured ~180 ms on the main checkout), so the default
+ * {@link DEFAULT_GIT_TIMEOUT_MS} of 10 s was never meant to bind. But under
+ * host contention (many agents spawning processes in the same repository)
+ * process creation and event-loop lag stretch even a trivial `git rev-parse`
+ * past 10 s, and every refresh then reports "unavailable (timeout)".
+ * 30 s rides out those stalls while staying below `LONG_GIT_CALL_MS`, so the
+ * reads keep the gate's interactive lane.
+ */
+export const GIT_STATUS_TIMEOUT_MS = 30_000;
 
 /** Git children allowed to run at once across the whole process. */
 export const DEFAULT_GIT_MAX_CONCURRENT = 4;
@@ -33,6 +58,21 @@ export const MIN_GIT_MAX_CONCURRENT = 2;
  * {@link WORKTREE_GIT_TIMEOUT_MS}) and is gated like background work.
  */
 const LONG_GIT_CALL_MS = 60_000;
+
+/**
+ * Longest a short git call waits for a slot when its caller set neither a
+ * `queueDeadline` nor a `signal`. It is below the renderer's 75 s RPC budget,
+ * so a call whose caller already gave up is dropped with
+ * {@link GitQueueDeadlineError} instead of spawning git late. Long calls
+ * (timeout above 60 s, e.g. worktree commands) are exempt.
+ */
+export const DEFAULT_GIT_QUEUE_WAIT_MS = 60_000;
+
+/**
+ * A background waiter that has waited this long is served ahead of newer
+ * interactive work, so a steady interactive stream cannot starve it.
+ */
+export const BACKGROUND_AGING_MS = 5_000;
 
 /**
  * How long a killed child may keep its gate slot while it dies. The slot is
@@ -64,6 +104,58 @@ export class GitOutputLimitError extends Error {
   }
 }
 
+/**
+ * Rejection for a git child that ran past its timeout. The child has already
+ * been told to die when this is thrown; its slot is held until it does. The
+ * message keeps the `git <sub> timed out after <n>ms` shape that existing
+ * callers classify on.
+ */
+export class GitTimeoutError extends Error {
+  readonly code = 'GIT_TIMEOUT' as const;
+
+  constructor(
+    readonly subcommand: string | undefined,
+    readonly timeoutMs: number,
+  ) {
+    super(`git ${subcommand} timed out after ${timeoutMs}ms`);
+    this.name = 'GitTimeoutError';
+  }
+}
+
+/**
+ * Rejection for a git call whose `signal` aborted before it finished. Thrown
+ * without spawning when the abort came first; otherwise the child is killed
+ * through the same path as a timeout.
+ */
+export class GitCancelledError extends Error {
+  readonly code = 'GIT_CANCELLED' as const;
+
+  constructor(readonly subcommand: string | undefined) {
+    super(`git ${subcommand} was cancelled`);
+    this.name = 'GitCancelledError';
+  }
+}
+
+export class GitQueueDeadlineError extends Error {
+  readonly code = 'GIT_QUEUE_DEADLINE' as const;
+  constructor(readonly subcommand: string | undefined) {
+    super(`git ${subcommand} queue deadline expired before spawn`);
+    this.name = 'GitQueueDeadlineError';
+  }
+}
+
+/**
+ * git's C-locale message when another process holds the index lock, e.g.
+ * `fatal: Unable to create '/repo/.git/index.lock': File exists.`
+ * `execGit` pins `LC_ALL=C`, so the English text is stable.
+ */
+const INDEX_LOCK_FAILURE = /Unable to create '.*index\.lock': File exists/;
+
+/** True when `stderr` says git could not take `index.lock` because it exists. */
+export function isIndexLockFailure(stderr: string): boolean {
+  return INDEX_LOCK_FAILURE.test(stderr);
+}
+
 /** Gives a gate slot back. Idempotent: a second call does nothing. */
 export type GitSlotRelease = () => void;
 
@@ -78,6 +170,17 @@ interface GitSlotWaiter {
   readonly enqueuedAt: number;
   readonly lane: GitGateLane;
   readonly grant: (release: GitSlotRelease) => void;
+  readonly reject: (error: Error) => void;
+  readonly deadline?: number;
+  readonly signal?: AbortSignal;
+  readonly subcommand?: string;
+  cleanup?: () => void;
+}
+
+export interface GitQueueOptions {
+  deadline?: number;
+  signal?: AbortSignal;
+  subcommand?: string;
 }
 
 /**
@@ -200,6 +303,11 @@ export class GitProcessGate {
     return MIN_GIT_MAX_CONCURRENT;
   }
 
+  /** A git-related notice from outside the gate; held until a logger exists. */
+  warnHost(message: string): void {
+    this.notify(message);
+  }
+
   private notify(message: string): void {
     if (this.warn) this.warn(message);
     else this.heldNotices.push(message);
@@ -209,18 +317,47 @@ export class GitProcessGate {
   acquire(
     workspace: string,
     lane: GitGateLane = 'interactive',
+    options: GitQueueOptions = {},
   ): Promise<GitSlotRelease> {
-    return new Promise((grant) => {
+    return new Promise((grant, reject) => {
+      if (options.signal?.aborted) {
+        reject(new GitCancelledError(options.subcommand));
+        return;
+      }
+      if (options.deadline !== undefined && options.deadline <= this.now()) {
+        reject(new GitQueueDeadlineError(options.subcommand));
+        return;
+      }
       const queues = this.queues[lane];
-      const waiter: GitSlotWaiter = { enqueuedAt: this.now(), lane, grant };
+      const waiter: GitSlotWaiter = { enqueuedAt: this.now(), lane, grant, reject, ...options };
       const queue = queues.get(workspace);
       if (queue) queue.push(waiter);
       else queues.set(workspace, [waiter]);
+      const drop = (error: Error): void => {
+        const pending = queues.get(workspace);
+        const index = pending?.indexOf(waiter) ?? -1;
+        if (index < 0 || !pending) return;
+        pending.splice(index, 1);
+        if (pending.length === 0) queues.delete(workspace);
+        waiter.cleanup?.();
+        reject(error);
+      };
+      const onAbort = (): void => drop(new GitCancelledError(options.subcommand));
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = options.deadline === undefined ? undefined : setTimeout(
+        () => drop(new GitQueueDeadlineError(options.subcommand)),
+        Math.max(0, options.deadline - this.now()),
+      );
+      waiter.cleanup = () => {
+        options.signal?.removeEventListener('abort', onAbort);
+        if (timer) clearTimeout(timer);
+      };
       this.dispatch();
     });
   }
 
   private admit(waiter: GitSlotWaiter): void {
+    waiter.cleanup?.();
     this.live++;
     if (waiter.lane === 'background') this.backgroundLive++;
     const waited = this.now() - waiter.enqueuedAt;
@@ -248,20 +385,38 @@ export class GitProcessGate {
         this.backgroundLive < this.maxConcurrent - 1
           ? this.head('background')
           : undefined;
-      const chosen =
-        interactive && background
-          ? interactive[1][0].enqueuedAt <= background[1][0].enqueuedAt
-            ? interactive
-            : background
-          : (interactive ?? background);
+      const chosen = this.pickLane(interactive, background);
       if (!chosen) return;
       const [workspace, queue] = chosen;
       const waiter = queue.shift() as GitSlotWaiter;
       const queues = this.queues[waiter.lane];
       queues.delete(workspace);
       if (queue.length > 0) queues.set(workspace, queue);
+      if (waiter.signal?.aborted || (waiter.deadline !== undefined && waiter.deadline <= this.now())) {
+        waiter.cleanup?.();
+        waiter.reject(waiter.signal?.aborted
+          ? new GitCancelledError(waiter.subcommand)
+          : new GitQueueDeadlineError(waiter.subcommand));
+        continue;
+      }
       this.admit(waiter);
     }
+  }
+
+  /**
+   * Interactive work goes first, except that a background head which has
+   * waited at least {@link BACKGROUND_AGING_MS}, and longer than the
+   * interactive head, is served next so watcher refreshes cannot starve.
+   */
+  private pickLane(
+    interactive: [string, GitSlotWaiter[]] | undefined,
+    background: [string, GitSlotWaiter[]] | undefined,
+  ): [string, GitSlotWaiter[]] | undefined {
+    if (!interactive || !background) return interactive ?? background;
+    const interactiveSince = interactive[1][0]?.enqueuedAt ?? Number.POSITIVE_INFINITY;
+    const backgroundSince = background[1][0]?.enqueuedAt ?? Number.POSITIVE_INFINITY;
+    const aged = this.now() - backgroundSince >= BACKGROUND_AGING_MS;
+    return aged && backgroundSince < interactiveSince ? background : interactive;
   }
 
   private reportSaturation(waitedMs: number): void {
@@ -312,6 +467,11 @@ function gitProcessGate(): GitProcessGate {
  */
 export function configureGitProcessGate(config: GitProcessGateConfig): void {
   gitProcessGate().configure(config);
+}
+
+/** Warn through the host logger wired by {@link configureGitProcessGate}. */
+export function warnThroughGitProcessGate(message: string): void {
+  gitProcessGate().warnHost(message);
 }
 
 /**
@@ -401,7 +561,15 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
 };
 
 export interface ExecGitOptions {
+  /** Persist a managed mutation fence before a Git child may be started. */
+  beforeSpawn?: () => void;
+  /** Observe the PID once the spawning thread reports it. */
+  onSpawn?: (pid: number) => void | Promise<void>;
+  /** Observe closure of the Git child and its inherited output pipes. */
+  onClose?: () => void | Promise<void>;
   timeoutMs?: number;
+  /** Absolute wall-clock time at which a queued call is no longer useful. */
+  queueDeadline?: number;
   /**
    * Payload written to the child's stdin before the pipe is closed. Required
    * by subcommands that read a patch or blob from standard input
@@ -436,11 +604,46 @@ export interface ExecGitOptions {
    */
   maxOutputBytes?: number;
   /**
+   * Keep only about the last this-many bytes of each stream (whole chunks,
+   * so at most one pipe chunk more) instead of all of it. Memory then stays
+   * bounded however much the child prints, so `maxOutputBytes` is not
+   * enforced: the timeout bounds the run. For a command whose output is
+   * watched through `onOutput` and only its end matters (`git commit` with
+   * hooks).
+   */
+  keepOutputTailBytes?: number;
+  /**
    * `'background'` lowers the child to below-normal OS priority once its pid
    * is known, best-effort. For work nobody is waiting on (a watcher-driven
    * status refresh); user-initiated commands leave it unset.
    */
   priority?: 'normal' | 'background';
+  /**
+   * Cancels the call. Aborted before a slot is granted: rejects with
+   * {@link GitCancelledError} without spawning, and a slot granted later is
+   * handed straight back. Aborted while the child runs: the child is killed
+   * exactly as on a timeout (its slot is held until it exits) and the call
+   * rejects with {@link GitCancelledError}. Aborted after the call settled:
+   * nothing happens.
+   */
+  signal?: AbortSignal;
+  /**
+   * Observer for live output, called with each decoded chunk as it arrives.
+   * Each stream has its own streaming UTF-8 decoder, so a multi-byte character
+   * split across chunks arrives whole in one call. The full output is still
+   * collected and returned as usual. Not called for output past
+   * `maxOutputBytes` or after the call settled.
+   */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+  /**
+   * Called once when the git process itself has exited — including one killed
+   * after the call already rejected on a timeout or abort. It fires on `exit`,
+   * not `close`: a process git started may outlive it and hold the output
+   * pipes (on Windows an MSYS program a hook had exec'd escapes the tree
+   * kill), and git's own exit is what ends its hold on the repository.
+   * Never called twice, and never for a spawn error alone.
+   */
+  onExit?: () => void;
 }
 
 export interface ExecGitResult {
@@ -478,6 +681,8 @@ interface GitChildHandle {
   readonly whenSpawned: Promise<number | undefined>;
   isKilled(): boolean;
   kill(signal: NodeJS.Signals): void;
+  /** git itself exited; its stdio may still be held by processes it started. */
+  onExit(listener: () => void): void;
   onClose(listener: (code: number | null) => void): void;
   onError(listener: (error: Error) => void): void;
 }
@@ -510,6 +715,7 @@ function spawnGitChild(
       kill: (signal) => {
         handle.kill(signal);
       },
+      onExit: (listener) => handle.on('exit', () => listener()),
       onClose: (listener) => handle.on('close', (code) => listener(code)),
       onError: (listener) => handle.on('error', listener),
     };
@@ -519,6 +725,7 @@ function spawnGitChild(
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
+    windowsHide: true,
   });
   return {
     stdin: child.stdin,
@@ -529,6 +736,9 @@ function spawnGitChild(
     kill: (signal) => {
       child.kill(signal);
     },
+    onExit: (listener) => {
+      child.on('exit', () => listener());
+    },
     onClose: (listener) => {
       child.on('close', (code: number | null) => listener(code));
     },
@@ -536,23 +746,6 @@ function spawnGitChild(
       child.on('error', listener);
     },
   };
-}
-
-function killProcessTree(pid: number | undefined): void {
-  if (pid === undefined) return;
-  if (process.platform === 'win32') {
-    try {
-      const killer = spawn('taskkill', ['/F', '/T', '/PID', String(pid)], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      killer.on('error', () => {
-        /* taskkill not available; child.kill above is best-effort */
-      });
-    } catch {
-      /* swallow — child.kill() was already attempted by caller */
-    }
-  }
 }
 
 /** Best-effort below-normal OS priority for a background git child. */
@@ -590,13 +783,28 @@ export async function execGitBuffer(
   cwd: string,
   options?: ExecGitOptions,
 ): Promise<ExecGitBufferResult> {
+  const long = (options?.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS) > LONG_GIT_CALL_MS;
   const lane: GitGateLane =
-    options?.priority === 'background' ||
-    (options?.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS) > LONG_GIT_CALL_MS
-      ? 'background'
-      : 'interactive';
-  const release = await gitProcessGate().acquire(cwd, lane);
+    options?.priority === 'background' || long ? 'background' : 'interactive';
+  const signal = options?.signal;
+  if (signal?.aborted) throw new GitCancelledError(args[0]);
+  const deadline =
+    options?.queueDeadline ??
+    (signal || long ? undefined : Date.now() + DEFAULT_GIT_QUEUE_WAIT_MS);
+  const release = await gitProcessGate().acquire(cwd, lane, {
+    signal, deadline, subcommand: args[0],
+  });
   return runGitChild(args, cwd, options, release);
+}
+
+/**
+ * `bytes` from its first UTF-8 character start: leading continuation bytes
+ * (0x80-0xBF), left by a cut inside a multi-byte character, are skipped.
+ */
+function fromCharBoundary(bytes: Buffer): Buffer {
+  let start = 0;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return start === 0 ? bytes : bytes.subarray(start);
 }
 
 /**
@@ -613,9 +821,19 @@ function runGitChild(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
   const maxOutputBytes =
     options?.maxOutputBytes ?? DEFAULT_GIT_MAX_OUTPUT_BYTES;
+  const signal = options?.signal;
+  const onOutput = options?.onOutput;
   return new Promise((resolve, reject) => {
+    // The abort may land between the slot grant and this call; nothing is
+    // spawned then, and the slot goes straight back.
+    if (signal?.aborted) {
+      release();
+      reject(new GitCancelledError(args[0]));
+      return;
+    }
     let child: GitChildHandle;
     try {
+      options?.beforeSpawn?.();
       child = spawnGitChild(
         args,
         cwd,
@@ -634,8 +852,18 @@ function runGitChild(
     let outputBytes = 0;
     let settled = false;
     let exited = false;
+    /** git itself exited (`exit`); `exited` waits for its pipes (`close`). */
+    let exitNotified = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
 
+    if (options?.onSpawn) {
+      // degradation-audit: optional-capability — spawn observers do not determine the Git result.
+      void child.whenSpawned
+        .then((pid) => {
+          if (pid !== undefined) return options.onSpawn?.(pid);
+        })
+        .catch(() => undefined);
+    }
     if (options?.priority === 'background') {
       void child.whenSpawned.then((pid) => lowerProcessPriority(pid, exited));
     }
@@ -655,55 +883,172 @@ function runGitChild(
      * closes or the grace runs out, escalating to SIGKILL first.
      */
     const terminate = (): void => {
-      child.kill('SIGTERM');
       // Off-thread the pid is not known synchronously, so the tree kill waits
       // for it rather than reading a field that would still be `undefined`.
-      void child.whenSpawned.then((pid) => {
-        if (!exited) killProcessTree(pid);
-      });
+      if (process.platform === 'win32') {
+        // Tree first. `kill` is TerminateProcess on git.exe alone, and once
+        // git.exe is gone `taskkill /T` can no longer find its children (a
+        // hook's sh.exe and whatever it started): they would live on, holding
+        // the output pipes and the repository. `kill` then only backs up a
+        // tree kill that failed. An MSYS program the hook shell had exec'd is
+        // re-parented to an exited stub and escapes any Windows tree walk; it
+        // ends on its own, and the hook script around it is already dead.
+        void child.whenSpawned
+          .then(async (pid) => {
+            try {
+              if (!exitNotified && pid !== undefined) {
+                await killProcessTree(pid);
+              }
+            } finally {
+              if (!exitNotified) child.kill('SIGTERM');
+            }
+          })
+          .catch(() => {
+            // degradation-audit: reported - a failed tree kill has still
+            // fallen through to `kill` above; a child that outlives both is
+            // SIGKILLed by `armReleaseGrace` below, and the caller already
+            // holds the timeout or cancellation error that started this.
+          });
+      } else {
+        // SIGTERM first on POSIX: git removes its own lock files on the way out.
+        child.kill('SIGTERM');
+        void child.whenSpawned.then((pid) => {
+          if (!exited && pid !== undefined) void killProcessTree(pid);
+        });
+      }
       armReleaseGrace(() => {
         if (!child.isKilled()) child.kill('SIGKILL');
       });
     };
 
+    const onAbortSignal = (): void => {
+      abort(new GitCancelledError(args[0]));
+    };
+
+    /** Stop the timeout clock and the abort listener once the call settles. */
+    const finish = (): void => {
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbortSignal);
+    };
+
     /** Settle with `error` and kill the child; its slot stays held. */
     const abort = (error: Error): void => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      finish();
       terminate();
       reject(error);
     };
 
     const timer = setTimeout(() => {
-      abort(new Error(`git ${args[0]} timed out after ${timeoutMs}ms`));
+      abort(new GitTimeoutError(args[0], timeoutMs));
     }, timeoutMs);
     timer.unref?.();
+    signal?.addEventListener('abort', onAbortSignal, { once: true });
+
+    const stdoutDecoder = onOutput ? new TextDecoder('utf-8') : undefined;
+    const stderrDecoder = onOutput ? new TextDecoder('utf-8') : undefined;
+
+    /** Hand decoded text to the observer; its failure never fails the run. */
+    const emitOutput = (stream: 'stdout' | 'stderr', text: string): void => {
+      if (!onOutput || text.length === 0) return;
+      try {
+        onOutput(stream, text);
+      } catch {
+        // degradation-audit: optional-capability - `onOutput` only observes;
+        // a throwing observer must not become an unhandled error inside the
+        // stream's `data` event or change the git result the caller awaits.
+      }
+    };
+
+    const keepTailBytes = options?.keepOutputTailBytes;
+    const keptBytes = { stdout: 0, stderr: 0 };
+    /** Whether a stream's leading chunks were dropped by {@link keepTail}. */
+    const cut = { stdout: false, stderr: false };
+
+    /** Keep `data`, then drop whole leading chunks the tail no longer needs. */
+    const keepTail = (
+      chunks: Buffer[],
+      stream: 'stdout' | 'stderr',
+      data: Buffer,
+      tailBytes: number,
+    ): void => {
+      chunks.push(data);
+      keptBytes[stream] += data.byteLength;
+      while (
+        chunks.length > 1 &&
+        keptBytes[stream] - chunks[0].byteLength >= tailBytes
+      ) {
+        keptBytes[stream] -= chunks[0].byteLength;
+        chunks.shift();
+        cut[stream] = true;
+      }
+    };
+
+    /** A stream's kept bytes; a cut tail starts at a character boundary. */
+    const keptOutput = (
+      chunks: Buffer[],
+      stream: 'stdout' | 'stderr',
+    ): Buffer => {
+      const kept = Buffer.concat(chunks);
+      return cut[stream] ? fromCharBoundary(kept) : kept;
+    };
 
     const collect =
-      (chunks: Buffer[]) =>
+      (
+        chunks: Buffer[],
+        stream: 'stdout' | 'stderr',
+        decoder: TextDecoder | undefined,
+      ) =>
       (data: Buffer): void => {
         if (settled) return;
-        outputBytes += data.byteLength;
-        if (outputBytes > maxOutputBytes) {
-          abort(new GitOutputLimitError(args[0], maxOutputBytes));
-          return;
+        if (keepTailBytes === undefined) {
+          outputBytes += data.byteLength;
+          if (outputBytes > maxOutputBytes) {
+            abort(new GitOutputLimitError(args[0], maxOutputBytes));
+            return;
+          }
+          chunks.push(data);
+        } else {
+          keepTail(chunks, stream, data, keepTailBytes);
         }
-        chunks.push(data);
+        if (decoder) emitOutput(stream, decoder.decode(data, { stream: true }));
       };
-    child.stdout?.on('data', collect(stdoutChunks));
-    child.stderr?.on('data', collect(stderrChunks));
+    child.stdout?.on('data', collect(stdoutChunks, 'stdout', stdoutDecoder));
+    child.stderr?.on('data', collect(stderrChunks, 'stderr', stderrDecoder));
+
+    const notifyExit = (): void => {
+      if (exitNotified) return;
+      exitNotified = true;
+      try {
+        options?.onExit?.();
+      } catch {
+        // degradation-audit: optional-capability - `onExit` only observes; a
+        // throwing observer must not change the result the caller awaits.
+      }
+    };
+    child.onExit(notifyExit);
 
     child.onClose((code: number | null) => {
       exited = true;
+      try {
+        // degradation-audit: optional-capability — an async observer can fail after closure.
+        void Promise.resolve(options?.onClose?.()).catch(() => undefined);
+      } catch {
+        // degradation-audit: optional-capability — release the slot even if the closure observer throws.
+      }
       if (graceTimer) clearTimeout(graceTimer);
       release();
+      notifyExit(); // `close` without a prior `exit` still counts, once
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      finish();
+      // Flush any bytes a decoder still holds; a truncated final sequence
+      // decodes to U+FFFD, the same as the returned buffer would.
+      if (stdoutDecoder) emitOutput('stdout', stdoutDecoder.decode());
+      if (stderrDecoder) emitOutput('stderr', stderrDecoder.decode());
       resolve({
-        stdout: Buffer.concat(stdoutChunks),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        stdout: keptOutput(stdoutChunks, 'stdout'),
+        stderr: keptOutput(stderrChunks, 'stderr').toString('utf8'),
         exitCode: code ?? 1,
       });
     });
@@ -717,8 +1062,7 @@ function runGitChild(
         else if (!exited) terminate();
       });
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      finish();
       reject(error);
     });
 

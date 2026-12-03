@@ -37,9 +37,55 @@ import {
 } from '@ptah-extension/skill-synthesis';
 
 import {
+  captureShutdownHandles,
+  isBackgroundLearningPaused,
   logBootDegradationSummary,
   reportStartupBootFailure,
+  runEmbedderWarmup,
 } from './wire-runtime';
+import { BootCoordinator } from './boot-coordinator';
+
+describe('shutdown handle capture', () => {
+  it('continues capturing after SDK adapter resolution fails', () => {
+    const failure = new Error('adapter unavailable');
+    const logger = { warn: jest.fn() };
+    const disposer = { dispose: jest.fn() };
+    const container = rootContainer.createChildContainer();
+    container.register(SDK_TOKENS.SDK_AGENT_ADAPTER, {
+      useFactory: () => {
+        throw failure;
+      },
+    });
+    // Same global key as CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_REGISTRY. Importing
+    // that lib here loads `marked`, which this Jest config does not map.
+    container.register(Symbol.for('SdkPtahCliRegistry'), { useValue: disposer });
+    container.register(TOKENS.AGENT_PROCESS_MANAGER, { useValue: disposer });
+    const coordinator = new BootCoordinator();
+    captureShutdownHandles(container, coordinator, logger);
+    expect(coordinator.refs.sdkAdapter).toBeNull();
+    expect(coordinator.refs.cliRegistry).toBe(disposer);
+    expect(coordinator.refs.agentProcessManager).toBe(disposer);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[Ptah Electron] SDK adapter eager resolve failed (non-fatal)', failure);
+  });
+
+  it('captures the tree-sitter parser phase 2 already built, without building another', () => {
+    const logger = { warn: jest.fn() };
+    const parser = { dispose: jest.fn() };
+    const container = rootContainer.createChildContainer();
+    container.register(TOKENS.TREE_SITTER_PARSER_SERVICE, { useValue: parser });
+    const coordinator = new BootCoordinator();
+    captureShutdownHandles(container, coordinator, logger);
+    expect(coordinator.refs.treeSitterParser).toBe(parser);
+    expect(parser.dispose).not.toHaveBeenCalled();
+  });
+
+  it('leaves the tree-sitter ref null when no parser is registered', () => {
+    const coordinator = new BootCoordinator();
+    captureShutdownHandles(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
+    expect(coordinator.refs.treeSitterParser).toBeNull();
+  });
+});
 
 function buildTestContainer(): DependencyContainer {
   const c = rootContainer.createChildContainer();
@@ -137,6 +183,12 @@ function buildTestContainer(): DependencyContainer {
     },
     { lifecycle: Lifecycle.Singleton },
   );
+  c.register(SDK_TOKENS.SDK_TOOL_OUTPUT_CAPPER, {
+    useValue: { cap: jest.fn() },
+  });
+  c.register(TOKENS.SUBAGENT_REGISTRY_SERVICE, {
+    useValue: { get: jest.fn() },
+  });
   c.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_HOOK_HANDLER,
     {
@@ -228,20 +280,6 @@ function buildTestContainer(): DependencyContainer {
         success: true,
         memoriesUpserted: 0,
         topMemoryIds: [],
-      }),
-      pushEvent: jest.fn(),
-      recentEvents: jest.fn(() => []),
-      lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
-    },
-  });
-
-  c.register(SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE, {
-    useValue: {
-      start: jest.fn().mockResolvedValue(undefined),
-      stop: jest.fn(),
-      analyzeSession: jest.fn().mockResolvedValue({
-        success: true,
-        candidatesPromoted: 0,
       }),
       pushEvent: jest.fn(),
       recentEvents: jest.fn(() => []),
@@ -634,5 +672,94 @@ describe('reportStartupBootFailure (TASK_2026_383 task 2.2)', () => {
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(report).not.toHaveBeenCalled();
     bare.clearInstances();
+  });
+});
+
+/**
+ * Row M15 (TASK_2026_620 B-P): memory and skills share one embedder, so the
+ * warmup runs while EITHER switch is on and is skipped only when both are
+ * paused.
+ */
+describe('runEmbedderWarmup pause gate (TASK_2026_620 M15)', () => {
+  let warmupContainer: DependencyContainer;
+  let warmup: jest.Mock;
+  let logSpy: jest.SpyInstance;
+
+  function setSwitches(
+    memory: boolean | undefined,
+    skills: boolean | undefined,
+  ) {
+    const values: Record<string, boolean | undefined> = {
+      'memory.enabled': memory,
+      'skillSynthesis.enabled': skills,
+    };
+    warmupContainer.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      useValue: {
+        getConfiguration: jest.fn(
+          <T>(_section: string, key: string, fallback?: T): T | undefined =>
+            values[key] === undefined ? fallback : (values[key] as T),
+        ),
+      },
+    });
+  }
+
+  beforeEach(() => {
+    warmupContainer = buildTestContainer();
+    warmup = jest.fn().mockResolvedValue(undefined);
+    warmupContainer.register(PERSISTENCE_TOKENS.EMBEDDER, {
+      useValue: { warmup },
+    });
+    logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+    warmupContainer.clearInstances();
+  });
+
+  it.each<[string, boolean | undefined, boolean | undefined]>([
+    ['both on', true, true],
+    ['memory paused, skills on', false, true],
+    ['memory on, skills paused', true, false],
+    ['neither key set (defaults on)', undefined, undefined],
+  ])('warms the embedder when %s', async (_name, memory, skills) => {
+    setSwitches(memory, skills);
+
+    await runEmbedderWarmup(warmupContainer);
+
+    expect(warmup).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the warmup, with one log line, only when both are paused', async () => {
+    setSwitches(false, false);
+
+    await runEmbedderWarmup(warmupContainer);
+
+    expect(warmup).not.toHaveBeenCalled();
+    const logger = warmupContainer.resolve(TOKENS.LOGGER) as unknown as {
+      info: jest.Mock;
+    };
+    expect(logger.info).toHaveBeenCalledWith(
+      '[Ptah Electron] Embedder warmup skipped — memory and skills are both paused',
+    );
+  });
+
+  it('isBackgroundLearningPaused reads both master keys under the ptah section', () => {
+    const getConfiguration = jest.fn(
+      <T>(_section: string, _key: string, _fallback?: T): T | undefined =>
+        false as unknown as T,
+    );
+
+    expect(isBackgroundLearningPaused({ getConfiguration })).toBe(true);
+    expect(getConfiguration).toHaveBeenCalledWith(
+      'ptah',
+      'memory.enabled',
+      true,
+    );
+    expect(getConfiguration).toHaveBeenCalledWith(
+      'ptah',
+      'skillSynthesis.enabled',
+      true,
+    );
   });
 });

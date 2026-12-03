@@ -18,7 +18,7 @@
  * Extracted from ChatStore refactoring.
  */
 
-import { Injectable, inject } from '@angular/core';
+import { DestroyRef, Injectable, inject } from '@angular/core';
 import {
   ClaudeRpcService,
   VSCodeService,
@@ -27,18 +27,28 @@ import {
   PtahCliStateService,
   AuthStateService,
 } from '@ptah-extension/core';
-import type { RpcResult } from '@ptah-extension/core';
+import type { AuthRequiredBannerOrigin, RpcResult } from '@ptah-extension/core';
 import {
   createExecutionChatMessage,
   SessionId,
   EffortLevel,
+  normalizeWorkspaceRoot,
+  CHAT_ADMISSION_RPC_MARGIN_MS,
 } from '@ptah-extension/shared';
+import type { ChatContinueResult } from '@ptah-extension/shared';
 import {
+  ABORT_REASON_SUPERSEDED,
+  ABORT_REASON_TAB_RESET,
   ConversationRegistry,
   deriveSessionTitle,
   TabId,
   TabManagerService,
   TabSessionBinding,
+  CommandCenterSendLockService,
+  commandCenterPersonaFor,
+  type QueuedFollowUpRef,
+  resolveTabModel,
+  resolveTabEffort,
 } from '@ptah-extension/chat-state';
 import {
   SessionManager,
@@ -46,7 +56,38 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
 import { UltracodeStateService } from './ultracode-state.service';
-import type { SendMessageOptions } from '@ptah-extension/chat-types';
+import type {
+  SendMessageOptions,
+  SessionStatus,
+  TabState,
+} from '@ptah-extension/chat-types';
+import {
+  CARRY_OVER_BUSY_TEXT,
+  ProviderCarryOverService,
+  type CarryOverCompactResult,
+} from './provider-carry-over.service';
+import { ProviderSessionResumeNoticeService } from './provider-session-resume-notice.service';
+
+/**
+ * `/compact` fails closed with this text when its carry-over check failed and
+ * the tab's session is known to belong to another provider (decisions.md row
+ * 38, P4 = A): today's path would compact on the old provider.
+ */
+export const CARRY_OVER_CHECK_FAILED_TEXT =
+  "Couldn't check this conversation. Try /compact again.";
+
+/**
+ * Whether `content` is the `/compact` slash command, parsed as the host does
+ * (E43): a leading `/` and a letter, and the command name up to the first
+ * space (or the end) is exactly `compact`. Arguments are allowed but are not
+ * forwarded to a carry-over (Decision K21).
+ */
+export function isCompactCommand(content: string): boolean {
+  const text = content.trim();
+  if (!/^\/[a-zA-Z]/.test(text)) return false;
+  const end = text.indexOf(' ');
+  return (end === -1 ? text.slice(1) : text.slice(1, end)) === 'compact';
+}
 
 /**
  * Structured outcome of a send attempt.
@@ -54,7 +95,7 @@ import type { SendMessageOptions } from '@ptah-extension/chat-types';
  * `success: false` covers BOTH a thrown/transport failure AND a *structural*
  * backend rejection — a `chat:start`/`chat:continue` round trip that succeeds at
  * the transport layer but returns `data.success === false` (AUTH_REQUIRED,
- * model-unavailable, license gate). Callers that only care about fire-and-forget
+ * model-unavailable). Callers that only care about fire-and-forget
  * ignore this; the Tasks Start-flow bridge branches on it so a structural
  * failure no longer resolves as success (TASK_2026_157 F-D2 — a phantom
  * `in_progress` transition on a session that never actually started).
@@ -62,6 +103,65 @@ import type { SendMessageOptions } from '@ptah-extension/chat-types';
 export interface SendOutcome {
   success: boolean;
   error?: string;
+  /** Stop ended the operation; callers must not show delivery failure UI. */
+  cancelled?: boolean;
+  /** The backend already broadcast CHAT_ERROR; preserve its terminal state. */
+  errorAlreadyShown?: boolean;
+  /** The dispatcher already put the content back in the composer; a caller must not restore it again. */
+  draftAlreadyRestored?: boolean;
+  /**
+   * `error` is complete user-facing copy: show it as is, without the generic
+   * delivery-failure prefix (the `/compact` check failure, P4).
+   */
+  errorIsFullText?: boolean;
+  /**
+   * Set when the message waits as a queued follow-up instead of starting a
+   * turn now (TASK_2026_884). Follow it with `QueuedFollowUpStore.onSettled`
+   * / `isPending`, or withdraw it with `FollowUpQueueService.withdraw`.
+   */
+  queued?: QueuedFollowUpRef;
+  /** The backend ran the message to its end inside the send: no turn streams after it. */
+  settled?: boolean;
+  /**
+   * The backend refused the idle-only send because a turn is still running
+   * (`TURN_IN_FLIGHT`). Nothing was sent and nothing is left in the
+   * transcript; the dispatcher queues the message instead.
+   */
+  turnInFlight?: boolean;
+}
+
+/**
+ * Text start and continue already show for a chat RPC failure code.
+ * Resume activation uses the same mapping so a coded failure does not
+ * disagree with the bubble those sends append.
+ */
+export function mapChatSendFailureText(
+  code: string | undefined,
+  error: string | undefined,
+  fallback: string,
+): string {
+  switch (code) {
+    case 'CODEX_BUSY':
+      return 'Codex is busy, try again when the current operation finishes';
+    case 'CODEX_UNAVAILABLE':
+    case 'CODEX_RUNTIME_FAILED':
+      return 'Codex chat could not start.';
+    case 'PROVIDER_SESSION_BUSY':
+      return 'The provider is busy, try again when the current operation finishes';
+    case 'PROVIDER_SESSION_LIMIT':
+      return 'Too many provider sessions are open. Close one and try again.';
+    case 'PROVIDER_SESSION_UNAVAILABLE':
+      return 'The provider is not connected. Reconnect and try again.';
+    case 'PROVIDER_SESSION_RUNTIME_FAILED':
+      return 'The provider chat could not complete the request.';
+    case 'PROVIDER_SESSION_RESUME_FAILED':
+      return 'The provider could not reopen this conversation. Start a new session to continue.';
+    case 'PROVIDER_SESSION_UNSUPPORTED_OPTION':
+      // The host names the option in fixed copy; it carries no runtime cause.
+      return error ?? 'This chat provider does not support the requested option.';
+    default:
+      return error ?? fallback;
+  }
 }
 
 /**
@@ -72,6 +172,8 @@ export interface SendOutcome {
  */
 @Injectable({ providedIn: 'root' })
 export class MessageSenderService {
+  /** A timed-out renderer call may still be running on the host. */
+  private readonly startingTabs = new Map<string, number>();
   private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
   private readonly tabManager = inject(TabManagerService);
@@ -85,12 +187,111 @@ export class MessageSenderService {
   private readonly tabSessionBinding = inject(TabSessionBinding);
   private readonly authState = inject(AuthStateService);
   private readonly ultracode = inject(UltracodeStateService);
+  private readonly sendLock = inject(CommandCenterSendLockService);
+  private readonly carryOver = inject(ProviderCarryOverService);
+  private readonly resumeNotice = inject(ProviderSessionResumeNoticeService);
+
+  /** Grace-window expiry timers for timed-out starts, by tab. */
+  private readonly startGraceTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  private readonly startAbandonedListeners = new Set<(tabId: string) => void>();
+
+  constructor() {
+    const destroyRef = inject(DestroyRef);
+    const unsubscribe = this.tabManager.onTabClosed?.(({ tabId }) =>
+      this.clearStartPending(tabId),
+    );
+    if (unsubscribe) destroyRef.onDestroy(unsubscribe);
+    destroyRef.onDestroy(() => {
+      for (const timer of this.startGraceTimers.values()) clearTimeout(timer);
+      this.startGraceTimers.clear();
+      this.startAbandonedListeners.clear();
+    });
+  }
+
+  /**
+   * Called with the tab id when a timed-out `chat:start` never bound a session
+   * within the grace window. The tab is idle again; listeners settle what they
+   * held for it (the follow-up queue moves held prompts to the composer).
+   */
+  onStartAbandoned(listener: (tabId: string) => void): () => void {
+    this.startAbandonedListeners.add(listener);
+    return () => this.startAbandonedListeners.delete(listener);
+  }
+
+  private clearStartPending(tabId: string): void {
+    this.startingTabs.delete(tabId);
+    const timer = this.startGraceTimers.get(tabId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.startGraceTimers.delete(tabId);
+  }
+
+  private holdTimedOutStart(tabId: string, preamble: string | null): void {
+    this.clearStartPending(tabId);
+    this.startingTabs.set(tabId, Date.now() + CHAT_ADMISSION_RPC_MARGIN_MS);
+    this.startGraceTimers.set(
+      tabId,
+      setTimeout(() => {
+        this.clearStartPending(tabId);
+        const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+        if (!tab || tab.claudeSessionId) return; // closed, or admitted late
+        // The host never admitted the turn: undo the optimistic streaming
+        // state as the failure path does, so the tab can send again.
+        if (preamble) this.tabManager.setFirstMessagePreamble(tabId, preamble);
+        this.tabManager.markLoaded(tabId);
+        this.tabManager.markTabIdle(tabId);
+        // The session manager holds the ACTIVE tab's state: after 30 s the
+        // user may be on another tab, whose session this must not fail.
+        if (this.tabManager.activeTabId() === tabId) {
+          this.sessionManager.setStatus('loaded');
+          this.sessionManager.failSession();
+        }
+        for (const listener of this.startAbandonedListeners) listener(tabId);
+      }, CHAT_ADMISSION_RPC_MARGIN_MS),
+    );
+  }
+
+  isStartPending(tabId: string): boolean {
+    const until = this.startingTabs.get(tabId);
+    if (until === undefined) return false;
+    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId) {
+      this.clearStartPending(tabId); // admitted late: no recovery needed
+      return false;
+    }
+    if (Date.now() < until) return true;
+    this.startingTabs.delete(tabId);
+    return false;
+  }
+
+  private isHeld(
+    options?: SendMessageOptions & { ownerToken?: string },
+  ): boolean {
+    const tabId = options?.tabId ?? this.tabManager.activeTabId();
+    return tabId != null && this.sendLock.isHeld(tabId, options?.ownerToken);
+  }
+
+  /**
+   * Whether a provider carry-over holds the target tab: no prompt may be sent
+   * on it until the new chat is bound or the carry-over is over (AC 5.4).
+   */
+  private isCarryOverPending(
+    options?: SendMessageOptions & { ownerToken?: string },
+  ): boolean {
+    const tabId = options?.tabId ?? this.tabManager.activeTabId();
+    return tabId != null && this.carryOver.isPending(tabId);
+  }
 
   /**
    * Surface an inline re-auth banner when a chat RPC failed because the
    * provider needs (re-)authentication. The backend result-shapes this as
    * `data.errorCode === 'AUTH_REQUIRED'`; an RpcUserError throw would set it at
    * the envelope level instead, so check both.
+   *
+   * With an `origin` (a continue of an existing chat), the banner is bound to
+   * that chat and a carry-over offer is requested for it. The offer decision
+   * uses the origin only, never the refusal text (AC 1.4).
    */
   private handleAuthRequired(
     result: RpcResult<{
@@ -98,14 +299,99 @@ export class MessageSenderService {
       error?: string;
       providerId?: string;
     }>,
+    origin?: AuthRequiredBannerOrigin,
   ): boolean {
     const code = result.errorCode ?? result.data?.errorCode;
     if (code !== 'AUTH_REQUIRED') return false;
-    this.authState.flagAuthRequired(
-      result.data?.providerId ?? null,
-      result.data?.error ?? result.error ?? 'Authentication required.',
+    const providerId = result.data?.providerId ?? null;
+    const message =
+      result.data?.error ?? result.error ?? 'Authentication required.';
+    if (!origin) {
+      this.authState.flagAuthRequired(providerId, message);
+      return true;
+    }
+    const generation = this.authState.flagAuthRequired(
+      providerId,
+      message,
+      origin,
     );
+    this.requestCarryOverOffer(generation);
     return true;
+  }
+
+  /** Not awaited: the refusal path must not wait for, or fail on, the check. */
+  private requestCarryOverOffer(generation: number): void {
+    const warn = (error: unknown): void => {
+      console.warn('[MessageSender] carry-over offer check failed', {
+        generation,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+    };
+    try {
+      // degradation-audit: reported — `warn` logs a failed offer check; the banner stays without a button.
+      this.carryOver.offerFor(generation).catch(warn);
+    } catch (error) {
+      warn(error);
+    }
+  }
+
+  /**
+   * The `/compact` carry-over trigger. `null` means "run today's path".
+   * An unexpected throw counts as a failed check, so a carry-over bug can
+   * never break `/compact` itself.
+   */
+  private async tryCompactCarryOver(
+    sessionId: SessionId,
+    tabId: string,
+    workspacePath: string,
+    tab: TabState | null | undefined,
+  ): Promise<SendOutcome | null> {
+    let result: CarryOverCompactResult;
+    try {
+      result = await this.carryOver.tryCompact({
+        sessionId,
+        tabId,
+        workspacePath,
+        ...(tab?.name ? { name: tab.name } : {}),
+      });
+    } catch (error) {
+      console.warn('[MessageSender] /compact carry-over check threw', {
+        tabId,
+        sessionId,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      result = 'check-failed';
+    }
+    if (result === 'not-eligible') return null;
+    if (result === 'busy') {
+      return { success: false, error: CARRY_OVER_BUSY_TEXT };
+    }
+    if (result === 'check-failed') {
+      return this.sessionProviderDiffers(tabId, tab)
+        ? {
+            success: false,
+            error: CARRY_OVER_CHECK_FAILED_TEXT,
+            errorIsFullText: true,
+          }
+        : null;
+    }
+    return { ...result };
+  }
+
+  /**
+   * True only when the renderer KNOWS the tab's session belongs to another
+   * provider than the active one: the tab carries its stored provider, the
+   * active provider is loaded, and the tab is in the active workspace (the
+   * auth state describes that workspace only). Unknown is not "differs".
+   */
+  private sessionProviderDiffers(
+    tabId: string,
+    tab: TabState | null | undefined,
+  ): boolean {
+    if (this.backgroundWorkspaceOf(tabId) !== null) return false;
+    const stored = tab?.providerId;
+    const active = this.authState.activeProviderId();
+    return !!stored && !!active && stored !== active;
   }
 
   /**
@@ -113,6 +399,28 @@ export class MessageSenderService {
    */
   private generateId(): string {
     return `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+  }
+
+  /** A coded failure of a native runtime (Codex app-server or a provider session). */
+  private isNativeRuntimeFailure(code: string | undefined): boolean {
+    return (
+      code === 'CODEX_BUSY' ||
+      code === 'CODEX_UNSUPPORTED_OPTION' ||
+      code === 'CODEX_UNAVAILABLE' ||
+      code === 'CODEX_RUNTIME_FAILED' ||
+      (code?.startsWith('PROVIDER_SESSION_') ?? false)
+    );
+  }
+
+  private sendFailureMessage(
+    result: RpcResult<{ errorCode?: string; error?: string }>,
+    fallback: string,
+  ): string {
+    return mapChatSendFailureText(
+      result.errorCode ?? result.data?.errorCode,
+      result.data?.error ?? result.error,
+      fallback,
+    );
   }
 
   /**
@@ -183,20 +491,38 @@ export class MessageSenderService {
   }
 
   /**
+   * The model the next turn of `tab` uses. The tab rule is shared with the
+   * model dropdown (`resolveTabModel`), so the dropdown shows what is sent.
+   * A model that belongs to the session (a child pinned by its parent, or a
+   * restored session) is sent as it is. The backend resolves tier names.
+   * An override or the global selection must be offered by the loaded list.
+   */
+  private modelForTab(tab: TabState | null | undefined): string | undefined {
+    const { model, origin } = resolveTabModel(
+      tab,
+      this.modelState.currentModel(),
+    );
+    if (!model) return undefined;
+    return origin === 'session' ? model : this.resolveValidModel(model);
+  }
+
+  /**
    * Resolve effective effort level with three-state semantics:
-   * - undefined on TabState = "not set, follow global"
+   * - undefined on TabState = "not set, follow the session or global"
    * - null on TabState = "explicitly SDK default" (send nothing)
    * - EffortLevel on TabState = explicit per-tab override
    *
-   * Priority: explicit options > tab override > global state
+   * Priority: explicit options > tab override > session effort > global state
    */
   private resolveEffort(
     optionsEffort: EffortLevel | undefined,
-    tabOverride: EffortLevel | null | undefined,
+    tab: TabState | null | undefined,
   ): EffortLevel | undefined {
     if (optionsEffort !== undefined) return optionsEffort;
-    if (tabOverride !== undefined) return tabOverride ?? undefined;
-    return this.effortState.currentEffort();
+    return (
+      resolveTabEffort(tab, this.effortState.currentEffort()).effort ??
+      undefined
+    );
   }
 
   /**
@@ -218,13 +544,24 @@ export class MessageSenderService {
     signal.addEventListener(
       'abort',
       () => {
+        // A newer send replaced this controller (`createAbortController`): the
+        // old turn is not being closed, and the new turn registers under the
+        // same tab id, so a `chat:abort` here would end the NEW turn.
+        if (signal.reason === ABORT_REASON_SUPERSEDED) return;
         const tab = this.tabManager.tabs().find((t) => t.id === tabId);
-        const sessionId = tab?.claudeSessionId;
-        if (!sessionId) {
-          return;
-        }
+        // During the first turn the real session id is not bound yet. The
+        // backend registers the live record under the tab id (chat:start
+        // passes `tabId`, and its registry `find()` resolves by tab id or real
+        // session id), so the tab id still ends that turn's process.
+        const sessionId = tab?.claudeSessionId ?? (tabId as SessionId);
         this.claudeRpcService
-          .call('chat:abort', { sessionId })
+          .call('chat:abort', {
+            sessionId,
+            source:
+              signal.reason === ABORT_REASON_TAB_RESET
+                ? 'tab-reset'
+                : 'tab-close',
+          })
           .catch((error) => {
             console.warn(
               '[MessageSender] chat:abort dispatch failed on tab close',
@@ -247,6 +584,26 @@ export class MessageSenderService {
    * @param workspacePath - Workspace path
    * @returns Promise<{ exists: boolean; filePath?: string }>
    */
+  /**
+   * The workspace a tab belongs to when that is NOT the active workspace, else
+   * `null` (the active workspace keeps using the host's configured root).
+   */
+  private backgroundWorkspaceOf(
+    tabId: string | null | undefined,
+  ): string | null {
+    if (!tabId) return null;
+    const lookup = this.tabManager.findTabByIdAcrossWorkspaces(tabId);
+    if (!lookup?.workspacePath) return null;
+    // Two spellings of one folder (separator, trailing slash, drive-letter
+    // case) are the active workspace, not a background one.
+    const active = this.tabManager.activeWorkspacePath;
+    return active !== null &&
+      normalizeWorkspaceRoot(lookup.workspacePath) ===
+        normalizeWorkspaceRoot(active)
+      ? null
+      : lookup.workspacePath;
+  }
+
   private async validateSessionExists(
     sessionId: SessionId,
     workspacePath: string,
@@ -283,8 +640,12 @@ export class MessageSenderService {
    */
   async send(
     content: string,
-    options?: SendMessageOptions,
+    options?: SendMessageOptions & { ownerToken?: string; idleOnly?: boolean },
   ): Promise<SendOutcome> {
+    if (this.isHeld(options))
+      return { success: false, error: 'Message held by Command Center' };
+    if (this.isCarryOverPending(options))
+      return { success: false, error: CARRY_OVER_BUSY_TEXT };
     const validation = this.validator.validate(content);
     if (!validation.valid) {
       console.warn(
@@ -303,6 +664,10 @@ export class MessageSenderService {
       this.validator.sanitize(content),
     );
     const targetTabId = options?.tabId;
+    const sendingTabId = targetTabId ?? this.tabManager.activeTabId();
+    if (sendingTabId && this.isStartPending(sendingTabId)) {
+      return { success: false, error: 'Chat is still starting' };
+    }
     // Across workspaces, not `tabs()`: an explicit tabId can name a canvas tile
     // or a tab parked in a background workspace, and the active-workspace
     // lookup silently fell through to `activeTab()` — so the send was judged
@@ -333,12 +698,17 @@ export class MessageSenderService {
    */
   private async startNewConversation(
     content: string,
-    options?: SendMessageOptions,
+    options?: SendMessageOptions & { ownerToken?: string },
   ): Promise<SendOutcome> {
+    if (this.isHeld(options))
+      return { success: false, error: 'Message held by Command Center' };
     const files = options?.files;
     const images = options?.images;
     const effort = options?.effort;
     let activeTabId = options?.tabId ?? this.tabManager.activeTabId();
+    let consumedPreamble: string | null = null;
+    if (activeTabId && this.isStartPending(activeTabId))
+      return { success: false, error: 'Chat is still starting' };
     try {
       const ready = await this.waitForServices(5000);
       if (!ready) {
@@ -354,7 +724,8 @@ export class MessageSenderService {
         );
         return { success: false, error: 'Services not available' };
       }
-      const workspacePath = this.vscodeService.config().workspaceRoot;
+      const workspacePath =
+        options?.workspacePath ?? this.vscodeService.config().workspaceRoot;
       if (!activeTabId) {
         activeTabId = this.tabManager.createTab();
         this.tabManager.switchTab(activeTabId);
@@ -364,6 +735,8 @@ export class MessageSenderService {
       const activeTab =
         this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab ??
         this.tabManager.activeTab();
+      if (this.isHeld(options))
+        return { success: false, error: 'Message held by Command Center' };
       const sessionId =
         this.headSessionForTab(activeTab?.id) ?? this.generateId();
       // Give THIS conversation a clean node-map slate — scoped to its own
@@ -386,6 +759,7 @@ export class MessageSenderService {
       // BACKEND prompt only; the visible bubble stays the user's plain text.
       const firstMessagePreamble =
         this.tabManager.consumeFirstMessagePreamble(activeTabId);
+      consumedPreamble = firstMessagePreamble;
       const backendPrompt = firstMessagePreamble
         ? `${firstMessagePreamble}\n\n${content}`
         : content;
@@ -401,13 +775,9 @@ export class MessageSenderService {
         userMessage,
       ]);
       const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
-      const effectiveModel = this.resolveValidModel(
-        activeTab?.overrideModel ?? this.modelState.currentModel(),
-      );
-      const effectiveEffort = this.resolveEffort(
-        effort,
-        activeTab?.overrideEffort,
-      );
+      const effectiveModel = this.modelForTab(activeTab);
+      const effectiveEffort = this.resolveEffort(effort, activeTab);
+      const systemPrompt = activeTab && commandCenterPersonaFor(activeTab);
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const result = await this.claudeRpcService.call(
         'chat:start',
@@ -417,18 +787,50 @@ export class MessageSenderService {
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
           ptahCliId, // Route to Ptah CLI agent adapter
+          // Electron's transcript renders `ptah-ui` fences as live surfaces;
+          // VS Code sends no key at all (TASK_2026_610 comp. 11).
+          ...(this.vscodeService.isElectron ? { ptahUiFence: true } : {}),
           options: {
             ...(effectiveModel ? { model: effectiveModel } : {}),
             ...(files ? { files } : {}),
             ...(images && images.length > 0 ? { images } : {}),
             ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+            ...(systemPrompt ? { systemPrompt } : {}),
           },
         },
         { signal: abortSignal },
       );
 
+      if (result.error === 'RPC timeout: chat:start') {
+        if (this.tabManager.findTabByIdAcrossWorkspaces(activeTabId))
+          this.holdTimedOutStart(activeTabId, consumedPreamble);
+        return { success: false, error: 'Chat is still starting' };
+      }
+
+      if (result.data?.cancelled === true) {
+        if (consumedPreamble) {
+          this.tabManager.setFirstMessagePreamble(
+            activeTabId,
+            consumedPreamble,
+          );
+        }
+        this.tabManager.markLoaded(activeTabId);
+        this.tabManager.markTabIdle(activeTabId);
+        this.tabManager.setLastTerminalReason(
+          activeTabId,
+          activeTab?.lastTerminalReason ?? null,
+        );
+        this.sessionManager.setStatus('loaded');
+        return { success: false, cancelled: true };
+      }
       const authFailed = this.handleAuthRequired(result);
       if (!result.success || authFailed || result.data?.success === false) {
+        if (consumedPreamble) {
+          this.tabManager.setFirstMessagePreamble(
+            activeTabId,
+            consumedPreamble,
+          );
+        }
         console.error(
           '[MessageSender] Failed to start chat:',
           result.data?.error ?? result.error,
@@ -443,12 +845,19 @@ export class MessageSenderService {
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
         this.sessionManager.failSession();
+        if (
+          result.errorCode === 'SESSION_ENDED' ||
+          result.data?.errorCode === 'SESSION_ENDED' ||
+          this.isNativeRuntimeFailure(result.errorCode ?? result.data?.errorCode)
+        ) {
+          this.tabManager.setLastTerminalReason(activeTabId, 'api_error');
+        }
         // Structural failure: transport succeeded but the backend rejected the
         // turn. Signal it so the Start-flow bridge does not treat it as a
         // started session (F-D2). Callers ignoring the return are unaffected.
         return {
           success: false,
-          error: result.data?.error ?? result.error ?? 'Failed to start chat',
+          error: this.sendFailureMessage(result, 'Failed to start chat'),
         };
       }
       return { success: true };
@@ -456,6 +865,12 @@ export class MessageSenderService {
       console.error('[MessageSender] Failed to start new conversation:', error);
 
       if (activeTabId) {
+        if (consumedPreamble) {
+          this.tabManager.setFirstMessagePreamble(
+            activeTabId,
+            consumedPreamble,
+          );
+        }
         this.tabManager.markLoaded(activeTabId);
         // Same reason as the structural exit above: a throw before the stream
         // starts (e.g. AuthRequiredError out of startChatSession) leaves nothing
@@ -483,8 +898,10 @@ export class MessageSenderService {
   private async continueConversation(
     content: string,
     sessionId: SessionId,
-    options?: SendMessageOptions,
+    options?: SendMessageOptions & { ownerToken?: string; idleOnly?: boolean },
   ): Promise<SendOutcome> {
+    if (this.isHeld(options))
+      return { success: false, error: 'Message held by Command Center' };
     const activeTabId = options?.tabId ?? this.tabManager.activeTabId();
     const abortSignal = activeTabId
       ? this.wireAbortDispatch(activeTabId)
@@ -498,60 +915,57 @@ export class MessageSenderService {
   }
 
   /**
-   * Continue an existing conversation for the post-stream queue flush.
+   * Hand a follow-up to the backend queue of its captured session
+   * (TASK_2026_884): `chat:continue` with `queueIntent: 'next-turn'`. The
+   * backend holds it and admits it as the next turn of exactly `sessionId`,
+   * whether or not any view shows the tab. Writes nothing to the tab: no
+   * bubble, no status, no abort controller. The caller (`FollowUpQueueService`)
+   * shows the item in the composer queue and appends the bubble on delivery.
    *
-   * Same semantics as `continueConversation` but does NOT install a fresh
-   * `AbortController` for the tab. The queue flush (`MessageDispatchService.
-   * sendQueuedMessage`) fires on turn-end while the previous stream's
-   * controller may still be tracked by `TabManagerService`. Calling
-   * `createAbortController` there would abort that controller, firing the
-   * previous `wireAbortDispatch` abort listener → a stray `chat:abort` RPC →
-   * the session is killed and the queued message degrades to a full resume.
-   *
-   * Instead, reuses the existing `AbortSignal` (still tracked by
-   * `TabManagerService`, so stop-button / tab-close keep working) or sends
-   * with no signal when the controller was already cleared by finalization.
-   *
-   * A failed flush also removes the optimistic bubble: the caller
-   * (`MessageDispatchService.sendQueuedMessage`) puts the text back in the
-   * queue, so a retry would otherwise show the same prompt twice.
-   *
-   * @param content - Message content
-   * @param sessionId - Existing session ID
-   * @param options - Optional send options (files, images, effort, tabId)
+   * Never resolves the active tab: `tabId` and `sessionId` are the ones the
+   * caller captured when the user typed the message.
    */
-  async continueExistingSessionForQueueFlush(
-    content: string,
-    sessionId: SessionId,
-    options?: SendMessageOptions,
-  ): Promise<SendOutcome> {
-    const activeTabId = options?.tabId ?? this.tabManager.activeTabId();
-    const abortSignal = activeTabId
-      ? this.tabManager.getAbortSignal(activeTabId)
-      : undefined;
-    return this.runContinueConversation(
-      content,
+  async submitQueuedFollowUp(input: {
+    readonly content: string;
+    readonly sessionId: SessionId;
+    readonly tabId: string;
+    readonly clientMessageId: string;
+    readonly options?: SendMessageOptions;
+  }): Promise<RpcResult<ChatContinueResult>> {
+    const { content, sessionId, tabId, clientMessageId, options } = input;
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const effectiveModel = this.modelForTab(tab);
+    const effectiveEffort = this.resolveEffort(options?.effort, tab);
+    const systemPrompt = tab && commandCenterPersonaFor(tab);
+    const images = options?.images;
+    return this.claudeRpcService.call('chat:continue', {
+      prompt: content,
       sessionId,
-      options,
-      abortSignal,
-      true,
-    );
+      tabId,
+      clientMessageId,
+      queueIntent: 'next-turn',
+      name: tab?.name,
+      ...(systemPrompt ? { systemPrompt } : {}),
+      ...(this.vscodeService.isElectron ? { ptahUiFence: true } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      files: options?.files ?? [],
+      ...(images && images.length > 0 ? { images } : {}),
+      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+    });
   }
 
   /**
-   * Shared body for `continueConversation` and the queue-flush variant.
-   *
-   * The caller resolves the `AbortSignal` (or `undefined`) and passes it in,
-   * keeping the abort-wiring policy out of the continue-conversation logic so
-   * the user-initiated send and the post-stream queue flush can differ without
-   * branching inside this method.
+   * Body of `continueConversation`. The caller resolves the `AbortSignal`
+   * (or `undefined`) and passes it in, keeping the abort-wiring policy out of
+   * the continue-conversation logic.
    */
   private async runContinueConversation(
     content: string,
     sessionId: SessionId,
-    options: SendMessageOptions | undefined,
+    options:
+      | (SendMessageOptions & { ownerToken?: string; idleOnly?: boolean })
+      | undefined,
     abortSignal: AbortSignal | undefined,
-    dropBubbleOnFailure = false,
   ): Promise<SendOutcome> {
     const files = options?.files;
     const images = options?.images;
@@ -574,7 +988,13 @@ export class MessageSenderService {
         );
         return { success: false, error: 'Services not available' };
       }
-      const cachedWorkspacePath = this.vscodeService.config().workspaceRoot;
+      // A tab parked in a background workspace (review feedback, a queue flush
+      // after its turn ends) owns a session that lives under THAT workspace;
+      // validating it against the active root misses the session file and
+      // detaches the tab into a fresh conversation in the wrong folder.
+      const cachedWorkspacePath =
+        this.backgroundWorkspaceOf(activeTabId) ??
+        this.vscodeService.config().workspaceRoot;
       let resolvedWorkspacePath = cachedWorkspacePath;
 
       if (!resolvedWorkspacePath) {
@@ -629,6 +1049,26 @@ export class MessageSenderService {
       const activeTab =
         this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab ??
         this.tabManager.activeTab();
+      if (this.isHeld(options))
+        return { success: false, error: 'Message held by Command Center' };
+      // A carry-over may have started on this tab during the awaits above.
+      if (this.carryOver.isPending(activeTabId))
+        return { success: false, error: CARRY_OVER_BUSY_TEXT };
+      // `/compact` on a chat of another provider continues it in a new chat
+      // on the active provider (decisions.md rows 20, 22). Every other result
+      // runs today's `/compact` below, unchanged, so its refusal is too.
+      if (resolvedWorkspacePath && isCompactCommand(content)) {
+        const carried = await this.tryCompactCarryOver(
+          sessionId,
+          activeTabId,
+          resolvedWorkspacePath,
+          activeTab,
+        );
+        if (carried) return carried;
+        if (this.isHeld(options))
+          return { success: false, error: 'Message held by Command Center' };
+      }
+      const previousTabStatus = activeTab?.status ?? null;
       this.sessionManager.setStatus('resuming');
       this.tabManager.markResuming(activeTabId);
       const userMessage = createExecutionChatMessage({
@@ -645,50 +1085,120 @@ export class MessageSenderService {
       ]);
       this.streamingHandler.recordUserPromptBoundary(activeTabId, userMessage);
       sentPromptId = userMessage.id;
-      const effectiveModel = this.resolveValidModel(
-        activeTab?.overrideModel ?? this.modelState.currentModel(),
-      );
-      const effectiveEffort = this.resolveEffort(
-        effort,
-        activeTab?.overrideEffort,
-      );
+      const effectiveModel = this.modelForTab(activeTab);
+      const effectiveEffort = this.resolveEffort(effort, activeTab);
+      const systemPrompt = activeTab && commandCenterPersonaFor(activeTab);
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {
           prompt: content,
           sessionId,
           tabId: activeTabId, // For event routing
+          clientMessageId: userMessage.id,
           name: activeTab?.name, // Send session name (support late naming)
+          ...(systemPrompt ? { systemPrompt } : {}),
           ...(resolvedWorkspacePath
             ? { workspacePath: resolvedWorkspacePath }
             : {}),
+          // Re-sent on every continue: the fence flag lives in the
+          // in-memory session config (TASK_2026_610 comp. 11, L-820).
+          ...(this.vscodeService.isElectron ? { ptahUiFence: true } : {}),
           ...(effectiveModel ? { model: effectiveModel } : {}),
           files: files ?? [],
           ...(images && images.length > 0 ? { images } : {}),
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+          // Idle-only (the dispatcher's sends): a turn the renderer did not
+          // see as running refuses the send (TURN_IN_FLIGHT) instead of
+          // holding it unseen. Direct callers keep the backend hold.
+          ...(options?.idleOnly ? { admission: 'require-idle' as const } : {}),
         },
         { signal: abortSignal },
       );
 
-      const authFailed = this.handleAuthRequired(result);
+      // The tab was wiped to a fresh chat while this continue was in flight:
+      // `/clear` resets it on its CHAT_COMPLETE before the RPC answers, which
+      // aborts the call with `tab-reset`. The transcript this send wrote to no
+      // longer exists, so nothing of the tab is touched and no delivery
+      // failure is shown on the fresh chat. Any other abort still fails below.
+      if (abortSignal?.aborted && abortSignal.reason === ABORT_REASON_TAB_RESET) {
+        this.sessionManager.setStatus('loaded');
+        return { success: true, settled: true };
+      }
+
+      if ((result.data?.errorCode ?? result.errorCode) === 'TURN_IN_FLIGHT') {
+        this.withdrawRefusedPrompt(
+          activeTabId,
+          userMessage.id,
+          previousTabStatus,
+        );
+        return { success: false, turnInFlight: true };
+      }
+
+      if (result.data?.cancelled === true) {
+        this.rollBackUnsentPrompt(activeTabId, userMessage.id);
+        this.tabManager.markLoaded(activeTabId);
+        this.tabManager.markTabIdle(activeTabId);
+        this.sessionManager.setStatus('loaded');
+        return { success: false, cancelled: true };
+      }
+      if (
+        result.data?.settled === true &&
+        (result.errorCode ?? result.data.errorCode) === 'CODEX_RUNTIME_FAILED'
+      ) {
+        this.streamingHandler.removeUserPromptBoundary(
+          activeTabId,
+          userMessage.id,
+        );
+        // CHAT_ERROR already owns the terminal state and error message.
+        return {
+          success: false,
+          errorAlreadyShown: true,
+        };
+      }
+      const authFailed = this.handleAuthRequired(
+        result,
+        resolvedWorkspacePath
+          ? {
+              sessionId,
+              tabId: activeTabId,
+              workspacePath: resolvedWorkspacePath,
+            }
+          : undefined,
+      );
       if (!result.success || authFailed || result.data?.success === false) {
         console.error(
           '[MessageSender] Failed to continue chat:',
           result.data?.error ?? result.error,
         );
-        this.rollBackUnsentPrompt(
+        this.resumeNotice.flagIfResumeFailed(
+          result.errorCode ?? result.data?.errorCode,
           activeTabId,
-          userMessage.id,
-          dropBubbleOnFailure,
+          sessionId,
         );
+        this.rollBackUnsentPrompt(activeTabId, userMessage.id);
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
         return {
           success: false,
-          error:
-            result.data?.error ?? result.error ?? 'Failed to continue chat',
+          error: this.sendFailureMessage(result, 'Failed to continue chat'),
         };
+      }
+      if (result.data?.settled === true) {
+        this.streamingHandler.removeUserPromptBoundary(
+          activeTabId,
+          userMessage.id,
+        );
+        this.tabManager.markLoaded(activeTabId);
+        this.tabManager.markTabIdle(activeTabId);
+        this.sessionManager.setStatus('loaded');
+        return { success: true, settled: true };
+      }
+      if (result.data?.enqueued !== true) {
+        this.streamingHandler.retirePendingPrompt?.(
+          activeTabId,
+          userMessage.id,
+        );
       }
       this.sessionManager.setStatus('streaming');
       this.tabManager.markStreaming(activeTabId);
@@ -698,11 +1208,7 @@ export class MessageSenderService {
       console.error('[MessageSender] Failed to continue conversation:', error);
       if (activeTabId) {
         if (sentPromptId) {
-          this.rollBackUnsentPrompt(
-            activeTabId,
-            sentPromptId,
-            dropBubbleOnFailure,
-          );
+          this.rollBackUnsentPrompt(activeTabId, sentPromptId);
         }
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
@@ -716,23 +1222,41 @@ export class MessageSenderService {
   }
 
   /**
-   * Undo what a continue wrote before `chat:continue` failed. The boundary
-   * always goes: the backend never received the prompt, so the live turn must
-   * not split at it. The optimistic bubble goes only when the caller puts the
-   * text back in the queue, where a retry would otherwise show it twice.
+   * Undo what a continue wrote before `chat:continue` failed: the backend
+   * never received the prompt, so the live turn must not split at it. The
+   * bubble stays, as the record of the failed send.
    */
-  private rollBackUnsentPrompt(
+  private rollBackUnsentPrompt(tabId: string, messageId: string): void {
+    this.streamingHandler.removeUserPromptBoundary(tabId, messageId);
+  }
+
+  /**
+   * Undo a send the backend refused as `TURN_IN_FLIGHT`. Unlike a failure, the
+   * bubble goes too (the message is queued, and its card shows instead), and
+   * the tab keeps the status it had: the backend turn is still running, so
+   * marking the tab loaded would hide its Stop.
+   */
+  private withdrawRefusedPrompt(
     tabId: string,
     messageId: string,
-    dropBubble: boolean,
+    previousTabStatus: SessionStatus | null,
   ): void {
     this.streamingHandler.removeUserPromptBoundary(tabId, messageId);
-    if (!dropBubble) return;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab) return;
-    this.tabManager.setMessages(
-      tabId,
-      tab.messages.filter((m) => m.id !== messageId),
-    );
+    if (tab) {
+      this.tabManager.setMessages(
+        tabId,
+        tab.messages.filter((message) => message.id !== messageId),
+      );
+    }
+    // Only undo our own `resuming`: a turn_state that arrived while the RPC
+    // was in flight is newer and wins.
+    if (tab?.status !== 'resuming') return;
+    const status = previousTabStatus ?? 'loaded';
+    this.tabManager.setStatus(tabId, status);
+    // The session manager mirrors the active tab only.
+    if (this.tabManager.activeTabId() === tabId) {
+      this.sessionManager.setStatus(status);
+    }
   }
 }

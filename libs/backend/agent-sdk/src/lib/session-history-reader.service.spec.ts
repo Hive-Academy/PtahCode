@@ -1,4 +1,4 @@
-﻿/**
+/**
  * session-history-reader.service — unit specs.
  *
  * Covers `SessionHistoryReaderService`, the public facade over the
@@ -24,25 +24,42 @@
 import 'reflect-metadata';
 import { Readable } from 'node:stream';
 
-jest.mock('fs/promises', () => ({ stat: jest.fn() }));
+// Jest resolves both specifiers to one module, so each factory carries both functions.
+jest.mock('fs/promises', () => ({ stat: jest.fn(), access: jest.fn() }));
 jest.mock('node:fs', () => ({ createReadStream: jest.fn() }));
+jest.mock('node:fs/promises', () => ({ stat: jest.fn(), access: jest.fn() }));
+jest.mock('./helpers/workflow-transcript-reader', () => ({
+  findWorkflowAgentTranscript: jest.fn(),
+}));
 
 import * as fs from 'fs/promises';
+import * as nodeFs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { SessionHistoryReaderService } from './session-history-reader.service';
+import { findWorkflowAgentTranscript } from './helpers/workflow-transcript-reader';
+import {
+  SessionHistoryReaderService,
+  SubagentHistoryValidationError,
+  retainSubagentEventsTail,
+  SUBAGENT_EVENTS_TAIL_LIMIT,
+} from './session-history-reader.service';
 import { JsonlReaderService } from './helpers/history/jsonl-reader.service';
 import type { SessionReplayService } from './helpers/history/session-replay.service';
 import { HistoryEventFactory } from './helpers/history/history-event-factory';
 import type { SessionHistoryMessage } from './helpers/history/history.types';
 import { LiveUsageTracker } from './helpers/live-usage-tracker';
 import { CompactionBoundaryGenerationRegistry } from './helpers/compaction-boundary-generation-registry';
+import { SessionStatsOwnerService } from './session-stats/session-stats-owner.service';
 import type { IModelResolver } from './auth-env.port';
 import type { IPricingProvider } from './pricing.port';
-import type { AuthEnv, ModelPricing } from '@ptah-extension/shared';
+import type { AuthEnv, ModelPricing, SessionRuntimeIdentity } from '@ptah-extension/shared';
 import {
   findModelPricing,
   registerModelContextWindows,
+  SessionId,
 } from '@ptah-extension/shared';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
+import { SessionMetadataStore } from './session-metadata-store';
+import { CodexSessionUsageOwner } from './codex-app-server/codex-session-usage-owner';
 import {
   createMockLogger,
   type MockLogger,
@@ -81,11 +98,18 @@ interface Stubs {
   jsonlReader: jest.Mocked<
     Pick<
       JsonlReaderService,
-      'findSessionsDirectory' | 'readJsonlMessages' | 'loadAgentSessions'
+      | 'findSessionsDirectory'
+      | 'listSessionsDirectories'
+      | 'readJsonlMessages'
+      | 'loadAgentSessions'
+      | 'projectJsonlLines'
     >
   >;
   replayService: jest.Mocked<
-    Pick<SessionReplayService, 'replayToStreamEvents'>
+    Pick<
+      SessionReplayService,
+      'replayToStreamEvents' | 'correlateAgentId' | 'replayAgentToStreamEvents'
+    >
   >;
   modelResolver: jest.Mocked<
     Pick<
@@ -100,17 +124,23 @@ interface Stubs {
   usageTracker: LiveUsageTracker;
   /** Real singleton; compaction-read behaviour is tested through it. */
   compactionBoundaryRegistry: CompactionBoundaryGenerationRegistry;
+  /** Real owner: a history read seeds it and returns its snapshot. */
+  statsOwner: SessionStatsOwnerService;
 }
 
 function makeStubs(): Stubs {
   return {
     jsonlReader: {
       findSessionsDirectory: jest.fn(),
+      listSessionsDirectories: jest.fn(),
       readJsonlMessages: jest.fn(),
       loadAgentSessions: jest.fn(),
+      projectJsonlLines: jest.fn(),
     },
     replayService: {
       replayToStreamEvents: jest.fn().mockReturnValue([]),
+      correlateAgentId: jest.fn().mockReturnValue(null),
+      replayAgentToStreamEvents: jest.fn().mockReturnValue([]),
     },
     modelResolver: {
       resolveForPricing: jest.fn((m: string) => m || 'unknown'),
@@ -129,10 +159,11 @@ function makeStubs(): Stubs {
     logger: createMockLogger(),
     usageTracker: new LiveUsageTracker(),
     compactionBoundaryRegistry: new CompactionBoundaryGenerationRegistry(),
+    statsOwner: new SessionStatsOwnerService(),
   };
 }
 
-function makeService(stubs: Stubs): SessionHistoryReaderService {
+function makeService(stubs: Stubs, metadataStore?: SessionMetadataStore): SessionHistoryReaderService {
   const factory = new HistoryEventFactory(); // real — no deps
   return new SessionHistoryReaderService(
     asLogger(stubs.logger),
@@ -144,11 +175,412 @@ function makeService(stubs: Stubs): SessionHistoryReaderService {
     stubs.pricingProvider,
     stubs.usageTracker,
     stubs.compactionBoundaryRegistry,
+    stubs.statsOwner,
+    metadataStore,
   );
 }
 
 describe('SessionHistoryReaderService', () => {
+  describe('readSubagentEvents', () => {
+    const access = nodeFs.access as jest.MockedFunction<typeof nodeFs.access>;
+    const workflow = findWorkflowAgentTranscript as jest.MockedFunction<
+      typeof findWorkflowAgentTranscript
+    >;
+
+    beforeEach(() => {
+      access.mockReset().mockResolvedValue(undefined);
+      workflow.mockReset().mockResolvedValue(null);
+    });
+
+    function setup() {
+      const stubs = makeStubs();
+      stubs.jsonlReader.listSessionsDirectories.mockResolvedValue([
+        '/sessions',
+      ]);
+      stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
+        {
+          type: 'assistant',
+          sessionId: 'session',
+          message: { role: 'assistant', content: [] },
+        },
+      ]);
+      stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
+      return { stubs, service: makeService(stubs) };
+    }
+
+    it.each(['nested', 'flat', 'workflow'] as const)(
+      'reads the %s location',
+      async (location) => {
+        const { stubs, service } = setup();
+        workflow.mockResolvedValue(
+          location === 'workflow' ? '/workflow/agent-a.jsonl' : null,
+        );
+        access.mockImplementation(async (file) => {
+          const name = String(file).replaceAll('\\', '/');
+          if (name.endsWith('session.jsonl')) return;
+          if (location === 'nested' && name.endsWith('subagents/agent-a.jsonl'))
+            return;
+          if (location === 'flat' && name.endsWith('/sessions/agent-a.jsonl'))
+            return;
+          if (location === 'workflow' && name === '/workflow/agent-a.jsonl')
+            return;
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        });
+        expect(
+          await service.readSubagentEvents('session', 'task', 'a'),
+        ).toMatchObject({
+          status: 'ok',
+          agentId: 'a',
+          truncated: false,
+        });
+        expect(
+          stubs.replayService.replayAgentToStreamEvents,
+        ).toHaveBeenCalled();
+      },
+    );
+
+    it('returns not-found for a known agent without a file', async () => {
+      const { service } = setup();
+      access.mockImplementation(async (file) => {
+        if (String(file).replaceAll('\\', '/').endsWith('session.jsonl'))
+          return;
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      });
+      await expect(
+        service.readSubagentEvents('session', 'task', 'a'),
+      ).resolves.toMatchObject({
+        status: 'not-found',
+        agentId: 'a',
+        events: [],
+      });
+    });
+
+    it('resolves a missing agent id through parent Task correlation', async () => {
+      const { stubs, service } = setup();
+      stubs.replayService.correlateAgentId.mockReturnValue('agent-a');
+      expect(await service.readSubagentEvents('session', 'task')).toMatchObject(
+        {
+          status: 'ok',
+          agentId: 'a',
+        },
+      );
+      expect(stubs.replayService.correlateAgentId).toHaveBeenCalledWith(
+        'task',
+        expect.any(Array),
+        [],
+      );
+    });
+
+    it('returns unresolved when correlation finds no agent', async () => {
+      const { service } = setup();
+      await expect(
+        service.readSubagentEvents('session', 'task'),
+      ).resolves.toMatchObject({
+        status: 'unresolved',
+        agentId: null,
+        events: [],
+      });
+    });
+
+    it('starts a truncated tail at a message boundary', async () => {
+      const { stubs, service } = setup();
+      const factory = new HistoryEventFactory();
+      const events = Array.from(
+        { length: SUBAGENT_EVENTS_TAIL_LIMIT + 2 },
+        (_, index) => {
+          const messageId = `message-${Math.floor(index / 3)}`;
+          if (index % 3 === 0) {
+            return factory.createAgentMessageStart(
+              'session',
+              messageId,
+              index,
+              index,
+              'task',
+            );
+          }
+          if (index % 3 === 1) {
+            return factory.createAgentTextDelta(
+              'session',
+              messageId,
+              String(index),
+              0,
+              index,
+              index,
+              'task',
+            );
+          }
+          return factory.createAgentMessageComplete(
+            'session',
+            messageId,
+            index,
+            index,
+            'task',
+          );
+        },
+      );
+      stubs.replayService.replayAgentToStreamEvents.mockReturnValue(events);
+      const result = await service.readSubagentEvents('session', 'task', 'a');
+      expect(result.truncated).toBe(true);
+      expect(result.events).toHaveLength(9_999);
+      expect(result.events[0]).toBe(events[3]);
+      expect(result.events[0].eventType).toBe('message_start');
+    });
+
+    it('caps an oversized message at the tail limit, keeps its message_start, and leaves short histories intact', () => {
+      const factory = new HistoryEventFactory();
+      const start = factory.createAgentMessageStart(
+        'session',
+        'message',
+        0,
+        0,
+        'task',
+      );
+      const events = [
+        start,
+        ...Array.from({ length: SUBAGENT_EVENTS_TAIL_LIMIT }, (_, index) =>
+          factory.createAgentTextDelta(
+            'session',
+            'message',
+            String(index),
+            0,
+            index + 1,
+            index + 1,
+            'task',
+          ),
+        ),
+      ];
+      const retained = retainSubagentEventsTail(events);
+      expect(retained.truncated).toBe(true);
+      expect(retained.events).toHaveLength(SUBAGENT_EVENTS_TAIL_LIMIT);
+      expect(retained.events[0]).toBe(start);
+      expect(retained.events[1]).toBe(events[2]);
+      expect(retained.events.at(-1)).toBe(events.at(-1));
+      expect(retainSubagentEventsTail([start])).toEqual({
+        events: [start],
+        truncated: false,
+      });
+    });
+
+    it('keeps the nominal tail when the history has no message_start at all', () => {
+      const factory = new HistoryEventFactory();
+      const events = Array.from(
+        { length: SUBAGENT_EVENTS_TAIL_LIMIT + 5 },
+        (_, index) =>
+          factory.createAgentTextDelta(
+            'session',
+            'message',
+            String(index),
+            0,
+            index,
+            index,
+            'task',
+          ),
+      );
+      const retained = retainSubagentEventsTail(events);
+      expect(retained.truncated).toBe(true);
+      expect(retained.events).toHaveLength(SUBAGENT_EVENTS_TAIL_LIMIT);
+      expect(retained.events[0]).toBe(events[5]);
+    });
+
+    it('reports an oversized JSONL read without leaking the path', async () => {
+      const { stubs, service } = setup();
+      stubs.jsonlReader.readJsonlMessages.mockRejectedValue(
+        new Error('/secret/path is too large'),
+      );
+      await expect(
+        service.readSubagentEvents('session', 'task', 'a'),
+      ).rejects.toThrow('Subagent history could not be read');
+    });
+
+    it('rejects an unsafe agent id before joining a file path', async () => {
+      const { stubs, service } = setup();
+      await expect(
+        service.readSubagentEvents('session', 'task', '../escape'),
+      ).rejects.toBeInstanceOf(SubagentHistoryValidationError);
+      expect(stubs.jsonlReader.listSessionsDirectories).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['../session', 'task', undefined],
+      ['session', '../task', undefined],
+      ['session', 'task', '../agent'],
+    ])(
+      'types invalid history request identifiers',
+      async (sessionId, toolCallId, agentId) => {
+        const { stubs, service } = setup();
+        await expect(
+          service.readSubagentEvents(sessionId, toolCallId, agentId),
+        ).rejects.toBeInstanceOf(SubagentHistoryValidationError);
+        expect(
+          stubs.jsonlReader.listSessionsDirectories,
+        ).not.toHaveBeenCalled();
+      },
+    );
+
+    it('treats an invalid correlated id as a read failure', async () => {
+      const { stubs, service } = setup();
+      stubs.replayService.correlateAgentId.mockReturnValue('agent-../escape');
+      await expect(
+        service.readSubagentEvents('session', 'task'),
+      ).rejects.toThrow('Subagent history could not be read');
+      expect(stubs.logger.warn).toHaveBeenCalled();
+    });
+  });
+
   describe('readSessionHistory', () => {
+    it('uses the persisted native checkpoint after reload while Claude remains unchanged', async () => {
+      const stubs = makeStubs();
+      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
+      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      const execution: Extract<SessionRuntimeIdentity, { runtime: 'codex-app-server' }> = {
+        version: 1, sessionId, runtime: 'codex-app-server',
+        providerId: 'openai-codex', workspaceId,
+        codex: { normalizedHome: '/home/codex' },
+      };
+      await metadata.updateCodexExecution(sessionId, () => execution);
+      const owner = new CodexSessionUsageOwner(sessionId, 'native-root');
+      const counters = { uncachedInputTokens: 7, outputTokens: 2, cacheReadTokens: 1,
+        cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 10 };
+      owner.accept({
+        threadId: 'native-root', turnId: 'turn-1', total: counters, last: counters,
+        timestamp: 1, terminalState: 'failed', resetOrStale: false, accepted: true,
+        epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [],
+      });
+      await metadata.updateCodexUsageCheckpoint(sessionId, owner.serialize());
+      await metadata.incrementCodexMessageCount(sessionId);
+      const reader = makeService(stubs, metadata);
+      const native = await reader.readSessionHistory(sessionId, workspaceId);
+      expect(native.stats).toEqual(owner.snapshot(2));
+      expect((await metadata.get(sessionId))?.totalTokens).toEqual({ input: 8, output: 2 });
+      const claude = await reader.readSessionHistory('claude-session', workspaceId);
+      expect(claude.stats).toBeNull();
+    });
+    it('continues history when metadata read fails', async () => {
+      const stubs = makeStubs();
+      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      jest.spyOn(metadata, 'get').mockRejectedValue(new Error('EIO'));
+      const reader = makeService(stubs, metadata);
+      const result = await reader.readSessionHistory('valid-session', '/workspace');
+      expect(result.stats).toBeNull();
+      expect(stubs.logger.warn).toHaveBeenCalledWith(
+        '[SessionHistoryReader] Native usage metadata read failed', expect.any(Object),
+      );
+    });
+    it('keeps a stored turn time when the session has no usage checkpoint', async () => {
+      const stubs = makeStubs();
+      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
+      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      await metadata.updateCodexExecution(sessionId, () => ({
+        version: 1, sessionId, runtime: 'codex-app-server',
+        providerId: 'openai-codex', workspaceId,
+        codex: { normalizedHome: '/home/codex' },
+      }));
+      await metadata.updateCodexTurnDuration(sessionId, { completedMs: 0, turnId: 'turn-1', turnMs: 9_000 });
+      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      expect(result.stats?.durationMs).toBe(9_000);
+      expect(result.stats?.coverage).toBe('partial');
+      expect(result.stats?.totalCost).toBeNull();
+      expect(stubs.logger.warn).not.toHaveBeenCalledWith(
+        '[SessionHistoryReader] Native usage checkpoint rejected', expect.any(Object),
+      );
+    });
+
+    it('keeps a stored turn time when the checkpoint is rejected', async () => {
+      const stubs = makeStubs();
+      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
+      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      await metadata.updateCodexExecution(sessionId, () => ({
+        version: 1, sessionId, runtime: 'codex-app-server',
+        providerId: 'openai-codex', workspaceId,
+        codex: { normalizedHome: '/home/codex' },
+      }));
+      const row = await metadata.get(sessionId);
+      if (!row) throw new Error('Missing Codex row');
+      jest.spyOn(metadata, 'get').mockResolvedValue({
+        ...row, codexUsageCheckpoint: { version: 99 } as never,
+        codexTurnDuration: { completedMs: 2_000, turnMs: 500 },
+      });
+      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      expect(result.stats?.durationMs).toBe(2_500);
+      expect(result.stats?.coverage).toBe('partial');
+    });
+
+    it('returns no native stats for a Codex session with neither checkpoint nor turn time', async () => {
+      const stubs = makeStubs();
+      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
+      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      await metadata.updateCodexExecution(sessionId, () => ({
+        version: 1, sessionId, runtime: 'codex-app-server',
+        providerId: 'openai-codex', workspaceId,
+        codex: { normalizedHome: '/home/codex' },
+      }));
+      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      expect(result.stats).toBeNull();
+    });
+
+    it('uses sidebar totals when a persisted checkpoint is rejected', async () => {
+      const stubs = makeStubs();
+      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
+      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      await metadata.updateCodexExecution(sessionId, () => ({
+        version: 1, sessionId, runtime: 'codex-app-server',
+        providerId: 'openai-codex', workspaceId,
+        codex: { normalizedHome: '/home/codex' },
+      }));
+      const row = await metadata.get(sessionId);
+      if (!row) throw new Error('Missing Codex row');
+      const owner = new CodexSessionUsageOwner(sessionId, 'native-root');
+      const counters = { uncachedInputTokens: 7, outputTokens: 2, cacheReadTokens: 1,
+        cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 10 };
+      owner.accept({ threadId: 'native-root', turnId: 'turn', total: counters, last: counters,
+        timestamp: 1, terminalState: 'failed', resetOrStale: false, accepted: true,
+        epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [] });
+      const corrupted = { ...owner.serialize(), total: { ...counters, uncachedInputTokens: 0 } };
+      jest.spyOn(metadata, 'get').mockResolvedValue({
+        ...row, codexUsageCheckpoint: corrupted, totalTokens: { input: 8, output: 2 },
+      });
+      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      expect(result.stats?.tokens).toMatchObject({ input: 8, output: 2 });
+      expect(result.stats?.coverage).toBe('partial');
+      expect(stubs.logger.warn).toHaveBeenCalledWith(
+        '[SessionHistoryReader] Native usage checkpoint rejected', expect.any(Object),
+      );
+    });
+    it('returns collector metadata only on a successful opted-in read', async () => {
+      const stubs = makeStubs();
+      stubs.jsonlReader.findSessionsDirectory.mockResolvedValue('/sessions');
+      stubs.jsonlReader.readJsonlMessages.mockResolvedValue([]);
+      stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
+      const service = makeService(stubs);
+
+      const plain = await service.readSessionHistory(
+        'valid-session',
+        '/workspace',
+      );
+      expect(plain).not.toHaveProperty('blockOwners');
+      expect(plain).not.toHaveProperty('syntheticToolResults');
+      const optedIn = await service.readSessionHistory(
+        'valid-session',
+        '/workspace',
+        { includeBlockOwners: true },
+      );
+      expect(optedIn.blockOwners).toBeInstanceOf(Map);
+      expect(optedIn.syntheticToolResults).toBeInstanceOf(Set);
+      expect(stubs.replayService.replayToStreamEvents).toHaveBeenLastCalledWith(
+        'valid-session',
+        [],
+        [],
+        {
+          blockOwners: optedIn.blockOwners,
+          syntheticToolResults: optedIn.syntheticToolResults,
+        },
+      );
+    });
     // -----------------------------------------------------------------------
     // Path-traversal guard
     // -----------------------------------------------------------------------
@@ -194,6 +626,29 @@ describe('SessionHistoryReaderService', () => {
       expect(stubs.logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('Sessions directory not found'),
       );
+    });
+
+    it('returns empty owner collections for an opted-in missing session', async () => {
+      const stubs = makeStubs();
+      stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(null);
+      const service = makeService(stubs);
+
+      const optedIn = await service.readSessionHistory(
+        'valid-session-id',
+        '/workspace',
+        { includeBlockOwners: true },
+      );
+      expect(optedIn).toEqual({
+        events: [],
+        stats: null,
+        blockOwners: new Map(),
+        syntheticToolResults: new Set(),
+      });
+      const legacy = await service.readSessionHistory(
+        'valid-session-id',
+        '/workspace',
+      );
+      expect(legacy).toEqual({ events: [], stats: null });
     });
 
     // A VERIFIED expectation survives a stale read for a bounded recovery
@@ -262,7 +717,7 @@ describe('SessionHistoryReaderService', () => {
         '/sessions/dir',
       );
       stubs.jsonlReader.readJsonlMessages.mockRejectedValue(
-        new Error('ENOENT: session file missing'),
+        Object.assign(new Error('session file missing'), { code: 'ENOENT' }),
       );
 
       const service = makeService(stubs);
@@ -345,7 +800,11 @@ describe('SessionHistoryReaderService', () => {
       );
     });
 
-    it('aggregates only post-compact_boundary usage (pre-compact tokens are dropped)', async () => {
+    // TASK_2026_533: resume stats are the session LIFETIME, the same scope as
+    // the live cumulative figures they are combined with. Compaction shrinks
+    // the context, not what the session consumed; the context frame is
+    // extracted separately and stays post-boundary.
+    it('aggregates lifetime usage across a compact_boundary', async () => {
       const stubs = makeStubs();
       stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
         '/sessions/dir',
@@ -358,7 +817,7 @@ describe('SessionHistoryReaderService', () => {
           model: 'claude-sonnet-4-20250514',
           uuid: 'init',
         } as SessionHistoryMessage,
-        // Pre-compact usage — MUST be excluded from aggregation.
+        // Pre-compact usage — counted in the lifetime total.
         {
           type: 'assistant',
           uuid: 'old',
@@ -414,13 +873,14 @@ describe('SessionHistoryReaderService', () => {
       const { stats } = await service.readSessionHistory('valid', '/workspace');
 
       expect(stats).not.toBeNull();
-      expect(stats?.tokens.input).toBe(10); // pre-compact 9999 dropped
-      expect(stats?.tokens.output).toBe(20);
+      expect(stats?.tokens.input).toBe(9999 + 10);
+      expect(stats?.tokens.output).toBe(9999 + 20);
+      expect(stats?.scope).toBe('session');
       // Model was detected from the pre-compact init (metadata, not usage).
       expect(stats?.model).toBe('claude-sonnet-4-20250514');
     });
 
-    it('contextSnapshot and modelUsageList carry contextWindow for a registered unpriced model', async () => {
+    it('leaves historical context capacity unknown without historical provider evidence', async () => {
       const model = 'gpt-ctx-reader-registered-414';
       registerModelContextWindows([{ id: model, contextLength: 400_000 }]);
       const stubs = makeStubs();
@@ -456,15 +916,21 @@ describe('SessionHistoryReaderService', () => {
       expect(stats?.contextSnapshot).toEqual({
         model,
         contextTokens: 40_000,
-        contextWindow: 400_000,
+        contextWindow: 0,
+        contextCapacity: {
+          tokens: null,
+          source: 'unknown',
+          providerId: null,
+          model,
+        },
       });
       expect(stats?.modelUsageList?.[0]).toMatchObject({
         model,
-        contextWindow: 400_000,
+        contextWindow: 0,
       });
     });
 
-    it('omits contextWindow when the window is unknown', async () => {
+    it('explicitly clears contextWindow when the historical window is unknown', async () => {
       const model = 'mystery-ctx-reader-unknown-414';
       const stubs = makeStubs();
       stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
@@ -496,8 +962,18 @@ describe('SessionHistoryReaderService', () => {
         '/workspace',
       );
 
-      expect(stats?.contextSnapshot).toEqual({ model, contextTokens: 100 });
-      expect(stats?.modelUsageList?.[0]).not.toHaveProperty('contextWindow');
+      expect(stats?.contextSnapshot).toEqual({
+        model,
+        contextTokens: 100,
+        contextWindow: 0,
+        contextCapacity: {
+          tokens: null,
+          source: 'unknown',
+          providerId: null,
+          model,
+        },
+      });
+      expect(stats?.modelUsageList?.[0]).toHaveProperty('contextWindow', 0);
     });
 
     it('uses the globally latest main-session model for the context snapshot regardless of aggregate cost', async () => {
@@ -712,16 +1188,20 @@ describe('SessionHistoryReaderService', () => {
         '/workspace',
       );
 
+      // Lifetime accounting (TASK_2026_533) counts the pre-compact turn too;
+      // the context frame below stays the latest post-compaction one.
       expect(stats?.tokens).toEqual({
-        input: 76,
-        output: 600,
-        cacheRead: 130_000,
+        input: 1_076,
+        output: 1_100,
+        cacheRead: 930_000,
         cacheCreation: 2_800,
       });
       expect(stats?.modelUsageList?.[0]).toMatchObject({
         model: 'claude-sonnet-4-20250514',
-        inputTokens: 76,
-        outputTokens: 600,
+        inputTokens: 1_076,
+        outputTokens: 1_100,
+        cacheRead: 930_000,
+        cacheCreation: 2_800,
       });
       expect(stats).toMatchObject({
         contextSnapshot: {
@@ -729,6 +1209,82 @@ describe('SessionHistoryReaderService', () => {
           contextTokens: 10_816,
         },
       });
+    });
+
+    it.each([
+      { caseName: 'the main frame alone', tail: [], contextTokens: 130_000 },
+      {
+        caseName: 'a later sidechain assistant',
+        tail: [{
+          type: 'assistant',
+          uuid: 'sidechain-assistant',
+          isSidechain: true,
+          message: { role: 'assistant', model: 'claude-sonnet-4-20250514' },
+          usage: { input_tokens: 900_000, output_tokens: 1 },
+        } as SessionHistoryMessage],
+        contextTokens: 130_000,
+      },
+      {
+        caseName: 'a later sidechain compact boundary',
+        tail: [{
+          type: 'system',
+          subtype: 'compact_boundary',
+          uuid: 'sidechain-boundary',
+          isSidechain: true,
+        } as SessionHistoryMessage],
+        contextTokens: 130_000,
+      },
+      {
+        caseName: 'a later main compact boundary',
+        tail: [{
+          type: 'system',
+          subtype: 'compact_boundary',
+          uuid: 'main-boundary',
+        } as SessionHistoryMessage],
+        contextTokens: undefined,
+      },
+    ])('selects $caseName for history context', async ({ tail, contextTokens }) => {
+      const stubs = makeStubs();
+      stubs.jsonlReader.findSessionsDirectory.mockResolvedValue('/sessions/dir');
+      stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
+        {
+          type: 'system',
+          subtype: 'init',
+          model: 'claude-sonnet-4-20250514',
+          uuid: 'init',
+        } as SessionHistoryMessage,
+        {
+          type: 'assistant',
+          uuid: 'main-assistant',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-20250514',
+            content: [{ type: 'text', text: 'main response' }],
+          },
+          usage: {
+            input_tokens: 2_000,
+            output_tokens: 5_000,
+            cache_read_input_tokens: 120_000,
+            cache_creation_input_tokens: 8_000,
+          },
+        } as SessionHistoryMessage,
+        ...tail,
+      ]);
+      stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
+
+      const { stats } = await makeService(stubs).readSessionHistory(
+        'valid-session',
+        '/workspace',
+      );
+      expect(stats).not.toBeNull();
+      if (contextTokens === undefined) {
+        expect(stats?.contextSnapshot).toBeUndefined();
+      } else {
+        expect(stats?.contextSnapshot).toMatchObject({
+          model: 'claude-sonnet-4-20250514',
+          contextTokens,
+        });
+      }
     });
 
     it('returns null stats when no message carries usage data', async () => {
@@ -1237,6 +1793,7 @@ describe('SessionHistoryReaderService', () => {
         stubs.pricingProvider,
         stubs.usageTracker,
         registry,
+        new SessionStatsOwnerService(),
       );
 
       const result = await service.readSessionHistory('valid', '/workspace', {
@@ -1991,7 +2548,7 @@ describe('SessionHistoryReaderService', () => {
     it('does not seed when the session file is missing', async () => {
       const stubs = readyStubs();
       stubs.jsonlReader.readJsonlMessages.mockRejectedValue(
-        new Error('ENOENT: session file missing'),
+        Object.assign(new Error('session file missing'), { code: 'ENOENT' }),
       );
 
       const service = makeService(stubs);
@@ -1999,5 +2556,359 @@ describe('SessionHistoryReaderService', () => {
 
       expect(stubs.usageTracker.getCumulativeTokens('valid-session')).toBe(0);
     });
+  });
+});
+
+/**
+ * TASK_2026_533 — resume accounting goes through the same ledger rules and
+ * aggregator as the sessions list, seeds the single stats owner, and carries
+ * the transcript's saved SDK `cost-state` for per-run restore detection.
+ */
+describe('SessionHistoryReaderService — session stats authority (TASK_2026_533)', () => {
+  const MODEL = 'claude-sonnet-4-20250514';
+  const SESSION = 'resume-stats-533';
+
+  function assistantMsg(
+    id: string,
+    usage: {
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_input_tokens?: number;
+      cache_creation_input_tokens?: number;
+    },
+  ): SessionHistoryMessage {
+    return {
+      type: 'assistant',
+      uuid: `line-${id}`,
+      message: {
+        role: 'assistant',
+        id,
+        model: MODEL,
+        content: [{ type: 'text', text: id }],
+        usage,
+      },
+      usage: {
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        ...usage,
+      },
+    } as SessionHistoryMessage;
+  }
+
+  function costState(payload: Record<string, unknown>): SessionHistoryMessage {
+    return {
+      type: 'cost-state',
+      costState: payload,
+    } as unknown as SessionHistoryMessage;
+  }
+
+  function setup(
+    main: SessionHistoryMessage[],
+    agents: Array<{ agentId: string; messages: SessionHistoryMessage[] }> = [],
+  ) {
+    const stubs = makeStubs();
+    stubs.jsonlReader.findSessionsDirectory.mockResolvedValue('/sessions/dir');
+    stubs.jsonlReader.readJsonlMessages.mockResolvedValue(main);
+    stubs.jsonlReader.loadAgentSessions.mockResolvedValue(
+      agents.map((a) => ({ ...a, filePath: `/x/${a.agentId}.jsonl` })),
+    );
+    return { stubs, service: makeService(stubs) };
+  }
+
+  it('keeps both cache classes per model and counts a streamed message once', async () => {
+    const { service } = setup([
+      // One API message written as two lines; the second carries the final
+      // counters. Summing lines would count it twice.
+      assistantMsg('m1', {
+        input_tokens: 10,
+        output_tokens: 1,
+        cache_read_input_tokens: 100,
+        cache_creation_input_tokens: 40,
+      }),
+      assistantMsg('m1', {
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_read_input_tokens: 100,
+        cache_creation_input_tokens: 40,
+      }),
+    ]);
+
+    const { stats } = await service.readSessionHistory(SESSION, '/workspace');
+
+    expect(stats?.tokens).toEqual({
+      input: 10,
+      output: 20,
+      cacheRead: 100,
+      cacheCreation: 40,
+    });
+    expect(stats?.tokenCount).toBe(170);
+    expect(stats?.modelUsageList?.[0]).toMatchObject({
+      model: MODEL,
+      inputTokens: 10,
+      outputTokens: 20,
+      cacheRead: 100,
+      cacheCreation: 40,
+    });
+  });
+
+  it('counts subagent identities, not files', async () => {
+    const { service } = setup(
+      [assistantMsg('m1', { input_tokens: 1, output_tokens: 1 })],
+      [
+        { agentId: 'agent-a1', messages: [] },
+        { agentId: 'agent-a2', messages: [] },
+      ],
+    );
+
+    const { stats } = await service.readSessionHistory(SESSION, '/workspace');
+
+    expect(stats?.agentSessionCount).toBe(2);
+  });
+
+  it('counts resume prompts and excludes a compact-summary user record', async () => {
+    const main: SessionHistoryMessage[] = [
+      { type: 'user', message: { role: 'user', content: 'first' } },
+      assistantMsg('a', { input_tokens: 1, output_tokens: 1 }),
+      {
+        type: 'user',
+        isCompactSummary: true,
+        message: {
+          role: 'user',
+          content: 'This session is being continued from a previous conversation …',
+        },
+      },
+      assistantMsg('b', { input_tokens: 1, output_tokens: 1 }),
+      { type: 'user', message: { role: 'user', content: 'second' } },
+      assistantMsg('c', { input_tokens: 1, output_tokens: 1 }),
+    ];
+    const { service } = setup(main);
+    const { stats } = await service.readSessionHistory(SESSION, '/workspace');
+    expect(stats?.turnCount).toBe(2);
+  });
+
+  // Review F7: browsing history never creates a persistent owner.
+  it('creates no owner for three history reads without activation', async () => {
+    const { stubs, service } = setup([
+      assistantMsg('m1', { input_tokens: 1, output_tokens: 1 }),
+    ]);
+
+    for (const id of ['browse-1', 'browse-2', 'browse-3']) {
+      const { stats } = await service.readSessionHistory(id, '/workspace');
+      expect(stats?.tokenCount).toBe(2);
+    }
+
+    expect(
+      ['browse-1', 'browse-2', 'browse-3'].map((id) =>
+        stubs.statsOwner.snapshot(id),
+      ),
+    ).toEqual([null, null, null]);
+  });
+
+  it('keeps a live owner cache estimate on resume but not transcript-only stats', async () => {
+    const { stubs, service } = setup([
+      assistantMsg('m1', { input_tokens: 1, output_tokens: 1 }),
+    ]);
+    const cold = await service.readSessionHistory(SESSION, '/workspace');
+    expect(cold.stats?.cache).toBeUndefined();
+
+    const prefixStats = cold.stats;
+    if (!prefixStats) throw new Error('expected transcript stats');
+    const { generation } = await stubs.statsOwner.prepareRun(SESSION, {
+      loadPrefix: async () => ({ stats: prefixStats, subagentIds: [], savedCostState: null }),
+      loadSavedCostState: async () => null,
+    });
+    stubs.statsOwner.beginRun(SESSION, generation, 'run-cache', null);
+    stubs.statsOwner.setCacheEstimate(SESSION, 'run-cache', {
+      ttl: '5m', lastRequestAt: 100, expiresAt: 300_100,
+    }, '5m');
+    const resumed = await service.readSessionHistory(SESSION, '/workspace');
+    expect(resumed.stats?.cache).toEqual({
+      ttl: '5m', lastRequestAt: 100, expiresAt: 300_100,
+    });
+  });
+
+  it('answers with the owner snapshot once a run is active, never re-adding a grown transcript', async () => {
+    const { stubs, service } = setup([
+      assistantMsg('m1', { input_tokens: 100, output_tokens: 10 }),
+    ]);
+    // The run launched with an unreadable prefix.
+    await stubs.statsOwner.prepareRun(SESSION, {
+      loadPrefix: async () => null,
+      loadSavedCostState: async () => null,
+    });
+
+    stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
+      assistantMsg('m1', { input_tokens: 100, output_tokens: 10 }),
+      assistantMsg('m2', { input_tokens: 50, output_tokens: 5 }),
+    ]);
+    const { stats } = await service.readSessionHistory(SESSION, '/workspace');
+
+    // A later, larger transcript is not adopted underneath the running owner.
+    expect(stats?.revision).toBe(stubs.statsOwner.snapshot(SESSION)?.revision);
+    expect(stats?.coverage).toBe('partial');
+    expect(stats?.totalCost).toBeNull();
+  });
+
+  // Review F6: an owned member that cannot be read is missing usage.
+  it('parent $2 + one unreadable owned agent: no total, knownCost 2, one agent, partial', async () => {
+    const { stubs, service } = setup([
+      assistantMsg('m1', { input_tokens: 100, output_tokens: 100 }),
+    ]);
+    stubs.modelResolver.resolveForCost.mockImplementation((m: string) => ({
+      modelId: m,
+      pricing: { inputCostPerToken: 0.01, outputCostPerToken: 0.01 },
+      subscriptionCovered: false,
+    }));
+    stubs.jsonlReader.loadAgentSessions.mockImplementation(
+      async (_dir, _parent, onUnreadable) => {
+        onUnreadable?.({ agentId: 'agent-a9', owned: true });
+        // A flat legacy file of unknown owner: coverage only, no identity.
+        onUnreadable?.({ agentId: null, owned: false });
+        return [];
+      },
+    );
+
+    const prefixRead = await service.readSessionUsagePrefix(
+      SESSION,
+      '/workspace',
+    );
+    const { stats } = await service.readSessionHistory(SESSION, '/workspace');
+
+    for (const entry of [prefixRead?.stats, stats]) {
+      expect(entry?.totalCost).toBeNull();
+      expect(entry?.knownCost).toBeCloseTo(2, 6);
+      expect(entry?.agentSessionCount).toBe(1);
+      expect(entry?.coverage).toBe('partial');
+      expect(entry?.pricingCoverage).toBe('partial');
+    }
+  });
+
+  // Review F1: later runs re-read only the LAST raw cost-state on disk.
+  describe('readLastSavedCostState', () => {
+    function streamLines(stubs: ReturnType<typeof makeStubs>, lines: string[]) {
+      stubs.jsonlReader.projectJsonlLines.mockImplementation(
+        async (_path, visit) => {
+          for (const line of lines) visit(line);
+          return { lines: lines.length, yields: 0 };
+        },
+      );
+    }
+    const state = (total: number, input: number) =>
+      JSON.stringify({
+        type: 'cost-state',
+        totalCostUSD: total,
+        hasUnknownModelCost: false,
+        modelUsage: {
+          [MODEL]: { inputTokens: input, outputTokens: 0, costUSD: total },
+        },
+      });
+
+    it('returns the last cost-state line, raw SDK figures', async () => {
+      const { stubs, service } = setup([]);
+      streamLines(stubs, [
+        state(1, 10),
+        '{"type":"assistant","message":{"role":"assistant"}}',
+        state(10, 100),
+        '{"type":"last-prompt"}',
+      ]);
+
+      await expect(
+        service.readLastSavedCostState(SESSION, '/workspace'),
+      ).resolves.toEqual({
+        totalCostUSD: 10,
+        hasUnknownModelCost: false,
+        models: {
+          [MODEL]: {
+            input: 100,
+            output: 0,
+            cacheRead: 0,
+            cacheCreation: 0,
+            costUSD: 10,
+          },
+        },
+      });
+    });
+
+    it('is null when the last cost-state is malformed or the read fails', async () => {
+      const { stubs, service } = setup([]);
+      streamLines(stubs, [
+        state(10, 100),
+        '{"type":"cost-state","totalCostUSD":-1,"modelUsage":{}}',
+      ]);
+      await expect(
+        service.readLastSavedCostState(SESSION, '/workspace'),
+      ).resolves.toBeNull();
+
+      stubs.jsonlReader.projectJsonlLines.mockRejectedValue(
+        new Error('EACCES'),
+      );
+      await expect(
+        service.readLastSavedCostState(SESSION, '/workspace'),
+      ).resolves.toBeNull();
+    });
+  });
+
+  it('reads the prefix with the LAST valid cost-state for a cold resume', async () => {
+    const { service } = setup([
+      costState({
+        totalCostUSD: 1,
+        modelUsage: {},
+        hasUnknownModelCost: false,
+      }),
+      assistantMsg('m1', { input_tokens: 100, output_tokens: 10 }),
+      costState({
+        totalCostUSD: 2.5,
+        hasUnknownModelCost: false,
+        modelUsage: {
+          [MODEL]: {
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadInputTokens: 0,
+            cacheCreationInputTokens: 0,
+            costUSD: 2.5,
+          },
+        },
+      }),
+    ]);
+
+    const prefix = await service.readSessionUsagePrefix(SESSION, '/workspace');
+
+    expect(prefix?.stats.scope).toBe('session');
+    expect(prefix?.savedCostState).toEqual({
+      totalCostUSD: 2.5,
+      hasUnknownModelCost: false,
+      models: {
+        [MODEL]: {
+          input: 100,
+          output: 10,
+          cacheRead: 0,
+          cacheCreation: 0,
+          costUSD: 2.5,
+        },
+      },
+    });
+  });
+
+  it('treats a malformed last cost-state as absent', async () => {
+    const { service } = setup([
+      assistantMsg('m1', { input_tokens: 100, output_tokens: 10 }),
+      costState({ totalCostUSD: -1, modelUsage: {} }),
+    ]);
+
+    const prefix = await service.readSessionUsagePrefix(SESSION, '/workspace');
+
+    expect(prefix?.savedCostState).toBeNull();
+  });
+
+  it('returns no prefix for a missing transcript instead of an empty one', async () => {
+    const stubs = makeStubs();
+    stubs.jsonlReader.findSessionsDirectory.mockResolvedValue('/sessions/dir');
+    stubs.jsonlReader.readJsonlMessages.mockRejectedValue(
+      Object.assign(new Error('missing'), { code: 'ENOENT' }),
+    );
+
+    await expect(
+      makeService(stubs).readSessionUsagePrefix(SESSION, '/workspace'),
+    ).resolves.toBeNull();
   });
 });

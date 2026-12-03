@@ -6,14 +6,33 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
-import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
+import type {
+  IndexingActionMessage,
+  IndexingUiState,
+} from '@ptah-extension/workspace-indexing';
+import { PtahButtonDirective, PtahMeterComponent } from '@ptah-extension/ui';
 
 @Component({
   selector: 'ptah-memory-indexing-banner',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule],
+  imports: [PtahButtonDirective, PtahMeterComponent, CommonModule],
   template: `
+    @let message = actionMessage();
+    @if (message) {
+      <div
+        class="mb-2 rounded-xl border px-4 py-2 text-sm"
+        [class]="
+          message.tone === 'error'
+            ? 'border-error/40 bg-error/5 text-error'
+            : 'border-info/40 bg-info/5'
+        "
+        role="alert"
+        data-testid="memory-banner-action-message"
+      >
+        {{ message.text }}
+      </div>
+    }
     @let banner = state();
     @switch (banner.kind) {
       @case ('never-indexed') {
@@ -33,7 +52,8 @@ import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
           </div>
           <button
             type="button"
-            class="btn btn-sm btn-primary"
+            ptahButton
+            variant="primary"
             [disabled]="!hasWorkspace() || busy()"
             (click)="indexNow.emit()"
             aria-label="Index workspace now"
@@ -65,7 +85,7 @@ import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
       }
       @case ('indexing') {
         <div
-          class="flex flex-wrap items-center gap-3 rounded-xl border border-base-300 bg-base-200/40 px-4 py-3 mb-2"
+          class="surface-2 mb-2 flex flex-wrap items-center gap-3 rounded-xl px-4 py-3"
           role="status"
           data-testid="memory-banner-indexing"
         >
@@ -74,20 +94,36 @@ import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
               Indexing workspace… {{ banner.percent }}%
             </span>
             @if (banner.totalKnown) {
-              <progress
-                class="progress progress-primary h-1.5 w-full"
+              <ptah-meter
+                class="block w-full"
                 [value]="banner.percent"
-                max="100"
-              ></progress>
+                [max]="100"
+                label="Workspace indexing progress"
+                size="sm"
+                tone="primary"
+                barRole="progressbar"
+                [hideLabel]="true"
+                [showValue]="false"
+              />
             } @else {
-              <progress
-                class="progress progress-primary h-1.5 w-full"
-              ></progress>
+              <ptah-meter
+                class="block w-full"
+                [value]="0"
+                [max]="100"
+                label="Workspace indexing progress"
+                size="sm"
+                tone="primary"
+                barRole="progressbar"
+                [indeterminate]="true"
+                [hideLabel]="true"
+                [showValue]="false"
+              />
             }
           </div>
           <button
             type="button"
-            class="btn btn-sm btn-ghost"
+            ptahButton
+            variant="ghost"
             (click)="cancelIndex.emit()"
             aria-label="Cancel indexing"
           >
@@ -106,14 +142,16 @@ import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
           </span>
           <button
             type="button"
-            class="btn btn-sm btn-primary"
+            ptahButton
+            variant="primary"
             (click)="resumeIndex.emit()"
           >
             Resume
           </button>
           <button
             type="button"
-            class="btn btn-sm btn-ghost"
+            ptahButton
+            variant="ghost"
             (click)="cancelIndex.emit()"
           >
             Cancel
@@ -132,7 +170,8 @@ import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
           </span>
           <button
             type="button"
-            class="btn btn-sm btn-primary"
+            ptahButton
+            variant="primary"
             (click)="indexNow.emit()"
           >
             Re-index
@@ -146,11 +185,12 @@ import type { IndexingUiState } from '@ptah-extension/workspace-indexing';
           data-testid="memory-banner-error"
         >
           <span class="flex-1 text-sm text-error">
-            Indexing failed: {{ banner.message }}
+            Indexing failed. See the logs for details.
           </span>
           <button
             type="button"
-            class="btn btn-sm btn-primary"
+            ptahButton
+            variant="primary"
             (click)="indexNow.emit()"
           >
             Try again
@@ -164,6 +204,8 @@ export class MemoryIndexingBannerComponent {
   public readonly state = input.required<IndexingUiState>();
   public readonly hasWorkspace = input<boolean>(false);
   public readonly busy = input<boolean>(false);
+  /** Result sentence of the last indexing action (fixed text, never raw). */
+  public readonly actionMessage = input<IndexingActionMessage | null>(null);
 
   public readonly indexNow = output<void>();
   public readonly resumeIndex = output<void>();

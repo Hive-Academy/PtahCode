@@ -12,6 +12,7 @@ import {
   isAgentDispatchTool,
   isWorkflowTool,
 } from '@ptah-extension/shared';
+import { formatLocalCommandOutput } from '@ptah-extension/shared/mcp-apps-contracts';
 
 import {
   SDKAssistantMessage,
@@ -21,15 +22,24 @@ import {
   isToolUseBlock,
   isToolResultBlock,
   isInterruptSentinelText,
+  isSyntheticNoResponsePlaceholder,
+  SDK_SYNTHETIC_MODEL,
 } from '../types/sdk-types/claude-sdk.types';
 import { generateEventId } from './message-transform-helpers';
 import { toTurnStateEvent } from '../helpers/session-turn-state.registry';
-import { buildBackgroundAgentStartedEvent } from './background-started-event';
+import { takeBackgroundAgentStartedEvent } from './background-started-event';
+import { bindTaskResultToHeldStart } from './task-result-agent-binding';
 import type {
   TransformerState,
   TransformerSessionId,
 } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
+
+/** Shell tools whose `run_in_background` launches a non-agent task. */
+const BACKGROUND_SHELL_TOOLS: ReadonlySet<string> = new Set([
+  'Bash',
+  'PowerShell',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -99,6 +109,14 @@ export class AssistantMessageTransformer {
       return [];
     }
 
+    if (isSyntheticNoResponsePlaceholder(message)) {
+      helpers.logger.debug(
+        '[SdkMessageTransformer] Skipping SDK synthetic no-response placeholder',
+        { messageId },
+      );
+      return [];
+    }
+
     if (state.activeSkillToolUseIdsCount() > 0) {
       helpers.logger.debug(
         '[SdkMessageTransformer] Clearing activeSkillToolUseIds on complete assistant message',
@@ -141,7 +159,11 @@ export class AssistantMessageTransformer {
             sessionId,
             source: 'complete' as EventSource,
             messageId,
-            delta: block.text,
+            // Claude Code also emits local command stdout as a synthetic assistant block.
+            delta:
+              message.model === SDK_SYNTHETIC_MODEL
+                ? formatLocalCommandOutput(block.text)
+                : block.text,
             blockIndex: contentIndex,
             parentToolUseId: parent_tool_use_id ?? undefined,
           };
@@ -149,6 +171,19 @@ export class AssistantMessageTransformer {
         }
       } else if (isToolUseBlock(block)) {
         const isTaskTool = isAgentDispatchTool(block.name);
+        if (
+          BACKGROUND_SHELL_TOOLS.has(block.name) &&
+          block.input?.['run_in_background'] === true &&
+          typeof block.input['command'] === 'string'
+        ) {
+          const owner = sessionId || sdkMessage.session_id;
+          if (owner)
+            state.recordBackgroundBashCommand(
+              owner,
+              block.id,
+              block.input['command'],
+            );
+        }
 
         // The Workflow tool launches a fire-and-forget local workflow run.
         // Record its tool_use id as a run root so the eventual
@@ -285,17 +320,17 @@ export class AssistantMessageTransformer {
         // substring match against the SDK's placeholder wording; when that
         // missed, the agent card showed `completed` while the agent kept
         // working. Do not reorder these two pushes.
-        if (state.hasBackgroundTaskToolUseId(block.tool_use_id)) {
-          const bgEvent = buildBackgroundAgentStartedEvent({
-            toolCallId: block.tool_use_id,
-            content: block.content,
-            messageId,
-            sessionId,
-            parentToolUseId: parent_tool_use_id ?? undefined,
-            state,
-            helpers,
-          });
-          state.removeBackgroundTaskToolUseId(block.tool_use_id);
+        bindTaskResultToHeldStart(block.tool_use_id, block.content, helpers);
+        const bgEvent = takeBackgroundAgentStartedEvent({
+          toolCallId: block.tool_use_id,
+          content: block.content,
+          messageId,
+          sessionId,
+          parentToolUseId: parent_tool_use_id ?? undefined,
+          state,
+          helpers,
+        });
+        if (bgEvent) {
           events.push(bgEvent);
 
           helpers.logger.debug(
@@ -367,6 +402,27 @@ export class AssistantMessageTransformer {
         ? {
             input: message.usage.input_tokens,
             output: message.usage.output_tokens,
+            ...(message.usage.cache_read_input_tokens !== undefined
+              ? { cacheRead: message.usage.cache_read_input_tokens }
+              : {}),
+            ...(message.usage.cache_creation_input_tokens !== undefined
+              ? { cacheCreation: message.usage.cache_creation_input_tokens }
+              : {}),
+            // Per-subagent context figure (same definition as the agent
+            // monitor): this request's input + cache read + cache write. Only
+            // when the provider reports both cache figures: a missing one is
+            // unknown, not zero, so the field is omitted and the frontend's
+            // own fallback applies (TASK_2026_614 D.12 B-m7).
+            ...(parent_tool_use_id &&
+            typeof message.usage.cache_read_input_tokens === 'number' &&
+            typeof message.usage.cache_creation_input_tokens === 'number'
+              ? {
+                  contextTokens:
+                    message.usage.input_tokens +
+                    message.usage.cache_read_input_tokens +
+                    message.usage.cache_creation_input_tokens,
+                }
+              : {}),
           }
         : undefined;
 
@@ -375,8 +431,16 @@ export class AssistantMessageTransformer {
       : undefined;
     const cost =
       tokenUsage && priced
-        ? (calculateMessageCost(priced.modelId, tokenUsage, priced.pricing) ??
-          undefined)
+        ? calculateMessageCost(
+            priced.modelId,
+            {
+              input: tokenUsage.input,
+              output: tokenUsage.output,
+              cacheHit: tokenUsage.cacheRead ?? 0,
+              cacheCreation: tokenUsage.cacheCreation ?? 0,
+            },
+            priced.pricing,
+          )
         : undefined;
 
     const messageCompleteEvent: MessageCompleteEvent = {

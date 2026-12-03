@@ -4,7 +4,8 @@
  *
  *   - removeSessionFromList: drops a session by id and decrements the counter
  *   - updateSessionName: renames the entry in-place
- *   - clearResumableSubagents / removeResumableSubagent
+ *   - clearResumableSubagents / removeResumableSubagent /
+ *     dismissResumableSubagents
  *   - switchWorkspace: cache-miss clears signals + kicks off a backend load,
  *     cache-hit restores prior counts instantly without an RPC call
  *   - removeWorkspaceCache: drops the cache entry
@@ -20,17 +21,24 @@
  * duplicating in a unit spec.
  */
 
+import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
 import { TestBed } from '@angular/core/testing';
 import { signal, computed } from '@angular/core';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import { sessionContextCue } from '@ptah-extension/chat-ui';
 import { SessionLoaderService } from './session-loader.service';
+import { mapChatSendFailureText } from '../message-sender.service';
 import { SessionHistoryReplayer } from './session-history-replayer.service';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import { SessionLivenessReconcilerService } from './session-liveness-reconciler.service';
+import { StreamViewportController } from '../stream-viewport-controller.service';
+import { HistoryPagingService } from './history-paging.service';
+import { TabManagerService, type LiveModelStatsPayload } from '@ptah-extension/chat-state';
 import {
   BatchedUpdateService,
   BackgroundAgentStore,
   EventDeduplicationService,
   ExecutionTreeBuilderService,
+  HistoryMessageBuilder,
   MessageFinalizationService,
   SessionManager,
   StreamingAccumulatorCore,
@@ -56,8 +64,33 @@ import {
   type ChatSessionSummary,
   type ExecutionNode,
   type FlatStreamEventUnion,
+  type SessionBudgetState,
   type SubagentRecord,
 } from '@ptah-extension/shared';
+
+/** A resume reply's budget (TASK_2026_597 N7), keyed to `sessionId`. */
+function makeBudget(sessionId: string): SessionBudgetState {
+  return {
+    sessionId,
+    stage: 'handoff',
+    unit: 'tokens',
+    measure: 'tokens',
+    used: 41_000_000,
+    limit: 50_000_000,
+    percent: 82,
+    lowerBound: false,
+    revision: null,
+    compactions: 1,
+    autoHandoff: false,
+  };
+}
+
+const historyPagingMock = {
+  tailRequest: jest.fn(() => ({ maxEvents: 250 })),
+  recordTail: jest.fn(),
+};
+const requestStreamResyncMock = jest.fn().mockResolvedValue(undefined);
+const reconcileTabMock = jest.fn().mockResolvedValue(undefined);
 
 function makeSummary(
   overrides: Partial<ChatSessionSummary> = {},
@@ -71,6 +104,26 @@ function makeSummary(
     workspacePath: 'D:/repo',
     ...overrides,
   } as ChatSessionSummary;
+}
+
+function priorContextReading(
+  model: string,
+  source: 'sdk-native' | 'provider-catalog' = 'sdk-native',
+): LiveModelStatsPayload {
+  const trusted = source === 'sdk-native';
+  return {
+    model,
+    contextKnown: true,
+    contextCapacity: {
+      tokens: 200_000,
+      source,
+      providerId: null,
+      model,
+    },
+    contextUsed: 30_000,
+    contextWindow: trusted ? 200_000 : 0,
+    contextPercent: trusted ? 15 : 0,
+  };
 }
 
 describe('SessionLoaderService', () => {
@@ -91,9 +144,10 @@ describe('SessionLoaderService', () => {
   let activeTabStatusSignal: ReturnType<typeof signal<string | null>>;
   let activeTabIdSignal: ReturnType<typeof signal<string | null>>;
   let applyLoadedSessionStats: jest.Mock;
-  let setPreloadedStats: jest.Mock;
   let setLiveModelStats: jest.Mock;
-  let setModelUsageList: jest.Mock;
+  let priorLiveModelStats: LiveModelStatsPayload | null;
+  let priorTabSessionId: string | null | undefined;
+  let priorTabLookupCount: number;
   let consoleError: jest.SpyInstance;
   let consoleWarn: jest.SpyInstance;
   let consoleLog: jest.SpyInstance;
@@ -112,9 +166,12 @@ describe('SessionLoaderService', () => {
       readonly { id: string; claudeSessionId: string | null }[]
     >([]);
     applyLoadedSessionStats = jest.fn();
-    setPreloadedStats = jest.fn();
     setLiveModelStats = jest.fn();
-    setModelUsageList = jest.fn();
+    priorLiveModelStats = null;
+    priorTabSessionId = undefined;
+    priorTabLookupCount = 0;
+    historyPagingMock.tailRequest.mockClear();
+    historyPagingMock.recordTail.mockClear();
 
     const tabManagerMock = {
       pendingSessionLoad: computed(() => pendingSessionLoadSignal()),
@@ -124,18 +181,18 @@ describe('SessionLoaderService', () => {
       activeTabId: computed(() => activeTabIdSignal()),
       tabs: computed(() => tabBindingsSignal()),
       findTabByIdAcrossWorkspaces: jest.fn((tabId: string) => {
-        const sessionId = activeTabSessionIdSignal();
+        const sessionId = priorTabSessionId !== undefined && priorTabLookupCount++ > 0
+          ? priorTabSessionId
+          : activeTabSessionIdSignal();
         return sessionId
           ? {
-              tab: { id: tabId, claudeSessionId: sessionId },
+               tab: { id: tabId, claudeSessionId: sessionId, liveModelStats: priorLiveModelStats },
               workspacePath: 'D:/repo',
             }
           : null;
       }),
       applyLoadedSessionStats,
-      setPreloadedStats,
       setLiveModelStats,
-      setModelUsageList,
     } as unknown as TabManagerService;
 
     const sessionManagerMock = {
@@ -157,6 +214,10 @@ describe('SessionLoaderService', () => {
       readonly { sessionId: string; agentId: string }[]
     >([]);
     const agentMonitorStoreMock = {
+      pendingHistoryCandidates: signal<
+        ReturnType<AgentMonitorStore['pendingHistoryCandidates']>
+      >([]).asReadonly(),
+      registerHistoryCandidates: jest.fn(),
       clearAgents: jest.fn(),
       loadCliSessions,
       appendCliOutputPage,
@@ -175,7 +236,18 @@ describe('SessionLoaderService', () => {
 
     TestBed.configureTestingModule({
       providers: [
+        provideSurfaceActiveTesting(),
         SessionLoaderService,
+        {
+          provide: StreamViewportController,
+          useValue: { requestStreamResync: requestStreamResyncMock },
+        },
+        {
+          provide: SessionLivenessReconcilerService,
+          useValue: { reconcileTab: reconcileTabMock },
+        },
+        { provide: HistoryMessageBuilder, useValue: {} },
+        { provide: HistoryPagingService, useValue: historyPagingMock },
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
         { provide: VSCodeService, useValue: vscodeMock },
         { provide: TabManagerService, useValue: tabManagerMock },
@@ -637,11 +709,12 @@ describe('SessionLoaderService', () => {
       expect(cliSessionCalls()).toHaveLength(0);
     });
 
-    it('replaces a restored loaded tab stale stats from the resume snapshot', async () => {
+    it('installs the resume snapshot as-is and derives only the context badge', async () => {
       const restoredTabId = TabId.from('15fe87b7-9888-456d-a125-74e31307780e');
       activeTabSessionIdSignal.set(SESSION);
       activeTabIdSignal.set(restoredTabId);
       const stats = {
+        sessionId: SESSION,
         totalCost: 12,
         tokens: {
           input: 700_000,
@@ -662,6 +735,12 @@ describe('SessionLoaderService', () => {
         contextSnapshot: {
           model: 'claude-opus-5',
           contextTokens: 11_016,
+          contextCapacity: {
+            tokens: 1_000_000,
+            source: 'sdk-native' as const,
+            providerId: null,
+            model: 'claude-opus-5',
+          },
         },
       };
       rpcCall.mockImplementation(async (method: string) =>
@@ -675,25 +754,74 @@ describe('SessionLoaderService', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      expect(applyLoadedSessionStats).toHaveBeenCalledWith(
-        restoredTabId,
-        stats,
-        stats.model,
-      );
+      expect(applyLoadedSessionStats).toHaveBeenCalledTimes(1);
+      const [tabId, installed, model] = applyLoadedSessionStats.mock.calls[0];
+      expect(tabId).toBe(restoredTabId);
+      // The backend object itself: rows and totals are never rebuilt here.
+      expect(installed).toBe(stats);
+      expect(model).toBe(stats.model);
       expect(setLiveModelStats).toHaveBeenCalledWith(restoredTabId, {
         model: 'claude-opus-5',
         contextUsed: 11_016,
+        contextKnown: true,
+        contextCapacity: stats.contextSnapshot.contextCapacity,
         contextWindow: 1_000_000,
         contextPercent: 1.1,
       });
-      expect(setModelUsageList).toHaveBeenCalledWith(restoredTabId, [
-        {
-          model: 'claude-sonnet-4-5',
-          inputTokens: 700_000,
-          outputTokens: 20_000,
-          costUSD: 12,
-          contextWindow: 200_000,
-        },
+    });
+
+    it('installs the resume budget together with the restored snapshot', async () => {
+      const restoredTabId = TabId.from('6c3a1d2e-4b5f-4a6b-9c7d-8e9f0a1b2c3d');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      const stats = {
+        sessionId: SESSION,
+        totalCost: 2,
+        tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 4,
+        model: 'claude-sonnet-4-5',
+      };
+      const budget = makeBudget(SESSION);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? { success: true, data: { stats, budget } }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(applyLoadedSessionStats.mock.calls).toEqual([
+        [restoredTabId, stats, stats.model, budget],
+      ]);
+    });
+
+    it('preserves the existing budget when the resume response omits it', async () => {
+      const restoredTabId = TabId.from('6c3a1d2e-4b5f-4a6b-9c7d-8e9f0a1b2c3d');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      const stats = {
+        sessionId: SESSION,
+        totalCost: 2,
+        tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 4,
+        model: 'claude-sonnet-4-5',
+      };
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? { success: true, data: { stats } }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(applyLoadedSessionStats.mock.calls).toEqual([
+        [restoredTabId, stats, stats.model, undefined],
       ]);
     });
 
@@ -702,6 +830,7 @@ describe('SessionLoaderService', () => {
       activeTabSessionIdSignal.set(SESSION);
       activeTabIdSignal.set(restoredTabId);
       const stats = {
+        sessionId: SESSION,
         totalCost: null,
         tokens: {
           input: 40_000,
@@ -723,6 +852,12 @@ describe('SessionLoaderService', () => {
         contextSnapshot: {
           model: 'gpt-5.6-sol',
           contextTokens: 40_000,
+          contextCapacity: {
+            tokens: 400_000,
+            source: 'provider-catalog' as const,
+            providerId: 'openai-codex',
+            model: 'gpt-5.6-sol',
+          },
           contextWindow: 400_000,
         },
       };
@@ -740,22 +875,132 @@ describe('SessionLoaderService', () => {
       expect(setLiveModelStats).toHaveBeenCalledWith(restoredTabId, {
         model: 'gpt-5.6-sol',
         contextUsed: 40_000,
+        contextKnown: true,
+        contextCapacity: stats.contextSnapshot.contextCapacity,
         contextWindow: 400_000,
         contextPercent: 10,
       });
-      expect(setModelUsageList).toHaveBeenCalledWith(restoredTabId, [
-        expect.objectContaining({
-          model: 'gpt-5.6-sol',
-          contextWindow: 400_000,
-        }),
-      ]);
     });
 
-    it('falls back to getModelContextWindow when the field is absent or not positive', async () => {
+    it.each([
+      { priorModel: 'claude-opus-5', expectedWindow: 200_000, expectedPercent: 65 },
+      { priorModel: 'claude-sonnet-4', expectedWindow: 0, expectedPercent: 0 },
+      { priorModel: null, expectedWindow: 0, expectedPercent: 0 },
+      { priorModel: 'Anthropic/claude-opus-5-20260101[1m]', expectedWindow: 200_000, expectedPercent: 65 },
+    ])('carries trusted snapshot context for prior model $priorModel', async ({ priorModel, expectedWindow, expectedPercent }) => {
+      const restoredTabId = TabId.from('316f183b-6a94-4c3c-99eb-3023d58cbadc');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      priorLiveModelStats = priorModel ? priorContextReading(priorModel) : null;
+      const stats = {
+        sessionId: SESSION,
+        totalCost: 1,
+        tokens: { input: 130_000, output: 2, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 1,
+        model: 'claude-opus-5',
+        contextSnapshot: { model: 'claude-opus-5', contextTokens: 130_000, contextWindow: 0 },
+      };
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? { success: true, data: { stats } }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setLiveModelStats).toHaveBeenLastCalledWith(
+        restoredTabId,
+        expect.objectContaining({
+          contextUsed: 130_000,
+          contextWindow: expectedWindow,
+          contextPercent: expectedPercent,
+        }),
+      );
+    });
+
+    it.each([
+      { priorModel: 'claude-opus-5', source: 'sdk-native' as const, expectedWindow: 200_000, expectedPercent: 15 },
+      { priorModel: 'claude-sonnet-4', source: 'sdk-native' as const, expectedWindow: 0, expectedPercent: 0 },
+      { priorModel: 'claude-opus-5', source: 'provider-catalog' as const, expectedWindow: 0, expectedPercent: 0 },
+      { priorModel: null, source: 'sdk-native' as const, expectedWindow: 0, expectedPercent: 0 },
+      { priorModel: 'Anthropic/claude-opus-5-20260101[1m]', source: 'sdk-native' as const, expectedWindow: 200_000, expectedPercent: 15 },
+    ])('carries context across a compact boundary for prior model $priorModel and source $source', async ({ priorModel, source, expectedWindow, expectedPercent }) => {
+      const restoredTabId = TabId.from('acf18347-7818-4203-a09c-247f159a66fb');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      priorLiveModelStats = priorModel ? priorContextReading(priorModel, source) : null;
+      const stats = {
+        sessionId: SESSION,
+        totalCost: 1,
+        tokens: { input: 30_000, output: 2, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 1,
+        model: 'claude-opus-5',
+      };
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? { success: true, data: { stats } }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setLiveModelStats).toHaveBeenLastCalledWith(
+        restoredTabId,
+        expect.objectContaining({
+          contextKnown: expectedWindow > 0,
+          contextWindow: expectedWindow,
+          contextPercent: expectedPercent,
+          contextUsed: expectedWindow > 0 ? 30_000 : 0,
+        }),
+      );
+    });
+
+    it('does not carry a trusted prior from a different tab session', async () => {
+      const restoredTabId = TabId.from('acf18347-7818-4203-a09c-247f159a66fb');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      priorLiveModelStats = priorContextReading('claude-opus-5');
+      priorTabSessionId = 'another-session';
+      const stats = {
+        sessionId: SESSION,
+        totalCost: 1,
+        tokens: { input: 30_000, output: 2, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 1,
+        model: 'claude-opus-5',
+      };
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? { success: true, data: { stats } }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setLiveModelStats).toHaveBeenLastCalledWith(restoredTabId, {
+        model: 'claude-opus-5',
+        contextKnown: false,
+        contextUsed: 0,
+        contextWindow: 0,
+        contextPercent: 0,
+      });
+      expect(sessionContextCue(setLiveModelStats.mock.lastCall?.[1] ?? null).label).toBe('—');
+    });
+
+    it('leaves resume capacity unknown without provider evidence', async () => {
       const restoredTabId = TabId.from('3c9e2f4a-7d1b-4e6a-8b2c-5a9f0e1d7c22');
       activeTabSessionIdSignal.set(SESSION);
       activeTabIdSignal.set(restoredTabId);
       const stats = {
+        sessionId: SESSION,
         totalCost: 1,
         tokens: { input: 10, output: 2, cacheRead: 0, cacheCreation: 0 },
         messageCount: 1,
@@ -787,14 +1032,91 @@ describe('SessionLoaderService', () => {
 
       expect(setLiveModelStats).toHaveBeenCalledWith(
         restoredTabId,
-        expect.objectContaining({ contextWindow: 1_000_000 }),
+        expect.objectContaining({
+          contextWindow: 0,
+          contextKnown: true,
+          contextPercent: 0,
+        }),
       );
-      expect(setModelUsageList).toHaveBeenCalledWith(restoredTabId, [
-        expect.objectContaining({ contextWindow: 200_000 }),
-      ]);
     });
 
-    it('clears stale restored-tab stats when a successful resume has no stats', async () => {
+    it('rejects a malformed resume snapshot with one warning and installs nothing', async () => {
+      const restoredTabId = TabId.from('9d1f2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: {
+                stats: {
+                  sessionId: SESSION,
+                  model: 'claude-opus-5',
+                  totalCost: 1,
+                  tokens: { input: '10', output: 2, cacheRead: 0 },
+                  messageCount: 1,
+                  status: 'ok',
+                },
+              },
+            }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(applyLoadedSessionStats).not.toHaveBeenCalled();
+      expect(setLiveModelStats).not.toHaveBeenCalled();
+      expect(consoleWarn).toHaveBeenCalledWith(
+        '[SessionLoaderService] chat:resume returned a malformed session snapshot; keeping the current one',
+        { sessionId: SESSION },
+      );
+    });
+
+    it('rejects a resume snapshot with a malformed contextSnapshot and installs nothing', async () => {
+      const restoredTabId = TabId.from('0b8e5a4c-2d1f-4e3a-9c7b-6a5d4e3f2a1b');
+      activeTabSessionIdSignal.set(SESSION);
+      activeTabIdSignal.set(restoredTabId);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: {
+                stats: {
+                  sessionId: SESSION,
+                  model: 'claude-opus-5',
+                  totalCost: 1,
+                  tokens: {
+                    input: 10,
+                    output: 2,
+                    cacheRead: 0,
+                    cacheCreation: 0,
+                  },
+                  messageCount: 1,
+                  status: 'ok',
+                  contextSnapshot: { model: 42, contextTokens: 'many' },
+                },
+              },
+            }
+          : { success: true, data: {} },
+      );
+
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(applyLoadedSessionStats).not.toHaveBeenCalled();
+      expect(setLiveModelStats).not.toHaveBeenCalled();
+      expect(consoleWarn).toHaveBeenCalledWith(
+        '[SessionLoaderService] chat:resume returned a malformed session snapshot; keeping the current one',
+        { sessionId: SESSION },
+      );
+    });
+
+    it('keeps the installed snapshot when a successful resume has no stats', async () => {
       const restoredTabId = TabId.from('c74b7af0-4c5c-4336-821c-e2fe28cd921d');
       activeTabSessionIdSignal.set(SESSION);
       activeTabIdSignal.set(restoredTabId);
@@ -805,9 +1127,9 @@ describe('SessionLoaderService', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      expect(setPreloadedStats).toHaveBeenCalledWith(restoredTabId, null);
+      // An empty resume payload never erases accepted accounting; only the
+      // context badge, which has no fresh frame, is cleared.
       expect(setLiveModelStats).toHaveBeenCalledWith(restoredTabId, null);
-      expect(setModelUsageList).toHaveBeenCalledWith(restoredTabId, []);
       expect(applyLoadedSessionStats).not.toHaveBeenCalled();
     });
 
@@ -818,6 +1140,7 @@ describe('SessionLoaderService', () => {
         data: { stats: typeof stats };
       }) => void;
       const stats = {
+        sessionId: SESSION,
         totalCost: 1,
         tokens: { input: 10, output: 2, cacheRead: 0, cacheCreation: 0 },
         messageCount: 1,
@@ -846,9 +1169,7 @@ describe('SessionLoaderService', () => {
       await Promise.resolve();
 
       expect(applyLoadedSessionStats).not.toHaveBeenCalled();
-      expect(setPreloadedStats).not.toHaveBeenCalled();
       expect(setLiveModelStats).not.toHaveBeenCalled();
-      expect(setModelUsageList).not.toHaveBeenCalled();
     });
   });
 
@@ -949,6 +1270,45 @@ describe('SessionLoaderService', () => {
   });
 
   describe('resumable subagent management', () => {
+    it('passes a cached tab resume page to native child recovery', async () => {
+      const events: FlatStreamEventUnion[] = [
+        {
+          id: JSON.stringify(['thread', 'turn', 'item', 'agent_start', 'item/started', 0]),
+          eventType: 'agent_start', source: 'history', timestamp: 1,
+          sessionId: 'sess-1', messageId: 'parent',
+          parentToolUseId: 'spawn-1', toolCallId: 'spawn-1',
+          agentId: 'child-1', agentType: 'codex',
+        },
+        {
+          id: 'child-answer', eventType: 'text_delta', source: 'history',
+          timestamp: 2, sessionId: 'sess-1', messageId: 'child-message',
+          parentToolUseId: 'spawn-1', blockIndex: 0, delta: 'PINEAPPLE',
+        },
+      ];
+      const recovery = jest.spyOn(
+        TestBed.inject(SessionHistoryReplayer),
+        'restoreNativeCompletedChildren',
+      ).mockImplementation();
+      rpcCall.mockImplementation((method: string) => Promise.resolve(
+        method === 'chat:resume'
+          ? { success: true, data: { events, providerId: 'openai-codex' } }
+          : { success: true },
+      ));
+
+      const tabId = TabId.from('61a250e8-805c-4f1c-823a-791e06784980');
+      activeTabSessionIdSignal.set('sess-1');
+      activeTabStatusSignal.set('loaded');
+      activeTabIdSignal.set(tabId);
+      TestBed.tick();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(recovery).toHaveBeenCalledWith(
+        events, tabId, 'sess-1', 'openai-codex',
+      );
+    });
+
     it('clearResumableSubagents empties the signal', () => {
       // _resumableSubagents starts empty but we test the clear API is safe.
       service.clearResumableSubagents();
@@ -979,15 +1339,130 @@ describe('SessionLoaderService', () => {
       activeTabSessionIdSignal.set('sess-1');
       activeTabStatusSignal.set('loaded');
       activeTabIdSignal.set(TabId.from('61a250e8-805c-4f1c-823a-791e06784980'));
+      TestBed.tick();
       // Flush the async refresh.
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
 
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:resume',
+        expect.objectContaining({ historyPage: { maxEvents: 250 } }),
+        expect.anything(),
+      );
+
+      // The restored tab's tail-page cursor must be recorded even though
+      // this refresh path never replays events, or "load older history"
+      // silently returns 'none' for the rest of the session.
+      expect(historyPagingMock.recordTail).toHaveBeenCalledWith(
+        TabId.from('61a250e8-805c-4f1c-823a-791e06784980'),
+        expect.objectContaining({
+          resumableSubagents: expect.any(Array),
+        }),
+      );
+
       service.removeResumableSubagent('tc-1');
       expect(
         service.resumableSubagents().map((a) => a.toolCallId),
       ).not.toContain('tc-1');
+    });
+
+    describe('dismissResumableSubagents', () => {
+      const record = (
+        toolCallId: string,
+        parentSessionId?: string,
+      ): SubagentRecord => ({ toolCallId, parentSessionId }) as SubagentRecord;
+      const dismissCalls = (): unknown[][] =>
+        rpcCall.mock.calls.filter(
+          ([method]) => method === 'chat:dismiss-resumable-subagents',
+        );
+
+      it('hides the agents at once and tells the backend per owning session', async () => {
+        service.setResumableSubagents(
+          [
+            record('tc-1', 'sess-a'),
+            record('tc-2', 'sess-a'),
+            record('tc-3', 'sess-b'),
+            record('tc-keep', 'sess-a'),
+          ],
+          'sess-a',
+        );
+        rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+
+        const done = service.dismissResumableSubagents([
+          record('tc-1', 'sess-a'),
+          record('tc-2', 'sess-a'),
+          record('tc-3', 'sess-b'),
+        ]);
+        // Optimistic: gone before the RPC settles.
+        expect(service.resumableSubagents().map((a) => a.toolCallId)).toEqual([
+          'tc-keep',
+        ]);
+        await done;
+
+        expect(dismissCalls()).toHaveLength(2);
+        expect(rpcCall).toHaveBeenCalledWith(
+          'chat:dismiss-resumable-subagents',
+          { sessionId: 'sess-a', toolCallIds: ['tc-1', 'tc-2'] },
+        );
+        expect(rpcCall).toHaveBeenCalledWith(
+          'chat:dismiss-resumable-subagents',
+          { sessionId: 'sess-b', toolCallIds: ['tc-3'] },
+        );
+      });
+
+      it('hides an agent with no owning session without calling the backend', async () => {
+        service.setResumableSubagents([record('tc-orphan')], 'sess-a');
+
+        await service.dismissResumableSubagents([record('tc-orphan')]);
+
+        expect(service.resumableSubagents()).toEqual([]);
+        expect(dismissCalls()).toHaveLength(0);
+      });
+
+      it.each([
+        ['a transport failure', { success: false, error: 'timeout' }],
+        ['a handler failure', { success: true, data: { success: false, error: 'no registry' } }],
+      ])('logs %s and keeps the agents hidden', async (_label, reply) => {
+        service.setResumableSubagents([record('tc-1', 'sess-a')], 'sess-a');
+        rpcCall.mockResolvedValue(reply);
+
+        await service.dismissResumableSubagents([record('tc-1', 'sess-a')]);
+
+        expect(service.resumableSubagents()).toEqual([]);
+        expect(consoleWarn).toHaveBeenCalledWith(
+          expect.stringContaining('chat:dismiss-resumable-subagents failed'),
+          expect.objectContaining({ sessionId: 'sess-a' }),
+        );
+      });
+
+      it('logs a thrown RPC error and keeps the agents hidden', async () => {
+        service.setResumableSubagents([record('tc-1', 'sess-a')], 'sess-a');
+        rpcCall.mockRejectedValue(new Error('boom'));
+
+        await service.dismissResumableSubagents([record('tc-1', 'sess-a')]);
+
+        expect(service.resumableSubagents()).toEqual([]);
+        expect(consoleWarn).toHaveBeenCalledWith(
+          '[SessionLoaderService] Failed to dismiss resumable subagents:',
+          expect.any(Error),
+        );
+      });
+
+      it('drops dismissed agents from a stale list that arrives later', async () => {
+        rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+        await service.dismissResumableSubagents([record('tc-1', 'sess-a')]);
+
+        // A chat:resume reply that was in flight during the dismiss.
+        service.setResumableSubagents(
+          [record('tc-1', 'sess-a'), record('tc-2', 'sess-a')],
+          'sess-a',
+        );
+
+        expect(service.resumableSubagents().map((a) => a.toolCallId)).toEqual([
+          'tc-2',
+        ]);
+      });
     });
   });
 
@@ -1092,9 +1567,7 @@ describe('SessionLoaderService', () => {
       const openSessionTabMock = jest.fn().mockReturnValue('tab-fresh');
       const applyResumingSessionMock = jest.fn();
       const applyResumeFailureMock = jest.fn();
-      const setPreloadedStatsMock = jest.fn();
       const setLiveModelStatsMock = jest.fn();
-      const setModelUsageListMock = jest.fn();
       const applyLoadedSessionStatsMock = jest.fn();
 
       const tabManagerMock = {
@@ -1111,8 +1584,6 @@ describe('SessionLoaderService', () => {
         applyResumeFailure: applyResumeFailureMock,
         applyLoadedSessionStats: applyLoadedSessionStatsMock,
         setLiveModelStats: setLiveModelStatsMock,
-        setModelUsageList: setModelUsageListMock,
-        setPreloadedStats: setPreloadedStatsMock,
       } as unknown as TabManagerService;
 
       const sessionManagerMock = {
@@ -1128,6 +1599,10 @@ describe('SessionLoaderService', () => {
       } as unknown as StreamingHandlerService;
 
       const agentMonitorStoreMock = {
+        pendingHistoryCandidates: signal<
+          ReturnType<AgentMonitorStore['pendingHistoryCandidates']>
+        >([]).asReadonly(),
+        registerHistoryCandidates: jest.fn(),
         loadCliSessions: jest.fn(),
         cliOutputDemand: signal([]),
       } as unknown as AgentMonitorStore;
@@ -1139,7 +1614,18 @@ describe('SessionLoaderService', () => {
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         providers: [
+          provideSurfaceActiveTesting(),
           SessionLoaderService,
+          {
+            provide: StreamViewportController,
+            useValue: { requestStreamResync: requestStreamResyncMock },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileTab: reconcileTabMock },
+          },
+          { provide: HistoryMessageBuilder, useValue: {} },
+          { provide: HistoryPagingService, useValue: historyPagingMock },
           { provide: ClaudeRpcService, useValue: { call: rpcCall } },
           { provide: VSCodeService, useValue: vscodeMock },
           { provide: TabManagerService, useValue: tabManagerMock },
@@ -1180,6 +1666,27 @@ describe('SessionLoaderService', () => {
       ).rejects.toThrow(/session:load failed/i);
     });
 
+    it('settles a cancelled resume before the missing-events error', async () => {
+      const localService = makeRichService();
+      const tabs = TestBed.inject(TabManagerService);
+      tabs.markTabIdle = jest.fn();
+      const log = jest.spyOn(console, 'error').mockImplementation();
+      rpcCall.mockImplementation(async (method: string) => method === 'chat:resume'
+        ? { success: true, data: { success: false, cancelled: true } }
+        : { success: true, data: {} });
+      try {
+        await expect(localService.switchSession('sess-cancelled' as SessionId))
+          .resolves.toEqual({ staleSnapshot: false });
+        expect(tabs.applyResumeFailure).toHaveBeenCalledWith('tab-fresh');
+        expect(tabs.markTabIdle).toHaveBeenCalledWith('tab-fresh');
+        expect(TestBed.inject(SessionManager).setStatus).toHaveBeenLastCalledWith('loaded');
+        expect(historyPagingMock.recordTail).not.toHaveBeenCalled();
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     it('throws when chat:resume has no events', async () => {
       const localService = makeRichService();
       rpcCall.mockImplementation((method: string) => {
@@ -1198,14 +1705,14 @@ describe('SessionLoaderService', () => {
       await expect(
         localService.switchSession('sess-empty' as SessionId),
       ).rejects.toThrow(/chat:resume failed/i);
+      expect(historyPagingMock.recordTail).not.toHaveBeenCalled();
     });
   });
 
-  describe('UICS-010 — stats clearing when chat:resume omits stats', () => {
-    it('clears preloadedStats, liveModelStats, and modelUsageList when stats is null', async () => {
-      const setPreloadedStatsMock = jest.fn();
+  describe('UICS-010 — chat:resume omits stats', () => {
+    it('clears only the context badge and never erases the session snapshot when stats is null', async () => {
       const setLiveModelStatsMock = jest.fn();
-      const setModelUsageListMock = jest.fn();
+      const applyLoadedSessionStatsMock = jest.fn();
       const openSessionTabMock = jest.fn().mockReturnValue('tab-x');
 
       const tabManagerMock = {
@@ -1220,10 +1727,8 @@ describe('SessionLoaderService', () => {
         openSessionTab: openSessionTabMock,
         applyResumingSession: jest.fn(),
         applyResumeFailure: jest.fn(),
-        applyLoadedSessionStats: jest.fn(),
+        applyLoadedSessionStats: applyLoadedSessionStatsMock,
         setLiveModelStats: setLiveModelStatsMock,
-        setModelUsageList: setModelUsageListMock,
-        setPreloadedStats: setPreloadedStatsMock,
       } as unknown as TabManagerService;
 
       const sessionManagerMock = {
@@ -1239,6 +1744,10 @@ describe('SessionLoaderService', () => {
       } as unknown as StreamingHandlerService;
 
       const agentMonitorStoreMock = {
+        pendingHistoryCandidates: signal<
+          ReturnType<AgentMonitorStore['pendingHistoryCandidates']>
+        >([]).asReadonly(),
+        registerHistoryCandidates: jest.fn(),
         loadCliSessions: jest.fn(),
         cliOutputDemand: signal([]),
       } as unknown as AgentMonitorStore;
@@ -1266,7 +1775,18 @@ describe('SessionLoaderService', () => {
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         providers: [
+          provideSurfaceActiveTesting(),
           SessionLoaderService,
+          {
+            provide: StreamViewportController,
+            useValue: { requestStreamResync: requestStreamResyncMock },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileTab: reconcileTabMock },
+          },
+          { provide: HistoryMessageBuilder, useValue: {} },
+          { provide: HistoryPagingService, useValue: historyPagingMock },
           { provide: ClaudeRpcService, useValue: { call: rpcCall } },
           { provide: VSCodeService, useValue: vscodeMock },
           { provide: TabManagerService, useValue: tabManagerMock },
@@ -1279,9 +1799,8 @@ describe('SessionLoaderService', () => {
 
       await localService.switchSession('sess-null-stats' as SessionId);
 
-      expect(setPreloadedStatsMock).toHaveBeenCalledWith('tab-x', null);
       expect(setLiveModelStatsMock).toHaveBeenCalledWith('tab-x', null);
-      expect(setModelUsageListMock).toHaveBeenCalledWith('tab-x', []);
+      expect(applyLoadedSessionStatsMock).not.toHaveBeenCalled();
     });
   });
 
@@ -1317,8 +1836,6 @@ describe('SessionLoaderService', () => {
         applyResumeFailure: jest.fn(),
         applyLoadedSessionStats: jest.fn(),
         setLiveModelStats: jest.fn(),
-        setModelUsageList: jest.fn(),
-        setPreloadedStats: jest.fn(),
       } as unknown as TabManagerService;
 
       const sessionManagerMock = {
@@ -1334,6 +1851,10 @@ describe('SessionLoaderService', () => {
       } as unknown as StreamingHandlerService;
 
       const agentMonitorStoreMock = {
+        pendingHistoryCandidates: signal<
+          ReturnType<AgentMonitorStore['pendingHistoryCandidates']>
+        >([]).asReadonly(),
+        registerHistoryCandidates: jest.fn(),
         loadCliSessions: jest.fn(),
         cliOutputDemand: signal([]),
       } as unknown as AgentMonitorStore;
@@ -1345,7 +1866,18 @@ describe('SessionLoaderService', () => {
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         providers: [
+          provideSurfaceActiveTesting(),
           SessionLoaderService,
+          {
+            provide: StreamViewportController,
+            useValue: { requestStreamResync: requestStreamResyncMock },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileTab: reconcileTabMock },
+          },
+          { provide: HistoryMessageBuilder, useValue: {} },
+          { provide: HistoryPagingService, useValue: historyPagingMock },
           { provide: ClaudeRpcService, useValue: { call: rpcCall } },
           { provide: VSCodeService, useValue: vscodeMock },
           { provide: TabManagerService, useValue: tabManagerMock },
@@ -1501,8 +2033,8 @@ describe('SessionLoaderService', () => {
       const finalizeSessionHistory = jest.fn();
       const clearPendingUpdates = jest.fn();
       const markSessionActive = jest.fn();
-      const setPreloadedStats = jest.fn();
       const setLiveModelStats = jest.fn();
+      const setSessionProvider = jest.fn();
       const applyResumeFailure = jest.fn();
       const markTabIdle = jest.fn();
 
@@ -1525,8 +2057,7 @@ describe('SessionLoaderService', () => {
         markTabIdle,
         applyLoadedSessionStats,
         setLiveModelStats,
-        setModelUsageList: jest.fn(),
-        setPreloadedStats,
+        setSessionProvider,
         markSessionActive,
       } as unknown as TabManagerService;
       const sessionManagerMock = {
@@ -1542,9 +2073,22 @@ describe('SessionLoaderService', () => {
       } as unknown as StreamingHandlerService;
 
       TestBed.resetTestingModule();
+      historyPagingMock.tailRequest.mockClear();
+      historyPagingMock.recordTail.mockClear();
       TestBed.configureTestingModule({
         providers: [
+          provideSurfaceActiveTesting(),
           SessionLoaderService,
+          {
+            provide: StreamViewportController,
+            useValue: { requestStreamResync: requestStreamResyncMock },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileTab: reconcileTabMock },
+          },
+          { provide: HistoryMessageBuilder, useValue: {} },
+          { provide: HistoryPagingService, useValue: historyPagingMock },
           { provide: ClaudeRpcService, useValue: { call: rpcCall } },
           {
             provide: VSCodeService,
@@ -1574,17 +2118,70 @@ describe('SessionLoaderService', () => {
         finalizeSessionHistory,
         clearPendingUpdates,
         markSessionActive,
-        setPreloadedStats,
         setLiveModelStats,
+        setSessionProvider,
         applyResumeFailure,
         markTabIdle,
         sessionManagerMock,
       };
     }
 
+    it('installs the resume budget together with the snapshot on a session switch', async () => {
+      const harness = makeTargetedService();
+      const stats = {
+        sessionId: SESSION,
+        totalCost: 1,
+        tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 2,
+        model: 'claude-sonnet-4-5',
+      };
+      const budget = makeBudget(SESSION);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: { events: [{ type: 'noop' }], stats, budget },
+            }
+          : { success: true, data: {} },
+      );
+
+      await harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        activate: true,
+        targetTabId: TAB_B,
+      });
+
+      expect(harness.applyLoadedSessionStats.mock.calls).toEqual([
+        [TAB_B, stats, stats.model, budget],
+      ]);
+    });
+
+    it('applies the accepted provider even without stats', async () => {
+      const harness = makeTargetedService();
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: {
+                success: true,
+                providerId: 'openrouter',
+                events: [{ type: 'noop' }],
+              },
+            }
+          : { success: true, data: {} },
+      );
+      await harness.service.switchSession(SESSION);
+      expect(harness.setSessionProvider).toHaveBeenCalledWith(
+        TAB_A,
+        SESSION,
+        'openrouter',
+      );
+    });
+
     it('restores history and stats to the second matching tab without opening or activating another tab', async () => {
       const harness = makeTargetedService();
       const stats = {
+        sessionId: SESSION,
         totalCost: 4.2,
         tokens: { input: 10, output: 5, cacheRead: 2, cacheCreation: 1 },
         messageCount: 3,
@@ -1592,7 +2189,14 @@ describe('SessionLoaderService', () => {
       };
       rpcCall.mockImplementation(async (method: string) =>
         method === 'chat:resume'
-          ? { success: true, data: { events: [{ type: 'noop' }], stats } }
+          ? {
+              success: true,
+              data: {
+                events: [{ type: 'noop' }],
+                stats,
+                historyPage: { olderCursor: 'older-cursor' },
+              },
+            }
           : { success: true, data: {} },
       );
 
@@ -1611,8 +2215,15 @@ describe('SessionLoaderService', () => {
       );
       const resumePayload = rpcCall.mock.calls.find(
         ([method]) => method === 'chat:resume',
-      )?.[1] as { activate?: boolean };
+      )?.[1] as { activate?: boolean; historyPage?: { maxEvents: number } };
       expect(resumePayload.activate).toBeUndefined();
+      expect(resumePayload.historyPage).toEqual({ maxEvents: 250 });
+      expect(historyPagingMock.recordTail).toHaveBeenCalledWith(
+        TAB_B,
+        expect.objectContaining({
+          historyPage: { olderCursor: 'older-cursor' },
+        }),
+      );
       expect(harness.applyResumingSession).toHaveBeenCalledWith(
         TAB_B,
         expect.anything(),
@@ -1621,8 +2232,16 @@ describe('SessionLoaderService', () => {
         TAB_B,
         stats,
         stats.model,
+        undefined,
       );
-      expect(harness.setLiveModelStats).toHaveBeenCalledWith(TAB_B, null);
+      expect(harness.setLiveModelStats).toHaveBeenCalledWith(
+        TAB_B,
+        expect.objectContaining({
+          model: stats.model,
+          contextKnown: false,
+          contextWindow: 0,
+        }),
+      );
       expect(harness.processStreamEvent).toHaveBeenCalledWith(
         expect.anything(),
         TAB_B,
@@ -1664,6 +2283,7 @@ describe('SessionLoaderService', () => {
                 data: {
                   events: [{ type: 'noop' }],
                   stats: {
+                    sessionId: SESSION,
                     totalCost: 4.2,
                     tokens: {
                       input: 10,
@@ -1701,6 +2321,7 @@ describe('SessionLoaderService', () => {
               data: {
                 events: [{ type: 'noop' }],
                 stats: {
+                  sessionId: SESSION,
                   totalCost: 35.668,
                   tokens: {
                     input: 896_000,
@@ -1736,8 +2357,9 @@ describe('SessionLoaderService', () => {
       expect(harness.setLiveModelStats).toHaveBeenCalledWith(TAB_B, {
         model: 'claude-opus-5',
         contextUsed: 11_016,
-        contextWindow: 1_000_000,
-        contextPercent: 1.1,
+        contextKnown: true,
+        contextWindow: 0,
+        contextPercent: 0,
       });
     });
 
@@ -1767,7 +2389,6 @@ describe('SessionLoaderService', () => {
         TAB_B,
         undefined,
       );
-      expect(harness.setPreloadedStats).not.toHaveBeenCalled();
     });
 
     it('treats a reply with only a legacy messages array as no history (INV-9)', async () => {
@@ -1809,6 +2430,8 @@ describe('SessionLoaderService', () => {
               success: true,
               data: {
                 staleSnapshot: true as const,
+                success: true,
+                providerId: 'openrouter',
                 events: [{ type: 'stale-event' }],
                 stats: { totalCost: 99 },
                 cliSessions: [{ agentId: 'stale-agent' }],
@@ -1833,7 +2456,7 @@ describe('SessionLoaderService', () => {
       expect(harness.applyLoadedSessionStats).not.toHaveBeenCalled();
       expect(harness.processStreamEvent).not.toHaveBeenCalled();
       expect(harness.finalizeSessionHistory).not.toHaveBeenCalled();
-      expect(harness.setPreloadedStats).not.toHaveBeenCalled();
+      expect(harness.setSessionProvider).not.toHaveBeenCalled();
     });
 
     it('switchSession resolves { staleSnapshot: false } for a verified compaction reload and a normal resume', async () => {
@@ -2156,10 +2779,12 @@ describe('SessionLoaderService', () => {
       let tabs: Array<{ id: string; claudeSessionId: string | null }> = [
         { id: TAB, claudeSessionId: SESSION },
       ];
+      const tabsVersion = signal(0);
       const processStreamEvent = jest.fn();
       const finalizeSessionHistory = jest.fn();
       const clearPendingUpdates = jest.fn();
       const applyResumeFailure = jest.fn();
+      const applyResumingSession = jest.fn();
       const setStatus = jest.fn();
       const tabManagerMock = {
         pendingSessionLoad: computed(() => null),
@@ -2167,7 +2792,10 @@ describe('SessionLoaderService', () => {
         activeTabSessionId: computed(() => null),
         activeTabStatus: computed(() => null),
         activeTabId: computed(() => null),
-        tabs: () => tabs,
+        tabs: () => {
+          tabsVersion();
+          return tabs;
+        },
         findTabByIdAcrossWorkspaces: jest.fn((tabId: string) => {
           const tab = tabs.find((candidate) => candidate.id === tabId);
           return tab ? { tab, workspacePath: 'D:/repo' } : null;
@@ -2175,19 +2803,30 @@ describe('SessionLoaderService', () => {
         findTabBySessionId: jest.fn().mockReturnValue(null),
         switchTab: jest.fn(),
         openSessionTab: jest.fn().mockReturnValue(TAB),
-        applyResumingSession: jest.fn(),
+        applyResumingSession,
         applyResumeFailure,
+        markTabIdle: jest.fn(),
         applyLoadedSessionStats: jest.fn(),
         setLiveModelStats: jest.fn(),
-        setModelUsageList: jest.fn(),
-        setPreloadedStats: jest.fn(),
+        setSessionProvider: jest.fn(),
         markSessionActive: jest.fn(),
       } as unknown as TabManagerService;
 
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         providers: [
+          provideSurfaceActiveTesting(),
           SessionLoaderService,
+          {
+            provide: StreamViewportController,
+            useValue: { requestStreamResync: requestStreamResyncMock },
+          },
+          {
+            provide: SessionLivenessReconcilerService,
+            useValue: { reconcileTab: reconcileTabMock },
+          },
+          { provide: HistoryMessageBuilder, useValue: {} },
+          { provide: HistoryPagingService, useValue: historyPagingMock },
           { provide: ClaudeRpcService, useValue: { call: rpcCall } },
           {
             provide: VSCodeService,
@@ -2224,11 +2863,13 @@ describe('SessionLoaderService', () => {
         service: TestBed.inject(SessionLoaderService),
         setTabs: (next: typeof tabs) => {
           tabs = next;
+          tabsVersion.update((version) => version + 1);
         },
         processStreamEvent,
         finalizeSessionHistory,
         clearPendingUpdates,
         applyResumeFailure,
+        applyResumingSession,
         setStatus,
       };
     }
@@ -2242,6 +2883,855 @@ describe('SessionLoaderService', () => {
         return { success: true, data: { events, stats: null } };
       });
     }
+
+    it('shows the shell while resume is pending and replays only its events', async () => {
+      const harness = makeChunkedService();
+      let finishResume!: (value: unknown) => void;
+      const resume = new Promise<unknown>((resolve) => { finishResume = resolve; });
+      rpcCall.mockImplementation((method: string) =>
+        method === 'chat:resume' ? resume : Promise.resolve({ success: true, data: {} }),
+      );
+
+      const pending = harness.service.switchSession(SESSION);
+      await until(() => rpcCall.mock.calls.some(([method]) => method === 'chat:resume'));
+      expect(harness.applyResumingSession).toHaveBeenCalledWith(TAB, expect.objectContaining({
+        sessionId: SESSION,
+        streamingState: expect.objectContaining({ events: new Map() }),
+      }));
+      expect(harness.setStatus).toHaveBeenLastCalledWith('resuming');
+      expect(harness.processStreamEvent).not.toHaveBeenCalled();
+
+      finishResume({ success: true, data: { events: historyEvents(2) } });
+      await pending;
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(2);
+      expect(harness.setStatus).toHaveBeenLastCalledWith('loaded');
+    });
+
+    it('finishes the older tab from its JSONL events after a different cold session is selected', async () => {
+      const harness = makeChunkedService();
+      const nextSession = 'session-next' as SessionId;
+      const nextTab = 'tab-next' as TabId;
+      const tabs = TestBed.inject(TabManagerService);
+      (tabs.openSessionTab as jest.Mock).mockImplementation((id: SessionId) =>
+        id === SESSION ? TAB : nextTab);
+      const oldTab = { status: 'loaded', transcript: [] as string[] };
+      harness.applyResumingSession.mockImplementation((tabId: string) => {
+        if (tabId === TAB) {
+          oldTab.status = 'resuming';
+          oldTab.transcript = [];
+        }
+      });
+      harness.processStreamEvent.mockImplementation((event: { id: string }, tabId: string) => {
+        if (tabId === TAB) oldTab.transcript.push(event.id);
+      });
+      harness.finalizeSessionHistory.mockImplementation((tabId: string) => {
+        if (tabId === TAB) oldTab.status = 'loaded';
+      });
+      let finishOld!: (value: unknown) => void;
+      const oldResume = new Promise<unknown>((resolve) => { finishOld = resolve; });
+      rpcCall.mockImplementation((method: string, args: { sessionId: SessionId }) => {
+        if (method !== 'chat:resume') return Promise.resolve({ success: true, data: {} });
+        return args.sessionId === SESSION
+          ? oldResume
+          : Promise.resolve({ success: true, data: { events: historyEvents(1, 'new-') } });
+      });
+
+      const older = harness.service.switchSession(SESSION);
+      await until(() => rpcCall.mock.calls.some(([method]) => method === 'chat:resume'));
+      expect(harness.applyResumingSession).toHaveBeenCalledWith(TAB, expect.objectContaining({
+        streamingState: expect.objectContaining({ events: new Map() }),
+      }));
+      await harness.service.switchSession(nextSession);
+      finishOld({ success: true, data: { events: historyEvents(1, 'old-') } });
+      await older;
+      expect(harness.processStreamEvent.mock.calls.map(([event]) => event.id)).toEqual(['new-0', 'old-0']);
+      expect(harness.finalizeSessionHistory).toHaveBeenCalledWith(TAB, undefined);
+      expect(harness.applyResumeFailure).not.toHaveBeenCalledWith(TAB);
+      expect(oldTab).toEqual({ status: 'loaded', transcript: ['old-0'] });
+      expect(harness.setStatus).toHaveBeenLastCalledWith('loaded');
+    });
+
+    it('settles and reports an older tab when its resume rejects after another cold switch', async () => {
+      const harness = makeChunkedService();
+      const nextSession = 'session-next' as SessionId;
+      const nextTab = 'tab-next' as TabId;
+      const tabs = TestBed.inject(TabManagerService);
+      (tabs.openSessionTab as jest.Mock).mockImplementation((id: SessionId) =>
+        id === SESSION ? TAB : nextTab);
+      const oldTab = { status: 'loaded', transcript: [] as string[] };
+      harness.applyResumingSession.mockImplementation((tabId: string) => {
+        if (tabId === TAB) {
+          oldTab.status = 'resuming';
+          oldTab.transcript = [];
+        }
+      });
+      harness.applyResumeFailure.mockImplementation((tabId: string) => {
+        if (tabId === TAB) oldTab.status = 'loaded';
+      });
+      let rejectOld!: (error: Error) => void;
+      const oldResume = new Promise<unknown>((_resolve, reject) => { rejectOld = reject; });
+      rpcCall.mockImplementation((method: string, args: { sessionId: SessionId }) => {
+        if (method !== 'chat:resume') return Promise.resolve({ success: true, data: {} });
+        return args.sessionId === SESSION
+          ? oldResume
+          : Promise.resolve({ success: true, data: { events: historyEvents(1, 'new-') } });
+      });
+
+      const older = harness.service.switchSession(SESSION);
+      const oldFailure = expect(older).rejects.toThrow('older resume failed');
+      await until(() => rpcCall.mock.calls.some(([method]) => method === 'chat:resume'));
+      await harness.service.switchSession(nextSession);
+      rejectOld(new Error('older resume failed'));
+      await oldFailure;
+      expect(harness.applyResumeFailure).toHaveBeenCalledWith(TAB);
+      expect(oldTab).toEqual({ status: 'loaded', transcript: [] });
+      expect(harness.setStatus).toHaveBeenLastCalledWith('loaded');
+    });
+
+    it('keeps delivered history when Codex activation fails', async () => {
+      const harness = makeChunkedService();
+      const tabs = TestBed.inject(TabManagerService);
+      tabs.setSessionProvider = jest.fn();
+      rpcCall.mockImplementation(async (method: string) => method === 'chat:resume'
+        ? { success: true, data: {
+          success: true,
+          events: historyEvents(1),
+          activated: false,
+          activationErrorCode: 'CODEX_RUNTIME_FAILED',
+        } }
+        : { success: true, data: {} });
+
+      await expect(harness.service.switchSession(SESSION, { activate: true }))
+        .resolves.toEqual({ staleSnapshot: false });
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(harness.applyResumeFailure).not.toHaveBeenCalled();
+      expect(tabs.markSessionActive).not.toHaveBeenCalled();
+      expect(harness.setStatus).toHaveBeenLastCalledWith('loaded');
+    });
+
+    it('marks a missing working directory unavailable and does not retry resume', async () => {
+      const harness = makeChunkedService();
+      rpcCall.mockImplementation(async (method: string) => method === 'chat:resume'
+        ? { success: true, data: { success: false, errorCode: 'SESSION_FOLDER_UNAVAILABLE' } }
+        : { success: true, data: {} });
+      await expect(harness.service.switchSession(SESSION)).resolves.toEqual({ staleSnapshot: false });
+      expect(harness.service.unavailableSessions().has(SESSION)).toBe(true);
+      await harness.service.switchSession(SESSION);
+      expect(rpcCall.mock.calls.filter(([method]) => method === 'chat:resume')).toHaveLength(1);
+      expect(harness.applyResumeFailure).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers the live snapshot when unavailable history skips a resync', async () => {
+      const harness = makeChunkedService();
+      rpcCall.mockImplementation(async (method: string) => method === 'chat:resume'
+        ? { success: true, data: { success: false, errorCode: 'SESSION_FOLDER_UNAVAILABLE' } }
+        : { success: true, data: {} });
+      await harness.service.switchSession(SESSION);
+      const apply = jest.fn();
+      const events = historyEvents(1);
+      await harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events, apply },
+      });
+      expect(apply).toHaveBeenCalledWith(events);
+      expect(rpcCall.mock.calls.filter(([method]) => method === 'chat:resume')).toHaveLength(1);
+    });
+
+    it('ignores an unavailable reply from an older overlapping resync', async () => {
+      const harness = makeChunkedService();
+      let finishOld: ((value: unknown) => void) | undefined;
+      let resumes = 0;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:load') return Promise.resolve({ success: true, data: {} });
+        resumes++;
+        return resumes === 1
+          ? new Promise<unknown>((resolve) => { finishOld = resolve; })
+          : Promise.resolve({ success: true, data: { events: historyEvents(1), stats: null } });
+      });
+      const old = harness.service.switchSession(SESSION, { reason: 'resync', targetTabId: TAB });
+      await until(() => finishOld !== undefined);
+      const current = harness.service.switchSession(SESSION, { reason: 'resync', targetTabId: TAB });
+      await expect(current).resolves.toEqual({ staleSnapshot: false });
+      finishOld?.({ success: true, data: { success: false, errorCode: 'SESSION_FOLDER_UNAVAILABLE' } });
+      await expect(old).resolves.toEqual({ staleSnapshot: false });
+      expect(harness.service.unavailableSessions().has(SESSION)).toBe(false);
+      expect(harness.applyResumeFailure).not.toHaveBeenCalled();
+    });
+
+    it('suppresses background resync and rechecks an explicit open after cooldown', async () => {
+      jest.useFakeTimers();
+      try {
+        const harness = makeChunkedService();
+        let missing = true;
+        rpcCall.mockImplementation(async (method: string) => method === 'chat:resume'
+          ? missing
+            ? { success: true, data: { success: false, errorCode: 'SESSION_FOLDER_UNAVAILABLE' } }
+            : { success: true, data: { success: true, events: historyEvents(1), stats: null } }
+          : { success: true, data: {} });
+        const resumes = () => rpcCall.mock.calls.filter(([method]) => method === 'chat:resume');
+        await harness.service.switchSession(SESSION);
+        await harness.service.switchSession(SESSION, { reason: 'resync' });
+        await harness.service.switchSession(SESSION);
+        expect(resumes()).toHaveLength(1);
+        await jest.advanceTimersByTimeAsync(SessionLoaderService.UNAVAILABLE_SESSION_RECHECK_MS);
+        await harness.service.switchSession(SESSION, { reason: 'resync' });
+        expect(resumes()).toHaveLength(1);
+        missing = false;
+        await harness.service.switchSession(SESSION);
+        expect(resumes()).toHaveLength(2);
+        expect(harness.service.unavailableSessions().has(SESSION)).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    function activationSurface(harness: ReturnType<typeof makeChunkedService>) {
+      const tabs = TestBed.inject(TabManagerService);
+      const historyMessage = {
+        id: 'hist-1',
+        role: 'user' as const,
+        rawContent: 'kept history',
+      };
+      const setMessages = jest.fn();
+      Object.defineProperty(tabs, 'setSessionProvider', { value: jest.fn() });
+      Object.defineProperty(tabs, 'setMessages', { value: setMessages });
+      Object.defineProperty(tabs, 'findTabByIdAcrossWorkspaces', {
+        value: jest.fn((tabId: string) => ({
+          tab: {
+            id: tabId,
+            claudeSessionId: SESSION,
+            messages: [historyMessage],
+          },
+          workspacePath: 'D:/repo',
+        })),
+      });
+      return { tabs, historyMessage, setMessages, service: harness.service };
+    }
+
+    function resumeActivation(
+      data: {
+        activated?: boolean;
+        activationError?: string;
+        activationErrorCode?: 'CODEX_RUNTIME_FAILED';
+      },
+    ): void {
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: {
+                success: true,
+                events: historyEvents(1),
+                ...data,
+              },
+            }
+          : { success: true, data: {} },
+      );
+    }
+
+    it('appends activationError once after the loaded history', async () => {
+      const harness = makeChunkedService();
+      const surface = activationSurface(harness);
+      const activationError =
+        'Codex cannot resume this chat because its execution profile has changed. Start a new chat to use the current permission policy.';
+      resumeActivation({ activated: false, activationError });
+
+      await expect(
+        surface.service.switchSession(SESSION, { activate: true }),
+      ).resolves.toEqual({ staleSnapshot: false });
+
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(harness.applyResumeFailure).not.toHaveBeenCalled();
+      expect(surface.setMessages).toHaveBeenCalledTimes(1);
+      expect(
+        harness.processStreamEvent.mock.invocationCallOrder[0],
+      ).toBeLessThan(surface.setMessages.mock.invocationCallOrder[0]);
+      const call = surface.setMessages.mock.calls[0];
+      expect(call?.[0]).toBe(TAB);
+      const messages = call?.[1] as Array<{ rawContent?: string }>;
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).toBe(surface.historyMessage);
+      expect(messages[1]?.rawContent).toBe(
+        `Message delivery failed. ${activationError}`,
+      );
+    });
+
+    it('does not append an error when activation succeeded', async () => {
+      const harness = makeChunkedService();
+      const surface = activationSurface(harness);
+      resumeActivation({
+        activated: true,
+        activationError: 'must stay hidden',
+      });
+
+      await expect(
+        surface.service.switchSession(SESSION, { activate: true }),
+      ).resolves.toEqual({ staleSnapshot: false });
+
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(surface.setMessages).not.toHaveBeenCalled();
+      expect(surface.tabs.markSessionActive).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not append an error when activationError is absent', async () => {
+      const harness = makeChunkedService();
+      const surface = activationSurface(harness);
+      resumeActivation({ activated: false });
+
+      await expect(
+        surface.service.switchSession(SESSION, { activate: true }),
+      ).resolves.toEqual({ staleSnapshot: false });
+
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(surface.setMessages).not.toHaveBeenCalled();
+      expect(surface.tabs.markSessionActive).not.toHaveBeenCalled();
+    });
+
+    it('does not append an error when the resume did not ask to activate', async () => {
+      const harness = makeChunkedService();
+      const surface = activationSurface(harness);
+      resumeActivation({
+        activated: false,
+        activationError: 'must stay hidden',
+      });
+
+      await expect(surface.service.switchSession(SESSION)).resolves.toEqual({
+        staleSnapshot: false,
+      });
+
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(surface.setMessages).not.toHaveBeenCalled();
+    });
+
+    it('maps a coded activation failure with the start and continue text', async () => {
+      const harness = makeChunkedService();
+      const surface = activationSurface(harness);
+      const activationError = 'runtime exploded';
+      resumeActivation({
+        activated: false,
+        activationError,
+        activationErrorCode: 'CODEX_RUNTIME_FAILED',
+      });
+
+      await expect(
+        surface.service.switchSession(SESSION, { activate: true }),
+      ).resolves.toEqual({ staleSnapshot: false });
+
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(surface.setMessages).toHaveBeenCalledTimes(1);
+      const messages = surface.setMessages.mock.calls[0]?.[1] as Array<{
+        rawContent?: string;
+      }>;
+      expect(messages[0]).toBe(surface.historyMessage);
+      expect(messages[1]?.rawContent).toBe(
+        `Message delivery failed. ${mapChatSendFailureText(
+          'CODEX_RUNTIME_FAILED',
+          activationError,
+          activationError,
+        )}`,
+      );
+    });
+
+    it('claims a resync before session:load and releases history, seed, then buffered live events', async () => {
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      const order: string[] = [];
+      let finishLoad: ((value: unknown) => void) | undefined;
+      rpcCall.mockImplementation((method: string) =>
+        method === 'session:load'
+          ? new Promise<unknown>((resolve) => {
+              finishLoad = resolve;
+            })
+          : Promise.resolve({
+              success: true,
+              data: { events: historyEvents(1) },
+            }),
+      );
+      harness.processStreamEvent.mockImplementation((event: { id: string }) =>
+        order.push(event.id),
+      );
+      const seedEvent = {
+        id: 'seed',
+        eventType: 'message_start',
+        sessionId: SESSION,
+      } as FlatStreamEventUnion;
+      const pending = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: {
+          events: [seedEvent],
+          apply: (events) => {
+            for (const event of events) order.push(event.id);
+          },
+        },
+      });
+      expect(
+        replayer.deferLiveEvent(
+          { id: 'live', sessionId: SESSION } as FlatStreamEventUnion,
+          TAB,
+          SESSION,
+          () => order.push('live'),
+        ),
+      ).toBe(true);
+      finishLoad?.({ success: true, data: {} });
+      await expect(pending).resolves.toEqual({ staleSnapshot: false });
+      expect(order).toEqual(['e0', 'seed', 'live']);
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:resume',
+        expect.objectContaining({ historyBlockOwners: true }),
+        expect.anything(),
+      );
+    });
+
+    it('starts a second compaction reload drained by release after a failed load', async () => {
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      let finishLoad: ((value: unknown) => void) | undefined;
+      let loads = 0;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:load') {
+          loads++;
+          return loads === 1
+            ? new Promise<unknown>((resolve) => {
+                finishLoad = resolve;
+              })
+            : Promise.resolve({ success: true, data: {} });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { events: historyEvents(1) },
+        });
+      });
+      const first = harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        targetTabId: TAB,
+      });
+      const secondCalls: Array<Promise<unknown>> = [];
+      replayer.deferLiveEvent(
+        {
+          id: 'compaction',
+          eventType: 'compaction_complete',
+          sessionId: SESSION,
+        } as FlatStreamEventUnion,
+        TAB,
+        SESSION,
+        () => {
+          secondCalls.push(
+            harness.service.switchSession(SESSION, {
+              reason: 'compaction',
+              targetTabId: TAB,
+            }),
+          );
+        },
+      );
+      finishLoad?.({ success: false, error: 'offline' });
+      await expect(first).rejects.toThrow('session:load failed');
+      expect(loads).toBe(2);
+      await expect(secondCalls[0]).resolves.toEqual({ staleSnapshot: false });
+    });
+
+    it('resets a resync tab before applying the seed after session:load fails', async () => {
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      let finishLoad: ((value: unknown) => void) | undefined;
+      rpcCall.mockImplementation((method: string) =>
+        method === 'session:load'
+          ? new Promise<unknown>((resolve) => {
+              finishLoad = resolve;
+            })
+          : Promise.resolve({
+              success: true,
+              data: { events: historyEvents(1) },
+            }),
+      );
+      const order: string[] = [];
+      harness.applyResumingSession.mockImplementation(() =>
+        order.push('reset'),
+      );
+      const pending = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events: [], apply: () => order.push('seed') },
+      });
+      replayer.deferLiveEvent(
+        {
+          id: 'live',
+          eventType: 'agent_progress',
+          sessionId: SESSION,
+        } as unknown as FlatStreamEventUnion,
+        TAB,
+        SESSION,
+        () => order.push('live'),
+      );
+      finishLoad?.({ success: false, error: 'offline' });
+      await expect(pending).rejects.toThrow('session:load failed');
+      expect(order).toEqual(['reset', 'seed', 'live']);
+    });
+
+    it('resets an overflowed resync before seed and buffered live release', async () => {
+      requestStreamResyncMock.mockClear();
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      let finishLoad: ((value: unknown) => void) | undefined;
+      rpcCall.mockImplementation((method: string) =>
+        method === 'session:load'
+          ? new Promise<unknown>((resolve) => {
+              finishLoad = resolve;
+            })
+          : Promise.resolve({
+              success: true,
+              data: { events: historyEvents(1) },
+            }),
+      );
+      const order: string[] = [];
+      let visible = 'old content';
+      harness.applyResumingSession.mockImplementation(() => {
+        order.push('reset');
+        visible = '';
+      });
+      const pending = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: {
+          events: [],
+          apply: () => {
+            order.push('seed');
+            visible += 'seed';
+          },
+        },
+      });
+      replayer.deferLiveEvent(
+        {
+          id: 'live',
+          eventType: 'agent_progress',
+          sessionId: SESSION,
+        } as unknown as FlatStreamEventUnion,
+        TAB,
+        SESSION,
+        () => {
+          order.push('live');
+          visible += 'live';
+        },
+      );
+      jest.spyOn(replayer, 'overflowedDuring').mockReturnValue(true);
+      finishLoad?.({ success: true, data: {} });
+      await expect(pending).resolves.toEqual({ staleSnapshot: false });
+      expect(order).toEqual(['reset', 'seed', 'live']);
+      expect(visible).toBe('seedlive');
+      expect(requestStreamResyncMock).toHaveBeenCalledWith(TAB);
+    });
+
+    it('preserves the compaction gauge for a resync that arrived before the delayed compaction completed', async () => {
+      const harness = makeChunkedService();
+      let finishLoad: ((value: unknown) => void) | undefined;
+      let loads = 0;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:load') {
+          loads++;
+          return loads === 1
+            ? new Promise<unknown>((resolve) => {
+                finishLoad = resolve;
+              })
+            : Promise.resolve({ success: true, data: {} });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { events: historyEvents(1), stats: {} },
+        });
+      });
+      const stats = jest
+        .spyOn(
+          harness.service as unknown as {
+            applyResumeStats: (
+              tabId: string,
+              sessionId: string,
+              snapshot: unknown,
+              options: { preserveCompactionContextSeed: boolean },
+            ) => void;
+          },
+          'applyResumeStats',
+        )
+        .mockImplementation(() => undefined);
+      const compaction = harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        targetTabId: TAB,
+        compactionDelayed: true,
+      });
+      const waiting = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+      });
+      finishLoad?.({ success: true, data: {} });
+      await compaction;
+      await waiting;
+      expect(stats.mock.calls.at(-1)?.[3].preserveCompactionContextSeed).toBe(
+        true,
+      );
+      await harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+      });
+      expect(stats.mock.calls.at(-1)?.[3].preserveCompactionContextSeed).toBe(
+        false,
+      );
+    });
+
+    it('carries the compaction gauge seed through a resync overflow into the next resync', async () => {
+      requestStreamResyncMock.mockClear();
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      let resumes = 0;
+      rpcCall.mockImplementation((method: string) => {
+        if (method !== 'chat:resume')
+          return Promise.resolve({ success: true, data: {} });
+        resumes++;
+        return Promise.resolve({
+          success: true,
+          data: {
+            events: historyEvents(resumes === 2 ? 251 : 1),
+            stats: {},
+          },
+        });
+      });
+      const stats = jest
+        .spyOn(
+          harness.service as unknown as {
+            applyResumeStats: (
+              tabId: string,
+              sessionId: string,
+              snapshot: unknown,
+              options: { preserveCompactionContextSeed: boolean },
+            ) => void;
+          },
+          'applyResumeStats',
+        )
+        .mockImplementation(() => undefined);
+      await harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        targetTabId: TAB,
+        compactionDelayed: true,
+      });
+      let overflowed = false;
+      onYield = () => {
+        if (overflowed) return;
+        overflowed = true;
+        for (let i = 0; i < 2001; i++) {
+          replayer.deferLiveEvent(
+            {
+              id: `live-${i}`,
+              eventType: 'agent_progress',
+              sessionId: SESSION,
+            } as FlatStreamEventUnion,
+            TAB,
+            SESSION,
+            () => undefined,
+          );
+        }
+      };
+      await harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+      });
+      expect(requestStreamResyncMock).toHaveBeenCalledTimes(2);
+      onYield = null;
+      await harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+      });
+      expect(
+        stats.mock.calls
+          .slice(-2)
+          .map((call) => call[3].preserveCompactionContextSeed),
+      ).toEqual([true, true]);
+    });
+
+    it('retires a persisted filter as soon as its tab is closed', async () => {
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      const retire = jest.spyOn(replayer, 'retirePersistedFilter');
+      TestBed.flushEffects();
+      harness.setTabs([]);
+      TestBed.flushEffects();
+      expect(retire).toHaveBeenCalledWith(TAB);
+    });
+
+    it('lets a newer resync finish first without an older session:load wiping it', async () => {
+      const harness = makeChunkedService();
+      const seeds: string[] = [];
+      let finishFirstLoad: ((value: unknown) => void) | undefined;
+      let loads = 0;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:load') {
+          loads++;
+          return loads === 1
+            ? new Promise<unknown>((resolve) => {
+                finishFirstLoad = resolve;
+              })
+            : Promise.resolve({ success: true, data: {} });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { events: historyEvents(1, 'new-') },
+        });
+      });
+      const first = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events: [], apply: () => seeds.push('old') },
+      });
+      const second = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events: [], apply: () => seeds.push('new') },
+      });
+      await expect(second).resolves.toEqual({ staleSnapshot: false });
+      finishFirstLoad?.({ success: true, data: {} });
+      await expect(first).resolves.toEqual({ staleSnapshot: false });
+      expect(seeds).toEqual(['new']);
+      expect(harness.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(harness.processStreamEvent.mock.calls[0][0].id).toBe('new-0');
+    });
+
+    it('keeps only the newest waiting resync behind a compaction load', async () => {
+      const harness = makeChunkedService();
+      const seeds: string[] = [];
+      let finishCompactionLoad: ((value: unknown) => void) | undefined;
+      let loads = 0;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:load') {
+          loads++;
+          return loads === 1
+            ? new Promise<unknown>((resolve) => {
+                finishCompactionLoad = resolve;
+              })
+            : Promise.resolve({ success: true, data: {} });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { events: historyEvents(1) },
+        });
+      });
+      const compaction = harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        targetTabId: TAB,
+      });
+      const oldResync = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events: [], apply: () => seeds.push('old') },
+      });
+      const newResync = harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events: [], apply: () => seeds.push('new') },
+      });
+      expect(loads).toBe(1);
+      finishCompactionLoad?.({ success: true, data: {} });
+      await expect(compaction).resolves.toEqual({ staleSnapshot: false });
+      await expect(oldResync).resolves.toEqual({ staleSnapshot: false });
+      await expect(newResync).resolves.toEqual({ staleSnapshot: false });
+      expect(loads).toBe(2);
+      expect(seeds).toEqual(['new']);
+    });
+
+    it('requests one fresh resync after a compaction fence overflows', async () => {
+      requestStreamResyncMock.mockClear();
+      reconcileTabMock.mockClear();
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      let finishResume: ((value: unknown) => void) | undefined;
+      rpcCall.mockImplementation((method: string) =>
+        method === 'chat:resume'
+          ? new Promise<unknown>((resolve) => {
+              finishResume = resolve;
+            })
+          : Promise.resolve({ success: true, data: {} }),
+      );
+      const pending = harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        targetTabId: TAB,
+      });
+      await until(() => finishResume !== undefined);
+      for (let index = 0; index < 2001; index++) {
+        replayer.deferLiveEvent(
+          { id: `live-${index}`, sessionId: SESSION } as FlatStreamEventUnion,
+          TAB,
+          SESSION,
+          () => undefined,
+        );
+      }
+      finishResume?.({ success: true, data: { events: historyEvents(1) } });
+      await pending;
+      expect(requestStreamResyncMock).toHaveBeenCalledTimes(1);
+      expect(requestStreamResyncMock).toHaveBeenCalledWith(TAB);
+      expect(reconcileTabMock).toHaveBeenCalledWith(TAB, SESSION);
+    });
+
+    it('discards malformed ownership and synthetic indexes before resync replay', async () => {
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      const setInputs = jest.spyOn(replayer, 'setPersistedFilterInputs');
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      const history = historyEvents(1);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: {
+                events: history,
+                historyBlockOwners: { '1': 'message' },
+                historySyntheticToolResults: [0],
+              },
+            }
+          : { success: true, data: {} },
+      );
+      try {
+        await harness.service.switchSession(SESSION, {
+          reason: 'resync',
+          targetTabId: TAB,
+          liveSeed: { events: [], apply: () => undefined },
+        });
+        expect(setInputs).toHaveBeenCalledWith(expect.anything(), {
+          ownerByEvent: null,
+          syntheticResults: null,
+          prefixMark: expect.any(Number),
+        });
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('maps verified history ownership to the exact replay event objects', async () => {
+      const harness = makeChunkedService();
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      const setInputs = jest.spyOn(replayer, 'setPersistedFilterInputs');
+      const history = historyEvents(1);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'chat:resume'
+          ? {
+              success: true,
+              data: {
+                events: history,
+                historyBlockOwners: { '0': 'message-id' },
+                historySyntheticToolResults: [],
+              },
+            }
+          : { success: true, data: {} },
+      );
+      await harness.service.switchSession(SESSION, {
+        reason: 'resync',
+        targetTabId: TAB,
+        liveSeed: { events: [], apply: () => undefined },
+      });
+      const inputs = setInputs.mock.calls[0][1];
+      expect(inputs.ownerByEvent?.get(history[0])).toBe('message-id');
+      expect(inputs.syntheticResults).toEqual(new Set());
+      expect(inputs.prefixMark).toEqual(expect.any(Number));
+    });
 
     it('keeps the tab resuming until the last chunk has replayed', async () => {
       const harness = makeChunkedService();
@@ -2285,6 +3775,44 @@ describe('SessionLoaderService', () => {
       expect(harness.service.resumableSubagents()).toEqual([]);
     });
 
+    it('keeps a completed replay successful when the handoff failure is reported on the next tab', async () => {
+      const tabB = 'tab-handoff-waiter' as TabId;
+      const sessionB = 'session-handoff-waiter' as SessionId;
+      const harness = makeChunkedService();
+      harness.setTabs([
+        { id: TAB, claudeSessionId: SESSION },
+        { id: tabB, claudeSessionId: sessionB },
+      ]);
+      resumeWith(historyEvents(251, 'a-'), historyEvents(1, 'b-'));
+      holdYields = true;
+
+      const replayA = harness.service.switchSession(SESSION, {
+        targetTabId: TAB,
+      });
+      await until(() => yields === 1);
+      const replayB = harness.service.switchSession(sessionB, {
+        targetTabId: tabB,
+      });
+      const replayBFailure = expect(replayB).rejects.toThrow(
+        `Replay admission handoff failed for tab ${tabB}`,
+      );
+
+      failPostAt = 3;
+      holdYields = false;
+      heldDeliveries.forEach((deliver) => deliver());
+
+      await expect(replayA).resolves.toEqual({ staleSnapshot: false });
+      await replayBFailure;
+      expect(harness.finalizeSessionHistory).toHaveBeenCalledTimes(1);
+      expect(harness.finalizeSessionHistory).toHaveBeenCalledWith(
+        TAB,
+        undefined,
+      );
+      expect(harness.applyResumeFailure).not.toHaveBeenCalledWith(TAB);
+      expect(harness.applyResumeFailure).toHaveBeenCalledWith(tabB);
+      expect(harness.clearPendingUpdates).toHaveBeenCalledWith(tabB);
+    });
+
     it('cancels a stale replay when a newer resume claims the same tab', async () => {
       const harness = makeChunkedService();
       resumeWith(historyEvents(1000, 'old-'), historyEvents(10, 'new-'));
@@ -2296,12 +3824,13 @@ describe('SessionLoaderService', () => {
       // A targeted load has a different in-flight key, so it is not
       // deduplicated against the older one — but it claims the same tab.
       holdYields = false;
-      await expect(
-        harness.service.switchSession(SESSION, { targetTabId: TAB }),
-      ).resolves.toEqual({ staleSnapshot: false });
+      const newer = harness.service.switchSession(SESSION, {
+        targetTabId: TAB,
+      });
 
       heldDeliveries.forEach((deliver) => deliver());
       await expect(older).resolves.toEqual({ staleSnapshot: false });
+      await expect(newer).resolves.toEqual({ staleSnapshot: false });
 
       const replayedIds = harness.processStreamEvent.mock.calls.map(
         ([event]) => (event as { id: string }).id,
@@ -2315,6 +3844,164 @@ describe('SessionLoaderService', () => {
       expect(harness.finalizeSessionHistory).toHaveBeenCalledTimes(1);
       expect(harness.applyResumeFailure).not.toHaveBeenCalled();
       expect(yields).toBe(1);
+    });
+
+    it('B3 — compaction reload supersedes an in-flight replay without stale writes and wins the fence', async () => {
+      const harness = makeChunkedService();
+      resumeWith(historyEvents(600, 'old-'), historyEvents(10, 'compact-'));
+      holdYields = true;
+      const order: string[] = [];
+      harness.clearPendingUpdates.mockImplementation(() => order.push('clear'));
+      harness.processStreamEvent.mockImplementation((event: { id: string }) =>
+        order.push(`event:${event.id}`),
+      );
+      harness.finalizeSessionHistory.mockImplementation(() =>
+        order.push('finalize'),
+      );
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+
+      const older = harness.service.switchSession(SESSION);
+      await until(() => yields === 1);
+      expect(
+        replayer.deferLiveEvent(
+          { id: 'live-1', sessionId: SESSION } as FlatStreamEventUnion,
+          TAB,
+          SESSION,
+          () => order.push('live-1'),
+        ),
+      ).toBe(true);
+      expect(
+        replayer.deferLiveEvent(
+          { id: 'live-2', sessionId: SESSION } as FlatStreamEventUnion,
+          TAB,
+          SESSION,
+          () => order.push('live-2'),
+        ),
+      ).toBe(true);
+
+      holdYields = false;
+      const compaction = harness.service.switchSession(SESSION, {
+        reason: 'compaction',
+        targetTabId: TAB,
+      });
+      heldDeliveries.splice(0).forEach((deliver) => deliver());
+
+      await expect(older).resolves.toEqual({ staleSnapshot: false });
+      await expect(compaction).resolves.toEqual({ staleSnapshot: false });
+
+      const oldEvents = order.filter((entry) => entry.startsWith('event:old-'));
+      const compactEvents = order.filter((entry) =>
+        entry.startsWith('event:compact-'),
+      );
+      expect(oldEvents).toHaveLength(250);
+      expect(compactEvents).toHaveLength(10);
+      expect(new Set(compactEvents).size).toBe(10);
+      expect(order.indexOf('clear')).toBeLessThan(order.indexOf('finalize'));
+      expect(order.slice(order.indexOf('finalize'))).toEqual([
+        'finalize',
+        'live-1',
+        'live-2',
+      ]);
+      expect(harness.finalizeSessionHistory).toHaveBeenCalledTimes(1);
+      expect(harness.applyResumeFailure).not.toHaveBeenCalled();
+      expect(harness.setStatus).toHaveBeenLastCalledWith('loaded');
+    });
+
+    it('B4 — throw mid-replay exposes no loaded partial transcript before failure settles and releases once', async () => {
+      const harness = makeChunkedService();
+      resumeWith(historyEvents(600), historyEvents(1, 'after-'));
+      const replayer = TestBed.inject(SessionHistoryReplayer);
+      const transitions: Array<{
+        point: string;
+        status: string;
+        replaying: boolean;
+        messages: number;
+      }> = [];
+      let status = 'resuming';
+      let messages = 0;
+      const snapshot = (point: string): void => {
+        transitions.push({
+          point,
+          status,
+          replaying: replayer.isReplaying(TAB),
+          messages,
+        });
+      };
+      harness.processStreamEvent.mockImplementation((event: { id: string }) => {
+        if (event.id === 'e300') {
+          snapshot('throw');
+          throw new Error('mid-replay failure');
+        }
+      });
+      harness.finalizeSessionHistory.mockImplementation(() => {
+        messages = 1;
+        snapshot('finalize');
+      });
+      harness.applyResumeFailure.mockImplementation(() => {
+        snapshot('before-failure');
+        status = 'loaded';
+        messages = 0;
+        snapshot('failure');
+      });
+      harness.setStatus.mockImplementation((next: string) => {
+        status = next;
+        snapshot(`status:${next}`);
+      });
+      let liveDeliveries = 0;
+      onYield = () => {
+        if (yields === 1) {
+          replayer.deferLiveEvent(
+            { id: 'live', sessionId: SESSION } as FlatStreamEventUnion,
+            TAB,
+            SESSION,
+            () => liveDeliveries++,
+          );
+        }
+      };
+
+      await expect(harness.service.switchSession(SESSION)).rejects.toThrow(
+        'mid-replay failure',
+      );
+
+      expect(transitions).toContainEqual({
+        point: 'throw',
+        status: 'resuming',
+        replaying: true,
+        messages: 0,
+      });
+      expect(transitions).toContainEqual({
+        point: 'before-failure',
+        status: 'resuming',
+        replaying: false,
+        messages: 0,
+      });
+      expect(transitions).not.toContainEqual(
+        expect.objectContaining({
+          point: expect.not.stringContaining('failure'),
+          status: 'loaded',
+          replaying: false,
+          messages: 1,
+        }),
+      );
+      expect(
+        transitions.findIndex((entry) => entry.point === 'failure'),
+      ).toBeLessThan(
+        transitions.findIndex((entry) => entry.point === 'status:loaded'),
+      );
+      expect(harness.finalizeSessionHistory).not.toHaveBeenCalled();
+      expect(harness.clearPendingUpdates).toHaveBeenCalledWith(TAB);
+      expect(liveDeliveries).toBe(1);
+      expect(replayer.isReplaying(TAB)).toBe(false);
+
+      await expect(harness.service.switchSession(SESSION)).resolves.toEqual({
+        staleSnapshot: false,
+      });
+      expect(harness.processStreamEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 'after-0' }),
+        TAB,
+        SESSION,
+        { isReplay: true, fanOut: false },
+      );
     });
 
     it('applies a live event that arrives between two chunks after the history and before loaded', async () => {
@@ -2594,41 +4281,156 @@ describe('SessionLoaderService', () => {
   });
 
   describe('loadSessions single-flight (TASK_2026_383 Batch 10.3)', () => {
-    it('shares one session:list with a caller whose debounce fires while the read is in flight', async () => {
+    it('re-reads once for callers whose debounce fires while a read is in flight', async () => {
+      // A child session started by ptah_session_start is persisted while an
+      // earlier session:list is in flight. A caller that only joined that
+      // read got the old list, so the child stayed out of the sidebar.
       jest.useFakeTimers();
       let release: (() => void) | null = null;
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
+      const child = {
+        id: 'child-session',
+        name: 'child',
+        createdAt: 1,
+        lastActivityAt: 2,
+        messageCount: 0,
+      };
+      let listCount = 0;
 
       rpcCall.mockClear();
       rpcCall.mockImplementation(async (method: string) => {
         if (method === 'session:list') {
-          await gate;
+          listCount++;
+          if (listCount === 1) {
+            await gate;
+            return {
+              success: true,
+              data: { sessions: [], total: 0, hasMore: false },
+            };
+          }
+          return {
+            success: true,
+            data: { sessions: [child], total: 1, hasMore: false },
+          };
         }
-        return {
-          success: true,
-          data: { sessions: [], total: 0, hasMore: false },
-        };
+        return { success: true, data: { sessions: [], total: 0, hasMore: false } };
       });
 
       const first = service.loadSessions();
       // Debounce elapses -> the RPC starts and is now in flight.
       jest.advanceTimersByTime(300);
 
-      // A second, independent caller arrives mid-flight. Before the
-      // single-flight it scheduled a second identical session:list.
+      // Two independent callers arrive mid-flight; they share ONE fresh read.
       const second = service.loadSessions();
       jest.advanceTimersByTime(300);
+      const third = service.loadSessions();
+      jest.advanceTimersByTime(300);
+
+      // The fresh read waits for the read in flight; reads never overlap.
+      expect(listCount).toBe(1);
 
       jest.useRealTimers();
       release?.();
-      await Promise.all([first, second]);
+      await Promise.all([first, second, third]);
 
       const loadCalls = rpcCall.mock.calls.filter(
         (c) => c[0] === 'session:list',
       );
-      expect(loadCalls.length).toBe(1);
+      expect(loadCalls.length).toBe(2);
+      expect(service.sessions().map((s) => s.id)).toEqual(['child-session']);
+    }, 10000);
+
+    it('drops a workspace-switch reply that arrives after a newer read', async () => {
+      // The switch read runs beside the single-flighted reads. Its reply,
+      // taken before a child session existed, must not replace newer rows.
+      let release: (() => void) | null = null;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let listCount = 0;
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(async (method: string) => {
+        if (method === 'session:list') {
+          listCount++;
+          if (listCount === 1) {
+            await gate;
+            return {
+              success: true,
+              data: { sessions: [], total: 0, hasMore: false },
+            };
+          }
+          return {
+            success: true,
+            data: {
+              sessions: [makeSummary({ id: 'child-session' })],
+              total: 1,
+              hasMore: false,
+            },
+          };
+        }
+        return { success: true, data: { sessions: [], total: 0, hasMore: false } };
+      });
+
+      // Cache miss -> the switch read starts and stays pending.
+      service.switchWorkspace('D:/switch-race');
+      await Promise.resolve();
+      expect(listCount).toBe(1);
+
+      await service.loadSessions();
+      expect(service.sessions().map((s) => s.id)).toEqual(['child-session']);
+
+      release?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(listCount).toBe(2);
+      expect(service.sessions().map((s) => s.id)).toEqual(['child-session']);
+    }, 10000);
+
+    it('drops an old reply after a switch away and back, and keeps the newest one', async () => {
+      const releases: (() => void)[] = [];
+      let listCount = 0;
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(async (method: string) => {
+        if (method !== 'session:list') {
+          return { success: true, data: { sessions: [], total: 0, hasMore: false } };
+        }
+        const call = ++listCount;
+        // Reads 1 and 3 (both for workspace A) stay pending until released.
+        if (call === 1 || call === 3) {
+          await new Promise<void>((resolve) => releases.push(resolve));
+        }
+        const id = call === 1 ? 'old-a' : call === 3 ? 'new-a' : 'b';
+        return {
+          success: true,
+          data: { sessions: [makeSummary({ id })], total: 1, hasMore: false },
+        };
+      });
+
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      service.switchWorkspace('D:/order-A'); // read 1, pending
+      await Promise.resolve();
+      service.switchWorkspace('D:/order-B'); // read 2, shown
+      await settle();
+      expect(service.sessions().map((s) => s.id)).toEqual(['b']);
+
+      // Leaving A cached its (empty) rows; drop them so the return reads again.
+      service.removeWorkspaceCache('D:/order-A');
+      service.switchWorkspace('D:/order-A'); // read 3, pending
+      await Promise.resolve();
+      expect(listCount).toBe(3);
+
+      // The newest A read answers first, then the old A read.
+      releases[1]();
+      await settle();
+      expect(service.sessions().map((s) => s.id)).toEqual(['new-a']);
+      releases[0]();
+      await settle();
+      expect(service.sessions().map((s) => s.id)).toEqual(['new-a']);
     }, 10000);
 
     it('issues a fresh read for a caller that arrives after the previous one settled', async () => {
@@ -2641,6 +4443,306 @@ describe('SessionLoaderService', () => {
         (c) => c[0] === 'session:list',
       );
       expect(loadCalls.length).toBe(2);
+    }, 10000);
+  });
+
+  describe('organization list query (TASK_2026_580)', () => {
+    const FILTERED = {
+      status: ['waiting' as const],
+      priority: ['urgent' as const, 'high' as const],
+      text: 'auth',
+      sort: 'priority' as const,
+      groupBy: 'status' as const,
+    };
+
+    function listCalls(): Record<string, unknown>[] {
+      return rpcCall.mock.calls
+        .filter((c) => c[0] === 'session:list')
+        .map((c) => c[1] as Record<string, unknown>);
+    }
+
+    function listResult(
+      ids: string[],
+      extra: Record<string, unknown> = {},
+    ): unknown {
+      return {
+        success: true,
+        data: {
+          sessions: ids.map((id) => makeSummary({ id })),
+          total: ids.length,
+          hasMore: false,
+          ...extra,
+        },
+      };
+    }
+
+    /** Let a fire-and-forget read settle. */
+    async function drain(): Promise<void> {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    }
+
+    /** One read that reports organization as available. */
+    async function becomeAvailable(): Promise<void> {
+      rpcCall.mockResolvedValueOnce(
+        listResult(['seed'], { organizationAvailable: true }),
+      );
+      await service.loadSessions();
+      expect(service.organizationAvailable()).toBe(true);
+    }
+
+    it('sends only sort lastActive while organization is unavailable (VS Code shape)', async () => {
+      rpcCall.mockClear();
+      await service.loadSessions();
+
+      expect(listCalls()).toEqual([
+        { workspacePath: 'D:/repo', limit: 30, offset: 0, sort: 'lastActive' },
+      ]);
+      expect(service.organizationAvailable()).toBe(false);
+    }, 10000);
+
+    it('keeps the filters off the wire when the host does not serve organization', async () => {
+      service.setListQuery(FILTERED);
+      await drain();
+
+      const call = listCalls().at(-1);
+      expect(call).toEqual({
+        workspacePath: 'D:/repo',
+        limit: 30,
+        offset: 0,
+        sort: 'lastActive',
+      });
+    });
+
+    it('reads availability as true only for an explicit true (R-TL2)', async () => {
+      await becomeAvailable();
+
+      rpcCall.mockResolvedValueOnce(listResult(['a']));
+      await service.loadSessions();
+      expect(service.organizationAvailable()).toBe(false);
+    }, 10000);
+
+    it('sends the full query once organization is available', async () => {
+      await becomeAvailable();
+      rpcCall.mockClear();
+
+      service.setListQuery(FILTERED);
+      await drain();
+
+      expect(listCalls()).toEqual([
+        { workspacePath: 'D:/repo', limit: 30, offset: 0, ...FILTERED },
+      ]);
+      expect(service.listQuery()).toEqual(FILTERED);
+    }, 10000);
+
+    it('defaults sort to lastActive when the query leaves it out', async () => {
+      await becomeAvailable();
+      rpcCall.mockClear();
+
+      service.setListQuery({ pinned: true });
+      await drain();
+
+      expect(listCalls().at(-1)).toMatchObject({
+        pinned: true,
+        sort: 'lastActive',
+      });
+    }, 10000);
+
+    it('resets the offset to the first page when the query changes', async () => {
+      await becomeAvailable();
+      // Grow the offset to 60 through two loaded pages.
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: {
+          sessions: Array.from({ length: 30 }, (_, i) =>
+            makeSummary({ id: `p1-${i}` }),
+          ),
+          total: 90,
+          hasMore: true,
+          organizationAvailable: true,
+        },
+      });
+      await service.loadSessions();
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: {
+          sessions: Array.from({ length: 30 }, (_, i) =>
+            makeSummary({ id: `p2-${i}` }),
+          ),
+          total: 90,
+          hasMore: true,
+          organizationAvailable: true,
+        },
+      });
+      await service.loadMoreSessions();
+      expect(listCalls().at(-1)).toMatchObject({ offset: 30 });
+
+      rpcCall.mockClear();
+      rpcCall.mockResolvedValueOnce(
+        listResult(['match'], { organizationAvailable: true }),
+      );
+      service.setListQuery({ text: 'match' });
+      await drain();
+
+      // Before the change a reload asked for every loaded row (limit 60).
+      expect(listCalls()).toEqual([
+        {
+          workspacePath: 'D:/repo',
+          limit: 30,
+          offset: 0,
+          text: 'match',
+          sort: 'lastActive',
+        },
+      ]);
+      expect(service.sessions().map((s) => s.id)).toEqual(['match']);
+      expect(service.hasMoreSessions()).toBe(false);
+    }, 10000);
+
+    it('ignores a query equal to the current one', async () => {
+      await becomeAvailable();
+      service.setListQuery({ ...FILTERED });
+      await drain();
+      rpcCall.mockClear();
+
+      service.setListQuery({
+        ...FILTERED,
+        priority: ['high', 'urgent'],
+      });
+      await drain();
+
+      expect(listCalls()).toEqual([]);
+    }, 10000);
+
+    it('discards a read that started under the previous query', async () => {
+      await becomeAvailable();
+      let releaseOld: ((value: unknown) => void) | null = null;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseOld = resolve;
+          }),
+      );
+      jest.useFakeTimers();
+      const oldRead = service.loadSessions();
+      jest.advanceTimersByTime(300);
+      jest.useRealTimers();
+
+      rpcCall.mockResolvedValueOnce(
+        listResult(['new'], { organizationAvailable: true }),
+      );
+      service.setListQuery({ text: 'new' });
+      await drain();
+      expect(service.sessions().map((s) => s.id)).toEqual(['new']);
+
+      // The old read lands last; its rows answer a query nobody shows.
+      releaseOld?.(listResult(['old'], { organizationAvailable: true }));
+      await oldRead;
+      expect(service.sessions().map((s) => s.id)).toEqual(['new']);
+    }, 10000);
+
+    it('does not append a page of the previous query to the new rows', async () => {
+      await becomeAvailable();
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: {
+          sessions: [makeSummary({ id: 'first' })],
+          total: 2,
+          hasMore: true,
+          organizationAvailable: true,
+        },
+      });
+      await service.loadSessions();
+
+      let releasePage: ((value: unknown) => void) | null = null;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releasePage = resolve;
+          }),
+      );
+      const page = service.loadMoreSessions();
+
+      rpcCall.mockResolvedValueOnce(
+        listResult(['filtered'], { organizationAvailable: true }),
+      );
+      service.setListQuery({ pinned: true });
+      await drain();
+
+      releasePage?.(
+        listResult(['stale-page'], { organizationAvailable: true }),
+      );
+      await page;
+      expect(service.sessions().map((s) => s.id)).toEqual(['filtered']);
+    }, 10000);
+
+    describe('a success reply without rows (E2E harness shape)', () => {
+      it('leaves an empty list after the immediate load', async () => {
+        rpcCall.mockResolvedValueOnce({ success: true, data: {} });
+        await expect(service.loadSessions()).resolves.toBeUndefined();
+
+        expect(service.sessions()).toEqual([]);
+        expect(service.totalSessions()).toBe(0);
+        expect(service.hasMoreSessions()).toBe(false);
+        expect(service.organizationAvailable()).toBe(false);
+      }, 10000);
+
+      it('appends nothing on a load-more page', async () => {
+        rpcCall.mockResolvedValueOnce({
+          success: true,
+          data: {
+            sessions: [makeSummary({ id: 'first' })],
+            total: 2,
+            hasMore: true,
+          },
+        });
+        await service.loadSessions();
+
+        rpcCall.mockResolvedValueOnce({ success: true, data: {} });
+        await expect(service.loadMoreSessions()).resolves.toBeUndefined();
+
+        expect(service.sessions().map((s) => s.id)).toEqual(['first']);
+        expect(service.totalSessions()).toBe(1);
+        expect(service.hasMoreSessions()).toBe(false);
+      }, 10000);
+
+      it('leaves an empty list after the workspace-switch read', async () => {
+        rpcCall.mockResolvedValue({ success: true, data: {} });
+        service.switchWorkspace('D:/repo-empty');
+        await drain();
+
+        expect(service.sessions()).toEqual([]);
+        expect(service.totalSessions()).toBe(0);
+        expect(service.hasMoreSessions()).toBe(false);
+      });
+    });
+
+    it('sends the query on the workspace-switch read and skips a cache filled under another query', async () => {
+      rpcCall.mockResolvedValue(
+        listResult(['row'], { organizationAvailable: true }),
+      );
+      await becomeAvailable();
+      service.setListQuery({ text: 'x' });
+      await drain();
+
+      rpcCall.mockClear();
+      service.switchWorkspace('D:/repo-B');
+      await drain();
+      expect(listCalls().at(-1)).toMatchObject({
+        workspacePath: 'D:/repo-B',
+        text: 'x',
+        sort: 'lastActive',
+      });
+
+      // Back to D:/repo: its cache was filled under the same query -> no read.
+      service.switchWorkspace('D:/repo');
+      await drain();
+      // Change the query, then revisit D:/repo-B: its cache is stale -> read.
+      service.setListQuery({ text: 'y' });
+      await drain();
+      rpcCall.mockClear();
+      service.switchWorkspace('D:/repo-B');
+      await drain();
+      expect(listCalls()).toHaveLength(1);
+      expect(listCalls()[0]).toMatchObject({ text: 'y' });
     }, 10000);
   });
 });
@@ -2670,6 +4772,8 @@ describe('SessionLoaderService targeted replay with the real streaming state pip
   }
 
   function configureRealPipeline(rpcCall: jest.Mock) {
+    historyPagingMock.tailRequest.mockClear();
+    historyPagingMock.recordTail.mockClear();
     const modelRefreshMock: jest.Mocked<ModelRefreshControl> = {
       refreshModels: jest.fn().mockResolvedValue(undefined),
     } as jest.Mocked<ModelRefreshControl>;
@@ -2699,12 +4803,23 @@ describe('SessionLoaderService targeted replay with the real streaming state pip
       clearAgents: jest.fn(),
       loadCliSessions: jest.fn(),
       markAgentNodesResumed: jest.fn(),
+      registerHistoryCandidates: jest.fn(),
       cliOutputDemand: signal([]),
     };
 
     TestBed.configureTestingModule({
       providers: [
+        provideSurfaceActiveTesting(),
         SessionLoaderService,
+        {
+          provide: StreamViewportController,
+          useValue: { requestStreamResync: requestStreamResyncMock },
+        },
+        {
+          provide: SessionLivenessReconcilerService,
+          useValue: { reconcileTab: reconcileTabMock },
+        },
+        { provide: HistoryPagingService, useValue: historyPagingMock },
         TabManagerService,
         TabWorkspacePartitionService,
         ConversationRegistry,
@@ -2767,6 +4882,193 @@ describe('SessionLoaderService targeted replay with the real streaming state pip
     }
     localStorage.clear();
     TestBed.resetTestingModule();
+  });
+
+  it('R-A1 keeps a live message started during compaction session:load through the reset', async () => {
+    const sessionId = SessionId.create();
+    let finishLoad: ((value: unknown) => void) | undefined;
+    const load = new Promise<unknown>((resolve) => {
+      finishLoad = resolve;
+    });
+    const history = [
+      event(sessionId, 'h-start', 'message_start', 'H', { role: 'assistant' }),
+      event(sessionId, 'h-text', 'text_delta', 'H', {
+        blockIndex: 0,
+        delta: restoredText,
+      }),
+      event(sessionId, 'h-end', 'message_complete', 'H', {
+        stopReason: 'end_turn',
+      }),
+    ];
+    const rpcCall = jest.fn((method: string) =>
+      method === 'session:load'
+        ? load
+        : Promise.resolve({ success: true, data: { events: history } }),
+    );
+    const { loader, tabManager, streamingHandler } =
+      configureRealPipeline(rpcCall);
+    tabManager.switchWorkspace('D:/repo');
+    const tabId = tabManager.openSessionTab(sessionId, 'compacted') as TabId;
+    const replayer = TestBed.inject(SessionHistoryReplayer);
+    const live = (streamEvent: FlatStreamEventUnion): void => {
+      const deliver = (): void => {
+        streamingHandler.processStreamEvent(streamEvent, tabId, sessionId);
+      };
+      if (!replayer.deferLiveEvent(streamEvent, tabId, sessionId, deliver))
+        deliver();
+    };
+    const pending = loader.switchSession(sessionId, {
+      reason: 'compaction',
+      targetTabId: tabId,
+    });
+    live(
+      event(sessionId, 'l-start', 'message_start', 'L', { role: 'assistant' }),
+    );
+    live(
+      event(sessionId, 'l-one', 'text_delta', 'L', {
+        blockIndex: 0,
+        delta: 'live-1',
+      }),
+    );
+    finishLoad?.({ success: true, data: {} });
+    for (
+      let i = 0;
+      i < 20 &&
+      !rpcCall.mock.calls.some(([method]) => method === 'chat:resume');
+      i++
+    ) {
+      await Promise.resolve();
+    }
+    expect(rpcCall).toHaveBeenCalledWith(
+      'chat:resume',
+      expect.anything(),
+      expect.anything(),
+    );
+    live(
+      event(sessionId, 'l-two', 'text_delta', 'L', {
+        blockIndex: 0,
+        delta: 'live-2',
+      }),
+    );
+    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    const tab = tabManager.tabs().find((candidate) => candidate.id === tabId);
+    expect(
+      [...tab!.streamingState!.events.values()].some(
+        (candidate) => candidate.id === 'l-start',
+      ),
+    ).toBe(true);
+    expect(
+      [...tab!.streamingState!.textAccumulators.entries()]
+        .filter(([key]) => key.startsWith('L-'))
+        .map(([, text]) => text)
+        .join(''),
+    ).toBe('live-1live-2');
+    expect(JSON.stringify(tab!.messages)).toContain(restoredText);
+  });
+
+  it('R-A2 requests one resync after a delayed compaction and restores the gap once', async () => {
+    requestStreamResyncMock.mockClear();
+    const sessionId = SessionId.create();
+    const history = [
+      event(sessionId, 'h-start', 'message_start', 'H', { role: 'assistant' }),
+      event(sessionId, 'h-text', 'text_delta', 'H', {
+        blockIndex: 0,
+        delta: restoredText,
+      }),
+      event(sessionId, 'h-end', 'message_complete', 'H', {
+        stopReason: 'end_turn',
+      }),
+    ];
+    let finishResyncResume: ((value: unknown) => void) | undefined;
+    const resyncResume = new Promise<unknown>((resolve) => {
+      finishResyncResume = resolve;
+    });
+    let resumes = 0;
+    const rpcCall = jest.fn((method: string) => {
+      if (method !== 'chat:resume')
+        return Promise.resolve({ success: true, data: {} });
+      resumes++;
+      return resumes === 1
+        ? Promise.resolve({ success: true, data: { events: history } })
+        : resyncResume;
+    });
+    const { loader, tabManager, streamingHandler } =
+      configureRealPipeline(rpcCall);
+    tabManager.switchWorkspace('D:/repo');
+    const tabId = tabManager.openSessionTab(sessionId, 'compacted') as TabId;
+    const replayer = TestBed.inject(SessionHistoryReplayer);
+    const live = (streamEvent: FlatStreamEventUnion): void => {
+      const deliver = (): void => {
+        streamingHandler.processStreamEvent(streamEvent, tabId, sessionId);
+      };
+      if (!replayer.deferLiveEvent(streamEvent, tabId, sessionId, deliver))
+        deliver();
+    };
+    const start = event(sessionId, 'l-start', 'message_start', 'L', {
+      role: 'assistant',
+    });
+    live(start);
+    live(
+      event(sessionId, 'l-gap', 'text_delta', 'L', {
+        blockIndex: 0,
+        delta: 'gap',
+      }),
+    );
+    const delayed = loader.switchSession(sessionId, {
+      reason: 'compaction',
+      targetTabId: tabId,
+      compactionDelayed: true,
+    });
+    live(
+      event(sessionId, 'l-buffered', 'text_delta', 'L', {
+        blockIndex: 0,
+        delta: '-buffered',
+      }),
+    );
+    await delayed;
+    expect(requestStreamResyncMock).toHaveBeenCalledTimes(1);
+    expect(requestStreamResyncMock).toHaveBeenCalledWith(tabId);
+    const seedText = event(sessionId, 'l-seed', 'text_delta', 'L', {
+      blockIndex: 0,
+      delta: 'gap-buffered',
+    });
+    const resync = loader.switchSession(sessionId, {
+      reason: 'resync',
+      targetTabId: tabId,
+      liveSeed: {
+        events: [start, seedText],
+        apply: (events) => {
+          for (const e of events)
+            streamingHandler.processStreamEvent(e, tabId, sessionId, {
+              fanOut: false,
+            });
+        },
+      },
+    });
+    for (let i = 0; i < 20 && resumes < 2; i++) await Promise.resolve();
+    expect(resumes).toBe(2);
+    live(
+      event(sessionId, 'l-after', 'text_delta', 'L', {
+        blockIndex: 0,
+        delta: '-after',
+      }),
+    );
+    finishResyncResume?.({ success: true, data: { events: history } });
+    await resync;
+    const tab = tabManager.tabs().find((candidate) => candidate.id === tabId);
+    expect(
+      [...tab!.streamingState!.events.values()].some(
+        (candidate) => candidate.id === 'l-start',
+      ),
+    ).toBe(true);
+    expect(
+      [...tab!.streamingState!.textAccumulators.entries()]
+        .filter(([key]) => key.startsWith('L-'))
+        .map(([, text]) => text)
+        .join(''),
+    ).toBe('gap-buffered-after');
+    expect(JSON.stringify(tab!.messages)).toContain(restoredText);
+    expect(requestStreamResyncMock).toHaveBeenCalledTimes(1);
   });
 
   it('discards a deferred live compaction state before replaying assistant history into that exact tab', async () => {
@@ -2867,6 +5169,48 @@ describe('SessionLoaderService targeted replay with the real streaming state pip
       'Continued from previous conversation (compacted)',
     );
     expect(JSON.stringify(target?.messages)).not.toContain('/compact compact');
+  });
+
+  // TASK_2026_584 B7 visual review, finding 1: a host that never activates a
+  // workspace partition (the VS Code panel) holds its tabs only in the active
+  // set. A targeted history load into an empty agent tab must still find it.
+  it('loads history into a targeted tab when no workspace partition is active', async () => {
+    const sessionId = SessionId.create();
+    const rpcCall = jest.fn(async (method: string) =>
+      method === 'chat:resume'
+        ? {
+            success: true,
+            data: {
+              events: [
+                event(sessionId, 'a-start', 'message_start', 'a', {
+                  role: 'assistant',
+                }),
+                event(sessionId, 'a-text', 'text_delta', 'a', {
+                  blockIndex: 0,
+                  delta: restoredText,
+                }),
+                event(sessionId, 'a-complete', 'message_complete', 'a', {
+                  stopReason: 'end_turn',
+                }),
+              ],
+            },
+          }
+        : { success: true, data: {} },
+    );
+    const { loader, tabManager } = configureRealPipeline(rpcCall);
+    expect(tabManager.activeWorkspacePath).toBeNull();
+    const targetTabId = tabManager.createTab('agent child') as TabId;
+
+    await loader.switchSession(sessionId, { targetTabId });
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'chat:resume',
+      expect.objectContaining({ sessionId, tabId: targetTabId }),
+      expect.anything(),
+    );
+    const target = tabManager.tabs().find((tab) => tab.id === targetTabId);
+    expect(target?.claudeSessionId).toBe(sessionId);
+    expect(JSON.stringify(target?.messages)).toContain(restoredText);
   });
 
   // TASK_2026_437 C15 equivalence oracle: chunking changes WHEN the renderer

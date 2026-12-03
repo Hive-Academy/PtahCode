@@ -13,7 +13,7 @@ export const SETTINGS_EXPORT_VERSION = 1 as const;
  * Provider IDs that store per-provider API keys under
  * `ptah.auth.provider.{id}` in SecretStorage.
  */
-export const KNOWN_PROVIDER_IDS = ['openrouter', 'moonshot', 'z-ai'] as const;
+export const KNOWN_PROVIDER_IDS = ['openrouter', 'z-ai'] as const;
 
 export type KnownProviderId = (typeof KNOWN_PROVIDER_IDS)[number];
 
@@ -23,9 +23,6 @@ export type KnownProviderId = (typeof KNOWN_PROVIDER_IDS)[number];
  * or Electron safeStorage depending on platform).
  */
 export const SECRET_KEYS = {
-  /** License key — stored by LicenseService */
-  LICENSE_KEY: 'ptah.licenseKey',
-
   /** Anthropic API key — stored by AuthSecretsService (KEY_MAP.apiKey) */
   API_KEY: 'ptah.auth.anthropicApiKey',
 } as const;
@@ -58,6 +55,14 @@ export const KNOWN_CONFIG_KEYS = [
   'enhancedPrompts.enabled',
   'compaction.enabled',
   'compaction.threshold',
+  'compaction.toolOutputBudgetTokens',
+  'compaction.rotationSuggestTokens',
+  'agentBudget.handoffContextTokens',
+  'agentBudget.stopWeightedTokens',
+  'agentBudget.warnRatio',
+  'agentBudget.maxDurationMin',
+  'compaction.idleCompactionEnabled',
+  'compaction.idleCompactionMinTokens',
   'reasoningEffort',
   'mcpPort',
   'apiUrl',
@@ -69,19 +74,25 @@ export const KNOWN_CONFIG_KEYS = [
   'agentOrchestration.codexModel',
   'agentOrchestration.codexReasoningEffort',
   'agentOrchestration.copilotReasoningEffort',
+  'agentOrchestration.grokReasoningEffort',
+  'agentOrchestration.antigravityReasoningEffort',
   'agentOrchestration.piReasoningEffort',
   'agentOrchestration.antigravityModel',
+  'agentOrchestration.grokModel',
   'agentOrchestration.opencodeModel',
   'agentOrchestration.piModel',
   'agentOrchestration.codexAutoApprove',
-  'agentOrchestration.copilotAutoApprove',
+  'agentOrchestration.codexWebSearch',
+  'agentOrchestration.codexSandboxMode',
+  'agentOrchestration.laneRepeatCallStopAt',
+  'agentOrchestration.subagentPromptCacheTtl',
+  'agentOrchestration.decisionModelPrefillTokensPerSecond',
+  'agentOrchestration.hostRouting',
+  'agentOrchestration.spawnRoutingPolicy',
+  'agentOrchestration.laneRotation',
+  'agentOrchestration.performanceRouting',
+  'agentOrchestration.routingRules',
   'agentOrchestration.disabledClis',
-  'provider.github-copilot.tokenExchangeUrl',
-  'provider.github-copilot.apiEndpoint',
-  'provider.github-copilot.clientId',
-  'provider.github-copilot.modelTier.opus',
-  'provider.github-copilot.modelTier.sonnet',
-  'provider.github-copilot.modelTier.haiku',
   'provider.openai-codex.oauthApiEndpoint',
   'provider.openai-codex.modelTier.opus',
   'provider.openai-codex.modelTier.sonnet',
@@ -89,9 +100,6 @@ export const KNOWN_CONFIG_KEYS = [
   'provider.openrouter.modelTier.opus',
   'provider.openrouter.modelTier.sonnet',
   'provider.openrouter.modelTier.haiku',
-  'provider.moonshot.modelTier.opus',
-  'provider.moonshot.modelTier.sonnet',
-  'provider.moonshot.modelTier.haiku',
   'provider.z-ai.modelTier.opus',
   'provider.z-ai.modelTier.sonnet',
   'provider.z-ai.modelTier.haiku',
@@ -114,9 +122,6 @@ export interface PtahSettingsExport {
 
   /** Which platform produced this export */
   source: 'vscode' | 'electron' | 'cli';
-
-  /** License key (ptah.licenseKey) — may be absent if not configured */
-  licenseKey?: string;
 
   /** Authentication credentials from SecretStorage */
   auth: {
@@ -153,7 +158,6 @@ export interface SettingsImportResult {
  */
 export function countPopulatedSecrets(data: PtahSettingsExport): number {
   let count = 0;
-  if (data.licenseKey) count++;
   if (data.auth.apiKey) count++;
   if (data.auth.providerKeys) {
     count += Object.keys(data.auth.providerKeys).length;

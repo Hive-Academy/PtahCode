@@ -38,11 +38,16 @@ import { SubagentStateStore } from './subagent-registry/subagent-state-store';
 import { SubagentHistoryRegistrar } from './subagent-registry/subagent-history-registrar';
 
 /**
- * Input for registering a new subagent (status is set automatically)
+ * Input for registering a new subagent (status and lastActivityAt are set
+ * automatically)
  */
 export type SubagentRegistration = Omit<
   SubagentRecord,
-  'status' | 'interruptedAt' | 'completedAt' | 'backgroundStartedAt'
+  | 'status'
+  | 'interruptedAt'
+  | 'completedAt'
+  | 'backgroundStartedAt'
+  | 'lastActivityAt'
 >;
 
 /**
@@ -60,8 +65,7 @@ export type SubagentRegistration = Omit<
  * Thread safety:
  * - JavaScript single-threaded execution
  * - All operations are synchronous (no race conditions)
- *
- * Pattern Reference: LicenseService (vscode-core)
+
  */
 @injectable()
 export class SubagentRegistryService {
@@ -116,6 +120,7 @@ export class SubagentRegistryService {
       }),
       ...(teammateName ? { teammateName } : {}),
       ...(taskId ? { taskId } : {}),
+      lastActivityAt: this.store.now(),
     };
 
     this.store.set(registration.toolCallId, record);
@@ -227,7 +232,8 @@ export class SubagentRegistryService {
    * on it alone let a resume in session A delete session B's interrupted
    * record. Because removal here is permanent (it also marks the id injected,
    * which blocks re-registration from history), a missed supersede is the far
-   * cheaper error: the stale record is retired by the injection-attempt cap.
+   * cheaper error: the stale record is retired after its one-shot injection
+   * into the next chat:continue prompt.
    */
   private removeSupersededInterrupted(
     registration: SubagentRegistration,
@@ -297,6 +303,10 @@ export class SubagentRegistryService {
       );
       return;
     }
+    // Every update is activity, including the SubagentStop completion: when
+    // that completion is ignored during teardown the kept interrupted record
+    // carries the time the subagent last ran (its prompt-cache warmth).
+    record.lastActivityAt = this.store.now();
     if (
       updates.status === 'completed' ||
       updates.status === 'background_completed'
@@ -429,9 +439,10 @@ export class SubagentRegistryService {
   }
 
   /**
-   * Get all resumable subagents (status='interrupted', within TTL).
-   *
-   * Returns subagents that can be resumed via SDK's resume parameter.
+   * Get all resumable subagents (status='interrupted', within TTL) that the
+   * user has not dismissed. This is the webview-facing view; the prompt
+   * injector and the durable snapshot read {@link getInterruptedBySession},
+   * which also carries dismissed records.
    */
   getResumable(): SubagentRecord[] {
     this.store.lazyCleanup();
@@ -439,7 +450,11 @@ export class SubagentRegistryService {
     const resumable: SubagentRecord[] = [];
 
     for (const record of this.store.values()) {
-      if (record.status === 'interrupted' && !this.store.isExpired(record)) {
+      if (
+        record.status === 'interrupted' &&
+        !record.dismissed &&
+        !this.store.isExpired(record)
+      ) {
         resumable.push(record);
       }
     }
@@ -512,10 +527,127 @@ export class SubagentRegistryService {
   }
 
   /**
+   * Every interrupted record of a session that is still owed to the model,
+   * dismissed or not (within TTL).
+   *
+   * Used by the chat:continue prompt injector and by every write of the
+   * durable resume snapshot. A snapshot written from
+   * {@link getResumableBySession} would drop dismissed records, and history
+   * replay would then bring them back undismissed after a restart.
+   *
+   * @param parentSessionId - Filter by parent session
+   */
+  getInterruptedBySession(parentSessionId: string): SubagentRecord[] {
+    if (blankToUndefined(parentSessionId) === undefined) return [];
+    this.store.lazyCleanup();
+    const interrupted: SubagentRecord[] = [];
+    for (const record of this.store.values()) {
+      if (
+        record.status === 'interrupted' &&
+        record.parentSessionId === parentSessionId &&
+        !this.store.isExpired(record)
+      ) {
+        interrupted.push(record);
+      }
+    }
+    return interrupted;
+  }
+
+  /**
+   * Hide interrupted records of a session from the webview (the resume
+   * banner's dismiss). The records stay in the registry so the next
+   * chat:continue still describes them to the model once.
+   *
+   * Only `interrupted` records whose parent is `parentSessionId` are touched;
+   * an id from another session, or one that is not interrupted, is ignored.
+   *
+   * @returns The dismissed records, for the caller to persist.
+   */
+  dismissResumable(
+    parentSessionId: string,
+    toolCallIds: readonly string[],
+  ): SubagentRecord[] {
+    if (blankToUndefined(parentSessionId) === undefined) return [];
+    const dismissed: SubagentRecord[] = [];
+    for (const toolCallId of new Set(toolCallIds)) {
+      const record = this.store.getRaw(toolCallId);
+      if (
+        !record ||
+        record.status !== 'interrupted' ||
+        record.parentSessionId !== parentSessionId
+      ) {
+        continue;
+      }
+      const next: SubagentRecord = { ...record, dismissed: true };
+      this.store.set(toolCallId, next);
+      dismissed.push(next);
+    }
+    this.logger.info(
+      '[SubagentRegistryService.dismissResumable] Dismissed interrupted subagents',
+      {
+        parentSessionId,
+        requested: toolCallIds.length,
+        dismissed: dismissed.length,
+      },
+    );
+    return dismissed;
+  }
+
+  /**
+   * Load a session's durable resume state into the registry: retired ids are
+   * remembered as injected (so neither the snapshot nor history replay brings
+   * them back), then the snapshot's interrupted records are restored.
+   * Additive and safe to repeat; marks the session hydrated.
+   *
+   * @returns Number of records restored from the snapshot.
+   */
+  hydrateResumeState(
+    parentSessionId: string,
+    state: {
+      readonly retiredToolCallIds?: readonly string[];
+      readonly resumableSdkSubagents?: readonly SubagentRecord[];
+    },
+  ): number {
+    if (blankToUndefined(parentSessionId) === undefined) return 0;
+    this.retire(state.retiredToolCallIds ?? []);
+    const restored = this.restoreResumableBySession(
+      parentSessionId,
+      state.resumableSdkSubagents ?? [],
+    );
+    this.store.markHydrated(parentSessionId);
+    return restored;
+  }
+
+  /**
+   * Whether {@link hydrateResumeState} ran for this session in this process.
+   * A registry that is not hydrated holds only part of the session's
+   * interrupted agents and must not replace the durable snapshot.
+   */
+  isResumeStateHydrated(parentSessionId: string): boolean {
+    return this.store.isHydrated(parentSessionId);
+  }
+
+  /**
+   * Retire interrupted records for good: remember them as injected (so
+   * history replay cannot re-register them in this process) and drop them
+   * from the registry. Callers that need the retirement to survive a restart
+   * also record it in the session's durable resume snapshot.
+   *
+   * @param toolCallIds - Records to retire; unknown ids are only remembered.
+   */
+  retire(toolCallIds: readonly string[]): void {
+    for (const toolCallId of toolCallIds) {
+      this.store.markInjected(toolCallId);
+      this.store.delete(toolCallId);
+    }
+  }
+
+  /**
    * Restore a durable snapshot of interrupted SDK subagents.
    *
    * Existing toolCallIds win so this is additive and history replay can safely
-   * run afterward without producing duplicates.
+   * run afterward without producing duplicates. A carried `lastActivityAt` is
+   * kept as-is; a snapshot without one stays unset (cold prompt cache).
    */
   restoreResumableBySession(
     parentSessionId: string,
@@ -534,7 +666,8 @@ export class SubagentRegistryService {
         blankToUndefined(record.toolCallId) === undefined ||
         blankToUndefined(record.agentId) === undefined ||
         this.store.isExpired(record) ||
-        this.store.has(record.toolCallId)
+        this.store.has(record.toolCallId) ||
+        this.store.wasInjected(record.toolCallId)
       ) {
         continue;
       }
@@ -611,27 +744,6 @@ export class SubagentRegistryService {
   }
 
   /**
-   * Increment and return the number of times a record's interrupted-agent
-   * context has been injected into a chat:continue prompt.
-   *
-   * @param toolCallId - The subagent's toolCallId
-   * @returns The attempt count after incrementing
-   */
-  recordInjectionAttempt(toolCallId: string): number {
-    return this.store.recordInjectionAttempt(toolCallId);
-  }
-
-  /**
-   * Current injection-attempt count for a record.
-   *
-   * @param toolCallId - The subagent's toolCallId
-   * @returns Number of prior injection attempts
-   */
-  getInjectionAttempts(toolCallId: string): number {
-    return this.store.getInjectionAttempts(toolCallId);
-  }
-
-  /**
    * Mark all running subagents as interrupted for a session.
    *
    * CRITICAL: Called by SessionLifecycleManager.endSession() when session aborts.
@@ -642,6 +754,9 @@ export class SubagentRegistryService {
    */
   markAllInterrupted(parentSessionId: string): void {
     const interruptedAt = Date.now();
+    // An interrupt is activity, as every update() is: an aborted foreground
+    // subagent that ran past the TTL must not read cold while its cache is warm.
+    const lastActivityAt = this.store.now();
     let interruptedCount = 0;
 
     for (const record of this.store.values()) {
@@ -653,6 +768,7 @@ export class SubagentRegistryService {
       ) {
         record.status = 'interrupted';
         record.interruptedAt = interruptedAt;
+        record.lastActivityAt = lastActivityAt;
         interruptedCount++;
 
         this.logger.debug(
@@ -746,6 +862,155 @@ export class SubagentRegistryService {
     }
 
     return fallback;
+  }
+
+  /**
+   * Every live (non-expired) record in one parent session whose `agentId` is
+   * exactly the given id, as toolCallIds.
+   *
+   * Unlike {@link getToolCallIdByAgentId} this neither prefers a status nor
+   * picks a winner: a caller binding a SubagentStart hook that arrived without
+   * a `toolUseId` needs to tell "exactly one record names this agent" from
+   * "none" and "several", and must not guess between several. The session
+   * filter is required because `agentId` is only unique within a session.
+   *
+   * @param agentId - The SDK short-hex agent id, matched exactly
+   * @param parentSessionId - The parent session the record must belong to
+   * @returns Matching toolCallIds (empty for a blank id or session)
+   */
+  getToolCallIdsByAgentId(agentId: string, parentSessionId: string): string[] {
+    if (
+      blankToUndefined(agentId) === undefined ||
+      blankToUndefined(parentSessionId) === undefined
+    ) {
+      return [];
+    }
+    this.store.lazyCleanup();
+
+    const matches: string[] = [];
+    for (const [toolCallId, record] of this.store.entries()) {
+      if (
+        record.agentId === agentId &&
+        record.parentSessionId === parentSessionId &&
+        !this.store.isExpired(record)
+      ) {
+        matches.push(toolCallId);
+      }
+    }
+    return matches;
+  }
+
+  /**
+   * Hold a SubagentStart that arrived without a `toolUseId` and that no
+   * registry record names yet (F-F). The Task tool result's `agentId:` line is
+   * the first place that ties this agent to its Task tool_use id;
+   * {@link bindHeldStartToToolCall} completes the registration then.
+   */
+  holdUnboundStart(start: {
+    readonly agentId: string;
+    readonly agentType: string;
+    readonly parentSessionId: string;
+  }): void {
+    if (
+      blankToUndefined(start.agentId) === undefined ||
+      blankToUndefined(start.parentSessionId) === undefined
+    ) {
+      return;
+    }
+    this.store.lazyCleanup();
+    this.store.holdUnboundStart({ ...start, startedAt: Date.now() });
+  }
+
+  /** Check a held foreground start without consuming it. */
+  hasHeldUnboundStart(agentId: string, parentSessionId: string): boolean {
+    return this.store.getHeldUnboundStarts(agentId).some((held) => held.parentSessionId === parentSessionId);
+  }
+
+  /** Whether any unbound SubagentStart is waiting for its Task tool result. */
+  hasHeldUnboundStarts(): boolean {
+    return this.store.hasHeldUnboundStarts;
+  }
+
+  /**
+   * Bind a held SubagentStart to the Task tool call whose result named its
+   * `agentId` (exact match only).
+   *
+   * - `bound`: exactly one held start names the id; it is registered under the
+   *   Task's toolCallId, so stop, steer and the budget stop can reach it.
+   * - `already-registered`: the toolCallId already has a record; held starts
+   *   of that record's own parent-session key are dropped.
+   * - `ambiguous`: several held starts (different parent sessions) name the
+   *   id; guessing would route stop to the wrong agent, so it stays unbound.
+   * - `no-held-start`: nothing held names the id.
+   */
+  bindHeldStartToToolCall(
+    toolCallId: string,
+    agentId: string,
+  ): 'bound' | 'already-registered' | 'ambiguous' | 'no-held-start' {
+    if (
+      blankToUndefined(toolCallId) === undefined ||
+      blankToUndefined(agentId) === undefined
+    ) {
+      return 'no-held-start';
+    }
+    const existing = this.store.getRaw(toolCallId);
+    if (existing) {
+      if (existing.agentId === agentId) {
+        this.store.discardHeldUnboundStarts(agentId, existing.parentSessionId);
+      }
+      return 'already-registered';
+    }
+    const held = this.store.getHeldUnboundStarts(agentId);
+    if (held.length === 0) {
+      return 'no-held-start';
+    }
+    if (held.length > 1) {
+      this.logger.warn(
+        '[SubagentRegistryService.bindHeldStartToToolCall] Subagent NOT bound — several held SubagentStarts name this agentId',
+        {
+          toolCallId,
+          agentId,
+          candidateCount: held.length,
+          parentSessionIds: held.map((h) => h.parentSessionId),
+        },
+      );
+      return 'ambiguous';
+    }
+
+    const start = held[0];
+    this.store.discardHeldUnboundStarts(agentId, start.parentSessionId);
+    this.register({
+      toolCallId,
+      agentType: start.agentType,
+      startedAt: start.startedAt,
+      parentSessionId: start.parentSessionId,
+      agentId,
+    });
+    this.logger.info(
+      '[SubagentRegistryService.bindHeldStartToToolCall] Held SubagentStart bound by the Task result agentId',
+      { toolCallId, agentId, parentSessionId: start.parentSessionId },
+    );
+    return 'bound';
+  }
+
+  /**
+   * Drop held SubagentStarts for this agent — its SubagentStop arrived
+   * first, so there is no running agent left to bind.
+   *
+   * The scope is one exact parent-session key, never "every session": an
+   * unresolved parent session drops only starts that were themselves held
+   * without a resolved session; a resolved id drops only that session's. A
+   * held start of another session survives until its own Task result binds
+   * it (PR #655).
+   */
+  discardHeldUnboundStarts(agentId: string, parentSessionId?: string): void {
+    const count = this.store.discardHeldUnboundStarts(agentId, parentSessionId);
+    if (count > 0) {
+      this.logger.debug(
+        '[SubagentRegistryService.discardHeldUnboundStarts] Held SubagentStart dropped on stop',
+        { agentId, parentSessionId, count },
+      );
+    }
   }
 
   /**

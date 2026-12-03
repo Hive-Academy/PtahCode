@@ -7,21 +7,30 @@ import {
 } from '@angular/core';
 import { VSCodeService, rpcCall } from '@ptah-extension/core';
 import type { MessageHandler } from '@ptah-extension/core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  GIT_FETCH_TIMEOUT_MS,
+  GIT_ROOT_PROBE_FAILED_MESSAGE,
+  GIT_ROOT_MISSING_MESSAGE,
+  GIT_HOOK_TIMEOUT_MS,
+  MESSAGE_TYPES,
+  gitRpcTimeoutFor,
+  isSameWorkingRoot,
+} from '@ptah-extension/shared';
 import type {
   BranchRef,
   GitBranchesResult,
   GitChangeKind,
   GitCheckoutParams,
   GitCheckoutResult,
+  GitFetchResult,
   GitLastCommitResult,
+  GitPrStatusResult,
+  GitPullResult,
   GitPushResult,
   GitRemotesResult,
   GitStashListResult,
   GitStatusUpdatePayload,
-  GitTagsResult,
   RemoteInfo,
-  TagRef,
 } from '@ptah-extension/shared';
 
 /**
@@ -30,6 +39,17 @@ import type {
  * so each repository keeps its own most-recent list.
  */
 const RECENT_BRANCHES_STATE_KEY = 'gitBranches.recentBranchesByWorkspace';
+
+/**
+ * Renderer timeout for `git:prStatus`. The backend gives `gh` 15 s and answers
+ * `timeout` itself, so its typed result lands well inside this.
+ */
+export const PR_STATUS_RPC_TIMEOUT_MS = 30_000;
+
+const PR_STATUS_FAILED: GitPrStatusResult = {
+  status: 'unavailable',
+  reason: 'failed',
+};
 
 /** How many recent branches to remember per workspace. */
 const MAX_RECENT_BRANCHES = 5;
@@ -75,8 +95,8 @@ const EMPTY_BRANCHES: GitBranchesResult = {
  * - Event-driven refresh: reacts to `git:status-update` pushes routed by
  *   `MessageRouterService` while {@link startListening} has armed the gate.
  *   There is NO polling and no raw `window` listener.
- * - On-demand refresh via `refreshBranches()`, `refreshTags()`,
- *   `refreshRemotes()`. Tags and remotes are split out so they can be
+ * - On-demand refresh via `refreshBranches()` and `refreshRemotes()`.
+ *   Remotes are split out so they can be
  *   lazily fetched (the branch picker doesn't need them on first paint).
  * - Refresh requests are COALESCED, not serialised: everything asked for
  *   within {@link REFRESH_COALESCE_MS}, or while a pass is running, merges
@@ -89,6 +109,11 @@ const EMPTY_BRANCHES: GitBranchesResult = {
  */
 @Injectable({ providedIn: 'root' })
 export class GitBranchesService implements MessageHandler {
+  static readonly READ_TIMEOUT_BACKOFF_MS = 30_000;
+  private readonly readFlights = new Map<string, Promise<unknown>>();
+  private readonly readBackoffUntil = new Map<string, number>();
+  private readonly unavailableRoots = new Set<string>();
+  private readonly readGenerations = new Map<string, number>();
   private readonly vscodeService = inject(VSCodeService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -96,9 +121,15 @@ export class GitBranchesService implements MessageHandler {
   private readonly _stashCount = signal<number>(0);
   private readonly _lastCommit = signal<GitLastCommitResult | null>(null);
   private readonly _remotes = signal<RemoteInfo[]>([]);
-  private readonly _tags = signal<TagRef[]>([]);
   private readonly _isLoading = signal<boolean>(false);
   private readonly _recentBranches = signal<string[]>([]);
+  private readonly _pushCompletions = signal<number>(0);
+
+  /**
+   * Counts successful pushes made through {@link push}. A view that shows
+   * remote state (the Task tab's PR status) reads it to refresh after a push.
+   */
+  readonly pushCompletions = this._pushCompletions.asReadonly();
 
   /** Full branches result — { current, local, remote, recent }. */
   readonly branches = this._branches.asReadonly();
@@ -108,8 +139,6 @@ export class GitBranchesService implements MessageHandler {
   readonly lastCommit = this._lastCommit.asReadonly();
   /** Configured remotes (lazy — populated by `refreshRemotes()`). */
   readonly remotes = this._remotes.asReadonly();
-  /** Recent tags (lazy — populated by `refreshTags()`). */
-  readonly tags = this._tags.asReadonly();
   /** Whether a refresh RPC is currently in flight. */
   readonly isLoading = this._isLoading.asReadonly();
   /** Recently visited branch names (most-recent first, max 5). */
@@ -183,19 +212,33 @@ export class GitBranchesService implements MessageHandler {
    * behaviour matches the raw listener this replaced: a push arriving before
    * the surface arms the service, or after it disarms, is dropped. A push for
    * a different workspace folder is dropped too.
+   *
+   * A push for a root this service stopped reading (a `GIT_ROOT_MISSING`
+   * refusal) resumes it with a full 'initial' refresh: the refusal cleared
+   * every slice, so the push's own causes may select nothing to refill.
    */
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (!this._isListening) return;
     if (message.type !== MESSAGE_TYPES.GIT_STATUS_UPDATE) return;
 
     const payload = message.payload as GitStatusUpdatePayload | undefined;
+    // Normalized compare (TASK_2026_855): the dock can be scoped to a session
+    // worktree, and the watcher's spelling of that root may differ from ours
+    // in case or separators. A push for any other root is still dropped.
     if (
       payload?.workspaceRoot &&
-      payload.workspaceRoot !== this.workspaceKey()
+      !isSameWorkingRoot(payload.workspaceRoot, this.workspaceKey())
     ) {
       return;
     }
-    void this.refreshForCauses(payload?.causes);
+    const root = this.workspaceKey() ?? '';
+    // A resumed root had every slice cleared when the refusal arrived (see
+    // `readRpc`), so the push's own cause selection could select nothing —
+    // a 'workspace'-only push would leave branch, stash and commit state
+    // empty after the root came back. Resume with a full ('initial') read.
+    const resumed = this.unavailableRoots.has(root);
+    if (resumed) this.reactivateRoot(root);
+    void this.refreshForCauses(resumed ? ['initial'] : payload?.causes);
   }
 
   /**
@@ -217,6 +260,7 @@ export class GitBranchesService implements MessageHandler {
   switchWorkspace(workspacePath: string): void {
     if (this._activeWorkspacePath === workspacePath) return;
     this._activeWorkspacePath = workspacePath;
+    this.reactivateRoot(workspacePath);
     this.resetState();
     this.restoreRecentBranches();
     void this.refreshBranches();
@@ -234,7 +278,6 @@ export class GitBranchesService implements MessageHandler {
     this._stashCount.set(0);
     this._lastCommit.set(null);
     this._remotes.set([]);
-    this._tags.set([]);
     this._recentBranches.set([]);
   }
 
@@ -276,6 +319,7 @@ export class GitBranchesService implements MessageHandler {
    * when the pass that covers their slices has drained.
    */
   private requestRefresh(slices: RefreshSlices): Promise<void> {
+    if (this.unavailableRoots.has(this.workspaceKey() ?? '')) return Promise.resolve();
     if (!slices.branches && !slices.stash && !slices.lastCommit) {
       return Promise.resolve();
     }
@@ -321,13 +365,14 @@ export class GitBranchesService implements MessageHandler {
         if (!slices) break;
 
         const workspaceAtRequest = this.workspaceKey();
+        const generation = this.readGenerations.get(workspaceAtRequest ?? '') ?? 0;
         const tasks: Promise<unknown>[] = [];
         if (slices.branches)
-          tasks.push(this.refreshBranchList(workspaceAtRequest));
+          tasks.push(this.refreshBranchList(workspaceAtRequest, generation));
         if (slices.stash)
-          tasks.push(this.refreshStashCount(workspaceAtRequest));
+          tasks.push(this.refreshStashCount(workspaceAtRequest, generation));
         if (slices.lastCommit)
-          tasks.push(this.refreshLastCommit(workspaceAtRequest));
+          tasks.push(this.refreshLastCommit(workspaceAtRequest, generation));
         await Promise.all(tasks);
       }
     } finally {
@@ -368,7 +413,18 @@ export class GitBranchesService implements MessageHandler {
    * which skips slices whose triggers never fired.
    */
   async refreshBranches(): Promise<void> {
+    this.reactivateRoot(this.workspaceKey() ?? '', false);
     await this.refreshForCauses(['initial']);
+  }
+
+  private reactivateRoot(root: string, clearBackoff = true): void {
+    this.readGenerations.set(root, (this.readGenerations.get(root) ?? 0) + 1);
+    this.unavailableRoots.delete(root);
+    if (clearBackoff) {
+      for (const key of this.readBackoffUntil.keys()) {
+        if (key.endsWith(`:${root}`)) this.readBackoffUntil.delete(key);
+      }
+    }
   }
 
   /**
@@ -379,61 +435,91 @@ export class GitBranchesService implements MessageHandler {
    * written straight over the new folder's. Mirrors the `workspaceAtFetchTime`
    * guard in `GitStatusService.fetchGitInfo`.
    */
-  private isStale(workspaceAtRequest: string | null): boolean {
-    return this.workspaceKey() !== workspaceAtRequest;
+  private isStale(workspaceAtRequest: string | null, generation: number): boolean {
+    return this.workspaceKey() !== workspaceAtRequest ||
+      (this.readGenerations.get(workspaceAtRequest ?? '') ?? 0) !== generation ||
+      this.unavailableRoots.has(workspaceAtRequest ?? '');
   }
 
   /** Refresh the local + remote branch list signal. */
   private async refreshBranchList(
     workspaceAtRequest: string | null = this.workspaceKey(),
+    generation = this.readGenerations.get(workspaceAtRequest ?? '') ?? 0,
   ): Promise<void> {
     const result = await this.safeRpc<GitBranchesResult>('git:branches', {
       includeRemote: true,
       ...this.scopeParams(),
-    });
-    if (result && !this.isStale(workspaceAtRequest)) this._branches.set(result);
+    }, generation);
+    if (result && !this.isStale(workspaceAtRequest, generation)) this._branches.set(result);
   }
 
   /** Refresh the stash count badge signal. */
   private async refreshStashCount(
     workspaceAtRequest: string | null = this.workspaceKey(),
+    generation = this.readGenerations.get(workspaceAtRequest ?? '') ?? 0,
   ): Promise<void> {
     const result = await this.safeRpc<GitStashListResult>(
       'git:stashList',
       this.scopeParams(),
+      generation,
     );
-    if (result && !this.isStale(workspaceAtRequest))
+    if (result && !this.isStale(workspaceAtRequest, generation))
       this._stashCount.set(result.count);
   }
 
   /** Refresh the last-commit-on-HEAD signal. */
   private async refreshLastCommit(
     workspaceAtRequest: string | null = this.workspaceKey(),
+    generation = this.readGenerations.get(workspaceAtRequest ?? '') ?? 0,
   ): Promise<void> {
     const result = await this.safeRpc<GitLastCommitResult>(
       'git:lastCommit',
       this.scopeParams(),
+      generation,
     );
-    if (result && !this.isStale(workspaceAtRequest))
+    if (result && !this.isStale(workspaceAtRequest, generation))
       this._lastCommit.set(result);
   }
 
-  /** Lazy fetch of recent tags — call when the branch details popover opens. */
-  async refreshTags(limit = 20): Promise<void> {
-    const result = await this.safeRpc<GitTagsResult>('git:tags', {
-      limit,
-      ...this.scopeParams(),
-    });
-    if (result) this._tags.set(result.tags);
-  }
-
-  /** Lazy fetch of configured remotes — call when the popover opens. */
+  /**
+   * Lazy fetch of configured remotes — call when the popover opens. A reply
+   * without a `remotes` array reads as no remotes, so a malformed payload
+   * never reaches the template.
+   */
   async refreshRemotes(): Promise<void> {
+    const workspaceAtRequest = this.workspaceKey();
+    const generation = this.readGenerations.get(workspaceAtRequest ?? '') ?? 0;
     const result = await this.safeRpc<GitRemotesResult>(
       'git:remotes',
       this.scopeParams(),
+      generation,
     );
-    if (result) this._remotes.set(result.remotes);
+    if (!result || this.isStale(workspaceAtRequest, generation)) return;
+    const remotes: unknown = result.remotes;
+    this._remotes.set(Array.isArray(remotes) ? (remotes as RemoteInfo[]) : []);
+  }
+
+  /**
+   * GitHub pull-request and CI status for the branch checked out in
+   * `workspaceRoot`. The backend resolves the branch itself and caches the
+   * answer for 60 s. A transport failure or a malformed reply reads as
+   * `unavailable: 'failed'`, so callers always get the typed result.
+   */
+  async readPrStatus(workspaceRoot: string): Promise<GitPrStatusResult> {
+    try {
+      const response = await rpcCall<GitPrStatusResult>(
+        this.vscodeService,
+        'git:prStatus',
+        { workspaceRoot },
+        PR_STATUS_RPC_TIMEOUT_MS,
+      );
+      const data = response.success ? response.data : undefined;
+      if (data?.status === 'ok' || data?.status === 'unavailable') return data;
+      return PR_STATUS_FAILED;
+    } catch (err: unknown) {
+      console.error('[GitBranchesService] git:prStatus failed', err);
+      return PR_STATUS_FAILED;
+    }
   }
 
   /**
@@ -480,8 +566,11 @@ export class GitBranchesService implements MessageHandler {
         this.vscodeService,
         'git:checkout',
         { ...this.scopeParams(), ...params },
+        // Checkout runs post-checkout hooks under the backend hook timeout.
+        gitRpcTimeoutFor(GIT_HOOK_TIMEOUT_MS),
       );
       if (response.success && response.data) {
+        if (response.data.success) this.invalidateReads();
         return response.data;
       }
       return {
@@ -498,32 +587,82 @@ export class GitBranchesService implements MessageHandler {
   }
 
   /**
-   * Push the current branch to its upstream remote. Refreshes branch state
-   * (ahead/behind counts) on success so the push button hides itself once
-   * there are no more unpushed commits.
+   * Push the current branch (the backend sets the upstream when missing).
+   * Refreshes branch state (ahead/behind counts) on success.
    */
-  async push(): Promise<GitPushResult> {
+  push(): Promise<GitPushResult> {
+    // pre-push hooks run under the backend hook timeout.
+    return this.remoteAction(
+      'git:push',
+      'push',
+      false,
+      gitRpcTimeoutFor(GIT_HOOK_TIMEOUT_MS),
+    );
+  }
+
+  /**
+   * Fast-forward-only pull of the current branch. Refreshes branches and the
+   * last commit on success, since HEAD moves.
+   */
+  pull(): Promise<GitPullResult> {
+    // post-merge hooks run under the backend hook timeout.
+    return this.remoteAction(
+      'git:pull',
+      'pull',
+      true,
+      gitRpcTimeoutFor(GIT_HOOK_TIMEOUT_MS),
+    );
+  }
+
+  /** Fetch (and prune) remotes. Refreshes branches so behind counts update. */
+  fetch(): Promise<GitFetchResult> {
+    return this.remoteAction(
+      'git:fetch',
+      'fetch',
+      false,
+      gitRpcTimeoutFor(GIT_FETCH_TIMEOUT_MS),
+    );
+  }
+
+  /**
+   * Shared shape of push / pull / fetch: one workspace-scoped RPC whose
+   * failures — transport or git — are folded into `{ success: false, error }`
+   * so callers never need to catch.
+   *
+   * @param timeoutMs Renderer timeout; always longer than the backend's own
+   *   git timeout for `method`, so the backend's typed result arrives first.
+   */
+  private async remoteAction(
+    method: 'git:push' | 'git:pull' | 'git:fetch',
+    label: string,
+    headMoves: boolean,
+    timeoutMs: number,
+  ): Promise<{ success: boolean; error?: string }> {
     try {
-      const response = await rpcCall<GitPushResult>(
+      const response = await rpcCall<{ success: boolean; error?: string }>(
         this.vscodeService,
-        'git:push',
+        method,
         this.scopeParams(),
+        timeoutMs,
       );
       if (response.success && response.data) {
-        if (response.data.success)
+        if (response.data.success) {
+          this.invalidateReads();
           void this.requestRefresh({
             branches: true,
             stash: false,
-            lastCommit: false,
+            lastCommit: headMoves,
           });
+          if (method === 'git:push') this._pushCompletions.update((n) => n + 1);
+        }
         return response.data;
       }
       return {
         success: false,
-        error: response.error ?? 'git:push RPC failed',
+        ...(response.error ? { error: response.error } : {}),
       };
-    } catch (err) {
-      console.error('[GitBranchesService] push failed', err);
+    } catch (err: unknown) {
+      console.error(`[GitBranchesService] ${label} failed`, err);
       return {
         success: false,
         error: err instanceof Error ? err.message : String(err),
@@ -539,11 +678,64 @@ export class GitBranchesService implements MessageHandler {
   private async safeRpc<T>(
     method: Parameters<typeof rpcCall>[1],
     params: Record<string, unknown>,
+    generation = this.readGenerations.get(this.workspaceKey() ?? '') ?? 0,
+  ): Promise<T | null> {
+    const root = this.workspaceKey() ?? '';
+    if ((this.readGenerations.get(root) ?? 0) !== generation) return null;
+    if (this.unavailableRoots.has(root)) return null;
+    const key = `${method}:${root}`;
+    if (Date.now() < (this.readBackoffUntil.get(key) ?? 0)) return null;
+    const flightKey = `${key}:${generation}`;
+    const active = this.readFlights.get(flightKey);
+    if (active) return active as Promise<T | null>;
+    const flight = this.readRpc<T>(method, params, key, root, generation);
+    this.readFlights.set(flightKey, flight);
+    try {
+      return await flight;
+    } finally {
+      // A mutation may have replaced this flight; never drop the newer one.
+      if (this.readFlights.get(flightKey) === flight) this.readFlights.delete(flightKey);
+    }
+  }
+
+  /**
+   * A mutation moved the repository: later reads must not join a read that
+   * started before it, and a timeout backoff from before it no longer holds.
+   */
+  private invalidateReads(): void {
+    this.readFlights.clear();
+    this.readBackoffUntil.clear();
+  }
+
+  private async readRpc<T>(
+    method: Parameters<typeof rpcCall>[1],
+    params: Record<string, unknown>,
+    key: string,
+    root: string,
+    generation: number,
   ): Promise<T | null> {
     try {
-      const response = await rpcCall<T>(this.vscodeService, method, params);
+      const response = await rpcCall<T>(this.vscodeService, method, params, 75_000);
+      if ((this.readGenerations.get(root) ?? 0) !== generation) return null;
       if (response.success && response.data !== undefined) {
+        this.readBackoffUntil.delete(key);
         return response.data;
+      }
+      if (response.error === GIT_ROOT_MISSING_MESSAGE) {
+        if (!this.unavailableRoots.has(root)) {
+          this.unavailableRoots.add(root);
+          if (this.workspaceKey() === root) {
+            this._branches.set(EMPTY_BRANCHES);
+            this._stashCount.set(0);
+            this._lastCommit.set(null);
+            this._remotes.set([]);
+          }
+          console.warn(`[GitBranchesService] ${response.error}`);
+        }
+        return null;
+      }
+      if (response.error === GIT_ROOT_PROBE_FAILED_MESSAGE || /timeout/i.test(response.error ?? '')) {
+        this.readBackoffUntil.set(key, Date.now() + GitBranchesService.READ_TIMEOUT_BACKOFF_MS);
       }
       if (response.error) {
         console.warn(
@@ -551,7 +743,12 @@ export class GitBranchesService implements MessageHandler {
         );
       }
       return null;
-    } catch (err) {
+    } catch (err: unknown) {
+      // degradation-audit: reported - log once and suppress repeated timeout reads.
+      if ((this.readGenerations.get(root) ?? 0) !== generation) return null;
+      if (err instanceof Error && /timeout/i.test(err.message)) {
+        this.readBackoffUntil.set(key, Date.now() + GitBranchesService.READ_TIMEOUT_BACKOFF_MS);
+      }
       console.error(`[GitBranchesService] ${method} threw`, err);
       return null;
     }
@@ -593,6 +790,14 @@ export class GitBranchesService implements MessageHandler {
    * Returns `null` when no workspace is set; callers must guard before
    * reading/writing state.
    */
+  /**
+   * The workspace this service's slices (branches, stash count, last commit)
+   * belong to, so a caller can tell whether `lastCommit()` is for its folder.
+   */
+  workspaceRoot(): string | null {
+    return this.workspaceKey();
+  }
+
   private workspaceKey(): string | null {
     return (
       this._activeWorkspacePath ??

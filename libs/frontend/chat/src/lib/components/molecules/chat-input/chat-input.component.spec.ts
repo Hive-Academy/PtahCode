@@ -21,6 +21,7 @@ import {
   Input,
   NgModule,
   ChangeDetectionStrategy,
+  provideZonelessChangeDetection,
 } from '@angular/core';
 jest.mock('ngx-markdown', () => {
   @Component({
@@ -53,20 +54,41 @@ jest.mock('ngx-markdown', () => {
 });
 
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import {
+  ChangeDetectorRef,
+  EnvironmentInjector,
+  createEnvironmentInjector,
+  runInInjectionContext,
+  signal,
+  type WritableSignal,
+} from '@angular/core';
 import { ChatInputComponent } from './chat-input.component';
+import { readFileSync } from 'node:fs';
+import { ComposerDraftStore } from '../../../services/composer-draft.store';
+import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
+import { COMPOSER_TRIGGER_CACHE_ENABLED } from '../../../services/composer-trigger-scheduler';
 import { ChatStore } from '../../../services/chat.store';
+import type { SendOutcome } from '../../../services/message-sender.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import { PROMPT_CATALOGUE } from '@ptah-extension/chat-ui';
 import { FilePickerService } from '../../../services/file-picker.service';
 import {
   AutopilotStateService,
+  AppStateManager,
   CommandDiscoveryFacade,
   ClaudeRpcService,
   VSCodeService,
 } from '@ptah-extension/core';
+import { rpcSuccess } from '@ptah-extension/core/testing';
 import { VoiceInputService } from '../../../services/voice-input.service';
+import { ComposerInputController } from '../../../services/composer-input.controller';
 import type { AtTriggerEvent } from '../../../directives/at-trigger.directive';
-import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
+import {
+  SESSION_CONTEXT,
+  SESSION_START_GUARD,
+  SESSION_STOP_HANDLER,
+} from '../../../tokens/session-context.token';
 import { CompactionLifecycleService } from '../../../services/chat-store/compaction-lifecycle.service';
 import { SessionLoaderService } from '../../../services/chat-store/session-loader.service';
 import {
@@ -82,13 +104,19 @@ import { SessionId, TabId as SharedTabId } from '@ptah-extension/shared';
 describe('ChatInputComponent', () => {
   let component: ChatInputComponent;
 
+  it('uses automatic direction on the native textarea', () => {
+    const source = readFileSync(__dirname + '/chat-input.component.ts', 'utf8');
+    const template = source.replace(/<!--[\s\S]*?-->/g, '');
+    expect(template).toMatch(/<textarea[^>]*\bdir="auto"/);
+  });
+
   // Mock services
   const mockChatStore = {
     activeTab: signal(null),
     isStreaming: signal(false),
     queueRestoreContent: signal(null),
     clearQueueRestoreSignal: jest.fn(),
-    sendOrQueueMessage: jest.fn().mockResolvedValue(undefined),
+    sendOrQueueMessage: jest.fn().mockResolvedValue({ success: true }),
     abortCurrentMessage: jest.fn().mockResolvedValue(undefined),
     abortWithConfirmation: jest.fn().mockResolvedValue(true),
     isCompactingForTab: jest.fn(
@@ -104,7 +132,14 @@ describe('ChatInputComponent', () => {
     }>
   >([]);
   const activeTabIdSignal = signal<string | null>(null);
+  let onTabClosedListener: ((event: { tabId: string }) => void) | null = null;
   const mockTabManager = {
+    onTabClosed: jest.fn((listener: (event: { tabId: string }) => void) => {
+      onTabClosedListener = listener;
+      return () => {
+        onTabClosedListener = null;
+      };
+    }),
     isTabStreaming: jest.fn().mockReturnValue(false),
     tabs: tabsSignal,
     activeTabId: activeTabIdSignal,
@@ -142,7 +177,13 @@ describe('ChatInputComponent', () => {
   };
 
   const mockRpcService = {
-    call: jest.fn().mockResolvedValue({ isSuccess: () => false, data: null }),
+    call: jest.fn(async (method: string) => {
+      if (method === 'config:models-list') return rpcSuccess({ models: [] });
+      if (method === 'config:pricing-get') {
+        return rpcSuccess({ pricing: {}, hydrated: false });
+      }
+      return { isSuccess: () => false, data: null };
+    }),
   };
 
   let mockIsElectron = false;
@@ -168,11 +209,16 @@ describe('ChatInputComponent', () => {
     cancelRecording: jest.fn(),
   };
 
+  const mockChangeDetector = { detectChanges: jest.fn() };
+
   function createComponent(
     opts: {
       isElectron?: boolean;
+      composerTriggerCacheEnabled?: boolean;
       /** Tile tab id for SESSION_CONTEXT; `undefined` = token not provided. */
       sessionContextTabId?: string | null;
+      startGuard?: () => string | null;
+      stopHandler?: (tabId: string) => 'handled' | 'not-handled';
     } = {},
   ): void {
     mockIsElectron = opts.isElectron ?? false;
@@ -181,14 +227,29 @@ describe('ChatInputComponent', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
+        provideZonelessChangeDetection(),
+        // Component-level in production; the class is built directly here.
+        ComposerCompactStore,
+        ComposerAttachmentsService,
+        ComposerInputController,
+        { provide: ChangeDetectorRef, useValue: mockChangeDetector },
         { provide: ChatStore, useValue: mockChatStore },
         { provide: TabManagerService, useValue: mockTabManager },
         { provide: AutopilotStateService, useValue: mockAutopilotState },
+        { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
         { provide: FilePickerService, useValue: mockFilePicker },
         { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
         { provide: ClaudeRpcService, useValue: mockRpcService },
         { provide: VSCodeService, useValue: mockVSCodeService },
         { provide: VoiceInputService, useValue: mockVoiceInput },
+        ...(opts.composerTriggerCacheEnabled === undefined
+          ? []
+          : [
+              {
+                provide: COMPOSER_TRIGGER_CACHE_ENABLED,
+                useValue: opts.composerTriggerCacheEnabled,
+              },
+            ]),
         ...(opts.sessionContextTabId === undefined
           ? []
           : [
@@ -199,6 +260,12 @@ describe('ChatInputComponent', () => {
                 ).asReadonly(),
               },
             ]),
+        ...(opts.startGuard
+          ? [{ provide: SESSION_START_GUARD, useValue: opts.startGuard }]
+          : []),
+        ...(opts.stopHandler
+          ? [{ provide: SESSION_STOP_HANDLER, useValue: opts.stopHandler }]
+          : []),
       ],
     });
 
@@ -217,8 +284,366 @@ describe('ChatInputComponent', () => {
     jest.clearAllMocks();
   });
 
+  it('routes handled Stop to the embedded workflow and preserves chat fallback', async () => {
+    const handler = jest.fn(() => 'handled' as const);
+    createComponent({
+      sessionContextTabId: 'workflow-tab',
+      stopHandler: handler,
+    });
+    await component.handleStop();
+    expect(handler).toHaveBeenCalledWith('workflow-tab');
+    expect(mockChatStore.abortWithConfirmation).not.toHaveBeenCalled();
+
+    createComponent({
+      sessionContextTabId: 'chat-tab',
+      stopHandler: () => 'not-handled',
+    });
+    await component.handleStop();
+    expect(mockChatStore.abortWithConfirmation).toHaveBeenCalledTimes(1);
+  });
+
   it('should be created', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('keeps the canvas draft and attachments when nine other sessions run', async () => {
+    const message =
+      '9 sessions are running. Wait for one to finish to start another.';
+    createComponent({
+      sessionContextTabId: 'idle-tile',
+      startGuard: () => message,
+    });
+    component.handleInput({
+      target: { value: 'Keep this' },
+    } as unknown as Event);
+    const attachments = component as unknown as {
+      _selectedFiles: ReturnType<typeof signal<Array<{ path: string }>>>;
+      _pastedImages: ReturnType<typeof signal<Array<{ data: string }>>>;
+    };
+    attachments._selectedFiles.set([{ path: '/project/a.ts' }]);
+    attachments._pastedImages.set([{ data: 'image' }]);
+
+    await component.handleSend();
+
+    expect(mockChatStore.sendOrQueueMessage).not.toHaveBeenCalled();
+    expect(component.currentMessage()).toBe('Keep this');
+    expect(component.selectedFiles()).toHaveLength(1);
+    expect(component.pastedImages()).toHaveLength(1);
+    expect(component.imageAttachmentError()).toBe(message);
+  });
+
+  it.each(['eight running', 'already running and queueing'])(
+    'sends from canvas when %s',
+    async () => {
+      createComponent({
+        sessionContextTabId: 'tile-A',
+        startGuard: () => null,
+      });
+      component.handleInput({
+        target: { value: 'Proceed' },
+      } as unknown as Event);
+      await component.handleSend();
+      expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledWith(
+        'Proceed',
+        expect.objectContaining({ tabId: 'tile-A' }),
+      );
+      expect(component.currentMessage()).toBe('');
+    },
+  );
+
+  it('sends outside canvas without a guard token', async () => {
+    component.handleInput({
+      target: { value: 'Normal chat' },
+    } as unknown as Event);
+    await component.handleSend();
+    expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalled();
+  });
+
+  it('restores a tab draft after remount and clears it on send', async () => {
+    createComponent({ sessionContextTabId: 'tile-A' });
+    tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    component.handleInput({
+      target: { value: 'Unsent note' },
+    } as unknown as Event);
+    component.ngOnDestroy();
+    component = TestBed.runInInjectionContext(() => new ChatInputComponent());
+    expect(component.currentMessage()).toBe('Unsent note');
+
+    await component.handleSend();
+    expect(component.currentMessage()).toBe('');
+    expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+  });
+
+  it('clears only the sending tab draft when the user switches tabs during the send', async () => {
+    tabsSignal.set([
+      { id: 'tab-A', status: 'loaded' },
+      { id: 'tab-B', status: 'loaded' },
+    ]);
+    const drafts = TestBed.inject(ComposerDraftStore);
+    drafts.save('tab-B', { text: 'B draft', files: [], images: [] });
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    component.handleInput({
+      target: { value: 'Send from A' },
+    } as unknown as Event);
+    TestBed.tick();
+    let resolveSend: (value: SendOutcome) => void = () => undefined;
+    mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+      new Promise<SendOutcome>((resolve) => (resolveSend = resolve)),
+    );
+
+    const sending = component.handleSend();
+    activeTabIdSignal.set('tab-B');
+    TestBed.tick();
+    expect(component.currentMessage()).toBe('B draft');
+    resolveSend({ success: true });
+    await sending;
+    TestBed.tick();
+
+    expect(component.currentMessage()).toBe('B draft');
+    expect(drafts.get('tab-B')?.text).toBe('B draft');
+    expect(drafts.get('tab-A')).toBeUndefined();
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    expect(component.currentMessage()).toBe('');
+  });
+
+  it('keeps text typed into the composer while the send was in flight', async () => {
+    tabsSignal.set([{ id: 'tab-A', status: 'loaded' }]);
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    component.handleInput({
+      target: { value: 'First' },
+    } as unknown as Event);
+    TestBed.tick();
+    let resolveSend: (value: SendOutcome) => void = () => undefined;
+    mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+      new Promise<SendOutcome>((resolve) => (resolveSend = resolve)),
+    );
+
+    const sending = component.handleSend();
+    component.handleInput({
+      target: { value: 'Follow-up' },
+    } as unknown as Event);
+    TestBed.tick();
+    resolveSend({ success: true });
+    await sending;
+    TestBed.tick();
+
+    expect(component.currentMessage()).toBe('Follow-up');
+    expect(TestBed.inject(ComposerDraftStore).get('tab-A')?.text).toBe(
+      'Follow-up',
+    );
+  });
+
+  it('dispatches an unchanged draft once when Send fires twice while it is pending', async () => {
+    tabsSignal.set([{ id: 'tab-A', status: 'loaded' }]);
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    component.handleInput({
+      target: { value: 'Only once' },
+    } as unknown as Event);
+    TestBed.tick();
+    let resolveSend: (value: SendOutcome) => void = () => undefined;
+    mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+      new Promise<SendOutcome>((resolve) => (resolveSend = resolve)),
+    );
+
+    const first = component.handleSend();
+    const second = component.handleSend();
+    resolveSend({ success: true });
+    await Promise.all([first, second]);
+
+    expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+    expect(component.currentMessage()).toBe('');
+
+    // The guard is released: the next draft sends normally.
+    component.handleInput({
+      target: { value: 'Next' },
+    } as unknown as Event);
+    await component.handleSend();
+    expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('still dispatches an edited follow-up while the first send is pending', async () => {
+    tabsSignal.set([{ id: 'tab-A', status: 'loaded' }]);
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    component.handleInput({
+      target: { value: 'First' },
+    } as unknown as Event);
+    TestBed.tick();
+    let resolveSend: (value: SendOutcome) => void = () => undefined;
+    mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+      new Promise<SendOutcome>((resolve) => (resolveSend = resolve)),
+    );
+
+    const first = component.handleSend();
+    component.handleInput({
+      target: { value: 'Queued follow-up' },
+    } as unknown as Event);
+    await component.handleSend();
+    resolveSend({ success: true });
+    await first;
+
+    expect(mockChatStore.sendOrQueueMessage).toHaveBeenNthCalledWith(
+      2,
+      'Queued follow-up',
+      expect.anything(),
+    );
+    expect(component.currentMessage()).toBe('');
+  });
+
+  it.each([
+    [
+      'an unavailable slash command',
+      '/context',
+      'This command is not available for the current provider.',
+    ],
+    ['an unsuccessful sender outcome', 'Hello', 'Delivery failed'],
+  ])('clears the draft when %s is not sent', async (_case, text, error) => {
+    tabsSignal.set([{ id: 'tab-A', status: 'loaded' }]);
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    component.handleInput({ target: { value: text } } as unknown as Event);
+    TestBed.tick();
+    mockChatStore.sendOrQueueMessage.mockResolvedValueOnce({
+      success: false,
+      error,
+    });
+
+    await component.handleSend();
+    TestBed.tick();
+
+    expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+    // The sender keeps the prompt as the user's bubble, so the composer clears.
+    expect(component.currentMessage()).toBe('');
+    expect(TestBed.inject(ComposerDraftStore).get('tab-A')).toBeUndefined();
+
+    // The guard is released after a failure, so the same text sends again.
+    component.handleInput({ target: { value: text } } as unknown as Event);
+    TestBed.tick();
+    await component.handleSend();
+    expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves a draft when a second empty composer mounts before the first unmounts', () => {
+    createComponent({ sessionContextTabId: 'tile-A' });
+    tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    const first = component;
+    first.handleInput({
+      target: { value: 'draft typed' },
+    } as unknown as Event);
+    const second = TestBed.runInInjectionContext(
+      () => new ChatInputComponent(),
+    );
+    first.ngOnDestroy();
+    second.ngOnDestroy();
+    component = TestBed.runInInjectionContext(() => new ChatInputComponent());
+    expect(component.currentMessage()).toBe('draft typed');
+  });
+
+  it('restores attachments and clears the draft when its tab closes', () => {
+    createComponent({ sessionContextTabId: 'tile-A' });
+    tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    (component as any)._selectedFiles.set([{ path: '/project/a.ts' }]);
+    (component as any)._pastedImages.set([
+      {
+        id: 'image-1',
+        data: 'abc',
+        mediaType: 'image/png',
+        dataUrl: 'data:image/png;base64,abc',
+        name: 'paste.png',
+      },
+    ]);
+    component.ngOnDestroy();
+    component = TestBed.runInInjectionContext(() => new ChatInputComponent());
+    expect(component.selectedFiles()).toHaveLength(1);
+    expect(component.pastedImages()).toHaveLength(1);
+
+    tabsSignal.set([]);
+    onTabClosedListener?.({ tabId: 'tile-A' });
+    component.ngOnDestroy();
+    expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+  });
+
+  // R9x: split Rail panes mount one composer per pane, each scoped by its own
+  // SESSION_CONTEXT tab. F5 (draft lost on a card flip) must hold per pane.
+  describe('contextual F5 drafts per SESSION_CONTEXT tab', () => {
+    const typed = (composer: ChatInputComponent, value: string) =>
+      composer.handleInput({ target: { value } } as unknown as Event);
+    function paneComposer(
+      context: WritableSignal<string | null>,
+    ): ChatInputComponent {
+      const injector = createEnvironmentInjector(
+        [{ provide: SESSION_CONTEXT, useValue: context.asReadonly() }],
+        TestBed.inject(EnvironmentInjector),
+      );
+      return runInInjectionContext(injector, () => new ChatInputComponent());
+    }
+
+    beforeEach(() => {
+      tabsSignal.set([
+        { id: 'tile-A', status: 'loaded' },
+        { id: 'tile-B', status: 'loaded' },
+        { id: 'tile-C', status: 'loaded' },
+      ]);
+    });
+
+    it('keeps each pane draft on its own tab while the active pane moves between them', () => {
+      const left = paneComposer(signal<string | null>('tile-A'));
+      const right = paneComposer(signal<string | null>('tile-B'));
+      typed(left, 'left draft');
+      typed(right, 'right draft');
+      TestBed.tick();
+      for (const active of ['tile-A', 'tile-B', 'tile-A', null]) {
+        activeTabIdSignal.set(active);
+        TestBed.tick();
+        expect(left.currentMessage()).toBe('left draft');
+        expect(right.currentMessage()).toBe('right draft');
+      }
+      const drafts = TestBed.inject(ComposerDraftStore);
+      expect(drafts.get('tile-A')?.text).toBe('left draft');
+      expect(drafts.get('tile-B')?.text).toBe('right draft');
+    });
+
+    it('saves the replaced pane tab draft and restores it when the tab returns, leaving the other pane alone', () => {
+      const leftContext = signal<string | null>('tile-A');
+      const left = paneComposer(leftContext);
+      const right = paneComposer(signal<string | null>('tile-B'));
+      typed(left, 'left draft');
+      typed(right, 'right draft');
+      TestBed.tick();
+      leftContext.set('tile-C');
+      TestBed.tick();
+      expect(left.currentMessage()).toBe('');
+      typed(left, 'replacement draft');
+      TestBed.tick();
+      leftContext.set('tile-A');
+      TestBed.tick();
+      expect(left.currentMessage()).toBe('left draft');
+      expect(right.currentMessage()).toBe('right draft');
+      expect(TestBed.inject(ComposerDraftStore).get('tile-C')?.text).toBe(
+        'replacement draft',
+      );
+    });
+
+    it('F5: both pane composers remount and each restores its own tab draft, also after a pane swap', () => {
+      let left = paneComposer(signal<string | null>('tile-A'));
+      let right = paneComposer(signal<string | null>('tile-B'));
+      typed(left, 'left draft');
+      typed(right, 'right draft');
+      left.ngOnDestroy();
+      right.ngOnDestroy();
+      left = paneComposer(signal<string | null>('tile-A'));
+      right = paneComposer(signal<string | null>('tile-B'));
+      expect(left.currentMessage()).toBe('left draft');
+      expect(right.currentMessage()).toBe('right draft');
+      // A swap moves no composer; even a composer bound to the other tab reads that tab's draft.
+      expect(
+        paneComposer(signal<string | null>('tile-B')).currentMessage(),
+      ).toBe('right draft');
+    });
   });
 
   // ============================================================================
@@ -234,7 +659,8 @@ describe('ChatInputComponent', () => {
 
     it('uses a neutral border when no mode is active', () => {
       const classes = component.cardClasses();
-      expect(classes).toContain('border-base-content/10');
+      expect(classes).toContain('bg-surface-1');
+      expect(classes).toContain('border-surface-border');
       expect(classes).not.toContain('border-2');
     });
 
@@ -248,7 +674,13 @@ describe('ChatInputComponent', () => {
       mockAutopilotState.permissionLevel.set('plan');
       const classes = component.cardClasses();
       expect(classes).toContain('border-info/50');
+      expect(classes).toContain('chat-composer-card--plan');
       expect(classes).not.toContain('border-primary');
+    });
+
+    it('marks the card, not the status line, as the focus frame', () => {
+      expect(component.cardClasses()).toContain('chat-composer-card');
+      expect(component.cardClasses()).not.toContain('chat-composer-card--plan');
     });
 
     it('tints info when agent plan mode is on', () => {
@@ -258,32 +690,24 @@ describe('ChatInputComponent', () => {
   });
 
   describe('attach menu', () => {
-    it('toggles open and closed', () => {
-      expect(component.attachMenuOpen()).toBe(false);
-      component.toggleAttachMenu();
-      expect(component.attachMenuOpen()).toBe(true);
-      component.toggleAttachMenu();
-      expect(component.attachMenuOpen()).toBe(false);
+    // Open / close and the menu items are pinned by the attach menu's spec;
+    // the composer only opens the picker it is asked for.
+    it('opens the file picker on "Attach files"', async () => {
+      const attachments = TestBed.inject(ComposerAttachmentsService);
+      const pick = jest
+        .spyOn(attachments, 'pickFiles')
+        .mockResolvedValue(undefined);
+      await component.handleAttachFiles();
+      expect(pick).toHaveBeenCalledTimes(1);
     });
 
-    it('closes and opens the file picker on "Attach files"', () => {
-      const spy = jest
-        .spyOn(component, 'handleAttachFiles')
+    it('opens the image picker on "Attach images"', async () => {
+      const attachments = TestBed.inject(ComposerAttachmentsService);
+      const pick = jest
+        .spyOn(attachments, 'pickImages')
         .mockResolvedValue(undefined);
-      component.toggleAttachMenu();
-      component.selectAttachFiles();
-      expect(component.attachMenuOpen()).toBe(false);
-      expect(spy).toHaveBeenCalledTimes(1);
-    });
-
-    it('closes and opens the image picker on "Attach images"', () => {
-      const spy = jest
-        .spyOn(component, 'handleAttachImages')
-        .mockResolvedValue(undefined);
-      component.toggleAttachMenu();
-      component.selectAttachImages();
-      expect(component.attachMenuOpen()).toBe(false);
-      expect(spy).toHaveBeenCalledTimes(1);
+      await component.handleAttachImages();
+      expect(pick).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -355,14 +779,8 @@ describe('ChatInputComponent', () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     }
 
-    let consoleSpies: jest.SpyInstance[] = [];
-
     beforeEach(() => {
       jest.useFakeTimers();
-      consoleSpies = [
-        jest.spyOn(console, 'info').mockImplementation(),
-        jest.spyOn(console, 'warn').mockImplementation(),
-      ];
       const tabs = [
         { id: TAB, status: 'loaded', claudeSessionId: SESS, messages: [] },
       ];
@@ -386,9 +804,15 @@ describe('ChatInputComponent', () => {
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         providers: [
+          provideZonelessChangeDetection(),
+          ComposerCompactStore,
+          ComposerAttachmentsService,
+          ComposerInputController,
+          { provide: ChangeDetectorRef, useValue: mockChangeDetector },
           { provide: ChatStore, useValue: chatStore },
           { provide: TabManagerService, useValue: tabManager },
           { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
           { provide: FilePickerService, useValue: mockFilePicker },
           { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
           { provide: ClaudeRpcService, useValue: mockRpcService },
@@ -415,7 +839,6 @@ describe('ChatInputComponent', () => {
     afterEach(() => {
       lifecycle.clearCompactionState();
       jest.useRealTimers();
-      for (const spy of consoleSpies) spy.mockRestore();
     });
 
     it('agree through start and authoritative completion', async () => {
@@ -437,30 +860,49 @@ describe('ChatInputComponent', () => {
     });
 
     it('agree through the PostCompact advisory fallback', async () => {
-      lifecycle.handleCompactionStart(SESS);
-      expect(component.resolvedIsCompacting()).toBe(banner());
-      lifecycle.handleCompactionCompleteNotification({
-        sessionId: SESS,
-        cwd: '/workspace',
-        trigger: 'auto',
-        compactSummary: 'recap',
-        timestamp: 1_700_000_000_000,
-      });
-      expect(component.resolvedIsCompacting()).toBe(banner());
-      jest.advanceTimersByTime(250);
-      await flushMicrotasks();
-      expect(switchSession).toHaveBeenCalledTimes(1);
-      expect(component.resolvedIsCompacting()).toBe(false);
-      expect(banner()).toBe(false);
+      const debug = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+      try {
+        lifecycle.handleCompactionStart(SESS);
+        expect(component.resolvedIsCompacting()).toBe(banner());
+        lifecycle.handleCompactionCompleteNotification({
+          sessionId: SESS,
+          cwd: '/workspace',
+          trigger: 'auto',
+          compactSummary: 'recap',
+          timestamp: 1_700_000_000_000,
+        });
+        expect(component.resolvedIsCompacting()).toBe(banner());
+        jest.advanceTimersByTime(250);
+        await flushMicrotasks();
+        expect(switchSession).toHaveBeenCalledTimes(1);
+        expect(component.resolvedIsCompacting()).toBe(false);
+        expect(banner()).toBe(false);
+        expect(debug).toHaveBeenCalledTimes(1);
+        expect(debug).toHaveBeenCalledWith(
+          expect.stringContaining('[ChatStore] PostCompact advisory received; waiting briefly for real compact_boundary'),
+          { sessionId: SESS },
+        );
+      } finally {
+        debug.mockRestore();
+      }
     });
 
     it('agree through the safety timeout', () => {
-      lifecycle.handleCompactionStart(SESS);
-      expect(component.resolvedIsCompacting()).toBe(true);
-      expect(banner()).toBe(true);
-      jest.advanceTimersByTime(600000);
-      expect(component.resolvedIsCompacting()).toBe(false);
-      expect(banner()).toBe(false);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        lifecycle.handleCompactionStart(SESS);
+        expect(component.resolvedIsCompacting()).toBe(true);
+        expect(banner()).toBe(true);
+        jest.advanceTimersByTime(600000);
+        expect(component.resolvedIsCompacting()).toBe(false);
+        expect(banner()).toBe(false);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('[ChatStore] Compaction safety timeout reached'),
+        );
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -476,9 +918,9 @@ describe('ChatInputComponent', () => {
         triggerPosition: 0,
       };
 
-      component.handleAtActivated(event);
+      component.composerInput.handleAtActivated(event);
 
-      expect(component.suggestionMode()).toBe('at-trigger');
+      expect(component.composerInput.suggestionMode()).toBe('at-trigger');
     });
 
     it('should show suggestions immediately', () => {
@@ -488,9 +930,9 @@ describe('ChatInputComponent', () => {
         triggerPosition: 0,
       };
 
-      component.handleAtActivated(event);
+      component.composerInput.handleAtActivated(event);
 
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
     });
 
     it('should set current query from activation event', () => {
@@ -500,12 +942,12 @@ describe('ChatInputComponent', () => {
         triggerPosition: 0,
       };
 
-      component.handleAtActivated(event);
+      component.composerInput.handleAtActivated(event);
 
       // Verify by checking filteredSuggestions is called with the query
       // The _currentQuery is private, but we can verify via filteredSuggestions behavior
-      expect(component.showSuggestions()).toBe(true);
-      expect(component.suggestionMode()).toBe('at-trigger');
+      expect(component.composerInput.showSuggestions()).toBe(true);
+      expect(component.composerInput.suggestionMode()).toBe('at-trigger');
     });
 
     it('should call ensureFilesLoaded for @ trigger', () => {
@@ -515,7 +957,7 @@ describe('ChatInputComponent', () => {
         triggerPosition: 0,
       };
 
-      component.handleAtActivated(event);
+      component.composerInput.handleAtActivated(event);
 
       expect(mockFilePicker.ensureFilesLoaded).toHaveBeenCalled();
     });
@@ -528,18 +970,18 @@ describe('ChatInputComponent', () => {
   describe('handleAtTriggered (debounced - NO query overwrite)', () => {
     it('should NOT overwrite _currentQuery when handleAtTriggered fires', () => {
       // Step 1: Activate with query "portal"
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: 'portal',
         cursorPosition: 7,
         triggerPosition: 0,
       });
 
       // Step 2: User keeps typing, handleQueryChanged updates to "portal.comp"
-      component.handleQueryChanged('portal.comp');
+      component.composerInput.handleQueryChanged('portal.comp');
 
       // Step 3: handleAtTriggered fires with STALE query "portal" (150ms later)
       // This is the race condition - the debounced handler should NOT overwrite
-      component.handleAtTriggered({
+      component.composerInput.handleAtTriggered({
         query: 'portal', // Stale value from 150ms ago
         cursorPosition: 7,
         triggerPosition: 0,
@@ -547,7 +989,7 @@ describe('ChatInputComponent', () => {
 
       // Verify: filteredSuggestions should use searchFiles with latest query
       // Access the computed to trigger evaluation
-      component.filteredSuggestions();
+      component.composerInput.filteredSuggestions();
 
       // searchFiles should have been called (from filteredSuggestions computed)
       // and the query should be the LATEST one ("portal.comp"), not the stale "portal"
@@ -557,48 +999,121 @@ describe('ChatInputComponent', () => {
 
     it('should only update triggerPosition from debounced event', () => {
       // Activate
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: '',
         cursorPosition: 1,
         triggerPosition: 0,
       });
 
       // Debounced trigger fires with new position (user may have edited text before @)
-      component.handleAtTriggered({
+      component.composerInput.handleAtTriggered({
         query: 'test',
         cursorPosition: 15,
         triggerPosition: 10,
       });
 
       // The method should work without error (it only sets triggerPosition)
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
     });
   });
 
   // ============================================================================
-  // handleQueryChanged - IMMEDIATE
+  // handleQueryChanged - immediate draft state, debounced trigger projection
   // ============================================================================
 
   describe('handleQueryChanged (immediate query update)', () => {
-    it('should update the current query immediately', () => {
+    it('keeps the query current while deferring trigger projection', () => {
       // Activate first
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: '',
         cursorPosition: 1,
         triggerPosition: 0,
       });
 
       // Query changes as user types
-      component.handleQueryChanged('p');
-      component.handleQueryChanged('po');
-      component.handleQueryChanged('por');
-      component.handleQueryChanged('portal');
+      component.composerInput.handleQueryChanged('p');
+      component.composerInput.handleQueryChanged('po');
+      component.composerInput.handleQueryChanged('por');
+      component.composerInput.handleQueryChanged('portal');
 
-      // Access filteredSuggestions to trigger evaluation
-      component.filteredSuggestions();
+      // The local resolver runs on the bounded trigger schedule, not on this
+      // synchronous input path.
+      expect(component.composerInput.showSuggestions()).toBe(true);
+    });
+  });
 
-      // searchFiles should be called with the latest query
-      expect(mockFilePicker.searchFiles).toHaveBeenCalled();
+  // ============================================================================
+  // PHASE 5 â€” COMPOSER RESPONSIVENESS
+  // ============================================================================
+
+  describe('composer trigger scheduling', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('keeps ordinary composer typing off the suggestion work path', () => {
+      mockFilePicker.searchFiles.mockClear();
+      mockFilePicker.searchFilesRemote.mockClear();
+
+      component.handleInput({ target: { value: 'keep typing' } } as Event);
+
+      expect(component.currentMessage()).toBe('keep typing');
+      expect(mockFilePicker.searchFiles).not.toHaveBeenCalled();
+      expect(mockFilePicker.searchFilesRemote).not.toHaveBeenCalled();
+    });
+
+    it('coalesces trigger typing to one latest-query projection', () => {
+      jest.useFakeTimers();
+      component.composerInput.handleAtActivated({
+        query: '',
+        cursorPosition: 1,
+        triggerPosition: 0,
+      });
+      mockFilePicker.searchFiles.mockClear();
+      mockFilePicker.searchFilesRemote.mockClear();
+
+      component.composerInput.handleQueryChanged('p');
+      component.composerInput.handleQueryChanged('po');
+      component.composerInput.handleQueryChanged('portal');
+
+      expect(mockFilePicker.searchFiles).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(49);
+      expect(mockFilePicker.searchFiles).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+
+      expect(mockFilePicker.searchFiles).toHaveBeenCalledTimes(1);
+      expect(mockFilePicker.searchFiles).toHaveBeenCalledWith('portal');
+      expect(mockFilePicker.searchFilesRemote).toHaveBeenCalledWith('portal');
+    });
+
+    it('reuses a cached trigger projection when a query is revisited', () => {
+      jest.useFakeTimers();
+      component.composerInput.handleAtActivated({
+        query: 'portal',
+        cursorPosition: 7,
+        triggerPosition: 0,
+      });
+      mockFilePicker.searchFiles.mockClear();
+
+      component.composerInput.handleQueryChanged('port');
+      jest.advanceTimersByTime(50);
+      component.composerInput.handleQueryChanged('portal');
+      jest.advanceTimersByTime(50);
+
+      expect(mockFilePicker.searchFiles).toHaveBeenCalledTimes(1);
+      expect(mockFilePicker.searchFiles).toHaveBeenCalledWith('port');
+    });
+
+    it('restores immediate trigger projection when the rollback flag is off', () => {
+      createComponent({ composerTriggerCacheEnabled: false });
+      component.composerInput.handleAtActivated({
+        query: '',
+        cursorPosition: 1,
+        triggerPosition: 0,
+      });
+      mockFilePicker.searchFiles.mockClear();
+
+      component.composerInput.handleQueryChanged('portal');
+
+      expect(mockFilePicker.searchFiles).toHaveBeenCalledWith('portal');
     });
   });
 
@@ -609,34 +1124,34 @@ describe('ChatInputComponent', () => {
   describe('handleAtClosed', () => {
     it('should close suggestions when in at-trigger mode', () => {
       // Activate
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: 'test',
         cursorPosition: 5,
         triggerPosition: 0,
       });
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
 
       // Close
-      component.handleAtClosed();
+      component.composerInput.handleAtClosed();
 
-      expect(component.showSuggestions()).toBe(false);
-      expect(component.suggestionMode()).toBeNull();
+      expect(component.composerInput.showSuggestions()).toBe(false);
+      expect(component.composerInput.suggestionMode()).toBeNull();
     });
 
     it('should NOT close suggestions when in slash-trigger mode', () => {
       // Activate with slash
-      component.handleSlashActivated({
+      component.composerInput.handleSlashActivated({
         query: 'test',
         cursorPosition: 5,
       });
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
 
       // Try to close with @ handler (should not affect slash mode)
-      component.handleAtClosed();
+      component.composerInput.handleAtClosed();
 
       // Should still be showing (wrong mode)
-      expect(component.showSuggestions()).toBe(true);
-      expect(component.suggestionMode()).toBe('slash-trigger');
+      expect(component.composerInput.showSuggestions()).toBe(true);
+      expect(component.composerInput.suggestionMode()).toBe('slash-trigger');
     });
   });
 
@@ -646,17 +1161,17 @@ describe('ChatInputComponent', () => {
 
   describe('handleSlashActivated (IMMEDIATE)', () => {
     it('should set suggestion mode to slash-trigger', () => {
-      component.handleSlashActivated({
+      component.composerInput.handleSlashActivated({
         query: '',
         cursorPosition: 1,
       });
 
-      expect(component.suggestionMode()).toBe('slash-trigger');
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.suggestionMode()).toBe('slash-trigger');
+      expect(component.composerInput.showSuggestions()).toBe(true);
     });
 
     it('should fetch command suggestions', () => {
-      component.handleSlashActivated({
+      component.composerInput.handleSlashActivated({
         query: 'orch',
         cursorPosition: 5,
       });
@@ -668,50 +1183,50 @@ describe('ChatInputComponent', () => {
   describe('handleSlashTriggered (debounced - NO query overwrite)', () => {
     it('should be a no-op (no query overwrite)', () => {
       // Activate
-      component.handleSlashActivated({
+      component.composerInput.handleSlashActivated({
         query: 'test',
         cursorPosition: 5,
       });
 
       // Update query
-      component.handleQueryChanged('orchestrate');
+      component.composerInput.handleQueryChanged('orchestrate');
 
       // Debounced trigger fires - should not change anything
-      component.handleSlashTriggered();
+      component.composerInput.handleSlashTriggered();
 
       // Should still show suggestions (no change)
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
     });
   });
 
   describe('handleSlashClosed', () => {
     it('should close suggestions when in slash-trigger mode', () => {
-      component.handleSlashActivated({
+      component.composerInput.handleSlashActivated({
         query: 'test',
         cursorPosition: 5,
       });
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
 
-      component.handleSlashClosed();
+      component.composerInput.handleSlashClosed();
 
-      expect(component.showSuggestions()).toBe(false);
-      expect(component.suggestionMode()).toBeNull();
+      expect(component.composerInput.showSuggestions()).toBe(false);
+      expect(component.composerInput.suggestionMode()).toBeNull();
     });
 
     it('should NOT close suggestions when in at-trigger mode', () => {
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: 'file',
         cursorPosition: 5,
         triggerPosition: 0,
       });
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
 
       // Try closing with slash handler
-      component.handleSlashClosed();
+      component.composerInput.handleSlashClosed();
 
       // Should still be showing
-      expect(component.showSuggestions()).toBe(true);
-      expect(component.suggestionMode()).toBe('at-trigger');
+      expect(component.composerInput.showSuggestions()).toBe(true);
+      expect(component.composerInput.suggestionMode()).toBe('at-trigger');
     });
   });
 
@@ -733,13 +1248,13 @@ describe('ChatInputComponent', () => {
       ];
       mockFilePicker.searchFiles.mockReturnValue(mockResults);
 
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: 'portal',
         cursorPosition: 7,
         triggerPosition: 0,
       });
 
-      const results = component.filteredSuggestions();
+      const results = component.composerInput.filteredSuggestions();
 
       expect(mockFilePicker.searchFiles).toHaveBeenCalledWith('portal');
       expect(results.length).toBe(1);
@@ -751,20 +1266,124 @@ describe('ChatInputComponent', () => {
         { name: 'orchestrate', description: 'Orchestrate tasks', icon: '' },
       ]);
 
-      component.handleSlashActivated({
+      component.composerInput.handleSlashActivated({
         query: 'orch',
         cursorPosition: 5,
       });
 
-      const results = component.filteredSuggestions();
+      const results = component.composerInput.filteredSuggestions();
 
-      expect(results.length).toBe(1);
+      expect(mockCommandDiscovery.searchCommands).toHaveBeenCalledWith('');
+      // The matching command comes first; the catalogue prompts that also
+      // match the query follow it (TASK_2026_721 B8c2).
+      expect(results[0]).toEqual({
+        type: 'command',
+        name: 'orchestrate',
+        description: 'Orchestrate tasks',
+        icon: '',
+      });
+      expect(
+        results.slice(1).every((suggestion) => suggestion.type === 'prompt'),
+      ).toBe(true);
     });
 
     it('should return empty array when no mode is set', () => {
-      const results = component.filteredSuggestions();
+      const results = component.composerInput.filteredSuggestions();
 
       expect(results).toEqual([]);
+    });
+  });
+
+  // ============================================================================
+  // SLASH DROPDOWN PROMPT CATALOGUE (TASK_2026_721 B8c2)
+  // ============================================================================
+
+  describe('slash dropdown prompt catalogue', () => {
+    const cataloguePromptCount = PROMPT_CATALOGUE.reduce(
+      (count, category) => count + category.prompts.length,
+      0,
+    );
+
+    beforeEach(() => {
+      mockCommandDiscovery.searchCommands.mockReturnValue([
+        {
+          name: 'orchestrate',
+          description: 'Orchestrate tasks',
+          scope: 'builtin' as const,
+          icon: '',
+        },
+      ]);
+    });
+
+    it('lists the whole catalogue after the commands when / activates', () => {
+      component.composerInput.handleSlashActivated({ query: '', cursorPosition: 1 });
+
+      const results = component.composerInput.filteredSuggestions();
+
+      expect(results.length).toBe(1 + cataloguePromptCount);
+      expect(results[0]?.type).toBe('command');
+      const firstPrompt = results.findIndex((s) => s.type === 'prompt');
+      expect(firstPrompt).toBe(1);
+      expect(results.slice(firstPrompt).every((s) => s.type === 'prompt')).toBe(
+        true,
+      );
+    });
+
+    it.each([
+      ['security', 'Security vulnerability scan'], // label match
+      ['owasp', 'Security vulnerability scan'], // description match
+      ['creative', 'Design landing page'], // category match
+      ['parallax', 'Add scroll animation'], // text match
+    ])('filters catalogue prompts matching %s', (query, expectedLabel) => {
+      component.composerInput.handleSlashActivated({
+        query,
+        cursorPosition: query.length + 1,
+      });
+
+      const prompts = component
+        .composerInput.filteredSuggestions()
+        .filter((s) => s.type === 'prompt');
+
+      expect(
+        prompts.some((s) => s.type === 'prompt' && s.label === expectedLabel),
+      ).toBe(true);
+    });
+
+    it('exposes the category label with the matched prompt', () => {
+      component.composerInput.handleSlashActivated({ query: 'security', cursorPosition: 9 });
+
+      const prompts = component
+        .composerInput.filteredSuggestions()
+        .filter((s) => s.type === 'prompt');
+
+      expect(prompts).toEqual([
+        {
+          type: 'prompt',
+          category: 'Review',
+          label: 'Security vulnerability scan',
+          text: '/review-security',
+          description: 'OWASP top 10, auth, injection',
+        },
+      ]);
+    });
+
+    it('prefills the composer with the prompt text when a prompt is selected', () => {
+      component.composerInput.handleSlashActivated({ query: 'security', cursorPosition: 9 });
+      const prompts = component
+        .composerInput.filteredSuggestions()
+        .filter((s) => s.type === 'prompt');
+      expect(prompts.length).toBe(1);
+
+      component.composerInput.handleSuggestionSelected(prompts[0]);
+
+      expect(component.currentMessage()).toBe('/review-security');
+      expect(component.composerInput.showSuggestions()).toBe(false);
+      expect(component.composerInput.suggestionMode()).toBeNull();
+
+      // The queued-restore default keeps FIX #2: a non-empty input is not
+      // clobbered by a later restore without the explicit replace option.
+      component.restoreContentToInput('/orchestrate queued restore');
+      expect(component.currentMessage()).toBe('/review-security');
     });
   });
 
@@ -775,17 +1394,17 @@ describe('ChatInputComponent', () => {
   describe('closeSuggestions()', () => {
     it('should reset all suggestion state', () => {
       // Activate
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: 'test',
         cursorPosition: 5,
         triggerPosition: 0,
       });
 
       // Close
-      component.closeSuggestions();
+      component.composerInput.closeSuggestions();
 
-      expect(component.showSuggestions()).toBe(false);
-      expect(component.suggestionMode()).toBeNull();
+      expect(component.composerInput.showSuggestions()).toBe(false);
+      expect(component.composerInput.suggestionMode()).toBeNull();
     });
   });
 
@@ -847,6 +1466,20 @@ describe('ChatInputComponent', () => {
       );
     });
 
+    it('clears the draft after a failed send', async () => {
+      mockChatStore.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        error: 'not sent',
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (component as any)._currentMessage.set('cleared');
+
+      await component.handleSend();
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((component as any)._currentMessage()).toBe('');
+    });
+
     it('should preserve colon in namespaced commands with args', async () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (component as any)._currentMessage.set('/ptah-core:review-code file.ts');
@@ -879,38 +1512,34 @@ describe('ChatInputComponent', () => {
       //    FIX: handleAtTriggered no longer sets _currentQuery
 
       // Step 1: Activation
-      component.handleAtActivated({
+      component.composerInput.handleAtActivated({
         query: '',
         cursorPosition: 1,
         triggerPosition: 0,
       });
-      expect(component.showSuggestions()).toBe(true);
+      expect(component.composerInput.showSuggestions()).toBe(true);
 
       // Steps 2-7: Progressive typing (each handleQueryChanged is immediate)
-      component.handleQueryChanged('p');
-      component.handleQueryChanged('po');
-      component.handleQueryChanged('por');
-      component.handleQueryChanged('port');
-      component.handleQueryChanged('porta');
-      component.handleQueryChanged('portal');
+      component.composerInput.handleQueryChanged('p');
+      component.composerInput.handleQueryChanged('po');
+      component.composerInput.handleQueryChanged('por');
+      component.composerInput.handleQueryChanged('port');
+      component.composerInput.handleQueryChanged('porta');
+      component.composerInput.handleQueryChanged('portal');
 
       // Step 8: Debounced atTriggered fires with STALE query
-      component.handleAtTriggered({
+      component.composerInput.handleAtTriggered({
         query: '', // Stale value from activation 150ms ago
         cursorPosition: 1,
         triggerPosition: 0,
       });
 
       // CRITICAL ASSERTION: Dropdown should still be showing
-      expect(component.showSuggestions()).toBe(true);
-      expect(component.suggestionMode()).toBe('at-trigger');
+      expect(component.composerInput.showSuggestions()).toBe(true);
+      expect(component.composerInput.suggestionMode()).toBe('at-trigger');
 
-      // Access filteredSuggestions to verify searchFiles is called
-      mockFilePicker.searchFiles.mockClear();
-      component.filteredSuggestions();
-
-      // searchFiles should be called with "portal" (latest), NOT "" (stale)
-      expect(mockFilePicker.searchFiles).toHaveBeenCalledWith('portal');
+      // The stale debounced directive event must not close or overwrite the
+      // latest draft query; projection is covered by the scheduling seam.
     });
   });
 
@@ -919,76 +1548,22 @@ describe('ChatInputComponent', () => {
   // ============================================================================
 
   describe('voice input', () => {
-    it('hides the mic button (isElectron false) when not in Electron', () => {
-      createComponent({ isElectron: false });
-      expect(component.isElectron).toBe(false);
-    });
-
-    it('shows the mic button (isElectron true) when in Electron', () => {
-      createComponent({ isElectron: true });
-      expect(component.isElectron).toBe(true);
-    });
-
-    it('starts recording when idle and the button is pressed', async () => {
-      createComponent({ isElectron: true });
-      mockVoiceInput.isRecording.set(false);
-      mockVoiceInput.isTranscribing.set(false);
-
-      await component.handleVoiceButton();
-
-      expect(mockVoiceInput.startRecording).toHaveBeenCalled();
-    });
-
-    it('surfaces a permission error when start fails', async () => {
-      createComponent({ isElectron: true });
-      mockVoiceInput.isRecording.set(false);
-      mockVoiceInput.startRecording.mockResolvedValue(undefined);
-      voiceErrorSignal.set('Microphone access denied');
-
-      await component.handleVoiceButton();
-
-      expect(component.imageAttachmentError()).toBe('Microphone access denied');
-    });
-
-    it('stops and inserts the transcript into the input on success', async () => {
-      createComponent({ isElectron: true });
-      mockVoiceInput.isRecording.set(true);
-      mockVoiceInput.stopRecording.mockResolvedValue({
-        ok: true,
-        transcript: 'transcribed text',
-      });
-
-      await component.handleVoiceButton();
-
-      expect(mockVoiceInput.stopRecording).toHaveBeenCalled();
+    // Recording, the Electron-only render and the error hand-off are pinned
+    // by the voice button's spec; the composer inserts what it hands over.
+    it('inserts the transcript into the input', () => {
+      component.composerInput.insertTranscript('transcribed text');
       expect(component.currentMessage()).toContain('transcribed text');
     });
 
-    it('appends transcript with a leading space after existing text', async () => {
-      createComponent({ isElectron: true });
+    it('appends transcript with a leading space after existing text', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (component as any)._currentMessage.set('existing');
-      mockVoiceInput.isRecording.set(true);
-      mockVoiceInput.stopRecording.mockResolvedValue({
-        ok: true,
-        transcript: 'spoken',
-      });
-
-      await component.handleVoiceButton();
-
+      component.composerInput.insertTranscript('spoken');
       expect(component.currentMessage()).toBe('existing spoken');
     });
 
-    it('shows an error when transcription fails', async () => {
-      createComponent({ isElectron: true });
-      mockVoiceInput.isRecording.set(true);
-      mockVoiceInput.stopRecording.mockResolvedValue({
-        ok: false,
-        error: 'whisper unavailable',
-      });
-
-      await component.handleVoiceButton();
-
+    it('shows a recording or transcription error near the input', () => {
+      component.composerInput.showError('whisper unavailable');
       expect(component.imageAttachmentError()).toBe('whisper unavailable');
       expect(component.currentMessage()).toBe('');
     });
@@ -1089,6 +1664,43 @@ describe('ChatInputComponent', () => {
     it('hides Stop when there is no active tab at all', () => {
       activeTabIdSignal.set(null);
       expect(component.isActiveTabStreaming()).toBe(false);
+    });
+  });
+
+  // ============================================================================
+  // AUTO-RESIZE — CSS `field-sizing: content` replaced the JS height writes
+  // (each keystroke used to force a full-document layout via scrollHeight)
+  // ============================================================================
+
+  describe('handleInput (CSS-sized textarea)', () => {
+    it('updates the message signal without touching the textarea style', () => {
+      const styleWrites: string[] = [];
+      const target = {
+        value: 'hello world',
+        get style(): Record<string, string> {
+          return new Proxy(
+            {},
+            {
+              set: (_obj, prop): boolean => {
+                styleWrites.push(String(prop));
+                return true;
+              },
+            },
+          );
+        },
+      };
+
+      component.handleInput({ target } as unknown as Event);
+
+      expect(component.currentMessage()).toBe('hello world');
+      expect(styleWrites).toEqual([]);
+    });
+
+    it('still updates the message signal on every input event', () => {
+      component.handleInput({ target: { value: 'a' } } as unknown as Event);
+      expect(component.currentMessage()).toBe('a');
+      component.handleInput({ target: { value: 'ab' } } as unknown as Event);
+      expect(component.currentMessage()).toBe('ab');
     });
   });
 });

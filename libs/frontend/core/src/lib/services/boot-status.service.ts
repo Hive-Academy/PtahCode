@@ -19,8 +19,10 @@
  * throw into the boot path — which means a transition CAN be dropped, and the
  * message is edge-triggered, so nothing re-sends it. Without the watchdog a
  * single lost `database → harness` push strands the user behind the boot screen
- * forever with no in-app recovery. The loop runs only while `warming`, only in
- * Electron, and stops the instant readiness becomes terminal.
+ * forever with no in-app recovery. The loop runs only in Electron, while
+ * `warming`, and then for a bounded window while a host boot step is still
+ * unsettled (see {@link BootStatusService.hostSteps}); it stops once both are
+ * settled.
  *
  * ## Why the initial value is `ready`
  *
@@ -29,6 +31,18 @@
  * hang that host behind a boot screen forever. Every degrade path here —
  * a failed pull, a malformed push, a host that never pushes — therefore leaves
  * the service reporting `ready`, i.e. never blocking.
+ *
+ * ## Host boot steps (TASK_2026_721, component 8)
+ *
+ * {@link BootStatusService.hostSteps} folds the Electron host's three
+ * `boot:progress` steps (`verify`, `restore`, `agents`) from two sources: the
+ * push, which the host replays on `did-finish-load`, and the `steps` field of
+ * the same `boot:getReadiness` pull. The replay has the same race as the
+ * readiness push (it can land before this listener exists) and a window
+ * replaced after every step finished gets no replay at all, so the pull is the
+ * fallback. Both go through one fold that never moves a step backwards, so
+ * the order in which they arrive does not matter. A reload replays steps that
+ * are long `done`; folding them again is a no-op.
  */
 
 import {
@@ -40,12 +54,17 @@ import {
 } from '@angular/core';
 import {
   BOOT_PHASE_VALUES,
+  BOOT_PROGRESS_STEP_IDS,
+  BootProgressPayloadSchema,
   DEFAULT_READINESS_RETRY_AFTER_MS,
   MESSAGE_TYPES,
   isBackendReadiness,
   isBootPhase,
   type BackendReadiness,
   type BootPhase,
+  type BootProgressPayload,
+  type BootProgressStepId,
+  type BootProgressStepState,
   type BootReadinessChangedPayload,
 } from '@ptah-extension/shared';
 
@@ -53,8 +72,21 @@ import { ClaudeRpcService } from './claude-rpc.service';
 import type { MessageHandler } from './message-router.types';
 import { VSCodeService } from './vscode.service';
 
-/** Timeout for the one-shot readiness pull. Short: the answer is in-memory. */
-const READINESS_PULL_TIMEOUT_MS = 5000;
+/**
+ * Timeout for the one-shot readiness pull. The answer itself is an in-memory
+ * read, but the main process can be busy with other startup work when the
+ * pull lands, so this leaves headroom for a brief startup stall instead of
+ * logging a false timeout (TASK startup-rpc-timeouts).
+ */
+const READINESS_PULL_TIMEOUT_MS = 15_000;
+
+/**
+ * How long the re-pull keeps running for unsettled host steps once readiness
+ * is terminal. Agent adapter initialization is detached and can finish after
+ * the boot reports `ready`; a minute covers it without polling for the life of
+ * the page when a step never settles.
+ */
+const HOST_STEP_PULL_WINDOW_MS = 60_000;
 
 /**
  * The phases during which nothing in the shell is usable yet.
@@ -72,6 +104,27 @@ const READY_DEFAULT: BootReadinessChangedPayload = {
   startedAt: Date.now(),
 };
 
+/** A host boot step as the renderer shows it: `pending` until it starts. */
+export type HostBootStepState = 'pending' | BootProgressStepState;
+
+/** One of the host's three boot steps, folded from `boot:progress`. */
+export interface HostBootStep {
+  readonly stepId: BootProgressStepId;
+  readonly state: HostBootStepState;
+  /** Work done so far; present with {@link count} when the step counts. */
+  readonly done?: number;
+  readonly count?: number;
+  /** Set once the step is `done` or `failed`. */
+  readonly elapsedMs?: number;
+  /** Epoch ms at which the step became active; absent while `pending`. */
+  readonly startedAt?: number;
+}
+
+/** The fold's starting point: every step known, none started. */
+const PENDING_HOST_STEPS: readonly HostBootStep[] = BOOT_PROGRESS_STEP_IDS.map(
+  (stepId) => ({ stepId, state: 'pending' }),
+);
+
 @Injectable({ providedIn: 'root' })
 export class BootStatusService implements MessageHandler {
   private readonly rpc = inject(ClaudeRpcService);
@@ -80,9 +133,20 @@ export class BootStatusService implements MessageHandler {
 
   readonly handledMessageTypes = [
     MESSAGE_TYPES.BOOT_READINESS_CHANGED,
+    MESSAGE_TYPES.BOOT_PROGRESS,
   ] as const;
 
   private readonly _status = signal<BootReadinessChangedPayload>(READY_DEFAULT);
+
+  private readonly _hostSteps = signal<readonly HostBootStep[] | null>(null);
+
+  /**
+   * The host's three boot steps in order, or `null` until the first valid
+   * `boot:progress` arrives (always `null` outside Electron). A step never
+   * moves backwards: `done` and `failed` stick, and an `active` update never
+   * lowers a step's `done` count.
+   */
+  readonly hostSteps = this._hostSteps.asReadonly();
 
   /** The last well-formed snapshot, from either the push or the pull. */
   readonly status = this._status.asReadonly();
@@ -129,6 +193,18 @@ export class BootStatusService implements MessageHandler {
 
   private watchdog: ReturnType<typeof setInterval> | null = null;
 
+  /**
+   * True while a pull is on the wire. Without it, a stalled main process
+   * leaves each tick's pull unsettled past the next tick, and the watchdog's
+   * `setInterval` fires a fresh 15 s RPC every 2 s on top of it — the timeout
+   * storm this guard exists to prevent (TASK startup-rpc-timeouts).
+   */
+  private pullInFlight = false;
+
+  /** Epoch ms after which unsettled host steps stop being re-pulled. */
+  private stepPullDeadline: number | null = null;
+  private finalStepPullPending = false;
+
   private readonly isElectron: boolean;
 
   constructor() {
@@ -147,11 +223,33 @@ export class BootStatusService implements MessageHandler {
    * A push is always authoritative — it is the host telling us something
    * changed, so it may move the state backwards (a `failed` after a `warming`,
    * for instance). Only the pull is held to the monotonic rule.
+   *
+   * A `boot:progress` push is different: it is replayed and racing the pull,
+   * so it goes through the no-regression step fold.
    */
-  handleMessage(message: { type: string; payload?: unknown }): void {
+  handleMessage(message: {
+    type: string;
+    payload?: unknown;
+    replayed?: unknown;
+  }): void {
+    if (message.type === MESSAGE_TYPES.BOOT_PROGRESS) {
+      this.foldHostSteps([message.payload]);
+      return;
+    }
     if (message.type !== MESSAGE_TYPES.BOOT_READINESS_CHANGED) return;
     const snapshot = toReadinessSnapshot(message.payload);
     if (!snapshot) return;
+    // The renderer bootstrap (apps/ptah-extension-webview main.ts) replays
+    // pushes that arrived before this listener existed, marked `replayed`.
+    // Such a push is older than any pull answered during bootstrap, so it is
+    // held to the pull's monotonic rule instead of being authoritative.
+    if (
+      message.replayed === true &&
+      this.hasSnapshot &&
+      !isAtLeastAsAdvanced(snapshot, this._status())
+    ) {
+      return;
+    }
     this.adopt(snapshot);
   }
 
@@ -160,6 +258,11 @@ export class BootStatusService implements MessageHandler {
    * with no `boot:` namespace keeps the ready default forever.
    */
   private async pullReadiness(): Promise<void> {
+    // A pull already on the wire is left to settle on its own; the watchdog's
+    // next tick skips issuing a second one instead of piling RPCs up behind a
+    // stalled main process.
+    if (this.pullInFlight) return;
+    this.pullInFlight = true;
     try {
       const result = await this.rpc.call(
         'boot:getReadiness',
@@ -167,6 +270,9 @@ export class BootStatusService implements MessageHandler {
         { timeout: READINESS_PULL_TIMEOUT_MS },
       );
       if (!result.isSuccess()) return;
+      // The step snapshots fold independently of the readiness rule below:
+      // the step fold is itself monotonic, so a stale pull cannot rewind it.
+      this.foldHostSteps(readPulledSteps(result.data));
       const snapshot = toReadinessSnapshot(result.data);
       if (!snapshot) return;
       // A pull answers a question asked in the past. Adopt it only if it is at
@@ -179,32 +285,144 @@ export class BootStatusService implements MessageHandler {
     } catch {
       // A host with no `boot:` namespace (VS Code) or a rejected call leaves
       // the ready default — deliberately indistinguishable from a settled boot.
+    } finally {
+      // The RPC can settle after the deadline but before the next tick.
+      if (
+        this.watchdog !== null &&
+        this.stepPullDeadline !== null &&
+        Date.now() >= this.stepPullDeadline
+      ) {
+        this.syncWatchdog();
+      }
+      this.pullInFlight = false;
     }
+  }
+
+  /**
+   * Fold step payloads from a push or a pull. Each one is `safeParse`d with
+   * the shared schema; an invalid one is dropped without touching the rest.
+   * The signal is written once, and only when a step actually changed.
+   */
+  private foldHostSteps(payloads: readonly unknown[]): void {
+    let next = this._hostSteps() ?? PENDING_HOST_STEPS;
+    let changed = false;
+    for (const value of payloads) {
+      const parsed = BootProgressPayloadSchema.safeParse(value);
+      if (!parsed.success) continue;
+      const position = BOOT_PROGRESS_STEP_IDS.indexOf(parsed.data.stepId);
+      const current = next[position];
+      if (current === undefined) continue;
+      const merged = mergeHostStep(current, parsed.data);
+      if (merged === current) continue;
+      next = next.map((step, i) => (i === position ? merged : step));
+      changed = true;
+    }
+    if (!changed) return;
+    this._hostSteps.set(next);
+    this.syncWatchdog();
   }
 
   /** Accept a snapshot and re-arm or retire the watchdog to match it. */
   private adopt(snapshot: BootReadinessChangedPayload): void {
     this.hasSnapshot = true;
     this._status.set(snapshot);
-    if (snapshot.readiness === 'warming') {
+    this.syncWatchdog();
+  }
+
+  /**
+   * Run the re-pull while the boot is `warming`, and afterwards while a known
+   * host step is still `pending` or `active`: a step can settle after
+   * readiness does, and if that push was missed nothing else re-sends it. The
+   * step-only phase is bounded by {@link HOST_STEP_PULL_WINDOW_MS} from the
+   * moment readiness left `warming`.
+   */
+  private syncWatchdog(): void {
+    if (this._status().readiness === 'warming') {
+      this.stepPullDeadline = null;
+      this.finalStepPullPending = false;
       this.startWatchdog();
-    } else {
-      this.stopWatchdog();
+      return;
     }
+    const steps = this._hostSteps();
+    const unsettled =
+      steps?.some((s) => s.state === 'pending' || s.state === 'active') ??
+      false;
+    if (!unsettled) {
+      this.stopWatchdog();
+      return;
+    }
+    this.stepPullDeadline ??= Date.now() + HOST_STEP_PULL_WINDOW_MS;
+    if (Date.now() >= this.stepPullDeadline) {
+      // Let the outstanding RPC reach its own timeout before issuing one
+      // final retry. An expired window never starts a new watchdog.
+      if (this.watchdog !== null && this.pullInFlight) {
+        this.finalStepPullPending = true;
+      }
+      if (!this.finalStepPullPending) this.stopWatchdog();
+      return;
+    }
+    this.startWatchdog();
   }
 
   private startWatchdog(): void {
     if (!this.isElectron || this.watchdog !== null) return;
     this.watchdog = setInterval(() => {
+      this.syncWatchdog();
+      if (this.watchdog === null) return;
+      if (this.finalStepPullPending) {
+        if (this.pullInFlight) return;
+        this.stopWatchdog();
+      }
       void this.pullReadiness();
     }, DEFAULT_READINESS_RETRY_AFTER_MS);
   }
 
   private stopWatchdog(): void {
+    this.finalStepPullPending = false;
     if (this.watchdog === null) return;
     clearInterval(this.watchdog);
     this.watchdog = null;
   }
+}
+
+/**
+ * Apply one validated payload to a step, or return `current` unchanged.
+ *
+ * - A terminal step (`done`, `failed`) keeps its first terminal state, the same
+ *   rule the host publisher applies.
+ * - An `active` update never lowers the `done` count of an `active` step, so a
+ *   pull that was on the wire while a newer tick landed cannot rewind it.
+ */
+function mergeHostStep(
+  current: HostBootStep,
+  payload: BootProgressPayload,
+): HostBootStep {
+  if (current.state === 'done' || current.state === 'failed') return current;
+  if (
+    current.state === 'active' &&
+    payload.state === 'active' &&
+    current.done !== undefined &&
+    (payload.done === undefined || payload.done < current.done)
+  ) {
+    return current;
+  }
+  return {
+    stepId: payload.stepId,
+    state: payload.state,
+    ...(payload.done === undefined || payload.count === undefined
+      ? {}
+      : { done: payload.done, count: payload.count }),
+    ...(payload.elapsedMs === undefined ? {} : { elapsedMs: payload.elapsedMs }),
+    startedAt: payload.startedAt,
+  };
+}
+
+/** The `steps` of a pull result as unvalidated entries; `[]` when absent. */
+function readPulledSteps(value: unknown): readonly unknown[] {
+  if (typeof value !== 'object' || value === null || !('steps' in value)) {
+    return [];
+  }
+  return Array.isArray(value.steps) ? value.steps : [];
 }
 
 /** Terminal states rank above `warming`; everything else compares by phase. */

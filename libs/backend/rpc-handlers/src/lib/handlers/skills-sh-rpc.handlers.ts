@@ -5,7 +5,8 @@
  * - skillsSh:search - Search skills via the public skills.sh API (CLI fallback)
  * - skillsSh:listInstalled - List installed skills from filesystem
  * - skillsSh:install - Install a skill
- * - skillsSh:uninstall - Remove a skill
+ * - skillsSh:uninstall - Remove a skill from the root that holds it
+ * - skillsSh:makeGlobal - Convert a workspace root into a global one
  * - skillsSh:getPopular - Get popular skills (cached)
  * - skillsSh:detectRecommended - Detect workspace technologies and recommend skills
  *
@@ -18,23 +19,36 @@ import { injectable, inject } from 'tsyringe';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import { RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import type { PluginLoaderService } from '@ptah-extension/agent-sdk';
 import {
   HARNESS_SYNC_TOKENS,
+  resolveHarnessWorkspaceRoot,
   type HarnessPropagationService,
+  type SkillSyncGate,
 } from '@ptah-extension/harness-sync';
 import { isSafePathToken } from '@ptah-extension/shared';
 import type {
+  CapabilityScope,
+  HarnessHealth,
+  KeptItem,
+  LibraryPassStatus,
   SkillShEntry,
   InstalledSkill,
   SkillDetectionResult,
+  SkillsShInstallParams,
+  SkillsShMakeGlobalParams,
+  SkillsShMakeGlobalResult,
   RpcMethodName,
 } from '@ptah-extension/shared';
 import {
+  SKILLS_SH_MAKE_GLOBAL_INVALID_ERROR,
   SkillsShInstallParamsSchema,
+  SkillsShMakeGlobalParamsSchema,
   SkillsShUninstallParamsSchema,
   sanitizeSearchQuery,
 } from './skills-sh-rpc.schema';
@@ -42,8 +56,36 @@ import {
   rejectUnsafeInstallRequest,
   runSkillsCli,
 } from '../utils/skills-sh-cli';
-import { SkillsShSourceRootService } from '../skills-sh/skills-sh-source-root.service';
+import {
+  SkillsShSourceRootService,
+  makeGlobalFailureCopy,
+  type SkillsShMakeGlobalHooks,
+} from '../skills-sh/skills-sh-source-root.service';
+import {
+  SKILLS_SH_NO_WORKSPACE_ERROR,
+  type SkillsShLocation,
+} from '../skills-sh/skills-sh-source-root';
 import { SkillsShApiClient } from '@ptah-extension/cli-agent-runtime';
+import { MarketplaceLocalItemsService } from './marketplace/marketplace-local-items.service';
+
+/** One propagation's health and what it means for the Library. */
+interface PropagationOutcome {
+  health: HarnessHealth | null;
+  libraryPass: LibraryPassStatus;
+}
+
+function normalizeInstalls(installs: number): number {
+  return Number.isFinite(installs) && installs > 0 ? installs : 0;
+}
+
+function compareSkillsByInstallsDesc(a: SkillShEntry, b: SkillShEntry): number {
+  return (
+    normalizeInstalls(b.installs) - normalizeInstalls(a.installs) ||
+    a.skillId.localeCompare(b.skillId) ||
+    a.source.localeCompare(b.source) ||
+    a.name.localeCompare(b.name)
+  );
+}
 
 const CURATED_POPULAR_SKILLS: SkillShEntry[] = [
   {
@@ -138,6 +180,7 @@ export class SkillsShRpcHandlers {
     'skillsSh:listInstalled',
     'skillsSh:install',
     'skillsSh:uninstall',
+    'skillsSh:makeGlobal',
     'skillsSh:getPopular',
     'skillsSh:detectRecommended',
   ] as const satisfies readonly RpcMethodName[];
@@ -165,6 +208,25 @@ export class SkillsShRpcHandlers {
     private readonly sourceRoots: SkillsShSourceRootService,
     @inject(HARNESS_SYNC_TOKENS.PROPAGATION)
     private readonly harnessPropagation: HarnessPropagationService,
+    /**
+     * Reports the destinations an install left as the user's (R1-3, A30),
+     * each under an approval id `plugins:replace-kept-items` accepts.
+     */
+    @inject(MarketplaceLocalItemsService)
+    private readonly localItems: MarketplaceLocalItemsService,
+    /**
+     * Make global's step 7 asks the loader itself whether it discovers the
+     * new global root, rather than re-deriving its retired-id filter here.
+     */
+    @inject(SDK_TOKENS.SDK_PLUGIN_LOADER)
+    private readonly pluginLoader: PluginLoaderService,
+    /**
+     * Make global's step 8 keeps the moved slugs selected in this workspace:
+     * its own skills.sh root is exempt from the selection, a global root is
+     * not.
+     */
+    @inject(HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE)
+    private readonly skillSyncGate: SkillSyncGate,
   ) {}
 
   register(): void {
@@ -172,6 +234,7 @@ export class SkillsShRpcHandlers {
     this.registerListInstalled();
     this.registerInstall();
     this.registerUninstall();
+    this.registerMakeGlobal();
     this.registerGetPopular();
     this.registerDetectRecommended();
 
@@ -198,7 +261,7 @@ export class SkillsShRpcHandlers {
         try {
           const apiSkills = await this.apiClient.search(sanitizedQuery);
           const enriched = await this.enrichWithInstallStatus(apiSkills);
-          return { skills: enriched };
+          return { skills: [...enriched].sort(compareSkillsByInstallsDesc) };
         } catch (error: unknown) {
           const message =
             error instanceof Error ? error.message : String(error);
@@ -226,7 +289,9 @@ export class SkillsShRpcHandlers {
           };
         }
 
-        const skills = this.parseSkillsOutput(result.stdout);
+        const skills = this.parseSkillsOutput(result.stdout).sort(
+          compareSkillsByInstallsDesc,
+        );
         this.logger.debug('RPC: skillsSh:search success', {
           resultCount: skills.length,
         });
@@ -260,7 +325,10 @@ export class SkillsShRpcHandlers {
       { skills: InstalledSkill[] }
     >('skillsSh:listInstalled', async () => {
       try {
-        const skills = await this.sourceRoots.listInstalled();
+        // Global roots plus THIS workspace's, each row with its own scope.
+        const skills = await this.sourceRoots.listInstalled(
+          this.getWorkspaceRoot() || null,
+        );
         this.logger.debug('RPC: skillsSh:listInstalled success', {
           totalCount: skills.length,
         });
@@ -270,7 +338,7 @@ export class SkillsShRpcHandlers {
           'RPC: skillsSh:listInstalled failed',
           error instanceof Error ? error : new Error(String(error)),
         );
-        return { skills: [] };
+        throw error;
       }
     });
   }
@@ -286,73 +354,148 @@ export class SkillsShRpcHandlers {
    *
    * Propagation failure does not fail the install. The bytes are on disk and
    * every host reconciles again at its next activation, so reporting failure
-   * here would tell the user nothing was installed when something was.
+   * here would tell the user nothing was installed when something was; it is
+   * reported as `libraryPass: 'failed'` instead (8.10a). A failed install
+   * returns its error with no kept report (8.10).
+   *
+   * The pass keeps every destination that is the user's (B9). Those of THIS
+   * install's skills come back as `kept`, each with an approval id the user
+   * can send to `plugins:replace-kept-items`.
    */
   private registerInstall(): void {
     this.rpcHandler.registerMethod<
-      { source: string; skillId?: string },
-      { success: boolean; error?: string }
-    >('skillsSh:install', async (params) => {
-      try {
-        this.logger.debug('RPC: skillsSh:install called', {
+      SkillsShInstallParams,
+      {
+        success: boolean;
+        error?: string;
+        scope?: CapabilityScope;
+        kept?: KeptItem[];
+        libraryPass?: LibraryPassStatus;
+      }
+    >('skillsSh:install', (params) => this.install(params));
+  }
+
+  public async install(
+    params: SkillsShInstallParams,
+    verifyStaged?: (
+      staged: { slug: string; dir: string }[],
+    ) => Promise<void> | void,
+    pinnedWorkspaceRoot?: string,
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    scope?: CapabilityScope;
+    kept?: KeptItem[];
+    libraryPass?: LibraryPassStatus;
+  }> {
+    try {
+      this.logger.debug('RPC: skillsSh:install called', {
+        source: params.source,
+        skillId: params.skillId,
+        scope: params.scope,
+      });
+
+      // TWO checks, and neither is the other's duplicate. The schema settles
+      // SHAPE and the historical allowlists on values that arrive off the
+      // wire as `unknown`; `rejectUnsafeInstallRequest` settles the PATH
+      // rule, because `SAFE_SOURCE_PATTERN` accepts the literal `../..` and
+      // `SAFE_SKILL_ID_PATTERN` accepts `..` — harmless while these were only
+      // CLI arguments, not harmless now that they are also directory names.
+      //
+      // Calling the shared rule rather than restating it is the point: the
+      // service re-checks via `skillsShRootId` and `stageSkillsInstall`
+      // re-checks right before the spawn, and all three must agree because
+      // each guards a call site another caller can reach directly.
+      const parsed = SkillsShInstallParamsSchema.safeParse(params);
+      if (!parsed.success) {
+        const error = `Invalid install request for source "${String(params.source)}".`;
+        this.logger.warn('RPC: skillsSh:install rejected', {
           source: params.source,
           skillId: params.skillId,
+          error,
         });
+        return { success: false, error };
+      }
 
-        // TWO checks, and neither is the other's duplicate. The schema settles
-        // SHAPE and the historical allowlists on values that arrive off the
-        // wire as `unknown`; `rejectUnsafeInstallRequest` settles the PATH
-        // rule, because `SAFE_SOURCE_PATTERN` accepts the literal `../..` and
-        // `SAFE_SKILL_ID_PATTERN` accepts `..` — harmless while these were only
-        // CLI arguments, not harmless now that they are also directory names.
-        //
-        // Calling the shared rule rather than restating it is the point: the
-        // service re-checks via `skillsShRootId` and `stageSkillsInstall`
-        // re-checks right before the spawn, and all three must agree because
-        // each guards a call site another caller can reach directly.
-        const parsed = SkillsShInstallParamsSchema.safeParse(params);
-        if (!parsed.success) {
-          return {
-            success: false,
-            error: `Invalid install request for source "${String(params.source)}".`,
-          };
-        }
-
-        const rejection = rejectUnsafeInstallRequest(parsed.data);
-        if (rejection !== null) {
-          return { success: false, error: rejection };
-        }
-
-        await this.adoptLegacyInstalls();
-
-        const result = await this.sourceRoots.install({
+      const rejection = rejectUnsafeInstallRequest(parsed.data);
+      if (rejection !== null) {
+        this.logger.warn('RPC: skillsSh:install rejected', {
           source: parsed.data.source,
           skillId: parsed.data.skillId,
+          error: rejection,
         });
-
-        if (!result.success) {
-          return { success: false, error: result.error };
-        }
-
-        this.invalidateCaches();
-        await this.propagate('skillsSh:install');
-
-        this.logger.info('RPC: skillsSh:install success', {
-          source: params.source,
-          rootId: result.rootId,
-          slugs: result.slugs,
-        });
-        return { success: true };
-      } catch (error: unknown) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        this.logger.error(
-          'RPC: skillsSh:install failed',
-          error instanceof Error ? error : new Error(errorMessage),
-        );
-        return { success: false, error: errorMessage };
+        return { success: false, error: rejection };
       }
-    });
+
+      // The default is THIS workspace (Phase D). With no folder open there
+      // is no workspace root to write, so the request is refused before the
+      // legacy sweep or any write; only an explicit `'global'` proceeds.
+      const workspaceRoot = pinnedWorkspaceRoot ?? this.getWorkspaceRoot();
+      if (parsed.data.scope === 'workspace' && workspaceRoot === '') {
+        throw new RpcUserError(
+          SKILLS_SH_NO_WORKSPACE_ERROR,
+          'WORKSPACE_NOT_OPEN',
+        );
+      }
+      const location: SkillsShLocation =
+        parsed.data.scope === 'global'
+          ? { scope: 'global' }
+          : { scope: 'workspace', workspaceRoot };
+
+      await this.adoptLegacyInstalls(workspaceRoot);
+
+      const request = {
+        source: parsed.data.source,
+        skillId: parsed.data.skillId,
+      };
+      const result = verifyStaged
+        ? await this.sourceRoots.install(request, location, { verifyStaged })
+        : await this.sourceRoots.install(request, location);
+
+      if (!result.success) {
+        this.logger.warn('RPC: skillsSh:install failed', {
+          source: parsed.data.source,
+          skillId: parsed.data.skillId,
+          error: result.error,
+        });
+        return { success: false, error: result.error };
+      }
+
+      this.invalidateCaches();
+      const harnessRoot = this.getHarnessRoot(workspaceRoot);
+      const pass = await this.propagate('skillsSh:install', harnessRoot);
+      const kept = await this.keptForInstall(
+        harnessRoot,
+        result.rootId,
+        result.slugs,
+        pass.health,
+      );
+
+      this.logger.info('RPC: skillsSh:install success', {
+        source: params.source,
+        rootId: result.rootId,
+        scope: result.scope,
+        slugs: result.slugs,
+        kept: kept.length,
+      });
+      return {
+        success: true,
+        scope: result.scope,
+        kept,
+        libraryPass: pass.libraryPass,
+      };
+    } catch (error: unknown) {
+      // A user-facing refusal carries its own fixed copy; let RpcHandler
+      // deliver it as a structured error rather than flatten it here.
+      if (error instanceof RpcUserError) throw error;
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        'RPC: skillsSh:install failed',
+        error instanceof Error ? error : new Error(errorMessage),
+      );
+      return { success: false, error: errorMessage };
+    }
   }
 
   /**
@@ -387,7 +530,11 @@ export class SkillsShRpcHandlers {
           };
         }
 
-        const result = await this.sourceRoots.uninstall(parsed.data.name);
+        const location = await this.locationHolding(parsed.data.name);
+        const result = await this.sourceRoots.uninstall(
+          parsed.data.name,
+          location,
+        );
         if (!result.success) {
           return { success: false, error: result.error };
         }
@@ -397,6 +544,7 @@ export class SkillsShRpcHandlers {
 
         this.logger.info('RPC: skillsSh:uninstall success', {
           name: params.name,
+          scope: location.scope,
           rootId: result.rootId,
           removedRoot: result.removedRoot,
         });
@@ -413,6 +561,123 @@ export class SkillsShRpcHandlers {
     });
   }
 
+  /**
+   * The source root that really holds `name`: this workspace's when it has
+   * one, else the global one. The workspace root wins because it is the
+   * narrower install the user sees for this folder; a skill left in both
+   * (an interrupted Make global, step 8) loses its workspace copy first and
+   * keeps loading from the global root. Nothing found → global, so the
+   * service reports its usual "not installed" answer.
+   */
+  private async locationHolding(name: string): Promise<SkillsShLocation> {
+    const workspaceRoot = this.getWorkspaceRoot();
+    const roots = await this.sourceRoots.listRoots(workspaceRoot || null);
+    const inWorkspace = roots.some(
+      (root) => root.scope === 'workspace' && root.slugs.includes(name),
+    );
+    return inWorkspace
+      ? { scope: 'workspace', workspaceRoot }
+      : { scope: 'global' };
+  }
+
+  /**
+   * `skillsSh:makeGlobal` — convert the workspace root holding `name` into a
+   * global root (D-D9). The ORDER and every rollback live in
+   * `SkillsShSourceRootService.makeGlobal`; this handler supplies the two
+   * things that service cannot own: the propagation (the single
+   * `propagateWithReport` entry point) and the plugin loader's discovery.
+   *
+   * The workspace root stays the active install until the service has
+   * proven, registered and validated the global copy, so every failure
+   * leaves it intact and a second call retries (or resumes) safely. Every
+   * failure answers with fixed copy; causes go to the log only.
+   */
+  private registerMakeGlobal(): void {
+    this.rpcHandler.registerMethod<
+      SkillsShMakeGlobalParams,
+      SkillsShMakeGlobalResult
+    >('skillsSh:makeGlobal', async (params) => {
+      const parsed = SkillsShMakeGlobalParamsSchema.safeParse(params);
+      if (!parsed.success || !isSafePathToken(parsed.data.name)) {
+        return { success: false, error: SKILLS_SH_MAKE_GLOBAL_INVALID_ERROR };
+      }
+      const name = parsed.data.name;
+      try {
+        const outcome = await this.sourceRoots.makeGlobal(
+          name,
+          this.getWorkspaceRoot() || null,
+          this.makeGlobalHooks(),
+        );
+        if (!outcome.success) {
+          this.logger.warn('RPC: skillsSh:makeGlobal refused or failed', {
+            name,
+            code: outcome.code,
+            reason: outcome.reason,
+            rootId: outcome.rootId,
+            rollbackComplete: outcome.rollbackComplete,
+          });
+          return { success: false, error: outcome.error };
+        }
+
+        this.invalidateCaches();
+        if (!outcome.workspaceRootRemoved) {
+          this.logger.warn(
+            'RPC: skillsSh:makeGlobal left the workspace root; the next call removes it',
+            { name, rootId: outcome.rootId },
+          );
+        }
+        this.logger.info('RPC: skillsSh:makeGlobal success', {
+          name,
+          rootId: outcome.rootId,
+          resumed: outcome.resumed,
+          convertedSkills: outcome.convertedSkills,
+        });
+        return { success: true, convertedSkills: outcome.convertedSkills };
+      } catch (error: unknown) {
+        // degradation-audit: reported - the service never throws by contract;
+        // an unexpected error is logged with its cause and answered with the
+        // fixed failure copy, never the raw host text.
+        this.logger.error(
+          'RPC: skillsSh:makeGlobal failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        return { success: false, error: makeGlobalFailureCopy(name) };
+      }
+    });
+  }
+
+  /**
+   * The hooks Make global runs. `propagate` lets a rejection through: for
+   * step 6 a throw IS the failure signal the service rolls back on.
+   */
+  private makeGlobalHooks(): SkillsShMakeGlobalHooks {
+    return {
+      propagate: async () => {
+        const harnessRoot = this.getHarnessRoot();
+        if (harnessRoot === '') return { userLayerRefreshed: false };
+        const report = await this.harnessPropagation.propagateWithReport(
+          harnessRoot,
+          'skillsSh:makeGlobal',
+        );
+        return {
+          userLayerRefreshed:
+            report.health !== null && report.userLayer === 'refreshed',
+        };
+      },
+      isDiscovered: (globalRootDir) => {
+        const target = path.resolve(globalRootDir);
+        return this.pluginLoader
+          .discoverSkillsShPluginPaths()
+          .some((dir) => path.resolve(dir) === target);
+      },
+      keepSelected: (slugs) => {
+        const harnessRoot = this.getHarnessRoot();
+        if (harnessRoot === '') return false;
+        return this.skillSyncGate.keepSelected(harnessRoot, slugs);
+      },
+    };
+  }
+
   /** Drop the two caches whose contents encode install state. */
   private invalidateCaches(): void {
     this.popularCache = null;
@@ -421,18 +686,67 @@ export class SkillsShRpcHandlers {
 
   /**
    * Non-fatal by construction — see `registerInstall`. Mirrors the private
-   * helper `PluginRpcHandlers` uses for the same purpose.
+   * helper `PluginRpcHandlers` uses for the same purpose, including the
+   * harness root (8.1): a sub-folder workspace propagates its repository.
    */
-  private async propagate(reason: string): Promise<void> {
-    const workspaceRoot = this.getWorkspaceRoot();
-    if (workspaceRoot === '') return;
+  private async propagate(
+    reason: string,
+    harnessRoot = this.getHarnessRoot(),
+  ): Promise<PropagationOutcome> {
+    if (harnessRoot === '') {
+      return { health: null, libraryPass: 'not-applicable' };
+    }
     try {
-      await this.harnessPropagation.propagate(workspaceRoot, reason);
+      const report = await this.harnessPropagation.propagateWithReport(
+        harnessRoot,
+        reason,
+      );
+      const libraryPass: LibraryPassStatus =
+        report.health === null || report.userLayer === 'failed'
+          ? 'failed'
+          : report.userLayer === 'refreshed'
+            ? 'updated'
+            : 'not-applicable';
+      return { health: report.health, libraryPass };
     } catch (error: unknown) {
+      // Non-fatal: the skill is on disk and the
+      // next activation reconciles it; the caller reports libraryPass 'failed'.
       this.logger.warn('Harness propagation failed (non-fatal)', {
         reason,
         error: error instanceof Error ? error.message : String(error),
       });
+      return { health: null, libraryPass: 'failed' };
+    }
+  }
+
+  /**
+   * The destinations of this install's skills the pass left as the user's.
+   * Never fails the install: without a report nothing is offered for replace
+   * and every kept item simply stays.
+   */
+  private async keptForInstall(
+    harnessRoot: string,
+    rootId: string,
+    slugs: readonly string[],
+    health: HarnessHealth | null,
+  ): Promise<KeptItem[]> {
+    if (harnessRoot === '') return [];
+    try {
+      return await this.localItems.keptReport({
+        harnessRoot,
+        sourceRef: `skills-sh:${rootId}`,
+        slugs: { skills: slugs, commands: [], agents: [] },
+        health,
+        fileFamily: 'skills-sh',
+      });
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - the install succeeded; with
+      // no report the kept items stay the user's. Logged for diagnosis.
+      this.logger.warn('RPC: skillsSh:install kept report unavailable', {
+        rootId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return [];
     }
   }
 
@@ -444,10 +758,10 @@ export class SkillsShRpcHandlers {
    * runs when the user is already acting on skills.sh, it is idempotent, and it
    * never blocks the action it precedes.
    */
-  private async adoptLegacyInstalls(): Promise<void> {
+  private async adoptLegacyInstalls(workspaceRoot: string): Promise<void> {
     try {
       const adopted = await this.sourceRoots.adoptLegacyInstalls(
-        this.getWorkspaceRoot() || undefined,
+        workspaceRoot || undefined,
       );
       if (adopted > 0) {
         this.logger.info('RPC: skillsSh adopted legacy installs', { adopted });
@@ -499,14 +813,17 @@ export class SkillsShRpcHandlers {
           );
         }
 
-        this.popularCache = { data: skills, timestamp: Date.now() };
-        return { skills };
+        const sorted = [...skills].sort(compareSkillsByInstallsDesc);
+        this.popularCache = { data: sorted, timestamp: Date.now() };
+        return { skills: sorted };
       } catch (error) {
         this.logger.error(
           'RPC: skillsSh:getPopular failed',
           error instanceof Error ? error : new Error(String(error)),
         );
-        return { skills: CURATED_POPULAR_SKILLS };
+        return {
+          skills: [...CURATED_POPULAR_SKILLS].sort(compareSkillsByInstallsDesc),
+        };
       }
     });
   }
@@ -533,8 +850,9 @@ export class SkillsShRpcHandlers {
           const detected = await this.detectTechnologies(workspaceRoot);
 
           const recommendedSkills = this.matchSkillsToTechnologies(detected);
-          const enriched =
-            await this.enrichWithInstallStatus(recommendedSkills);
+          const enriched = [
+            ...(await this.enrichWithInstallStatus(recommendedSkills)),
+          ].sort(compareSkillsByInstallsDesc);
 
           this.logger.debug('RPC: skillsSh:detectRecommended success', {
             frameworks: detected.frameworks,
@@ -736,11 +1054,11 @@ export class SkillsShRpcHandlers {
     skills: SkillShEntry[],
   ): Promise<SkillShEntry[]> {
     const installed = await this.getInstalledSkillNames();
-    for (const skill of skills) {
-      skill.isInstalled =
-        installed.has(skill.skillId) || installed.has(skill.name.toLowerCase());
-    }
-    return skills;
+    return skills.map((skill) => ({
+      ...skill,
+      isInstalled:
+        installed.has(skill.skillId) || installed.has(skill.name.toLowerCase()),
+    }));
   }
 
   /**
@@ -753,7 +1071,9 @@ export class SkillsShRpcHandlers {
    */
   private async getInstalledSkillNames(): Promise<Set<string>> {
     try {
-      return await this.sourceRoots.installedSlugs();
+      return await this.sourceRoots.installedSlugs(
+        this.getWorkspaceRoot() || null,
+      );
     } catch (error: unknown) {
       this.logger.warn('RPC: skillsSh could not read installed slugs', {
         error: error instanceof Error ? error.message : String(error),
@@ -764,5 +1084,12 @@ export class SkillsShRpcHandlers {
 
   private getWorkspaceRoot(): string {
     return this.workspace.getWorkspaceRoot() ?? '';
+  }
+
+  /** Harness root of the open folder, or an empty string with none open. */
+  private getHarnessRoot(workspaceRoot = this.getWorkspaceRoot()): string {
+    return workspaceRoot === ''
+      ? ''
+      : resolveHarnessWorkspaceRoot(workspaceRoot);
   }
 }

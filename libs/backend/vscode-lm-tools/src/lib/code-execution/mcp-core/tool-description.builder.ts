@@ -5,16 +5,90 @@
  * These descriptions help Claude understand all available capabilities.
  */
 
+import type { LanguageId } from '@ptah-extension/platform-core';
+import {
+  supportedLanguagesFor,
+  type LanguageCapability,
+} from '@ptah-extension/workspace-intelligence';
 import { MCPToolDefinition } from '../types';
 import {
+  SYMBOL_INDEX_DEFAULT_LIMIT,
+  SYMBOL_INDEX_MAX_LIMIT,
+} from '../namespace-builders/symbol-index-query';
+import {
+  READ_SYMBOL_DEFAULT_MAX_LINES,
+  READ_SYMBOL_HARD_MAX_LINES,
+  READ_SYMBOL_MAX_CHARS,
+  READ_SYMBOL_TOOL_NAME,
+} from './nav/read-symbol.limits';
+import {
+  GREP_DEFAULT_MAX_MATCHES,
+  GREP_HARD_MAX_MATCHES,
+  GREP_MAX_CONTEXT,
+  GREP_MAX_FILES,
+  GREP_TOOL_NAME,
+} from './nav/grep.limits';
+import { INSPECT_TOOL_NAME } from './nav/inspect.limits';
+import { INSPECT_GIT_BASE_PATTERN_SOURCE } from './nav/inspect-base-pattern';
+import {
+  TASK_CHECK_ENTRY_CAP,
+  TASK_LIST_DEFAULT_LIMIT,
+  TASK_LIST_MAX_LIMIT,
+} from '../namespace-builders/tasks-namespace.builder';
+import { LANE_SENDER_RATE_LIMIT } from '@ptah-extension/cli-agent-runtime';
+import {
+  AGENT_LANE_MESSAGE_MAX_CHARS,
+  AGENT_MESSAGE_MAX_CHARS,
   CONTEXT_FILE,
   MAX_LABEL_LENGTH,
   MAX_LABELS_PER_TASK,
+  OUTCOME_TASK_KINDS,
   SYSTEM_CLI_TYPES,
   TASK_ESTIMATES,
   TASK_STATUSES,
   TASK_TYPES,
+  withToolCue,
 } from '@ptah-extension/shared';
+
+/**
+ * How a description names each registry language: its usual file extension
+ * (Batch 31). The compact form keeps every per-tool description pin with all
+ * twelve languages listed: the full ids cost 83 characters per list, these
+ * 40. `cpp` also covers `.c`/`.h` (User Decision 19); every answer over a C
+ * file names `c:parsed-as-cpp` itself, clean ones included (r1 R31-01).
+ * Exhaustive over `LanguageId`, so a new language cannot be listed without a
+ * name here.
+ */
+export const DESCRIPTION_LANGUAGE_NAMES: Readonly<Record<LanguageId, string>> =
+  {
+    typescript: 'ts',
+    javascript: 'js',
+    tsx: 'tsx',
+    python: 'py',
+    go: 'go',
+    csharp: 'cs',
+    java: 'java',
+    kotlin: 'kt',
+    rust: 'rs',
+    php: 'php',
+    ruby: 'rb',
+    cpp: 'cpp',
+  };
+
+/**
+ * The languages a language-bound tool covers, read from the language registry
+ * (TASK_2026_559 Batch 24c), in registry order, compact: `ts,js,tsx,…`
+ * ({@link DESCRIPTION_LANGUAGE_NAMES}). Descriptions never hand-list
+ * languages, so a grammar batch that grants a capability updates every
+ * description that depends on it, and a description can never claim more
+ * than the tool's own `coverage.supportedLanguages`.
+ */
+export function languagesNote(capability: LanguageCapability): string {
+  const languages = supportedLanguagesFor(capability);
+  return languages.length > 0
+    ? languages.map((id) => DESCRIPTION_LANGUAGE_NAMES[id]).join(',')
+    : 'none';
+}
 
 // ---------------------------------------------------------------------------
 // Task specs (TASK_2026_179, step 17) — ALWAYS-ON core tools
@@ -42,13 +116,26 @@ export function buildTaskCreateTool(): MCPToolDefinition {
   return {
     name: 'ptah_task_create',
     description:
-      `Create a task under .ptah/specs/. Allocates the next TASK_YYYY_NNN_xxxx id, ` +
-      `claims the folder atomically, and writes a valid carrier — use this ` +
-      `instead of creating the folder and its metadata by hand, which is how ` +
-      `task folders end up invisible to the Tasks board. ${CARRIER_OWNERSHIP_NOTE}`,
+      `Create a task under .ptah/specs/ of a worktree. Call ` +
+      `ptah_git_worktree_add first and pass its path as worktreePath; never ` +
+      `create tasks in the main checkout. Allocates the next ` +
+      `TASK_YYYY_NNN_xxxx id, claims the folder atomically and writes a ` +
+      `valid carrier, so the task shows on the Tasks board. ` +
+      `${CARRIER_OWNERSHIP_NOTE}`,
     inputSchema: {
       type: 'object',
       properties: {
+        worktreePath: {
+          type: 'string',
+          description: 'Registered worktree path; defaults to workspace.',
+        },
+        requestId: {
+          type: 'string',
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+          description:
+            'Optional. Reuse the same value on a retry to join the original create; ' +
+            'a new id starts a new create. Generated when omitted and returned in the result.',
+        },
         title: { type: 'string', description: 'Short imperative title' },
         type: {
           type: 'string',
@@ -125,6 +212,10 @@ export function buildTaskUpdateTool(): MCPToolDefinition {
     inputSchema: {
       type: 'object',
       properties: {
+        worktreePath: {
+          type: 'string',
+          description: 'Registered worktree path.',
+        },
         taskId: {
           type: 'string',
           description: 'Task folder name, e.g. TASK_2026_179',
@@ -192,6 +283,10 @@ export function buildTaskGetTool(): MCPToolDefinition {
     inputSchema: {
       type: 'object',
       properties: {
+        worktreePath: {
+          type: 'string',
+          description: 'Registered worktree path.',
+        },
         taskId: {
           type: 'string',
           description: 'Task folder name, e.g. TASK_2026_179',
@@ -208,14 +303,26 @@ export function buildTaskListTool(): MCPToolDefinition {
   return {
     name: 'ptah_task_list',
     description:
-      'List tasks, optionally filtered by status and/or type. Every task ' +
-      'carries its labels, estimate, parent, duplicates and relatesTo, so use ' +
-      'this to discover which labels a workspace already uses instead of ' +
-      'inventing new ones. Use it to find the highest existing id too, rather ' +
-      'than reading a generated registry, which can be stale.',
+      `List tasks, optionally filtered by status and/or type, newest-created ` +
+      `first. Paged: limit ${TASK_LIST_DEFAULT_LIMIT} (max ` +
+      `${TASK_LIST_MAX_LIMIT}); a page holds fewer rows when the response ` +
+      `budget is reached. The result gives count (rows on this page), total ` +
+      `(every match), and nextCursor when more rows follow — pass it back ` +
+      `unchanged as cursor. If tasks at that position were renamed, added ` +
+      `or removed, it is refused with INVALID_CURSOR: restart without ` +
+      `cursor. Rows are summaries by ` +
+      `default: no description or validation issues. For a full row call ` +
+      `ptah_task_get, or pass fields:'full'. Summaries keep labels, estimate, ` +
+      `parent and relations, so use this to reuse a label the workspace ` +
+      `already has, and to find the newest ids rather than reading a ` +
+      `generated registry, which can be stale.`,
     inputSchema: {
       type: 'object',
       properties: {
+        worktreePath: {
+          type: 'string',
+          description: 'Registered worktree path.',
+        },
         status: {
           type: 'array',
           items: { type: 'string', enum: [...TASK_STATUSES] },
@@ -225,6 +332,21 @@ export function buildTaskListTool(): MCPToolDefinition {
           type: 'array',
           items: { type: 'string', enum: [...TASK_TYPES] },
           description: 'Only include these types',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: TASK_LIST_MAX_LIMIT,
+          description: `Rows per page (default ${TASK_LIST_DEFAULT_LIMIT})`,
+        },
+        cursor: {
+          type: 'string',
+          description: 'The nextCursor of the previous page, unchanged',
+        },
+        fields: {
+          type: 'string',
+          enum: ['summary', 'full'],
+          description: "'full' adds description and validation issues",
         },
       },
     },
@@ -237,11 +359,21 @@ export function buildTaskCheckTool(): MCPToolDefinition {
   return {
     name: 'ptah_task_check',
     description:
-      'Health-check the whole task tree. Names every SKIPPED folder with the ' +
-      'typed reason it was skipped, plus every included task carrying a ' +
-      'validation warning. Run this when a task folder you expect is missing ' +
-      'from the board.',
-    inputSchema: { type: 'object', properties: {} },
+      `Health-check the whole task tree. Names SKIPPED folders with the typed ` +
+      `reason each was skipped, plus included tasks carrying a validation ` +
+      `warning — at most ${TASK_CHECK_ENTRY_CAP} of each, with excludedTotal ` +
+      `and invalidTotal giving the full counts; healthy is judged on the ` +
+      `full set. Run this when a task folder you expect is missing from the ` +
+      `board.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worktreePath: {
+          type: 'string',
+          description: 'Registered worktree path.',
+        },
+      },
+    },
     annotations: { readOnlyHint: true },
   };
 }
@@ -272,6 +404,11 @@ export function buildExecuteCodeTool(): MCPToolDefinition {
           description:
             'Execution timeout in milliseconds (default: 15000, max: 30000)',
           default: 15000,
+        },
+        resultLanguage: {
+          type: 'string',
+          description:
+            'Language of a returned source string (e.g. "tsx", ".py"): an over-budget result is outlined if it parses, else cut; the full text is spooled',
         },
       },
       required: ['code'],
@@ -318,7 +455,7 @@ export function buildWorkspaceAnalyzeTool(): MCPToolDefinition {
   return {
     name: 'ptah_workspace_analyze',
     description:
-      'Analyze the entire workspace in one call. Returns project type, frameworks, directory structure, and architecture overview. Use this FIRST when starting any task to understand the project.',
+      'Analyze the workspace in one call: project type, frameworks, directory structure, architecture overview. Use it for a broad overview of an unknown project, not as a first step before a focused search.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -326,6 +463,15 @@ export function buildWorkspaceAnalyzeTool(): MCPToolDefinition {
     annotations: { readOnlyHint: true },
   };
 }
+
+/** `ptah_search_files` page size when `limit` is not given. */
+export const SEARCH_FILES_DEFAULT_LIMIT = 50;
+
+/**
+ * Largest `ptah_search_files` limit the handler accepts: it asks the provider
+ * for one file more, and that count must stay an exact integer.
+ */
+export const SEARCH_FILES_MAX_LIMIT = Number.MAX_SAFE_INTEGER;
 
 /**
  * Build the ptah_search_files tool definition
@@ -345,8 +491,11 @@ export function buildSearchFilesTool(): MCPToolDefinition {
             'Glob pattern (e.g., "**/*.ts", "src/**/auth*", "*.spec.ts")',
         },
         limit: {
-          type: 'number',
-          description: 'Max results to return (default: 50)',
+          type: 'integer',
+          minimum: 1,
+          maximum: SEARCH_FILES_MAX_LIMIT,
+          default: SEARCH_FILES_DEFAULT_LIMIT,
+          description: `Max results to return: an integer of at least 1 (default: ${SEARCH_FILES_DEFAULT_LIMIT}). When more files match, the result says so.`,
         },
       },
       required: ['pattern'],
@@ -356,14 +505,173 @@ export function buildSearchFilesTool(): MCPToolDefinition {
 }
 
 /**
- * Build the ptah_get_diagnostics tool definition
- * Runtime-agnostic TypeScript/JS diagnostics with honest available/unavailable status
+ * Build the ptah_read_symbol tool definition: one declaration by name, or a
+ * line range, of a workspace file, as numbered plain text.
+ */
+export function buildReadSymbolTool(): MCPToolDefinition {
+  return {
+    name: READ_SYMBOL_TOOL_NAME,
+    description: withToolCue(READ_SYMBOL_TOOL_NAME, `Read code without reading the whole file. Two forms: \`name\` returns that declaration (function, method, class; \`Class.method\` works) with its doc comment and 1-based line numbers, or lists the matches when the name is ambiguous; \`startLine\`/\`endLine\` returns that range (any text file). At most \`maxLines\` lines (default ${READ_SYMBOL_DEFAULT_MAX_LINES}, max ${READ_SYMBOL_HARD_MAX_LINES}) and about ${READ_SYMBOL_MAX_CHARS} chars; values above 400 are clamped to 400. A cut result says where to continue. Native Read keys are accepted.`),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file: {
+          type: 'string',
+          description:
+            'File path, workspace-relative or absolute inside the workspace.',
+        },
+        name: {
+          type: 'string',
+          description:
+            'Declaration name, e.g. "handleRequest" or "MyClass.handleRequest".',
+        },
+        kind: {
+          type: 'string',
+          enum: ['class', 'method', 'function'],
+          description: 'Optional: only declarations of this kind.',
+        },
+        startLine: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            'Range start (1-based). With `name`, picks among ambiguous matches.',
+        },
+        endLine: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            'Range end (1-based, inclusive; clamped to the file length).',
+        },
+        maxLines: {
+          type: 'integer',
+          minimum: 1,
+          default: READ_SYMBOL_DEFAULT_MAX_LINES,
+          description: 'Most lines to return.',
+        },
+        workspaceRoot: {
+          type: 'string',
+          description:
+            'Optional absolute workspace root to resolve `file` against.',
+        },
+      },
+      required: ['file'],
+      additionalProperties: true,
+    },
+    annotations: { readOnlyHint: true },
+  };
+}
+
+/**
+ * Build the ptah_grep tool definition: free-text search of the workspace,
+ * grouped by file, each match labelled with its enclosing declaration.
+ */
+export function buildGrepTool(): MCPToolDefinition {
+  return {
+    name: GREP_TOOL_NAME,
+    description: withToolCue(GREP_TOOL_NAME, `Search file contents for a text or regex (strings, constants, comments, any usage). Matches are grouped by file and show the line number, the enclosing function/class in [brackets] and the trimmed line. Literal unless the pattern has clear regex syntax (see \`regex\`); smart case. Default ${GREP_DEFAULT_MAX_MATCHES} matches (max ${GREP_HARD_MAX_MATCHES}), ${GREP_MAX_FILES} files; a cut result says what was left out. Skips ignored paths, binary files and files over 1 MB; set \`includeIgnored\` with a scoped \`path\` (e.g. "node_modules/zod") to search them. A small result (≤3 matches in ≤2 declarations) inlines each enclosing body, so no follow-up read is needed. Use ptah_code_search_symbols to find a declaration by name. Native Grep keys are accepted.`),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pattern: {
+          type: 'string',
+          description:
+            'Text to find. Literal, or a regex when it has clear regex syntax (see `regex`).',
+        },
+        path: {
+          type: 'string',
+          description:
+            'File or directory to search, workspace-relative or absolute inside the workspace. Default: the workspace root.',
+        },
+        glob: {
+          type: 'string',
+          description:
+            'Only files matching this glob, e.g. "*.ts" or "libs/**/*.spec.ts".',
+        },
+        regex: {
+          type: 'boolean',
+          description:
+            'Optional. Omit it and a pattern with regex syntax (a|b, \\b, \\d, [a-z], .*, ^, $) runs as a regex; a literal-looking pattern, lookaround, back-references, `x || y` or a Windows path stays literal. Set true or false to force.',
+        },
+        caseSensitive: {
+          type: 'boolean',
+          description: 'Force case sensitivity on or off. Default: smart case.',
+        },
+        context: {
+          type: 'integer',
+          minimum: 0,
+          maximum: GREP_MAX_CONTEXT,
+          description: 'Lines of context before and after each match.',
+        },
+        maxMatches: {
+          type: 'integer',
+          minimum: 1,
+          maximum: GREP_HARD_MAX_MATCHES,
+          default: GREP_DEFAULT_MAX_MATCHES,
+          description: 'Most matches to show.',
+        },
+        includeIgnored: {
+          type: 'boolean',
+          description:
+            'Also search ignored and hidden paths such as node_modules. Needs a scoped `path`.',
+        },
+        inlineBody: {
+          type: 'boolean',
+          description:
+            'Default true. A result of at most 3 matches in at most 2 functions/classes also shows each enclosing body (max 60 lines each, 150 in all; a cut names the lines left out). Pass false for match lines only.',
+        },
+        workspaceRoot: {
+          type: 'string',
+          description: 'Optional absolute workspace root.',
+        },
+      },
+      required: ['pattern'],
+      additionalProperties: true,
+    },
+    annotations: { readOnlyHint: true },
+  };
+}
+
+/** Build the bounded multi-operation read-only workspace inspection tool. */
+export function buildInspectTool(): MCPToolDefinition {
+  return {
+    name: INSPECT_TOOL_NAME,
+    description: 'Batch up to 8 read-only read/grep/list/git inspections against one root; use instead of chained shell reads or read-only git.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceRoot: { type: 'string', description: 'Optional absolute workspace root.' },
+        ops: {
+          type: 'array', minItems: 1, maxItems: 8,
+          description: 'Ordered read, grep, list, or fixed read-only git operations.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['read', 'grep', 'list', 'git'] },
+              file: { type: 'string' }, name: { type: 'string' }, startLine: { type: 'integer', minimum: 1 }, endLine: { type: 'integer', minimum: 1 }, maxLines: { type: 'integer', minimum: 1 },
+              pattern: { type: 'string' }, path: { type: 'string' }, glob: { type: 'string' }, maxMatches: { type: 'integer', minimum: 1 }, includeIgnored: { type: 'boolean' }, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, context: { type: 'integer', minimum: 0, maximum: 5 }, limit: { type: 'integer', minimum: 1 },
+              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: INSPECT_GIT_BASE_PATTERN_SOURCE },
+            }, required: ['op'], additionalProperties: true,
+          },
+        },
+      }, required: ['ops'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+  };
+}
+
+/**
+ * Build the ptah_get_diagnostics tool definition.
+ * Host-dependent mechanism: `vscode.languages.getDiagnostics()` in the
+ * extension; in the desktop app and the CLI the language-aware provider
+ * (TypeScript compiler + registry `syntaxDiagnostics` syntax-only checks).
  */
 export function buildGetDiagnosticsTool(): MCPToolDefinition {
   return {
     name: 'ptah_get_diagnostics',
     description:
-      'Get TypeScript/JavaScript errors and warnings from the workspace diagnostics provider. Returns an honest available/unavailable result with source, status, and flattened diagnostics. Each diagnostic includes file path, line number, severity, and message. PASS `files` WITH THE FILES YOU CHANGED: on a large monorepo an unscoped call type-checks every project and can exceed the call timeout, while a scoped one checks only the projects owning those files and returns in seconds.',
+      "Get errors and warnings. In the VS Code extension they come from the editor's language services; in the desktop app and CLI from the TypeScript compiler (TS/JS) plus a syntax-only check of scoped " +
+      languagesNote('syntaxDiagnostics') +
+      ' files. Returns an honest available/unavailable result with source, status, coverage and diagnostics (file, line, severity, message). PASS `files` WITH THE FILES YOU CHANGED: an unscoped call type-checks every project and can exceed the call timeout; a scoped one returns in seconds.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -386,14 +694,18 @@ export function buildGetDiagnosticsTool(): MCPToolDefinition {
 }
 
 /**
- * Build the ptah_lsp_references tool definition
- * LSP-accurate cross-file reference finding
+ * Build the ptah_lsp_references tool definition.
+ * The mechanism depends on the host that registers IDE capabilities: the VS
+ * Code language server in the extension (`ide-capabilities.vscode.ts`), a
+ * name-based scan in the desktop app (`electron-ide-capabilities.ts`).
  */
 export function buildLspReferencesTool(): MCPToolDefinition {
   return {
     name: 'ptah_lsp_references',
     description:
-      'Find all references to a symbol at a specific file position using VS Code LSP. More accurate than Grep for finding usages — handles renames, re-exports, and type references. Essential before refactoring.',
+      "Find all references to a symbol at a specific file position. In the VS Code extension this uses VS Code's language server: more accurate than Grep for finding usages — handles renames, re-exports, and type references. In the desktop app it is a name-based scan (word-boundary matches outside strings and comments, limited to importing files once the " +
+      languagesNote('graphEdges') +
+      ' dependency graph is built), so same-named symbols can appear and aliased imports are missed. Essential before refactoring.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -417,14 +729,18 @@ export function buildLspReferencesTool(): MCPToolDefinition {
 }
 
 /**
- * Build the ptah_lsp_definitions tool definition
- * Go-to-definition via LSP
+ * Build the ptah_lsp_definitions tool definition.
+ * Host-dependent mechanism, as for ptah_lsp_references: the VS Code language
+ * server in the extension; the symbol index plus import resolution in the
+ * desktop app.
  */
 export function buildLspDefinitionsTool(): MCPToolDefinition {
   return {
     name: 'ptah_lsp_definitions',
     description:
-      'Go to definition for a symbol at a specific file position using VS Code LSP. Returns the source location where the symbol is defined. Works across files, through re-exports, and into node_modules.',
+      "Go to definition for a symbol at a specific file position. Returns the source location where the symbol is defined. In the VS Code extension this uses VS Code's language server and works across files, through re-exports, and into node_modules. In the desktop app it is name-based: the workspace symbol index, then the cursor file's own declarations and its relative imports (" +
+      languagesNote('definitionFallback') +
+      '); it can return several same-named candidates, and package, path-alias or re-exported symbols may return no location. Without a symbol-index match, lookups from or into .tsx files return no location.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -491,106 +807,152 @@ export function buildCountTokensTool(): MCPToolDefinition {
  * Build the ptah_agent_spawn tool definition
  * Spawn a CLI agent to work on a task in the background
  */
-export function buildAgentSpawnTool(): MCPToolDefinition {
+export function buildAgentSpawnTool({
+  transport = 'http',
+}: { transport?: 'http' | 'stdio' } = {}): MCPToolDefinition {
   return {
     name: 'ptah_agent_spawn',
     description:
-      'Spawn a headless agent to work on a task in the background. ' +
-      `Supports system CLI agents (${SYSTEM_CLI_TYPES.join(', ')}) and Ptah CLI ` +
-      'agents, which are user-configured Anthropic-compatible providers. ' +
-      'WHICH of either family exists on this machine is a runtime fact — call ' +
-      'ptah_agent_list; do not assume a provider from any list you have read. ' +
-      'The agent runs while you continue working. ' +
-      'Use ptah_agent_status to check progress and ptah_agent_read to get output. ' +
-      'For Ptah CLI agents, pass ptahCliId (from ptah_agent_list). ' +
-      'Use modelTier to control capability level: "opus" for complex/architectural tasks, ' +
-      '"sonnet" (default) for balanced work, "haiku" for fast/simple tasks. Only applies to Ptah CLI agents. ' +
-      'To resume a previous CLI session, pass resume_session_id with the CLI session ID. ' +
-      'Ideal for delegating: code reviews, test generation, documentation, ' +
-      'and other independent subtasks.',
+      `Spawn an independent headless lane for a task. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: the cli enum lists supported adapters, not installed agents; choose a listed system CLI or ptahCliId. ` +
+      'Declare every required file in deliverables so completion verifies it was written. Spawn is asynchronous: continue work, then use the completion signal or ' +
+      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
+      'Resume with resume_session_id. modelTier selects capability tier; model is a CLI-specific model ID. Follow the agent-lanes skill for the full lane contract.',
     inputSchema: {
       type: 'object',
       properties: {
         task: {
           type: 'string',
-          description:
-            'Task description for the agent. Be specific about what to do, ' +
-            'which files to focus on, and what output to produce.',
+          description: 'Required task and expected result.',
         },
         cli: {
           type: 'string',
           enum: [...SYSTEM_CLI_TYPES],
-          description:
-            'Which system CLI agent to use. The enum above is the complete set ' +
-            'of adapters this build ships; it is NOT the set installed here. ' +
-            'Only CLIs actually installed on this machine will spawn — check ' +
-            'ptah_agent_list first; naming an uninstalled CLI fails at spawn time. ' +
-            'Omit to use the default (auto-detected or user-configured). ' +
-            'Not needed when using ptahCliId.',
+          description: 'Installed system CLI from ptah_agent_list; omit for the configured default.',
         },
         ptahCliId: {
           type: 'string',
-          description:
-            'ID of a Ptah CLI agent to use (from ptah_agent_list results where cli="ptah-cli"). ' +
-            'Ptah CLI agents are user-configured Anthropic-compatible providers. ' +
-            'The set is per-user and per-machine, so ptah_agent_list is the only ' +
-            'way to know which exist here. When set, cli parameter is ignored.',
+          description: 'Listed Ptah CLI agent ID; takes precedence over cli.',
         },
         workingDirectory: {
           type: 'string',
-          description:
-            'Working directory for the agent (must be within workspace). Defaults to workspace root.',
+          description: 'Workspace directory for the lane; defaults to workspace root.',
         },
         timeout: {
           type: 'number',
-          description:
-            'Inactivity window in milliseconds: the agent is stopped after this long with no output (default: 3600000 = 1hr, no maximum, 0 disables it)',
+          description: 'Inactivity timeout in milliseconds; 0 disables it (default 3600000).',
         },
         files: {
           type: 'array',
           items: { type: 'string' },
-          description: 'List of files the agent should focus on',
+          description: 'Files to focus the lane on.',
         },
         taskFolder: {
           type: 'string',
-          description:
-            'Task-spec folder for shared workspace (e.g., ".ptah/specs/TASK_2026_157"). ' +
-            'Agent will write deliverables here.',
+          description: 'Shared task-spec folder; relative deliverables resolve here.',
+        },
+        deliverables: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Files the lane must write; completion verifies each exists and is non-empty.',
         },
         model: {
           type: 'string',
-          description:
-            'Model override for the CLI agent, as a model id that CLI accepts. ' +
-            'Valid ids are per-CLI and change between vendor releases — read them ' +
-            'from that agent rather than from any list. ' +
-            'Uses user-configured default if omitted.',
+          description: 'CLI-specific model ID; omit for the configured default.',
         },
         modelTier: {
           type: 'string',
           enum: ['opus', 'sonnet', 'haiku'],
-          description:
-            'Model capability tier for Ptah CLI agents. Controls which model tier the spawned agent uses. ' +
-            '"opus" = most capable (complex architecture, deep analysis), ' +
-            '"sonnet" = balanced (default, general coding tasks), ' +
-            '"haiku" = fastest (simple tasks, quick lookups). ' +
-            "The tier maps to a concrete model through the chosen provider's own " +
-            'tier mappings, so the same tier resolves differently per provider — ' +
-            'you pick the tier, never the model id. ' +
-            'Only applies when ptahCliId is set. Ignored for standard CLI agents.',
+          description: 'Capability tier for Ptah CLI and Claude CLI; other system CLIs ignore it.',
         },
         resume_session_id: {
           type: 'string',
+          description: 'CLI-native session ID to resume the previous lane.',
+        },
+        accountSelection: {
+          type: 'object',
+          description: 'Claude CLI only: omitted uses stored/login; ambient uses login; named profile is fresh-lane only.',
+          properties: {
+            kind: { type: 'string', enum: ['omitted', 'ambient', 'named'] },
+            profileId: { type: 'string' },
+          },
+          required: ['kind'],
+          additionalProperties: false,
+        },
+        permission: {
+          type: 'string',
+          enum: ['plan', 'ask', 'auto-edit', 'yolo'],
           description:
-            'Resume a previous CLI agent session by its CLI-native session ID. ' +
-            'The agent will continue from where the previous session left off.',
+            'Requested permission mode; unsupported modes are refused. Omit it to inherit the ' +
+            'calling session\'s own level, including full auto. While that session runs full auto ' +
+            '(yolo), "ask" is refused: nobody is watching for the lane prompt it would raise.',
+        },
+        network: {
+          type: 'string',
+          enum: ['allow', 'deny'],
+          description: 'Requested network mode; unsupported modes are refused.',
         },
         role: {
           type: 'string',
-          description:
-            'Name of an agent role generated for this workspace. ptah_agent_list ' +
-            'shows the valid names. The role definition is delivered to the agent, ' +
-            'and the spawn result reports how it was delivered. Do not paste a role ' +
-            'template into task; pass its name here instead.',
+          description: 'Generated workspace role name from ptah_agent_list.',
+        },
+        phase: {
+          type: 'object',
+          description: 'Host-resolved phase handoff context.',
+        },
+        skills: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Host-resolved skills included in the lane prompt.',
+        },
+        effort: {
+          type: 'string',
+          description: 'Effort: minimal, low, medium, high, xhigh, max; overrides CLI setting.',
+        },
+        taskKind: {
+          type: 'string',
+          enum: [...OUTCOME_TASK_KINDS],
+          description: 'Task kind recorded with the lane outcome.',
+        },
+        routingSource: {
+          type: 'string',
+          enum: ['model', 'ranking', 'pin'],
+          description: 'Accepted for compatibility and ignored. Routing attribution comes only from host-verified routes.',
+        },
+        route: {
+          type: 'object',
+          description: 'Route identity returned by ptah_route_decide.',
+          properties: {
+            routeId: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 64,
+              description: 'Route ID from ptah_route_decide.',
+            },
+            phaseId: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 64,
+              description: 'Phase ID from ptah_route_decide.',
+            },
+          },
+          required: ['routeId', 'phaseId'],
+          additionalProperties: false,
+        },
+        force: {
+          type: 'boolean',
+          description: 'Override a reported limit only when known to be wrong; always starts a new lane.',
+        },
+        pinReason: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
+        },
+        idempotencyKey: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 128,
+          description: 'Key to make an identical retry replay its in-flight spawn.',
         },
       },
       required: ['task'],
@@ -607,8 +969,8 @@ export function buildAgentStatusTool(): MCPToolDefinition {
     name: 'ptah_agent_status',
     description:
       'Check the status of a specific agent or all agents. ' +
-      'Returns agentId, status (running/completed/failed/timeout/stopped), ' +
-      'cli, task, startedAt, duration, exitCode, and — when the adapter reports ' +
+      'Returns agentId, status (starting/running/completed/failed/timeout/stopped), ' +
+      'cli, task, startedAt, and when available duration, exitCode, and — when the adapter reports ' +
       'one — the CLI Session ID. That session id is what ptah_agent_spawn takes ' +
       'as resume_session_id, so its presence here is the signal to resume a ' +
       'timed-out agent rather than respawn it and lose its context.',
@@ -634,8 +996,13 @@ export function buildAgentReadTool(): MCPToolDefinition {
     name: 'ptah_agent_read',
     description:
       'Read the stdout/stderr output from an agent. ' +
-      'For running agents, returns output captured so far. ' +
-      'Use tail parameter to get only the last N lines.',
+      'For starting or running agents, returns output captured so far, or no output yet. ' +
+      'By default returns the last 200 lines of each stream, fewer when they ' +
+      'would exceed the result size limit (the newest lines are kept; a line ' +
+      'too long to fit is shown in part, and the full window is then saved to ' +
+      'a file the result names). Each ' +
+      'stream states the exact lines shown and how many were left out. Pass tail ' +
+      'for a different window size, and offset to read forward starting at a given line.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -645,7 +1012,13 @@ export function buildAgentReadTool(): MCPToolDefinition {
         },
         tail: {
           type: 'number',
-          description: 'Only return the last N lines of output',
+          description:
+            'Lines to return per stream (default 200). Without offset these are the last lines',
+        },
+        offset: {
+          type: 'number',
+          description:
+            '0-based first line of a forward window of tail lines (default 200) per stream',
         },
       },
       required: ['agentId'],
@@ -657,12 +1030,15 @@ export function buildAgentReadTool(): MCPToolDefinition {
 /**
  * Maximum length of a single message sent to a running agent.
  *
- * Same ceiling as the spawn task body (`MAX_TASK_LENGTH`), because a message
- * to a live agent is the same kind of payload as the task it was started with.
- * Shared by BOTH MCP surfaces so a body accepted over HTTP is accepted over
- * stdio.
+ * The shared `AGENT_MESSAGE_MAX_CHARS` (102,400), so the renderer RPC and both
+ * MCP surfaces accept exactly the same body. It equals the spawn task body
+ * ceiling (`MAX_TASK_LENGTH`): a message to a live agent is the same kind of
+ * payload as the task it was started with.
  */
-export const MAX_AGENT_MESSAGE_LENGTH = 100 * 1024;
+export const MAX_AGENT_MESSAGE_LENGTH = AGENT_MESSAGE_MAX_CHARS;
+
+/** `ptah_agent_message_ack` note ceiling; the envelope's `ackNote` limit. */
+export const MAX_AGENT_ACK_NOTE_LENGTH = 500;
 
 /**
  * Build the ptah_agent_message tool definition
@@ -682,7 +1058,12 @@ export function buildAgentMessageTool(): MCPToolDefinition {
       'message was re-submitted), "queue-next-turn" (held and delivered as ' +
       'the next turn), or "unsupported" (nothing was delivered — "detail" ' +
       'says why). Always read "mode": it is not a plain success. Call ' +
-      'ptah_agent_list first to see which mechanism each agent offers.',
+      'ptah_agent_list first to see which mechanism each agent offers. Pass ' +
+      'an idempotencyKey to make a repeat of the same call safe: it returns ' +
+      'the first message, marked deduplicated. A lane may message only ' +
+      'sibling lanes (same parent and workspace), at most ' +
+      `${LANE_SENDER_RATE_LIMIT}/min and ${AGENT_LANE_MESSAGE_MAX_CHARS} chars; ` +
+      'its identity is its credential, never an argument.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -694,8 +1075,124 @@ export function buildAgentMessageTool(): MCPToolDefinition {
           type: 'string',
           description: `Message text to deliver to the agent (max ${MAX_AGENT_MESSAGE_LENGTH} characters)`,
         },
+        delivery: {
+          type: 'string',
+          enum: ['queue', 'now', 'steer'],
+          description:
+            'queue (default) waits for the next turn; now requests immediate delivery; steer requires live steering.',
+        },
+        allowPartialTurnLoss: {
+          type: 'boolean',
+          description:
+            'Confirm loss of partial turn work when immediate delivery requires interrupt and resume.',
+        },
+        idempotencyKey: {
+          type: 'string',
+          description:
+            '1-128 characters of [A-Za-z0-9._:-], unique per target. Needs a session identity.',
+        },
       },
       required: ['agentId', 'message'],
+    },
+  };
+}
+
+/**
+ * The status description states what each state does NOT prove: `settled`
+ * ends the turn, it does not show the agent acted on the message, and an
+ * `outcome-unknown` message may already have run.
+ */
+export function buildAgentMessageStatusTool(): MCPToolDefinition {
+  return {
+    name: 'ptah_agent_message_status',
+    description:
+      'Read the delivery status of an agent message: state, requestedAgentId ' +
+      'and agentId (they differ after a resume), attemptCount, lastError, ' +
+      'nextRetryAt, sender and ackState. "settled" means the turn ended, not ' +
+      'that the agent acted on the message. An "outcome-unknown" message may ' +
+      "already have run. ackState is the agent's own acknowledgment: " +
+      '"pending" (not yet), "read", "acted", "rejected", or "unavailable" ' +
+      '(the agent cannot call Ptah tools). A lane sees only messages it sent ' +
+      'or received.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Agent ID' },
+        messageId: { type: 'string', description: 'Message ID' },
+      },
+      required: ['agentId', 'messageId'],
+    },
+  };
+}
+
+/** Retry or cancel a message the caller sent (Component 12). */
+export function buildAgentMessageControlTool(): MCPToolDefinition {
+  return {
+    name: 'ptah_agent_message_control',
+    description:
+      'Retry or cancel a message you sent with ptah_agent_message; you cannot ' +
+      'act on messages others sent. Retry re-delivers a held, failed, expired ' +
+      'or outcome-unknown message. A message that already reached the agent ' +
+      'once needs confirmDuplicateRisk: true, because it may already have run. ' +
+      'Cancel stops an undelivered message and deletes its text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: {
+          type: 'string',
+          description: 'Agent ID the message was sent to',
+        },
+        messageId: {
+          type: 'string',
+          description: 'Message ID from ptah_agent_message',
+        },
+        action: {
+          type: 'string',
+          enum: ['retry', 'cancel'],
+          description: 'retry or cancel',
+        },
+        confirmDuplicateRisk: {
+          type: 'boolean',
+          description: 'Confirm a retry that may deliver the message twice.',
+        },
+      },
+      required: ['agentId', 'messageId', 'action'],
+    },
+  };
+}
+
+/**
+ * Acknowledge a message delivered to the calling agent (Component 13).
+ * Deliberately takes NO agent id: the acknowledging agent is the one its MCP
+ * credential is bound to, so an agent cannot ack for another.
+ */
+export function buildAgentMessageAckTool(): MCPToolDefinition {
+  return {
+    name: 'ptah_agent_message_ack',
+    description:
+      'Acknowledge a message you received as "[Ptah message <id> from ...]". ' +
+      'state "read" says you saw it, "acted" that you did what it asked, ' +
+      '"rejected" that you will not. Go forward only (read, then acted); ' +
+      'rejected is final. Repeating the same state changes nothing. There is ' +
+      'no "agentId" argument: you are identified by your connection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        messageId: {
+          type: 'string',
+          description: 'Message ID from the message header',
+        },
+        state: {
+          type: 'string',
+          enum: ['read', 'acted', 'rejected'],
+          description: 'read, acted or rejected',
+        },
+        note: {
+          type: 'string',
+          description: `Optional short note, at most ${MAX_AGENT_ACK_NOTE_LENGTH} characters.`,
+        },
+      },
+      required: ['messageId', 'state'],
     },
   };
 }
@@ -712,13 +1209,18 @@ export function buildAgentReportTool(): MCPToolDefinition {
     name: 'ptah_agent_report',
     description:
       'Report back to the session that spawned you — a blocker, a finding, ' +
-      'or a question — without waiting to finish. The message appears in ' +
-      'that session immediately and on your own agent tile. You are ' +
+      'or a question during the run. A clean success needs no report: the ' +
+      'completion signal and deliverable file cover it. If you send a ' +
+      'closing success report, set final: true so it can join the ' +
+      'completion signal. The ' +
+      'message appears in that session when delivered and on your own agent tile. You are ' +
       'identified automatically; there is no agent id to pass and you cannot ' +
-      'report on behalf of another agent. Returns "delivered": false with a ' +
-      '"reason" when the report reached nobody — it never claims a delivery ' +
-      'it did not make. Rate-limited per agent; send considered updates, not ' +
-      'a running commentary.',
+      'report on behalf of another agent. A refused report returns ' +
+      '"delivered": false with a reason. Rate-limited per agent; send considered ' +
+      'updates. A final report may return pending: true with ' +
+      'reason held-for-completion; do not resend it. ' +
+      'A child session started by ptah_session_start can call it too; ' +
+      'its report reaches the session that started it and ignores final.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -730,6 +1232,11 @@ export function buildAgentReportTool(): MCPToolDefinition {
           type: 'string',
           description:
             'Optional one-line summary (max 200 characters) shown on the agent tile',
+        },
+        final: {
+          type: 'boolean',
+          description:
+            'Closing success report, about to exit; held briefly for completion.',
         },
       },
       required: ['message'],
@@ -747,7 +1254,9 @@ export function buildAgentListTool(): MCPToolDefinition {
     description:
       'List all available agents (CLI and Ptah CLI) that can be spawned. ' +
       'Returns agent type, installation status, and capabilities. ' +
-      'Ptah CLI agents include ptahCliId needed for ptah_agent_spawn.',
+      'Ptah CLI agents include ptahCliId needed for ptah_agent_spawn. ' +
+      'AT LIMIT lanes refuse spawns; an unknown Limit state means the limit ' +
+      'could not be read, not room.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -947,7 +1456,9 @@ export function buildBrowserNavigateTool(): MCPToolDefinition {
     name: 'ptah_browser_navigate',
     description:
       'Navigate the browser to a URL. Lazily starts a browser session if none exists. ' +
-      'Returns the final URL and page title after load. Only http/https URLs are allowed. ' +
+      'Returns the final URL and page title after load. ' +
+      'file:// URLs of files inside the workspace are allowed. ' +
+      'http and https are allowed. ' +
       'Localhost is blocked by default (enable via ptah.browser.allowLocalhost setting). ' +
       'You can control headless mode and viewport size — these take effect when creating a new session.',
     inputSchema: {
@@ -955,7 +1466,8 @@ export function buildBrowserNavigateTool(): MCPToolDefinition {
       properties: {
         url: {
           type: 'string',
-          description: 'The URL to navigate to (http/https only)',
+          description:
+            'http or https URL, or a file:// URL of a file inside the workspace',
         },
         waitForLoad: {
           type: 'boolean',
@@ -1005,6 +1517,7 @@ export function buildBrowserScreenshotTool(): MCPToolDefinition {
     name: 'ptah_browser_screenshot',
     description:
       'Take a screenshot of the current browser page. Returns the image as base64-encoded data. ' +
+      'Defaults to jpeg at quality 60; pass format "png" for a lossless image. ' +
       'Optionally saves the screenshot to disk in the workspace. ' +
       'Use this for visual verification of UI changes, layout inspection, or capturing test evidence.',
     inputSchema: {
@@ -1013,12 +1526,12 @@ export function buildBrowserScreenshotTool(): MCPToolDefinition {
         format: {
           type: 'string',
           enum: ['png', 'jpeg', 'webp'],
-          description: 'Image format (default: "png")',
+          description: 'Image format (default: "jpeg")',
         },
         quality: {
           type: 'number',
           description:
-            'Image quality 0-100 for jpeg/webp (default: 80). Ignored for png.',
+            'Image quality, an integer 0-100, for jpeg/webp (default: 60). Ignored for png.',
         },
         fullPage: {
           type: 'boolean',
@@ -1315,13 +1828,13 @@ export function buildHarnessCreateSkillTool(): MCPToolDefinition {
       'frontmatter and the provided markdown content, then returns the skill ID, file path, ' +
       'plugin ID and scope. Use this to persist a reusable skill while building a harness.\n\n' +
       'SCOPE — choose deliberately, because it decides where the skill loads:\n' +
-      '- scope:"user" (the DEFAULT) writes ~/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
-      'and loads in EVERY workspace on this machine.\n' +
-      '- scope:"workspace" writes {workspace}/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
+      '- scope:"workspace" (the DEFAULT) writes {workspace}/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
       'and loads in THIS project only. It sits beside .ptah/specs, so it can be committed and ' +
-      'travels with the repository to the whole team. Prefer it for anything that names this ' +
-      'codebase, its conventions or its domain. It requires an open workspace folder and fails ' +
-      'clearly without one.\n' +
+      'travels with the repository to the whole team. It requires an open workspace folder and ' +
+      'fails clearly without one.\n' +
+      '- scope:"user" writes ~/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
+      'and loads in EVERY workspace on this machine. Pass it explicitly, and only for a skill ' +
+      'that is useful in every project.\n' +
       'The two scopes share one plugin ID, so the same name cannot be used in both — the call is ' +
       'refused rather than letting the workspace copy silently shadow the global one.\n\n' +
       'AVAILABILITY — harness-authored (ptah-harness-*) plugins are active on discovery and need no ' +
@@ -1354,7 +1867,7 @@ export function buildHarnessCreateSkillTool(): MCPToolDefinition {
           type: 'string',
           enum: ['user', 'workspace'],
           description:
-            '"user" (default) loads everywhere on this machine; "workspace" loads only in this project and can be committed with it.',
+            '"workspace" (default) loads only in this project and can be committed with it; "user" loads in every workspace on this machine.',
         },
       },
       required: ['name', 'description', 'content'],
@@ -1430,16 +1943,16 @@ export function buildHarnessSearchMcpRegistryTool(): MCPToolDefinition {
 
 /**
  * Build the ptah_harness_list_installed_mcp tool definition
- * List MCP servers configured in the workspace
+ * List the MCP servers the workspace's files declare and Ptah has installed
  */
 export function buildHarnessListInstalledMcpTool(): MCPToolDefinition {
   return {
     name: 'ptah_harness_list_installed_mcp',
     description:
-      'Harness-builder tool: list the MCP servers already configured in the workspace. ' +
-      'Reads from .vscode/mcp.json and .mcp.json in the workspace root and returns each ' +
-      "server's name, config, and source file. Use this to check what is already available " +
-      'before searching the registry with ptah_harness_search_mcp_registry.',
+      'Harness-builder tool: list the MCP servers this workspace already has: ' +
+      '.vscode/mcp.json, .mcp.json and servers installed through Ptah. Returns each ' +
+      "server's name, config and source. Check this before " +
+      'ptah_harness_search_mcp_registry.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -1450,20 +1963,25 @@ export function buildHarnessListInstalledMcpTool(): MCPToolDefinition {
 
 /**
  * Build the ptah_harness_install_mcp_server tool definition
- * Write an MCP server entry into the workspace/CLI config files
+ * Record an MCP server install; the MCP gateway serves it (no file written)
  */
 export function buildHarnessInstallMcpTool(): MCPToolDefinition {
   return {
     name: 'ptah_harness_install_mcp_server',
     description:
-      'Harness-builder tool: install an MCP server into the workspace by writing its transport ' +
-      'config to the selected target config files (claude -> .mcp.json, vscode -> .vscode/mcp.json, ' +
-      'cursor -> .cursor/mcp.json, copilot -> ~/.copilot/mcp-config.json). Defaults to ' +
-      '["claude","vscode"]. Discover a server first with ptah_harness_search_mcp_registry and check ' +
-      'ptah_harness_list_installed_mcp so you do not re-install one that is already configured. ' +
-      'You must supply the transport config yourself — the registry entry tells you the package/URL. ' +
-      'Returns the resolved server key, the config files written, and per-target warnings. NOTE: the ' +
-      'server becomes available to a NEW agent session, not the current one.',
+      // Kept under the per-tool budget the mcp-contract sweep enforces (780
+      // chars); #1506 and #1569 added the approval sentences, so the rest is
+      // terse.
+      'Harness-builder tool: install an MCP server for the target CLIs. Ptah records it ' +
+      'and serves it through its own ptah MCP server; no config file is written. ' +
+      'Default targets ["claude","vscode"]. scope:"workspace" (the DEFAULT) needs an ' +
+      'open folder, refuses home-folder targets (codex, copilot, antigravity); ' +
+      'scope:"user" installs for every workspace. Search with ' +
+      'ptah_harness_search_mcp_registry; check ptah_harness_list_installed_mcp first. ' +
+      'Supply the transport config; the registry gives the package/URL. A stdio server, ' +
+      'and a remote server whose url or headers use ${VAR}, is recorded and then WAITS: ' +
+      'the user allows it once in Marketplace > Installed. Report that. Any other remote ' +
+      'server starts at once. Returns the key, targets and warnings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1476,7 +1994,9 @@ export function buildHarnessInstallMcpTool(): MCPToolDefinition {
           type: 'object',
           description:
             'Transport config. stdio: {"type":"stdio","command":"npx","args":["-y","pkg"],"env":{}}. ' +
-            'Remote: {"type":"http"|"sse","url":"https://...","headers":{}}.',
+            'Remote: {"type":"http"|"sse","url":"https://...","headers":{}}. ' +
+            '"env" and "headers" are string-to-STRING maps — a numeric value such as {"PORT":3000} ' +
+            'is rejected, send {"PORT":"3000"}. "command" and "url" must be non-empty.',
         },
         serverKey: {
           type: 'string',
@@ -1485,6 +2005,7 @@ export function buildHarnessInstallMcpTool(): MCPToolDefinition {
         },
         targets: {
           type: 'array',
+          minItems: 1,
           items: {
             type: 'string',
             enum: [
@@ -1494,10 +2015,20 @@ export function buildHarnessInstallMcpTool(): MCPToolDefinition {
               'copilot',
               'codex',
               'antigravity',
+              'opencode',
             ],
           },
           description:
-            'Optional install targets. Defaults to ["claude","vscode"].',
+            'Optional install targets. Defaults to ["claude","vscode"]. An EMPTY array is rejected ' +
+            '— omit the key to take the default. "codex", "copilot" and "antigravity" are ' +
+            'home-folder CLIs and need scope "user".',
+        },
+        scope: {
+          type: 'string',
+          enum: ['user', 'workspace'],
+          description:
+            '"workspace" (default) installs for this workspace only; ' +
+            '"user" installs for every workspace and is required for home-folder targets.',
         },
       },
       required: ['serverName', 'config'],
@@ -1527,7 +2058,17 @@ export function buildHarnessProposeConfigTool(): MCPToolDefinition {
       'name, persona {label, description, goals[], templateId?}, agents {enabledAgents, ' +
       'harnessSubagents[]}, skills {selectedSkills[], selectedSkillRefs[], createdSkills[]}, ' +
       'prompt {systemPrompt, enhancedSections}, mcp {servers[], enabledTools}, claudeMd ' +
-      '{generateProjectClaudeMd, customSections, previewContent}. A skill ref is ' +
+      '{generateProjectClaudeMd, customSections, previewContent}. FOUR of those are objects ' +
+      'keyed by name, not lists: agents.enabledAgents is {"<agent-id>": {"enabled": true}}, ' +
+      'mcp.enabledTools is {"<server-name>": ["<tool-name>"]}, and prompt.enhancedSections and ' +
+      'claudeMd.customSections are {"<section-title>": "<markdown body>"}. List ELEMENTS are ' +
+      'validated too, so send them complete: a harnessSubagents entry is {id, name, description, ' +
+      'role, tools: ["<tool-name>"], executionMode: "background"|"on-demand"|"scheduled", ' +
+      'instructions, triggers?} — note "tools" is an ARRAY, a comma-joined string is rejected; a ' +
+      'createdSkills entry is {name, description, content, allowedTools?} and the body key is ' +
+      '"content", not "instructions"; an mcp.servers entry is {name, url, enabled?, description?, ' +
+      'config?, serverKey?, installTargets?} where config is the same transport object ' +
+      'ptah_harness_install_mcp_server takes. A skill ref is ' +
       '{skillId, source?: "local"|"skills.sh", installSource?} — copy installSource verbatim from ' +
       'the ptah_harness_search_skills result so Apply can install it. Unknown keys are rejected: ' +
       'the error names the offending path, so fix and re-send rather than writing the config to a ' +
@@ -1560,7 +2101,11 @@ export function buildAstAnalyzeTool(): MCPToolDefinition {
   return {
     name: 'ptah_ast_analyze',
     description:
-      'Analyze a JavaScript/TypeScript file with Tree-sitter and return its structure — functions, classes, imports, and exports with line ranges — WITHOUT reading the full file (40-60% fewer tokens). Use this before reading a file to understand its shape and decide what to read. Prefer an absolute file path; when multiple workspaces are open, either pass an absolute path or set workspaceRoot so a relative path resolves against the intended workspace.',
+      'Analyze a source file with Tree-sitter and return its structure — functions, classes, imports, and exports with line ranges — WITHOUT reading the full file (40-60% fewer tokens). Languages: ' +
+      languagesNote('parse') +
+      '; exports only for ' +
+      languagesNote('publicSymbols') +
+      '. Lists are tables; on a large file they are cut at a record boundary (see `truncated`). Use it before reading a file. Prefer an absolute file path; when multiple workspaces are open, either pass an absolute path or set workspaceRoot so a relative path resolves against the intended workspace.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1589,7 +2134,9 @@ export function buildContextEnrichFileTool(): MCPToolDefinition {
   return {
     name: 'ptah_context_enrich_file',
     description:
-      "Generate a .d.ts-style structural summary of a file — imports, class outlines, and function signatures without bodies — for a large token reduction over reading the whole file. Use when you need a file's API surface, not its implementation.",
+      'Generate a .d.ts-style structural summary of a declaration-only ' +
+      languagesNote('enrichSummary') +
+      " file — imports, exports, functions and overloads, classes with members, interfaces, types, enums, namespaces and variables initialised with functions or literals, with function bodies and large pure-data literal values omitted — usually a large token reduction over reading the whole file. Use when you need a file's API surface, not its implementation. Summaries are produced only for declaration-only files; any other file returns mode 'full' with the whole content (empty for 'read-failed') and a `reason`: 'unsupported-language' (another language), 'parse-failed' (syntax errors or unparseable syntax), 'grammar-unavailable', 'too-large' (over 1 MiB), 'unsupported-declarations' (not declaration-only: top-level statements or calls such as JSX rendered at load time, CommonJS/global exports, prototype or Object.defineProperty/assign writes, initialisers that are not functions or literals, or large literals that are not pure data), 'no-declarations', 'summary-not-smaller' (the summary costs no fewer tokens, e.g. a .d.ts file) or 'read-failed'.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -1599,8 +2146,9 @@ export function buildContextEnrichFileTool(): MCPToolDefinition {
         },
         language: {
           type: 'string',
-          enum: ['typescript', 'javascript'],
-          description: 'Optional language hint',
+          enum: [...supportedLanguagesFor('enrichSummary')],
+          description:
+            'Optional; inferred from the file extension when omitted (.ts/.mts/.cts → typescript, .tsx → tsx, .js/.jsx/.mjs/.cjs → javascript). An explicit value overrides the extension.',
         },
       },
       required: ['file'],
@@ -1610,6 +2158,22 @@ export function buildContextEnrichFileTool(): MCPToolDefinition {
 }
 
 /**
+ * How the three import-graph tools say their graph is partial (a file cap
+ * dropped files on a very large workspace).
+ */
+const INCOMPLETE_GRAPH_NOTE =
+  'On very large workspaces the graph is partial: the result then has incomplete: true with graphedFiles and discoveredFiles, and a missing file or empty list is not conclusive.';
+
+/**
+ * Which files the import graph holds (registry `graphEdges`), and what any
+ * other file (another language, `.mjs`, non-source) gets instead of an empty
+ * list (`unsupportedGraphLanguage`).
+ */
+const GRAPH_LANGUAGES_NOTE =
+  `Graph languages: ${languagesNote('graphEdges')}; ` +
+  'other files return status "unsupported-language".';
+
+/**
  * Build the ptah_get_dependents tool definition
  * Reverse import edges — what imports this file (refactor blast radius)
  */
@@ -1617,7 +2181,10 @@ export function buildGetDependentsTool(): MCPToolDefinition {
   return {
     name: 'ptah_get_dependents',
     description:
-      'List the files that import the given file (reverse dependency edges). Essential for assessing blast radius before changing or renaming a module. Builds the workspace import graph on first use, then answers from cache.',
+      'List the files that import the given file (reverse dependency edges). Essential for assessing blast radius before changing or renaming a module. The first call starts building the workspace import graph in the background; later calls answer from cache. While it builds (minutes on a large workspace) the result is { status: "building", retryAfterMs }: call again after retryAfterMs. A failed build returns status "failed"; calling again rebuilds. ' +
+      GRAPH_LANGUAGES_NOTE +
+      ' ' +
+      INCOMPLETE_GRAPH_NOTE,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1640,7 +2207,10 @@ export function buildGetDependenciesTool(): MCPToolDefinition {
   return {
     name: 'ptah_get_dependencies',
     description:
-      'List the files that the given file imports (forward dependency edges). Use to understand what a module depends on. Builds the workspace import graph on first use, then answers from cache.',
+      'List the files that the given file imports (forward dependency edges). Use to understand what a module depends on. The first call starts building the workspace import graph in the background; later calls answer from cache. While it builds (minutes on a large workspace) the result is { status: "building", retryAfterMs }: call again after retryAfterMs. A failed build returns status "failed"; calling again rebuilds. ' +
+      GRAPH_LANGUAGES_NOTE +
+      ' ' +
+      INCOMPLETE_GRAPH_NOTE,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1660,14 +2230,31 @@ export function buildGetDependenciesTool(): MCPToolDefinition {
 }
 
 /**
+ * How to read a `coverage` block (Batch 24b r2): the reason codes are short
+ * so the worst-case coverage stays within 1,000 chars, and this legend is the
+ * agent-facing key to them. Batch 22c: it also states the compact form's
+ * reading rule (omitted = 0, null = unknown). Batch 30 trimmed "else " and the
+ * final period so both code-index descriptions absorb the java/rust entries
+ * the registry adds to their language lists within their pinned budgets.
+ */
+const COVERAGE_LEGEND =
+  '`coverage` first: `clean`; clean→`analyzed`+approximations; up to 3 `reasons`, omitted counts=0, null=unknown. `?`=unknown; `truncated`=census cut; `stale`=last run partial; `updating`=writing; 999999=at least';
+
+/**
  * Build the ptah_code_search_symbols tool definition
- * Hybrid BM25 + vector search over the indexed workspace symbol table
+ * Hybrid BM25 + vector search over the SQLite code index (Batch 24c: named
+ * apart from the graph export index behind ptah_get_symbol_index)
  */
 export function buildCodeSearchSymbolsTool(): MCPToolDefinition {
   return {
     name: 'ptah_code_search_symbols',
     description:
-      'Search indexed workspace code symbols (functions, classes, methods) by semantic description using hybrid BM25 + vector search. Prefer this over Grep to find a symbol by what it does across files. Returns symbol hits with file path, kind, name, and score. NOTE: backed by the SQLite symbol index — returns an "index unavailable" result on runtimes without it (e.g. VS Code); fall back to ptah_search_files or Grep in that case.',
+      'SQLite code index (BM25+vector) beats Grep. Functions/classes/methods: ' +
+      languagesNote('codeIndex') +
+      '; exported interfaces/types/enums/variables/namespaces/export-clause names (`export`): ' +
+      languagesNote('publicSymbols') +
+      '. Exports: ptah_get_symbol_index (graph export index). Hits: path:start-end kind name + signature/extract. Header line only if index not clean/stale (size, age, coverage counts); `includeCoverage`: JSON with full index+coverage. Empty/>24h index: background reindex; stale 0 hits inconclusive. "index unavailable": ptah_search_files/Grep. ' +
+      COVERAGE_LEGEND,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1685,10 +2272,41 @@ export function buildCodeSearchSymbolsTool(): MCPToolDefinition {
           description:
             'Optional: restrict results to symbols in this file path',
         },
+        includeCoverage: {
+          type: 'boolean',
+          description:
+            'Return JSON with the full index and coverage blocks instead of the text form',
+        },
       },
       required: ['query'],
     },
     annotations: { readOnlyHint: true },
+  };
+}
+
+/**
+ * Build the ptah_code_reindex tool definition
+ * Refreshes the code symbol index that ptah_code_search_symbols reads
+ */
+export function buildCodeReindexTool(): MCPToolDefinition {
+  return {
+    name: 'ptah_code_reindex',
+    description:
+      'Refresh the SQLite code index (ptah_code_search_symbols) after empty/old searches. Omit filePath: background full run, returns {started,symbolCount,indexAgeMs,reindexInFlight}; search when done. filePath: own coverage/stats; unsupported-language outside ' +
+      languagesNote('codeIndex') +
+      '. No index: error. ' +
+      COVERAGE_LEGEND,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filePath: {
+          type: 'string',
+          description:
+            'Optional: absolute path of one file to reindex; omit for a full workspace reindex',
+        },
+      },
+    },
+    annotations: { destructiveHint: false, idempotentHint: true },
   };
 }
 
@@ -1776,10 +2394,33 @@ export function buildGetSymbolIndexTool(): MCPToolDefinition {
   return {
     name: 'ptah_get_symbol_index',
     description:
-      'List the exported symbols for every file in the workspace import graph (a map of file path to exported symbol names). Use to discover where a symbol is exported from, or to get an at-a-glance map of the public surface. Builds the workspace import graph on first use, then answers from cache.',
+      'List exported symbols per file from the graph export index (' +
+      languagesNote('graphEdges') +
+      ' files; not the SQLite code index of ptah_code_search_symbols), one page at a time, ordered by path. Use to find where a symbol is exported from or map the exports of a directory (narrow with pathPrefix). Returns { count, total, offset, nextOffset?, files }; pass nextOffset as offset for the next page (absent on the last page). ' +
+      `Defaults: no prefix, limit ${SYMBOL_INDEX_DEFAULT_LIMIT} (max ${SYMBOL_INDEX_MAX_LIMIT}), offset 0. A page ends early at the result size limit; a file too large on its own comes alone, with truncated: true, symbolCount, and symbolsFile (a JSON file of its symbols) or symbolsFileError. ` +
+      INCOMPLETE_GRAPH_NOTE +
+      ' While the graph builds in the background (minutes on a large workspace) the result is { status: "building", retryAfterMs }: call again after retryAfterMs.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        pathPrefix: {
+          type: 'string',
+          description:
+            'Only files whose path starts with this prefix: workspace-relative (e.g. "libs/backend/") or absolute. "\\" and "/" are equivalent; Windows paths match case-insensitively; ".." is rejected.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: SYMBOL_INDEX_MAX_LIMIT,
+          description: `Maximum files in the page (default: ${SYMBOL_INDEX_DEFAULT_LIMIT}, max: ${SYMBOL_INDEX_MAX_LIMIT}).`,
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description:
+            'Files to skip after the prefix filter (default: 0). Use the previous page nextOffset.',
+        },
+      },
     },
     annotations: { readOnlyHint: true },
   };

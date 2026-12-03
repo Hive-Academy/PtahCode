@@ -36,8 +36,8 @@ export const MEMORY_RETENTION_DEFAULTS = {
 /** Inclusive clamp ranges for the numeric settings. */
 export const MEMORY_RETENTION_SETTING_RANGES = {
   processedDays: { min: 1, max: 365 },
-  // Seven days minimum: a stuck row is deleted, so the grace window must stay
-  // longer than any plausible curator outage.
+  // Age at which an unprocessed row counts as stuck and is warned about.
+  // Retention never deletes it (TASK_2026_621).
   stuckDays: { min: 7, max: 365 },
   batchSize: { min: 50, max: 5_000 },
 } as const;
@@ -50,6 +50,18 @@ export interface MemoryRetentionSettings {
 }
 
 export const DAY_MS = 86_400_000;
+
+/**
+ * Three days of hourly cron ticks. Both the count and age bounds must pass:
+ * fresh installs and machines that were asleep must not raise a false alarm.
+ */
+export const RETENTION_HEALTH_MIN_ATTEMPTS = 72;
+/** Three elapsed days prevent a burst of recorded attempts from alarming early. */
+export const RETENTION_HEALTH_MIN_AGE_MS = 72 * 60 * 60 * 1000;
+/** A week without completion is a fault when stored or live backlog indicates work. */
+export const RETENTION_HEALTH_STALL_MS = 7 * DAY_MS;
+/** A substantial live queue detects starvation even after a previously clean run. */
+export const RETENTION_HEALTH_STALL_PENDING_ROWS = 10_000;
 
 /** Both row steps combined, per run. */
 export const RETENTION_MAX_ROWS_PER_RUN = 50_000;
@@ -90,6 +102,22 @@ export const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const RETENTION_BOOT_DEFERRAL_MS = 10 * 60 * 1000;
 /** Matches `skillSynthesis.drain.foregroundBackoffMs`' default. */
 export const RETENTION_FOREGROUND_BACKOFF_MS = 5 * 60 * 1000;
+/**
+ * A busy governor may defer one batch for at most this long. The live failure
+ * consumed 59,997 ms of a 60,000 ms run before its first batch. The measured
+ * worst event-loop block on that host was 2,912.9 ms, so 5 seconds gives the
+ * governor another ~2.1 seconds to observe clearance while preserving 55
+ * seconds of the run wall budget. A still-busy timeout is handled separately
+ * by `RetentionRunBudget`; it never unlocks repeated full-size batches.
+ */
+export const RETENTION_GOVERNOR_MAX_DEFER_MS = 5_000;
+/**
+ * The cron ticks hourly. After two foreground deferrals, the third eligible
+ * attempt runs under the normal bounded/yielding budgets, guaranteeing backlog
+ * progress at least every three hours even when concurrent sessions never let
+ * the foreground-idle gate open naturally.
+ */
+export const RETENTION_FOREGROUND_MAX_CONSECUTIVE_SKIPS = 2;
 
 export interface MemoryRetentionLimits {
   readonly maxRowsPerRun: number;
@@ -107,6 +135,8 @@ export interface MemoryRetentionLimits {
   readonly intervalMs: number;
   readonly bootDeferralMs: number;
   readonly foregroundBackoffMs: number;
+  readonly governorMaxDeferMs: number;
+  readonly foregroundMaxConsecutiveSkips: number;
 }
 
 export const MEMORY_RETENTION_LIMITS: MemoryRetentionLimits = Object.freeze({
@@ -125,6 +155,8 @@ export const MEMORY_RETENTION_LIMITS: MemoryRetentionLimits = Object.freeze({
   intervalMs: RETENTION_INTERVAL_MS,
   bootDeferralMs: RETENTION_BOOT_DEFERRAL_MS,
   foregroundBackoffMs: RETENTION_FOREGROUND_BACKOFF_MS,
+  governorMaxDeferMs: RETENTION_GOVERNOR_MAX_DEFER_MS,
+  foregroundMaxConsecutiveSkips: RETENTION_FOREGROUND_MAX_CONSECUTIVE_SKIPS,
 });
 
 /** Finite number → truncated and clamped; anything else → `fallback`. */

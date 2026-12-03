@@ -10,7 +10,11 @@
 // `@ptah-extension/cli-agent-runtime`'s barrel reaches tsyringe decorators on
 // import (the dispatcher narrows `AgentMessageError` with `instanceof`).
 import 'reflect-metadata';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { countTokensPiecewise } from '@ptah-extension/tool-output-reducers';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   MCPRequest,
@@ -22,6 +26,11 @@ import {
   CliCommandLineTooLongError,
   type AgentRoleErrorCode,
 } from '@ptah-extension/cli-agent-runtime';
+import {
+  formatAgentMessage,
+  formatAgentStop,
+} from '../mcp-core/mcp-response-formatter';
+import { getToolResultBudget } from '../mcp-core/tool-result-budget';
 import { AgentToolDispatcher } from './agent-tool.dispatcher';
 
 const request: MCPRequest = {
@@ -41,9 +50,13 @@ function toolResult(response: MCPResponse | null): {
   };
 }
 
-function createHarness(): {
+function createHarness(
+  route?: Partial<PtahAPI['route']>,
+  admission?: Partial<PtahAPI['agent']>,
+): {
   dispatcher: AgentToolDispatcher;
   spawn: jest.Mock;
+  logger: Logger;
 } {
   const spawn = jest.fn().mockResolvedValue({
     agentId: 'a1',
@@ -57,11 +70,269 @@ function createHarness(): {
     error: jest.fn(),
     debug: jest.fn(),
   } as unknown as Logger;
-  const ptahAPI = { agent: { spawn } } as unknown as PtahAPI;
-  return { dispatcher: new AgentToolDispatcher(ptahAPI, logger), spawn };
+  const ptahAPI = {
+    route,
+    agent: {
+      spawn,
+      status: jest.fn().mockResolvedValue({ status: 'running' }),
+      ...admission,
+    },
+  } as unknown as PtahAPI;
+  return { dispatcher: new AgentToolDispatcher(ptahAPI, logger), spawn, logger };
 }
 
 describe('AgentToolDispatcher — agent_spawn schema', () => {
+  it('includes the stdio routing bypass in the admitted slow-start reply', async () => {
+    jest.useFakeTimers();
+    try {
+      const ticket = { agentId: 'a1', startedAt: '2026-01-01T00:00:00.000Z' };
+      const markSpawnReplied = jest.fn().mockReturnValue(true);
+      const executeSpawn = jest.fn(() => new Promise<never>(() => undefined));
+      const { dispatcher } = createHarness(undefined, {
+        beginSpawn: jest.fn().mockReturnValue(ticket),
+        executeSpawn,
+        markSpawnReplied,
+      });
+      const response = dispatcher.dispatch('agent_spawn', request, {
+        task: 'Slow review', cli: 'codex', pinReason: 'stdio justification',
+      });
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(markSpawnReplied).toHaveBeenCalledWith(ticket);
+      expect(executeSpawn).toHaveBeenCalledTimes(1);
+      expect(toolResult(await response)).toMatchObject({
+        structuredContent: { status: 'starting', routingBypass: { pinReason: 'stdio justification' } },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('fails the second admitted ticket when a deduped retry throws before its gate', async () => {
+    const first = { agentId: 'first', startedAt: '2026-01-01T00:00:00.000Z' };
+    const second = { ...first, agentId: 'second' };
+    const error = new Error('model preview failed');
+    const beginSpawn = jest.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const executeSpawn = jest.fn().mockResolvedValue({ ...first, cli: 'codex', status: 'running' });
+    const failSpawn = jest.fn();
+    const spawnLimitModel = jest.fn().mockReturnValueOnce(undefined).mockImplementationOnce(() => {
+      throw error;
+    });
+    const { dispatcher } = createHarness(undefined, { beginSpawn, executeSpawn, failSpawn, spawnLimitModel });
+    jest.spyOn(dispatcher['spawnDedupe'], 'run').mockImplementationOnce(async (_scope, _root, _args, start) => ({
+      // Invoke the same start callback twice to exercise its attempt scope.
+      promise: start().then(() => start()),
+      replay: false,
+    }));
+
+    const response = await dispatcher.dispatch('agent_spawn', request, {
+      task: 'Retry', cli: 'codex', pinReason: 'retry justification',
+    });
+    expect(toolResult(response).isError).toBe(true);
+    expect(toolResult(response).structuredContent).not.toHaveProperty('routingBypass');
+    expect(beginSpawn).toHaveBeenCalledTimes(2);
+    expect(executeSpawn).toHaveBeenCalledTimes(1);
+    expect(failSpawn).toHaveBeenCalledTimes(1);
+    expect(failSpawn).toHaveBeenCalledWith(second, error);
+  });
+
+  it.each(['off', 'advise', 'enforce'] as const)('keeps unpinned stdio native with no ranking in %s', async (policy) => {
+    const rankForSpawn = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+    if (policy === 'off') rankForSpawn.mockImplementation(() => { throw new Error('must not rank'); });
+    const { dispatcher, spawn } = createHarness({ readSpawnRoutingPolicy: () => policy, rankForSpawn });
+    const result = await dispatcher.dispatch('agent_spawn', request, { task: 'native' });
+    expect(toolResult(result).isError).toBeUndefined();
+    expect(spawn.mock.calls[0]?.[0].cli).toBeUndefined();
+    expect(rankForSpawn).toHaveBeenCalledTimes(policy === 'off' ? 0 : 1);
+    expect(toolResult(result).structuredContent).not.toHaveProperty('routingBypass');
+  });
+
+  it('uses a chosen route in one deduped stdio attempt', async () => {
+    const facts = {
+      routeId: 'ranked', phaseId: 'spawn', laneId: 'codex', model: 'default',
+      effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
+    };
+    const rankForSpawn = jest.fn().mockResolvedValue({
+      kind: 'chosen', executor: { cli: 'codex' }, facts, alternative: null,
+    });
+    const { dispatcher, spawn } = createHarness({ rankForSpawn });
+    const args = { task: 'choose' };
+    const [first] = await Promise.all([
+      dispatcher.dispatch('agent_spawn', request, args),
+      dispatcher.dispatch('agent_spawn', request, args),
+    ]);
+    expect(rankForSpawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ cli: 'codex', route: { routeId: 'ranked' } });
+    expect(toolResult(first).structuredContent?.['routing']).toEqual({ facts, alternative: null });
+  });
+
+  it('refuses an unjustified enforce pin and exposes a reason only in the bypass', async () => {
+    const { dispatcher, spawn, logger } = createHarness({ readSpawnRoutingPolicy: () => 'enforce' });
+    const args = { task: 'nested', cli: 'codex' };
+    const refused = await dispatcher.dispatch('agent_spawn', request, { ...args, force: true });
+    expect(toolResult(refused).isError).toBe(true);
+    expect(spawn).not.toHaveBeenCalled();
+    const reason = 'stdio private justification';
+    const started = await dispatcher.dispatch('agent_spawn', request, { ...args, pinReason: ' ' + reason + ' ' });
+    expect(toolResult(started).structuredContent?.['routingBypass']).toMatchObject({ pinReason: reason });
+    expect(JSON.stringify(spawn.mock.calls)).not.toContain(reason);
+    expect(JSON.stringify([logger.debug, logger.info, logger.warn, logger.error].map(
+      (log) => (log as jest.Mock).mock.calls,
+    ))).not.toContain(reason);
+  });
+
+  it('replays retries, shares concurrent calls, and lets force start another lane', async () => {
+    const { dispatcher, spawn } = createHarness();
+    const args = { task: 'retry on stdio', idempotencyKey: 'retry-key' };
+    const [first, concurrent] = await Promise.all([
+      dispatcher.dispatch('agent_spawn', request, args),
+      dispatcher.dispatch('agent_spawn', request, args),
+    ]);
+    const retry = await dispatcher.dispatch('agent_spawn', request, args);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(toolResult(first).isError).not.toBe(true);
+    expect(toolResult(concurrent).isError).not.toBe(true);
+    expect(JSON.stringify(toolResult(retry))).toContain('a1');
+    await dispatcher.dispatch('agent_spawn', request, { ...args, force: true });
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses arguments as well as the explicit key', async () => {
+    const { dispatcher, spawn } = createHarness();
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'first',
+      idempotencyKey: 'same',
+    });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'second',
+      idempotencyKey: 'same',
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives concurrent callers the same reply when the shared spawn fails', async () => {
+    const { dispatcher, spawn } = createHarness();
+    spawn.mockRejectedValue(
+      new AgentRoleError('role_read_failed', 'cannot read roles'),
+    );
+    const args = { task: 'shared failure', cli: 'codex' };
+    const [first, follower] = await Promise.all([
+      dispatcher.dispatch('agent_spawn', request, args),
+      dispatcher.dispatch('agent_spawn', request, args),
+    ]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(toolResult(first).isError).toBe(true);
+    expect(JSON.stringify(toolResult(follower))).toBe(
+      JSON.stringify(toolResult(first)),
+    );
+  });
+
+  it('forwards task kind and ignores caller routing attribution', async () => {
+    const { dispatcher, spawn } = createHarness();
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'Review',
+      taskKind: 'review',
+    });
+    expect(spawn.mock.calls[0]?.[0].routingSource).toBeUndefined();
+    await dispatcher.dispatch('agent_spawn', request, { task: 'Review' });
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({
+      taskKind: 'review',
+    });
+    expect(spawn.mock.calls[0]?.[0].routingSource).toBeUndefined();
+    expect(spawn.mock.calls[1]?.[0].taskKind).toBeUndefined();
+    expect(spawn.mock.calls[1]?.[0].routingSource).toBeUndefined();
+  });
+
+  it('dispatches route_decide and outcome_report to their handlers', async () => {
+    const { dispatcher } = createHarness();
+    const route = await dispatcher.dispatch('route_decide', request, {});
+    const outcome = await dispatcher.dispatch('outcome_report', request, {});
+    expect(toolResult(route)).toMatchObject({ isError: true });
+    expect(toolResult(outcome)).toMatchObject({
+      isError: true,
+      structuredContent: { ptah_code: 'mcp_invalid_tool_args' },
+    });
+  });
+
+  it('serves valid route and outcome calls', async () => {
+    const { dispatcher } = createHarness();
+    const decide = jest
+      .fn()
+      .mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as Logger;
+    const api = { route: { decide } } as unknown as PtahAPI;
+    const routeDispatcher = new AgentToolDispatcher(api, logger);
+    const route = await routeDispatcher.dispatch('route_decide', request, {
+      stage: 'pre-flight',
+      request: 'ship the parser',
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(toolResult(route).isError).toBeFalsy();
+    const outcome = await dispatcher.dispatch('outcome_report', request, {
+      kind: 'review',
+      target: { runId: 'subagent:a1' },
+      verdict: 'approved',
+    });
+    expect(toolResult(outcome).isError).toBeFalsy();
+  });
+
+  it('answers a throwing outcome store resolver with a tool error (P6 re-review N-2)', async () => {
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as Logger;
+    const dispatcher = new AgentToolDispatcher(
+      {} as PtahAPI,
+      logger,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => {
+        throw new Error('STATE_STORAGE is not registered');
+      },
+    );
+    const response = await dispatcher.dispatch('outcome_report', request, {
+      kind: 'review',
+      target: { runId: 'subagent:a1' },
+      verdict: 'approved',
+    });
+    expect(response?.error).toBeUndefined();
+    expect(toolResult(response)).toMatchObject({
+      isError: true,
+      structuredContent: { ptah_code: 'mcp_tool_failed' },
+    });
+  });
+
+  it('accepts boolean force without forwarding it to the spawn API', async () => {
+    const { dispatcher, spawn } = createHarness();
+    const response = await dispatcher.dispatch('agent_spawn', request, {
+      task: 'Do the thing',
+      force: true,
+    });
+
+    expect(toolResult(response).isError).toBeUndefined();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[0]).not.toHaveProperty('force');
+  });
+
+  it('rejects a non-boolean force before spawning', async () => {
+    const { dispatcher, spawn } = createHarness();
+    const response = await dispatcher.dispatch('agent_spawn', request, {
+      task: 'Do the thing',
+      force: 'true',
+    });
+
+    expect(toolResult(response).isError).toBe(true);
+    expect(spawn).not.toHaveBeenCalled();
+  });
   it.each([...SYSTEM_CLI_TYPES])('accepts cli: %s', async (cli) => {
     const { dispatcher, spawn } = createHarness();
 
@@ -71,7 +342,10 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     });
 
     expect(toolResult(response).isError).toBeUndefined();
-    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli }));
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ cli }),
+      undefined,
+    );
   });
 
   it('accepts cli: antigravity specifically', async () => {
@@ -85,6 +359,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     expect(toolResult(response).isError).toBeUndefined();
     expect(spawn).toHaveBeenCalledWith(
       expect.objectContaining({ cli: 'antigravity', task: 'Do the thing' }),
+      undefined,
     );
   });
 
@@ -138,6 +413,7 @@ describe('AgentToolDispatcher — agent_spawn role', () => {
 
     expect(spawn).toHaveBeenCalledWith(
       expect.objectContaining({ task: 'Review', role: 'reviewer' }),
+      undefined,
     );
   });
 
@@ -330,6 +606,35 @@ describe('AgentToolDispatcher — agent_list roles', () => {
     expect(out.text).toMatch(/role delivery: preamble\/task-prompt/);
   });
 
+  it('lists only the user-file roster it receives and adds no built-in names', async () => {
+    const { dispatcher } = createListHarness(
+      jest.fn().mockResolvedValue(['reviewer']),
+    );
+
+    const out = listResult(
+      await dispatcher.dispatch('agent_list', request, {}),
+    );
+
+    expect(out.structuredContent).toMatchObject({ roles: ['reviewer'] });
+    expect(out.text).toMatch(/Roles in this workspace: reviewer/);
+    expect(out.text).not.toMatch(/senior-tester|backend-developer|team-leader/);
+  });
+
+  it('forwards a user role name on spawn', async () => {
+    const { dispatcher, spawn } = createHarness();
+
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'Review the diff',
+      cli: 'antigravity',
+      role: 'reviewer',
+    });
+
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ role: 'reviewer' }),
+      undefined,
+    );
+  });
+
   it('returns an empty role list when none were generated', async () => {
     const { dispatcher } = createListHarness(jest.fn().mockResolvedValue([]));
 
@@ -387,35 +692,108 @@ describe('AgentToolDispatcher — agent_list roles', () => {
  * miss rather than fall back, so a stale `instruction` key is corrected rather
  * than silently dropped.
  */
-function createMessagingHarness(callerAgentId?: string): {
+function createMessagingHarness(
+  callerAgentId?: string,
+  callerSessionId?: string,
+  reportResult: Record<string, unknown> = {
+    delivered: true,
+    parentSessionId: 'sess-1',
+  },
+): {
   dispatcher: AgentToolDispatcher;
   message: jest.Mock;
+  messageStatus: jest.Mock;
   report: jest.Mock;
 } {
   const message = jest.fn().mockResolvedValue({ mode: 'steer' });
-  const report = jest
-    .fn()
-    .mockResolvedValue({ delivered: true, parentSessionId: 'sess-1' });
+  const messageStatus = jest.fn().mockResolvedValue({ status: 'delivered' });
+  const report = jest.fn().mockResolvedValue(reportResult);
   const logger = {
     info: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
     debug: jest.fn(),
   } as unknown as Logger;
-  const ptahAPI = { agent: { message, report } } as unknown as PtahAPI;
+  const ptahAPI = {
+    agent: { message, messageStatus, report },
+  } as unknown as PtahAPI;
   return {
     dispatcher: new AgentToolDispatcher(
       ptahAPI,
       logger,
-      undefined,
+      callerSessionId,
       callerAgentId,
     ),
     message,
+    messageStatus,
     report,
   };
 }
 
 describe('AgentToolDispatcher — agent_message', () => {
+  it('forwards explicit steer and serves a status receipt', async () => {
+    const { dispatcher, message, messageStatus } = createMessagingHarness();
+    await dispatcher.dispatch('agent_message', request, {
+      agentId: 'a1',
+      message: 'go',
+      delivery: 'steer',
+    });
+    expect(message).toHaveBeenCalledWith(
+      'a1',
+      'go',
+      'steer',
+      undefined,
+      undefined,
+    );
+    const id = '11111111-1111-4111-8111-111111111111';
+    const response = await dispatcher.dispatch(
+      'agent_message_status',
+      request,
+      { agentId: 'a1', messageId: id },
+    );
+    expect(messageStatus).toHaveBeenCalledWith('a1', id);
+    expect(toolResult(response).structuredContent).toMatchObject({
+      status: 'delivered',
+    });
+  });
+
+  it('returns an mcp_tool_failed error when agent_message_status rejects inside toolSuccess', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const messageStatus = jest.fn().mockResolvedValue({
+      status: 'failed',
+      reason: 'rejected',
+      lastError: 'x'.repeat(20_000),
+    });
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as Logger;
+    const dispatcher = new AgentToolDispatcher(
+      { agent: { messageStatus } } as unknown as PtahAPI,
+      logger,
+      undefined,
+      undefined,
+      () => Date.now(),
+      () => {
+        throw new Error('spool root unavailable');
+      },
+    );
+    const response = await dispatcher.dispatch(
+      'agent_message_status',
+      request,
+      {
+        agentId: 'a1',
+        messageId: id,
+      },
+    );
+    expect(toolResult(response).isError).toBe(true);
+    expect(toolResult(response).structuredContent).toEqual({
+      ptah_code: 'mcp_tool_failed',
+      tool: 'agent_message_status',
+    });
+  });
   it('handles the tool name', () => {
     expect(createMessagingHarness().dispatcher.handles('agent_message')).toBe(
       true,
@@ -428,7 +806,13 @@ describe('AgentToolDispatcher — agent_message', () => {
       agentId: 'a1',
       message: 'switch to the other branch',
     });
-    expect(message).toHaveBeenCalledWith('a1', 'switch to the other branch');
+    expect(message).toHaveBeenCalledWith(
+      'a1',
+      'switch to the other branch',
+      undefined,
+      undefined,
+      undefined,
+    );
     expect(toolResult(response).isError).toBeUndefined();
     expect(toolResult(response).structuredContent).toMatchObject({
       agentId: 'a1',
@@ -484,6 +868,20 @@ describe('AgentToolDispatcher — agent_report', () => {
     });
   });
 
+  it('passes an explicit closing-report flag to the agent router', async () => {
+    const { dispatcher, report } = createMessagingHarness('agent-from-url');
+    await dispatcher.dispatch('agent_report', request, {
+      message: 'closing',
+      final: true,
+    });
+    expect(report).toHaveBeenCalledWith({
+      agentId: 'agent-from-url',
+      message: 'closing',
+      summary: undefined,
+      final: true,
+    });
+  });
+
   it('REJECTS a sender-supplied agentId', async () => {
     // Accepting one would let any agent report as any other agent.
     const { dispatcher, report } = createMessagingHarness('agent-from-url');
@@ -510,6 +908,103 @@ describe('AgentToolDispatcher — agent_report', () => {
     });
   });
 
+  it('lane identity wins over the launcher session id', async () => {
+    const { dispatcher, report } = createMessagingHarness(
+      'lane-1',
+      'host-session',
+    );
+    await dispatcher.dispatch('agent_report', request, { message: 'm' });
+    expect(report).toHaveBeenCalledWith({
+      agentId: 'lane-1',
+      message: 'm',
+      summary: undefined,
+    });
+  });
+
+  it('reports as a child session when only the launcher session id is set', async () => {
+    const { dispatcher, report } = createMessagingHarness(
+      undefined,
+      '  child-session  ',
+    );
+    await dispatcher.dispatch('agent_report', request, {
+      message: 'm',
+      summary: 's',
+      final: true,
+    });
+    // No `final`: children ignore it.
+    expect(report).toHaveBeenCalledWith({
+      childSessionId: 'child-session',
+      message: 'm',
+      summary: 's',
+    });
+  });
+
+  it('refuses with the unattributed sentence when neither id is set', async () => {
+    const { dispatcher, report } = createMessagingHarness(undefined, '   ');
+    const response = await dispatcher.dispatch('agent_report', request, {
+      message: 'm',
+    });
+    expect(report).not.toHaveBeenCalled();
+    expect(toolResult(response).structuredContent).toMatchObject({
+      delivered: false,
+      reason: 'unattributed-caller',
+    });
+    expect(JSON.stringify(response)).toContain(
+      'child session identity could not be verified',
+    );
+  });
+
+  it('never accepts a child session id from the arguments', async () => {
+    const { dispatcher, report } = createMessagingHarness(undefined, 'host');
+    const response = await dispatcher.dispatch('agent_report', request, {
+      childSessionId: 'someone-else',
+      message: 'm',
+    });
+    expect(report).not.toHaveBeenCalled();
+    expect(toolResult(response).isError).toBe(true);
+    expect(JSON.stringify(response)).toContain(
+      'There is no \\"agentId\\" argument',
+    );
+  });
+
+  it('renders a queued result and returns queued/receiptId structured', async () => {
+    const { dispatcher } = createMessagingHarness(undefined, 'child', {
+      delivered: false,
+      queued: true,
+      receiptId: 'rcpt-1',
+    });
+    const response = await dispatcher.dispatch('agent_report', request, {
+      message: 'm',
+    });
+    expect(toolResult(response).structuredContent).toEqual({
+      delivered: false,
+      queued: true,
+      receiptId: 'rcpt-1',
+    });
+    const text = JSON.stringify(response);
+    expect(text).toContain('Report Queued');
+    expect(text).toContain('rcpt-1');
+  });
+
+  it('passes the receipt state of a stored report through structured content', async () => {
+    const { dispatcher } = createMessagingHarness(undefined, 'child', {
+      delivered: false,
+      queued: true,
+      receiptId: 'rcpt-2',
+      receiptState: 'blocked-retryable',
+    });
+    const response = await dispatcher.dispatch('agent_report', request, {
+      message: 'm',
+    });
+    expect(toolResult(response).structuredContent).toEqual({
+      delivered: false,
+      queued: true,
+      receiptId: 'rcpt-2',
+      receiptState: 'blocked-retryable',
+    });
+    expect(JSON.stringify(response)).toContain('blocked-retryable');
+  });
+
   it('rejects a summary longer than 200 characters', async () => {
     const { dispatcher, report } = createMessagingHarness('a1');
     const response = await dispatcher.dispatch('agent_report', request, {
@@ -518,5 +1013,449 @@ describe('AgentToolDispatcher — agent_report', () => {
     });
     expect(report).not.toHaveBeenCalled();
     expect(toolResult(response).isError).toBe(true);
+  });
+});
+
+describe('AgentToolDispatcher — result budget', () => {
+  // Every spooling call is pointed at a throw-away root through the
+  // dispatcher's own `spoolRoot` argument; nothing is written to the
+  // system temp directory's .ptah or to the repository's.
+  let spoolRoot: string;
+
+  beforeEach(() => {
+    spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-stdio-budget-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(spoolRoot, { recursive: true, force: true });
+  });
+
+  type StopResult = Parameters<typeof formatAgentStop>[0];
+
+  function createStopHarness(stop: jest.Mock): AgentToolDispatcher {
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as Logger;
+    const ptahAPI = { agent: { stop } } as unknown as PtahAPI;
+    return new AgentToolDispatcher(
+      ptahAPI,
+      logger,
+      undefined,
+      undefined,
+      () => Date.now(),
+      () => spoolRoot,
+    );
+  }
+
+  function textOf(response: MCPResponse | null): string {
+    const result = (response?.result ?? {}) as {
+      content?: Array<{ type: string; text?: string }>;
+    };
+    return result.content?.find((c) => c.type === 'text')?.text ?? '';
+  }
+
+  function spoolFiles(): string[] {
+    const dir = path.join(spoolRoot, '.ptah', 'tmp', 'mcp-out');
+    return fs.existsSync(dir)
+      ? fs
+          .readdirSync(dir)
+          .filter((n) => n !== '.gitignore')
+          .map((name) => path.join(dir, name))
+      : [];
+  }
+
+  it('bounds an oversized success to the declared budget, names the reducer and spool file, and spools the raw text byte-equal', async () => {
+    const stopped = {
+      agentId: 'a1',
+      cli: 'claude',
+      status: 'stopped',
+      cliSessionId: `MARK-${'c'.repeat(200_000)}`,
+    } as unknown as StopResult;
+    const dispatcher = createStopHarness(jest.fn().mockResolvedValue(stopped));
+
+    const response = await dispatcher.dispatch('agent_stop', request, {
+      agentId: 'a1',
+    });
+
+    const text = textOf(response);
+    const budget = getToolResultBudget('ptah_agent_stop');
+    expect(toolResult(response).isError).toBeUndefined();
+    expect(text.length).toBeLessThanOrEqual(budget.chars);
+    expect(countTokensPiecewise(text)).toBeLessThanOrEqual(budget.tokens);
+    expect(text).toMatch(/\[reduced: [^\]]+ — full output: [^\]]+\]$/);
+    const files = spoolFiles();
+    expect(files).toHaveLength(1);
+    expect(text).toContain(path.basename(files[0]));
+    expect(fs.readFileSync(files[0], 'utf8')).toBe(formatAgentStop(stopped));
+    // Structured data is passed through unchanged, as before.
+    expect(toolResult(response).structuredContent).toEqual({
+      agentId: 'a1',
+      cli: 'claude',
+      status: 'stopped',
+    });
+  });
+
+  it('returns a success within the budget byte-for-byte and spools nothing', async () => {
+    const stopped = {
+      agentId: 'a1',
+      cli: 'claude',
+      status: 'stopped',
+      exitCode: 0,
+    } as unknown as StopResult;
+    const dispatcher = createStopHarness(jest.fn().mockResolvedValue(stopped));
+
+    const response = await dispatcher.dispatch('agent_stop', request, {
+      agentId: 'a1',
+    });
+
+    expect(textOf(response)).toBe(formatAgentStop(stopped));
+    expect(spoolFiles()).toHaveLength(0);
+  });
+
+  it('leaves an error result un-budgeted, as the HTTP surface does', async () => {
+    const detail = 'e'.repeat(20_000);
+    const dispatcher = createStopHarness(
+      jest.fn().mockRejectedValue(new Error(detail)),
+    );
+
+    const response = await dispatcher.dispatch('agent_stop', request, {
+      agentId: 'a1',
+    });
+
+    expect(toolResult(response).isError).toBe(true);
+    expect(textOf(response)).toBe(`agent_stop failed: ${detail}`);
+    expect(spoolFiles()).toHaveLength(0);
+  });
+});
+
+describe('AgentToolDispatcher — oversized replies (review r3: R3-01, R3-05)', () => {
+  let spoolRoot: string;
+
+  beforeEach(() => {
+    spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-stdio-reply-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(spoolRoot, { recursive: true, force: true });
+  });
+
+  function createDispatcher(agent: Partial<PtahAPI['agent']>): {
+    dispatcher: AgentToolDispatcher;
+  } {
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as unknown as Logger;
+    const ptahAPI = { agent, route: { readSpawnRoutingPolicy: () => 'off' } } as unknown as PtahAPI;
+    return {
+      dispatcher: new AgentToolDispatcher(
+        ptahAPI,
+        logger,
+        undefined,
+        undefined,
+        () => Date.now(),
+        () => spoolRoot,
+      ),
+    };
+  }
+
+  function resultOf(response: MCPResponse | null): {
+    text: string;
+    isError?: boolean;
+    structuredContent?: Record<string, unknown>;
+  } {
+    const result = (response?.result ?? {}) as {
+      content?: Array<{ type: string; text?: string }>;
+      isError?: boolean;
+      structuredContent?: Record<string, unknown>;
+    };
+    return {
+      text: result.content?.find((c) => c.type === 'text')?.text ?? '',
+      isError: result.isError,
+      structuredContent: result.structuredContent,
+    };
+  }
+
+  /** Ordinary prose paragraphs — the shape of a real agent reply. */
+  function paragraphs(chars: number): string {
+    const sentence =
+      'The reviewer traced the budget layer and confirmed the reply keeps its substance. ';
+    const out: string[] = [];
+    let length = 0;
+    while (length < chars) {
+      const paragraph = sentence.repeat(4).trimEnd();
+      out.push(paragraph);
+      length += paragraph.length + 2;
+    }
+    return out.join('\n\n');
+  }
+
+  function messageText(agentId: string, detail: string): string {
+    return formatAgentMessage({ agentId, mode: 'steer', detail });
+  }
+
+  const budget = getToolResultBudget('ptah_agent_message');
+
+  describe('R3-01: an agent reply is preformatted text, not outlined Markdown', () => {
+    it('keeps the marker and a prefix of a 20 KB single-run detail (the reviewer probe)', async () => {
+      const detail = 'MARK-small-' + 'e'.repeat(20_000);
+      const message = jest.fn().mockResolvedValue({ mode: 'steer', detail });
+      const { dispatcher } = createDispatcher({ message });
+
+      const { text, isError } = resultOf(
+        await dispatcher.dispatch('agent_message', request, {
+          agentId: 'a1',
+          message: 'hi',
+        }),
+      );
+
+      const raw = messageText('a1', detail);
+      expect(isError).toBeUndefined();
+      expect(text.length).toBeLessThanOrEqual(budget.chars);
+      expect(countTokensPiecewise(text)).toBeLessThanOrEqual(budget.tokens);
+      expect(text).toContain('MARK-small-');
+      // A single 20,000-char run counts one token per byte, so the token
+      // budget, not the char budget, sizes this prefix.
+      const markerEnd = raw.indexOf('MARK-small-') + 'MARK-small-'.length;
+      expect(text.startsWith(raw.slice(0, markerEnd + 1000))).toBe(true);
+      expect(text).toMatch(/\[reduced: none — partial, cut [^\]]+\]$/);
+    });
+
+    it('keeps a budget-sized prefix of a 20 KB prose reply, and spools the raw text byte-equal', async () => {
+      const detail = `MARK-prose ${paragraphs(20_000)}`;
+      const message = jest.fn().mockResolvedValue({ mode: 'steer', detail });
+      const { dispatcher } = createDispatcher({ message });
+
+      const { text } = resultOf(
+        await dispatcher.dispatch('agent_message', request, {
+          agentId: 'a1',
+          message: 'hi',
+        }),
+      );
+
+      const raw = messageText('a1', detail);
+      expect(text.length).toBeLessThanOrEqual(budget.chars);
+      expect(countTokensPiecewise(text)).toBeLessThanOrEqual(budget.tokens);
+      expect(text).toContain('MARK-prose');
+      // Most of the 8,000-char budget is the reply itself, not an outline.
+      expect(text.startsWith(raw.slice(0, 5000))).toBe(true);
+      expect(text).toMatch(/\[reduced: none — partial, cut [^\]]+\]$/);
+      const dir = path.join(spoolRoot, '.ptah', 'tmp', 'mcp-out');
+      const textSpool = fs
+        .readdirSync(dir)
+        .map((name) => path.join(dir, name))
+        .find((file) => text.includes(path.basename(file)));
+      expect(textSpool).toBeDefined();
+      expect(fs.readFileSync(textSpool as string, 'utf8')).toBe(raw);
+    });
+
+    it('still bounds a reply above the outline cap (300 KB), marker kept', async () => {
+      const detail = `MARK-large ${paragraphs(300_000)}`;
+      const message = jest.fn().mockResolvedValue({ mode: 'steer', detail });
+      const { dispatcher } = createDispatcher({ message });
+
+      const { text } = resultOf(
+        await dispatcher.dispatch('agent_message', request, {
+          agentId: 'a1',
+          message: 'hi',
+        }),
+      );
+
+      expect(text.length).toBeLessThanOrEqual(budget.chars);
+      expect(countTokensPiecewise(text)).toBeLessThanOrEqual(budget.tokens);
+      expect(text).toContain('MARK-large');
+      expect(text).toMatch(/\[reduced: none — partial, cut [^\]]+\]$/);
+    });
+  });
+
+  describe('R3-05: structuredContent is held to the same budget', () => {
+    /** The bounded structured result: valid JSON, within the budget, recoverable. */
+    function expectBoundedStructured(
+      structured: Record<string, unknown> | undefined,
+      original: Record<string, unknown>,
+    ): Record<string, unknown> {
+      expect(structured).toBeDefined();
+      const value = structured as Record<string, unknown>;
+      const json = JSON.stringify(value);
+      expect(json.length).toBeLessThanOrEqual(budget.chars);
+      expect(countTokensPiecewise(json)).toBeLessThanOrEqual(budget.tokens);
+      const note = value['ptah_truncation'] as Record<string, unknown>;
+      expect(note).toMatchObject({
+        truncated: true,
+        limitChars: budget.chars,
+      });
+      const fullStructured = note['fullStructuredContent'];
+      expect(typeof fullStructured).toBe('string');
+      expect(
+        JSON.parse(fs.readFileSync(fullStructured as string, 'utf8')),
+      ).toEqual(original);
+      return value;
+    }
+
+    it('agent_message: keeps agentId and mode, cuts the long detail to a prefix, names both spool files', async () => {
+      const detail = 'MARK-small-' + 'e'.repeat(20_000);
+      const message = jest.fn().mockResolvedValue({ mode: 'steer', detail });
+      const { dispatcher } = createDispatcher({ message });
+
+      const { text, structuredContent } = resultOf(
+        await dispatcher.dispatch('agent_message', request, {
+          agentId: 'a1',
+          message: 'hi',
+        }),
+      );
+
+      const value = expectBoundedStructured(structuredContent, {
+        agentId: 'a1',
+        mode: 'steer',
+        detail,
+      });
+      expect(value).toMatchObject({ agentId: 'a1', mode: 'steer' });
+      const shownDetail = value['detail'] as string;
+      expect(shownDetail.startsWith('MARK-small-')).toBe(true);
+      expect(detail.startsWith(shownDetail)).toBe(true);
+      const note = value['ptah_truncation'] as Record<string, unknown>;
+      expect(note['omittedFields']).toEqual([]);
+      expect(note['cutFields']).toEqual({
+        detail: { shown: shownDetail.length, total: detail.length },
+      });
+      expect(typeof note['fullText']).toBe('string');
+      expect(text).toContain(path.basename(note['fullText'] as string));
+    });
+
+    it('agent_status: keeps each shown agent’s identifiers and the shown/total counts', async () => {
+      const agents = Array.from({ length: 400 }, (_, i) => ({
+        agentId: `agent-${i}`,
+        cli: 'claude',
+        status: 'running',
+        task: 't'.repeat(200),
+        startedAt: new Date(0).toISOString(),
+        messagingMode: 'steer',
+      }));
+      const status = jest.fn().mockResolvedValue(agents);
+      const { dispatcher } = createDispatcher({ status });
+
+      const { structuredContent } = resultOf(
+        await dispatcher.dispatch('agent_status', request, {}),
+      );
+
+      const value = expectBoundedStructured(structuredContent, { agents });
+      const shown = value['agents'] as Array<Record<string, unknown>>;
+      expect(shown.length).toBeGreaterThan(0);
+      expect(shown[0]).toMatchObject({
+        agentId: 'agent-0',
+        cli: 'claude',
+        status: 'running',
+      });
+      // The 200-char task is not an identifier and is left to the spool.
+      expect(shown[0]).not.toHaveProperty('task');
+      const note = value['ptah_truncation'] as Record<string, unknown>;
+      expect(note['lists']).toEqual({
+        agents: { shown: shown.length, total: 400 },
+      });
+    });
+
+    it('agent_list: keeps total and roles, and bounds the agents array', async () => {
+      const agents = Array.from({ length: 2000 }, (_, i) => ({
+        cli: `cli-${i}`,
+        installed: true,
+        messagingMode: 'steer',
+        providerName: 'p'.repeat(80),
+      }));
+      const list = jest.fn().mockResolvedValue(agents);
+      const listRoles = jest.fn().mockResolvedValue(['reviewer']);
+      const { dispatcher } = createDispatcher({ list, listRoles });
+
+      const { structuredContent } = resultOf(
+        await dispatcher.dispatch('agent_list', request, {}),
+      );
+
+      const value = expectBoundedStructured(structuredContent, {
+        agents,
+        total: 2000,
+        roles: ['reviewer'],
+      });
+      expect(value['total']).toBe(2000);
+      expect(value['roles']).toEqual(['reviewer']);
+      const shown = value['agents'] as Array<Record<string, unknown>>;
+      expect(shown[0]).toMatchObject({ cli: 'cli-0', installed: true });
+      const note = value['ptah_truncation'] as Record<string, unknown>;
+      expect(note['lists']).toEqual({
+        agents: { shown: shown.length, total: 2000 },
+        roles: { shown: 1, total: 1 },
+      });
+    });
+
+    it('agent_spawn with two long fields: the omitted field is disclosed and the JSON stays within both limits (review r4 R4-02: was 2,002 tokens)', async () => {
+      const spawned = {
+        agentId: 'a1',
+        cli: 'ptah-cli',
+        status: 'running',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        ptahCliId: 'p1',
+        ptahCliName: 'MARK-name-' + 'n'.repeat(20_000),
+        role: 'r'.repeat(200),
+      };
+      const spawn = jest.fn().mockResolvedValue(spawned);
+      const { dispatcher } = createDispatcher({ spawn });
+
+      const { isError, structuredContent } = resultOf(
+        await dispatcher.dispatch('agent_spawn', request, {
+          task: 'Do the thing',
+          ptahCliId: 'p1',
+        }),
+      );
+
+      expect(isError).toBeUndefined();
+      const spawnBudget = getToolResultBudget('ptah_agent_spawn');
+      const value = structuredContent as Record<string, unknown>;
+      const json = JSON.stringify(value);
+      expect(json.length).toBeLessThanOrEqual(spawnBudget.chars);
+      expect(countTokensPiecewise(json)).toBeLessThanOrEqual(
+        spawnBudget.tokens,
+      );
+      expect(JSON.parse(json)).toEqual(value);
+      expect(value).toMatchObject({
+        agentId: 'a1',
+        status: 'running',
+        ptahCliId: 'p1',
+      });
+      const note = value['ptah_truncation'] as Record<string, unknown>;
+      const omitted = note['omittedFields'] as string[];
+      const cut = note['cutFields'] as Record<string, unknown>;
+      for (const key of ['ptahCliName', 'role']) {
+        expect(key in cut || omitted.includes(key)).toBe(true);
+      }
+      expect(
+        JSON.parse(
+          fs.readFileSync(note['fullStructuredContent'] as string, 'utf8'),
+        ),
+      ).toEqual(spawned);
+    });
+
+    it('leaves a small result’s structuredContent unchanged and spools nothing', async () => {
+      const message = jest
+        .fn()
+        .mockResolvedValue({ mode: 'steer', detail: 'delivered' });
+      const { dispatcher } = createDispatcher({ message });
+
+      const { structuredContent } = resultOf(
+        await dispatcher.dispatch('agent_message', request, {
+          agentId: 'a1',
+          message: 'hi',
+        }),
+      );
+
+      expect(structuredContent).toEqual({
+        agentId: 'a1',
+        mode: 'steer',
+        detail: 'delivered',
+      });
+      expect(fs.existsSync(path.join(spoolRoot, '.ptah'))).toBe(false);
+    });
   });
 });

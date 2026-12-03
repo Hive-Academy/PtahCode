@@ -10,6 +10,14 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import {
+  killProcessTree,
+  runProcessToCompletion,
+  type IProcessSpawner,
+} from '@ptah-extension/platform-core';
+import type { Logger } from '@ptah-extension/vscode-core';
+
+const COMMAND_PATH_TIMEOUT_MS = 30_000;
 
 export interface ResolvedClaudeCliPath {
   /** Resolved path to cli.js that can be executed with node */
@@ -31,6 +39,16 @@ export interface ResolvedClaudeCliPath {
  *   cmd.exe /c "claude.cmd" args  (which buffers stdout)
  */
 export class ClaudeCliPathResolver {
+  /**
+   * @param processSpawner - runs `where`/`which` off the main thread when the
+   *   host provides one; otherwise they spawn inline.
+   * @param logger - records a lookup command that cannot start.
+   */
+  constructor(
+    private readonly processSpawner?: IProcessSpawner,
+    private readonly logger?: Logger,
+  ) {}
+
   /**
    * Resolve a Claude CLI installation path to the actual cli.js file
    *
@@ -215,16 +233,28 @@ export class ClaudeCliPathResolver {
   private async resolveCommandPath(
     commandName: string,
   ): Promise<string | null> {
+    if (this.processSpawner) {
+      return this.resolveCommandPathOffThread(this.processSpawner, commandName);
+    }
     return new Promise((resolve) => {
       const isWindows = os.platform() === 'win32';
       const command = isWindows ? 'where' : 'which';
 
       const child = spawn(command, [commandName], {
+        detached: !isWindows,
         stdio: 'pipe',
         shell: false,
+        windowsHide: true,
       });
 
       let stdout = '';
+      let settled = false;
+      const finish = (result: string | null): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
 
       child.stdout?.on('data', (data: Buffer) => {
         stdout += data.toString();
@@ -233,16 +263,61 @@ export class ClaudeCliPathResolver {
       child.on('close', (code: number) => {
         if (code === 0) {
           const paths = stdout.trim().split(/\r?\n/);
-          resolve(paths[0]?.trim() || null);
+          finish(paths[0]?.trim() || null);
         } else {
-          resolve(null);
+          finish(null);
         }
       });
 
       child.on('error', () => {
-        resolve(null);
+        finish(null);
       });
+
+      const timer = setTimeout(() => {
+        const whenSpawned = Promise.resolve(child.pid ?? null);
+        void whenSpawned.then((pid) => {
+          if (pid && !child.killed) {
+            void killProcessTree(pid);
+          }
+        });
+        finish(null);
+      }, COMMAND_PATH_TIMEOUT_MS);
+      timer.unref?.();
     });
+  }
+
+  /** {@link resolveCommandPath} through the host spawner, with the same results. */
+  private async resolveCommandPathOffThread(
+    spawner: IProcessSpawner,
+    commandName: string,
+  ): Promise<string | null> {
+    const isWindows = os.platform() === 'win32';
+    try {
+      const result = await runProcessToCompletion(
+        spawner,
+        {
+          command: isWindows ? 'where' : 'which',
+          args: [commandName],
+          env: process.env,
+          detached: !isWindows,
+        },
+        {
+          timeoutMs: COMMAND_PATH_TIMEOUT_MS,
+          // The default stopProcessTree reaps the tree, also for a late pid.
+        },
+      );
+      if (result.timedOut || result.exitCode !== 0) return null;
+      return result.stdout.trim().split(/\r?\n/)[0]?.trim() || null;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; the caller then treats the
+      // command as not found, as the inline path does for its 'error' event.
+      this.logger?.warn('[ClaudeCliPathResolver] Path lookup could not start', {
+        command: isWindows ? 'where' : 'which',
+        commandName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
   }
 
   /**

@@ -21,12 +21,13 @@
  *
  * **Three rules this shim exists to keep:**
  *
- * 1. **`kill()` also fires `process.kill(pid, signal)` directly.** The SDK
+ * 1. **`kill()` starts a direct stop from this thread.** The SDK
  *    registers a `process.on('exit')` sweep that SIGTERMs every live transport
  *    on host shutdown. That handler runs synchronously as the host dies, so a
  *    kill routed only through `postMessage` would never be drained by the
- *    worker and the CLI child would be orphaned. A kill arriving before the pid
- *    is known is queued and applied when `spawned` lands.
+ *    worker and the CLI child would be orphaned. Windows starts `taskkill`
+ *    synchronously; POSIX signals the pid directly. A kill arriving before the
+ *    pid is known is queued and applied when `spawned` lands.
  * 2. **`exitCode` stays `null` until the child actually exits.** The SDK gates
  *    every stdin write on `process.exitCode !== null`; reporting an exit code
  *    early turns a live session into "Cannot write to terminated process".
@@ -68,9 +69,18 @@ import {
   TOKENS,
   type DegradationReporter,
 } from '@ptah-extension/vscode-core';
+import {
+  LAUNCH_GUARD_REFUSED,
+  shouldUseWindowsJob,
+  WINDOWS_JOB_ENV_KEY,
+  launchGuardRefusal,
+} from '@ptah-extension/platform-core';
 import type {
   IProcessSpawner,
+  IWindowsJobAssigner,
+  WindowsJobHandle,
   ProcessSpawnRequest,
+  SpawnLaunchGuard,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
 import type {
@@ -84,11 +94,50 @@ import {
   type SpawnFailure,
   type SpawnWorkerLease,
   type StderrMode,
+  type StdioMode,
   type WorkerErrorMessage,
   type WorkerMessage,
 } from './spawn-worker-pool';
+import {
+  defaultOrphanCleanupDependencies,
+  scheduleWindowsOrphanCleanup,
+  type OrphanCleanupDependencies,
+} from '@ptah-extension/platform-core';
 
 const SERVICE_TAG = '[OffThreadProcessSpawner]';
+
+/** Launch taskkill before returning, including from the SDK's exit sweep. */
+function stopWindowsTree(pid: number, logger: Logger, fallback?: (timedOut: boolean) => void, onComplete?: () => void): void {
+  const fail = (error: Error, timedOut = false): void => {
+    logger.error(`${SERVICE_TAG} Process tree kill failed`, error);
+    fallback?.(timedOut);
+  };
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    fail(new Error(`Invalid process id for tree kill: ${pid}`));
+    onComplete?.();
+    return;
+  }
+  const systemRoot = process.env['SystemRoot'] ?? process.env['windir'];
+  const executable = systemRoot
+    ? String.raw`${systemRoot}\System32\taskkill.exe`
+    : 'taskkill';
+  try {
+    childProcess.execFile(executable, ['/PID', String(pid), '/T', '/F'],
+      { windowsHide: true, timeout: 3_000 }, (error, stdout, stderr) => {
+        try {
+          if (!error) return;
+          if (error.code === 128 ||
+              /not found|no running instance of the task/i.test(`${stdout}\n${stderr}`)) return;
+          fail(new Error(`taskkill failed: ${String(stderr).trim() || error.message}`, { cause: error }), error.killed === true);
+        } finally {
+          onComplete?.();
+        }
+      });
+  } catch (error: unknown) {
+    fail(error instanceof Error ? error : new Error(String(error)));
+    onComplete?.();
+  }
+}
 
 /** Set to `1` to bypass the worker and spawn inline (the SDK's own behaviour). */
 const INLINE_SPAWN_ENV_KEY = 'PTAH_SDK_INLINE_SPAWN';
@@ -121,6 +170,13 @@ export type SpawnTransport = 'worker' | 'inline';
 /** A `SpawnedProcess` that also says which thread spawned it. */
 export interface PtahSpawnedProcess extends SpawnedProcess {
   readonly transport: SpawnTransport;
+  /**
+   * True once the child's own `exit` was observed, including a signal death
+   * after `kill()`. Never true for the exit a worker handle synthesizes after
+   * losing its worker: that child may still be running. Read by
+   * `isChildExitProved` as termination proof for a named-account lease.
+   */
+  readonly exitObserved: boolean;
 }
 
 /**
@@ -132,14 +188,22 @@ export interface PtahSpawnedProcess extends SpawnedProcess {
 interface SpawnPlan {
   readonly command: string;
   readonly args: readonly string[];
+  readonly rootKind: 'claude' | 'process';
+  readonly windowsJobPolicy?: 'job' | 'no-job';
+  readonly windowsJobBinaryPath?: string;
   readonly cwd?: string;
   readonly env: Record<string, string>;
   /** Only the SDK seam forwards a signal; the port has no equivalent. */
   readonly signal?: AbortSignal;
   readonly detached: boolean;
+  readonly cleanupOrphanDescendants: boolean;
   readonly windowsHide: boolean;
   readonly windowsVerbatimArguments: boolean;
+  /** `'ignore'` creates no pipe at all; the handle's streams are then `null`. */
+  readonly stdioMode: StdioMode;
   readonly stderrMode: StderrMode;
+  /** Re-checked on the creating thread right before the child is created. */
+  readonly launchGuard?: SpawnLaunchGuard;
 }
 
 /** What `cross-spawn`'s parser returns. It is not in `@types/cross-spawn`. */
@@ -203,11 +267,12 @@ function stripUndefinedEnv(
  */
 class WorkerBackedProcess
   extends EventEmitter
-  implements PtahSpawnedProcess, SpawnedProcessHandle
+  implements SpawnedProcessHandle
 {
   readonly transport = 'worker' as const;
-  readonly stdin: Writable;
-  readonly stdout: Readable;
+  /** `null` for `stdioMode: 'ignore'`; see {@link hasStdioPipes}. */
+  readonly stdin: Writable | null;
+  readonly stdout: Readable | null;
   /** Present only for `stderrMode: 'stream'`; the SDK seam never asks for it. */
   readonly stderr: Readable | null;
   readonly whenSpawned: Promise<number | null>;
@@ -217,6 +282,7 @@ class WorkerBackedProcess
   private childPid: number | null = null;
   private resolveSpawned: ((pid: number | null) => void) | null = null;
   private pendingKill: NodeJS.Signals | null = null;
+  orphanCleanupDone?: Promise<void>;
   private killedFlag = false;
   private code: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
@@ -229,16 +295,19 @@ class WorkerBackedProcess
    */
   private abandoned = false;
   private closed = false;
-  private stdoutEnded = false;
+  private stdoutEnded: boolean;
   private stderrEnded: boolean;
   private graceTimer: NodeJS.Timeout | null = null;
   private readonly onAbort: () => void;
+  private rootStartedAt: number | null = null;
 
   constructor(
     private readonly plan: SpawnPlan,
     private readonly hooks: OffThreadSpawnHooks,
     pool: SpawnWorkerPool,
     private readonly onReleased: (target: WorkerBackedProcess) => void,
+    private readonly logger: Logger,
+    private readonly orphanCleanup: OrphanCleanupDependencies,
   ) {
     super();
     // An EventEmitter with no 'error' listener THROWS on emit. The SDK attaches
@@ -246,35 +315,25 @@ class WorkerBackedProcess
     // only covers the gap — and the gap is exactly where a spawn failure lands.
     this.on('error', () => undefined);
 
-    this.stdin = new Writable({
-      write: (chunk: Buffer, _encoding, callback) => {
-        const view = new Uint8Array(chunk);
-        this.post({ type: 'stdin', chunk: view }, [view.buffer]);
-        callback();
-      },
-      final: (callback) => {
-        this.post({ type: 'stdin-end' });
-        callback();
-      },
-    });
-    // Defence in depth: stdin is destroyed when the worker is lost, and a
-    // Writable 'error' with no listener would throw on the host's main loop.
-    // A failed write already reaches its caller through the write callback.
-    this.stdin.on('error', () => undefined);
-
-    this.stdout = new Readable({
-      read: () => {
-        this.post({ type: 'resume' });
-      },
-    });
+    const piped = plan.stdioMode === 'pipe';
+    this.stdin = piped ? this.createStdin() : null;
+    this.stdout = piped
+      ? new Readable({
+          read: () => {
+            this.post({ type: 'resume' });
+          },
+        })
+      : null;
 
     // No `read` implementation: nothing on the host can ask the child for more
     // stderr, and stderr is small enough that back-pressure is not worth a
     // second pause/resume channel.
     this.stderr =
-      plan.stderrMode === 'stream'
+      piped && plan.stderrMode === 'stream'
         ? new Readable({ read: () => undefined })
         : null;
+    // A stream that does not exist has nothing to drain.
+    this.stdoutEnded = this.stdout === null;
     this.stderrEnded = this.stderr === null;
 
     this.whenSpawned = new Promise<number | null>((resolve) => {
@@ -295,13 +354,18 @@ class WorkerBackedProcess
     this.post({
       type: 'spawn',
       command: plan.command,
+      ...(plan.windowsJobBinaryPath ? { windowsJobBinaryPath: plan.windowsJobBinaryPath, windowsJobPolicy: 'job' as const } : {}),
       args: [...plan.args],
       cwd: plan.cwd,
       env: plan.env,
+      stdioMode: plan.stdioMode,
       stderrMode: plan.stderrMode,
       detached: plan.detached,
       windowsHide: plan.windowsHide,
       windowsVerbatimArguments: plan.windowsVerbatimArguments,
+      ...(plan.launchGuard !== undefined
+        ? { launchGuard: plan.launchGuard }
+        : {}),
     });
 
     const signal = plan.signal;
@@ -309,6 +373,25 @@ class WorkerBackedProcess
       if (signal.aborted) this.onAbort();
       else signal.addEventListener('abort', this.onAbort, { once: true });
     }
+  }
+
+  private createStdin(): Writable {
+    const stdin = new Writable({
+      write: (chunk: Buffer, _encoding, callback) => {
+        const view = new Uint8Array(chunk);
+        this.post({ type: 'stdin', chunk: view }, [view.buffer]);
+        callback();
+      },
+      final: (callback) => {
+        this.post({ type: 'stdin-end' });
+        callback();
+      },
+    });
+    // Defence in depth: stdin is destroyed when the worker is lost, and a
+    // Writable 'error' with no listener would throw on the host's main loop.
+    // A failed write already reaches its caller through the write callback.
+    stdin.on('error', () => undefined);
+    return stdin;
   }
 
   get killed(): boolean {
@@ -322,6 +405,11 @@ class WorkerBackedProcess
   /** Mirrors `ChildProcess.signalCode`: the signal the child ended by, if any. */
   get signalCode(): NodeJS.Signals | null {
     return this.exitSignal;
+  }
+
+  /** Set only by a real `exit` message from the worker, never by {@link endAbnormally}. */
+  get exitObserved(): boolean {
+    return this.exitReported;
   }
 
   get pid(): number | undefined {
@@ -348,16 +436,14 @@ class WorkerBackedProcess
    * now and close out instead of waiting the drain grace for an end that will
    * never come — and signal the child directly, since no worker is left to.
    *
-   * On Windows `process.kill` ends only the named process, not its tree. Every
-   * tree-kill helper in the repo is private to another lib (or spawns
-   * `taskkill` on this thread), so that gap is recorded, not papered over here.
+   * On Windows the direct stop starts taskkill before the worker is released.
    */
   private onWorkerLost(error: Error): void {
     // SIGTERM when there is a live child to send it to; with no pid the thread
     // vanished before a child existed, and SIGKILL is the honest description.
     let signal: NodeJS.Signals = 'SIGKILL';
     if (!this.settled && this.childPid !== null) {
-      this.signalDirectly(this.childPid, 'SIGTERM');
+      this.signalDirectly(this.childPid, 'SIGTERM', true);
       signal = 'SIGTERM';
     }
     this.endAbnormally(signal, error);
@@ -380,7 +466,7 @@ class WorkerBackedProcess
    */
   private endAbnormally(signal: NodeJS.Signals, error: Error | null): void {
     this.abandoned = true;
-    this.stdin.destroy();
+    this.stdin?.destroy();
     if (!this.settled) {
       this.settled = true;
       this.markSignalDeath(signal);
@@ -398,7 +484,17 @@ class WorkerBackedProcess
   private onWorkerMessage(message: WorkerMessage): void {
     switch (message.type) {
       case 'spawned': {
+        // A future value can only shrink the cleanup window: a missed cleanup, never a wrong kill.
+        if (Number.isSafeInteger(message.startedAt) && message.startedAt > 0) {
+          this.rootStartedAt = message.startedAt;
+        }
         this.childPid = message.pid;
+        if (message.job?.ok === true && message.pid !== null) this.logger.debug(`[WindowsJob] assigned pid=${message.pid} root=${this.plan.rootKind}`);
+        if (message.job?.ok === false && message.pid !== null) {
+          const error = new Error(message.job.message);
+          if (message.job.stack) error.stack = message.job.stack;
+          this.logger.error(`[WindowsJob] assignment failed pid=${message.pid} root=${this.plan.rootKind}; snapshot cleanup active`, error);
+        }
         this.settleSpawned(message.pid);
         if (this.pendingKill !== null && this.childPid !== null) {
           const signal = this.pendingKill;
@@ -407,8 +503,12 @@ class WorkerBackedProcess
         }
         return;
       }
+      case 'job-close-error': {
+        this.logger.error(`[WindowsJob] close failed pid=${this.pid} root=${this.plan.rootKind}`, new Error(message.message));
+        return;
+      }
       case 'stdout': {
-        if (!this.stdout.push(Buffer.from(message.chunk))) {
+        if (this.stdout && !this.stdout.push(Buffer.from(message.chunk))) {
           this.post({ type: 'pause' });
         }
         return;
@@ -432,10 +532,22 @@ class WorkerBackedProcess
         return;
       }
       case 'exit': {
+        if (!this.settled && !this.killedFlag && this.plan.cleanupOrphanDescendants &&
+            this.rootStartedAt !== null) {
+          this.orphanCleanupDone = scheduleWindowsOrphanCleanup(
+            this.childPid, this.rootStartedAt, this.plan.detached,
+            (error) => this.logger.error(`${SERVICE_TAG} Orphan cleanup failed`, error),
+            this.orphanCleanup,
+          );
+        }
         this.finish(message.code, message.signal);
         return;
       }
       case 'error': {
+        if (message.code === 'TREE_KILL_FAILED') {
+          this.logger.error(`${SERVICE_TAG} Worker process tree kill failed`, rebuildError(message));
+          return;
+        }
         this.fail(rebuildError(message));
         return;
       }
@@ -492,7 +604,7 @@ class WorkerBackedProcess
   private endStdout(): void {
     if (this.stdoutEnded) return;
     this.stdoutEnded = true;
-    this.stdout.push(null);
+    this.stdout?.push(null);
   }
 
   private endStderr(): void {
@@ -511,7 +623,7 @@ class WorkerBackedProcess
       this.graceTimer = null;
       // The child's pipes may still be open inside the worker; do not lend it on.
       this.abandoned = true;
-      this.stdin.destroy();
+      this.stdin?.destroy();
       if (!this.exitReported) {
         // Settled by an error, never by an exit: the worker is terminated
         // below, so report it as the forced end it is.
@@ -567,15 +679,35 @@ class WorkerBackedProcess
    * Signal the child from THIS thread. See rule 1 in the file header: the SDK's
    * exit sweep runs as the host process dies, and a worker round trip does not
    * survive that.
+   *
+   * `rootFallback` is for a lost worker only: no thread is left to kill the
+   * root when taskkill fails, so the host does it. A live worker runs its own
+   * fallback. A taskkill that timed out proves nothing about the PID 3 s later,
+   * and the host cannot see the exit of this child, so that case only logs: a
+   * signal then could reach an unrelated process that reused the PID.
    */
-  private signalDirectly(pid: number, signal: NodeJS.Signals): void {
+  private signalDirectly(pid: number, signal: NodeJS.Signals, rootFallback = false): void {
+    if (process.platform === 'win32') {
+      if (this.exitReported || this.settled) return;
+      stopWindowsTree(pid, this.logger, rootFallback
+        ? (timedOut) => { if (!timedOut && !this.exitReported) this.killRoot(pid, signal); }
+        : undefined);
+      return;
+    }
+    this.killRoot(pid, signal);
+  }
+
+  private killRoot(pid: number, signal: NodeJS.Signals): void {
     try {
       process.kill(pid, signal);
     } catch (error: unknown) {
       // ESRCH means the child is already gone, which is the outcome we wanted.
       // Anything else is equally unactionable here — the 'exit'/'error' event
       // is what the caller reads.
-      void error;
+      if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ESRCH') {
+        this.logger.error(`${SERVICE_TAG} Process kill failed`,
+          error instanceof Error ? error : new Error(String(error)));
+      }
     }
   }
 
@@ -599,19 +731,36 @@ class WorkerBackedProcess
 /** The inline (blocking) path — exactly what the SDK's own spawner does. */
 class InlineProcess
   extends EventEmitter
-  implements PtahSpawnedProcess, SpawnedProcessHandle
+  implements SpawnedProcessHandle
 {
   readonly transport = 'inline' as const;
-  readonly stdin: Writable;
-  readonly stdout: Readable;
+  /** `null` for `stdioMode: 'ignore'`; see {@link hasStdioPipes}. */
+  readonly stdin: Writable | null;
+  readonly stdout: Readable | null;
   readonly stderr: Readable | null;
   /** An inline spawn already has its pid, so the port's promise is settled. */
   readonly whenSpawned: Promise<number | null>;
+  orphanCleanupDone?: Promise<void>;
+  private observedExit = false;
+  /** Windows stops the tree with taskkill, so `child.killed` stays false. */
+  private killRequested = false;
+  private finished = false;
 
-  constructor(private readonly child: childProcess.ChildProcess) {
+  constructor(
+    private readonly child: childProcess.ChildProcess,
+    stdioMode: StdioMode,
+    private readonly logger: Logger,
+    private readonly detached: boolean,
+    private readonly cleanupOrphanDescendants: boolean,
+    private readonly rootStartedAt: number,
+    private readonly orphanCleanup: OrphanCleanupDependencies,
+    private readonly rootKind: SpawnPlan['rootKind'],
+    private job?: WindowsJobHandle,
+    private readonly onFinished?: () => void,
+  ) {
     super();
     this.on('error', () => undefined);
-    if (!child.stdin || !child.stdout) {
+    if (stdioMode === 'pipe' && (!child.stdin || !child.stdout)) {
       throw new Error('Inline spawn produced a child without stdio pipes.');
     }
     this.stdin = child.stdin;
@@ -619,9 +768,23 @@ class InlineProcess
     this.stderr = child.stderr;
     this.whenSpawned = Promise.resolve(child.pid ?? null);
     child.on('exit', (code, signal) => {
+      if (this.observedExit) return;
+      // Node's own child: every `exit` it emits is the child's real exit.
+      this.observedExit = true;
+      this.closeJob();
+      this.finish();
+      if (this.cleanupOrphanDescendants && !this.killRequested) {
+        this.orphanCleanupDone = scheduleWindowsOrphanCleanup(
+          child.pid, this.rootStartedAt, this.detached,
+          (error) => this.logger.error(`${SERVICE_TAG} Orphan cleanup failed`, error),
+          this.orphanCleanup,
+        );
+      }
       this.emit('exit', code, signal);
     });
     child.on('close', (code, signal) => {
+      this.closeJob();
+      this.finish();
       this.emit('close', code, signal);
     });
     child.on('error', (error: Error) => {
@@ -629,12 +792,30 @@ class InlineProcess
     });
   }
 
+  private finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.onFinished?.();
+  }
+
+  closeJob(): void {
+    const job = this.job;
+    this.job = undefined;
+    try { job?.close(); } catch (error: unknown) {
+      this.logger.error(`[WindowsJob] close failed pid=${this.child.pid} root=${this.rootKind}`, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
   get killed(): boolean {
-    return this.child.killed;
+    return this.child.killed || this.killRequested;
   }
 
   get exitCode(): number | null {
     return this.child.exitCode;
+  }
+
+  get exitObserved(): boolean {
+    return this.observedExit;
   }
 
   get pid(): number | undefined {
@@ -642,8 +823,72 @@ class InlineProcess
   }
 
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
+    if (this.observedExit || this.child.exitCode !== null || this.child.signalCode !== null) return false;
+    if (process.platform === 'win32' && this.child.pid !== undefined) {
+      this.killRequested = true;
+      // Enumerate pre-assignment descendants before closing the job kills the root.
+      stopWindowsTree(this.child.pid, this.logger, () => {
+        if (!this.observedExit && this.child.exitCode === null && this.child.signalCode === null) {
+          try { this.child.kill(signal); }
+          catch (error: unknown) {
+            this.logger.error(`${SERVICE_TAG} Fallback process kill failed`,
+              error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+      }, () => this.closeJob());
+      return true;
+    }
+    this.closeJob();
     return this.child.kill(signal);
   }
+}
+
+/**
+ * A request this platform cannot honour: no child, no stream, one `error`.
+ *
+ * Reported the way a failed worker spawn is — `error`, then `close` with no
+ * exit status, and `whenSpawned` resolving `null` — and on a later turn, so a
+ * caller that attaches its listeners after `spawnProcess` returns still sees
+ * both events.
+ */
+class RefusedProcess extends EventEmitter implements SpawnedProcessHandle {
+  readonly stdin = null;
+  readonly stdout = null;
+  readonly stderr = null;
+  readonly whenSpawned = Promise.resolve(null);
+  readonly pid = undefined;
+  readonly killed = false;
+  readonly exitCode = null;
+
+  constructor(error: Error) {
+    super();
+    this.on('error', () => undefined);
+    setImmediate(() => {
+      this.emit('error', error);
+      this.emit('close', null, null);
+    });
+  }
+
+  kill(): boolean {
+    return false;
+  }
+}
+
+/** The `error.code` of a `userConsole` request on a platform other than win32. */
+const USER_CONSOLE_UNSUPPORTED = 'ENOTSUP';
+
+/**
+ * The SDK seam's handles always pipe stdio; this proves it to the compiler
+ * instead of casting. Only `stdioMode: 'ignore'` (the port's `userConsole` or
+ * `ignoreStdio`) produces a handle without pipes, and `spawn()` never asks for it.
+ */
+function hasStdioPipes(
+  target: WorkerBackedProcess | InlineProcess,
+): target is (WorkerBackedProcess | InlineProcess) & {
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+} {
+  return target.stdin !== null && target.stdout !== null;
 }
 
 @injectable()
@@ -651,6 +896,36 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
   private readonly live = new Set<WorkerBackedProcess>();
   private readonly pool: SpawnWorkerPool;
   private warnedInline = false;
+  private readonly inline = new Set<InlineProcess>();
+  private orphanCleanup: OrphanCleanupDependencies = defaultOrphanCleanupDependencies;
+  private windowsJobAssigner?: IWindowsJobAssigner;
+  private windowsJobBinaryPath?: string;
+  private windowsJobSetting: () => boolean = () => false;
+
+  configureWindowsJobs(assigner: IWindowsJobAssigner, binaryPath: string, setting: () => boolean): void {
+    this.windowsJobAssigner = assigner;
+    this.windowsJobBinaryPath = binaryPath;
+    this.windowsJobSetting = setting;
+  }
+
+  private jobPath(policy?: 'job' | 'no-job'): string | undefined {
+    if (process.platform !== 'win32' || process.arch !== 'x64' || policy !== 'job') return undefined;
+    try {
+      return shouldUseWindowsJob({ policy, settingEnabled: this.windowsJobSetting(),
+        env: process.env[WINDOWS_JOB_ENV_KEY], platform: process.platform, arch: process.arch })
+        ? this.windowsJobBinaryPath : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - a setting failure must not fail the spawn.
+      this.logger.error('[WindowsJob] setting read failed; switch off',
+        error instanceof Error ? error : new Error(String(error)));
+      return undefined;
+    }
+  }
+
+  /** Test seam. The DI constructor only accepts registered services. */
+  setOrphanCleanupDependencies(dependencies: OrphanCleanupDependencies): void {
+    this.orphanCleanup = dependencies;
+  }
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -678,20 +953,31 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
     // The SDK resolves the CLI path itself and reads only `exit`, so this seam
     // does no command parsing, asks for no console and pipes stderr only when a
     // hook wants it. Unchanged from before `spawnProcess` existed.
-    return this.launch(
+    const spawned = this.launch(
       {
         command: options.command,
+        rootKind: 'claude',
+        windowsJobPolicy: 'job',
+        windowsJobBinaryPath: this.jobPath('job'),
         args: options.args,
         cwd: options.cwd,
         env: stripUndefinedEnv(options.env),
         signal: options.signal,
         detached: false,
+        // Also covers the short model probes on this seam; a probe pays one query only on a crash.
+        cleanupOrphanDescendants: true,
         windowsHide: true,
         windowsVerbatimArguments: false,
+        stdioMode: 'pipe',
         stderrMode: hooks.onStderr ? 'callback' : 'ignore',
       },
       hooks,
     );
+    if (!hasStdioPipes(spawned)) {
+      // Unreachable: both handle classes create pipes for `stdioMode: 'pipe'`.
+      throw new Error('SDK spawn produced a child without stdio pipes.');
+    }
+    return spawned;
   }
 
   /**
@@ -703,6 +989,17 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
    * `detached` / `needsConsole` reach the child.
    */
   spawnProcess(request: ProcessSpawnRequest): SpawnedProcessHandle {
+    const userConsole = request.userConsole === true;
+    if (userConsole && process.platform !== 'win32') {
+      const refused: SpawnFailure = new Error(
+        'a user console is available only on Windows',
+      );
+      refused.code = USER_CONSOLE_UNSUPPORTED;
+      return new RefusedProcess(refused);
+    }
+    // A user console's input and output belong to the user; an ignore-stdio
+    // request asks for no pipe on its own. Neither creates one.
+    const noStdio = userConsole || request.ignoreStdio === true;
     const env = stripUndefinedEnv(request.env);
     const parsed = parseCommand(request.command, [...request.args], {
       cwd: request.cwd,
@@ -712,16 +1009,25 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
     return this.launch(
       {
         command: parsed.command,
+        rootKind: 'process',
+        windowsJobPolicy: request.windowsJobPolicy,
+        windowsJobBinaryPath: this.jobPath(request.windowsJobPolicy),
         args: parsed.args,
         cwd: request.cwd,
         env,
         detached: request.detached === true,
+        cleanupOrphanDescendants: request.cleanupOrphanDescendants === true,
         // ConPTY's AttachConsole() fails without a console of its own, which is
-        // what breaks shell execution inside the rival CLIs on Windows.
-        windowsHide: request.needsConsole !== true,
+        // what breaks shell execution inside the rival CLIs on Windows. A user
+        // console is a visible one by definition.
+        windowsHide: !userConsole && request.needsConsole !== true,
         windowsVerbatimArguments:
           parsed.options.windowsVerbatimArguments === true,
-        stderrMode: 'stream',
+        stdioMode: noStdio ? 'ignore' : 'pipe',
+        stderrMode: noStdio ? 'ignore' : 'stream',
+        ...(request.launchGuard !== undefined
+          ? { launchGuard: request.launchGuard }
+          : {}),
       },
       {},
     );
@@ -746,6 +1052,8 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
         hooks,
         this.pool,
         (target) => this.live.delete(target),
+        this.logger,
+        this.orphanCleanup,
       );
       this.live.add(spawned);
       return spawned;
@@ -765,6 +1073,7 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
    * that proves no thread is left behind.
    */
   async dispose(): Promise<void> {
+    for (const target of [...this.inline]) target.closeJob();
     for (const target of [...this.live]) target.forceTerminate();
     this.live.clear();
     await this.pool.dispose();
@@ -783,16 +1092,39 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
     plan: SpawnPlan,
     hooks: OffThreadSpawnHooks,
   ): InlineProcess {
+    // Same instant-of-creation check the worker makes (launch-guard.ts).
+    const refusal = launchGuardRefusal(plan.launchGuard);
+    if (refusal !== null) {
+      const refused: SpawnFailure = new Error(
+        `launch guard refused the spawn (${refusal})`,
+      );
+      refused.code = LAUNCH_GUARD_REFUSED;
+      throw refused;
+    }
+    const rootStartedAt = this.orphanCleanup.now();
     const child = childProcess.spawn(plan.command, [...plan.args], {
       cwd: plan.cwd,
       env: plan.env,
-      stdio: ['pipe', 'pipe', plan.stderrMode === 'ignore' ? 'ignore' : 'pipe'],
+      stdio:
+        plan.stdioMode === 'ignore'
+          ? ['ignore', 'ignore', 'ignore']
+          : ['pipe', 'pipe', plan.stderrMode === 'ignore' ? 'ignore' : 'pipe'],
       signal: plan.signal,
       windowsHide: plan.windowsHide,
       detached: plan.detached,
       windowsVerbatimArguments: plan.windowsVerbatimArguments,
     });
 
+    let job: WindowsJobHandle | undefined;
+    if (plan.windowsJobBinaryPath && this.windowsJobAssigner && child.pid !== undefined) {
+      try {
+        job = this.windowsJobAssigner.assignToNewJob(child.pid);
+        this.logger.debug(`[WindowsJob] assigned pid=${child.pid} root=${plan.rootKind}`);
+      } catch (error: unknown) {
+        this.logger.error(`[WindowsJob] assignment failed pid=${child.pid} root=${plan.rootKind}; snapshot cleanup active`,
+          error instanceof Error ? error : new Error(String(error)));
+      }
+    }
     const onStderr = hooks.onStderr;
     if (plan.stderrMode === 'callback' && onStderr && child.stderr) {
       child.stderr.on('data', (data: Buffer) => {
@@ -800,6 +1132,10 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
       });
     }
 
-    return new InlineProcess(child);
+    const inline = new InlineProcess(child, plan.stdioMode, this.logger,
+      plan.detached, plan.cleanupOrphanDescendants, rootStartedAt,
+      this.orphanCleanup, plan.rootKind, job, () => this.inline.delete(inline));
+    this.inline.add(inline);
+    return inline;
   }
 }

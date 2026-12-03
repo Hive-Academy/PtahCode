@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { findModelPricing } from '@ptah-extension/shared';
+import { calculateMessageCost, findModelPricing } from '@ptah-extension/shared';
 import { AssistantMessageTransformer } from './assistant-message.transformer';
 import type { TransformerState } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
@@ -15,8 +15,15 @@ function makeState(): jest.Mocked<TransformerState> {
     hasBackgroundTaskToolUseId: jest.fn().mockReturnValue(false),
     getBackgroundTaskInfo: jest.fn().mockReturnValue(undefined),
     getTaskParentToolUseId: jest.fn().mockReturnValue(undefined),
+    isTaskTerminalEmitted: jest.fn().mockReturnValue(false),
+    markTaskTerminalEmitted: jest.fn(),
     isTaskStartedEmitted: jest.fn().mockReturnValue(false),
+    isBackgroundAnnounced: jest.fn().mockReturnValue(false),
+    getBackgroundAnnounceOrigin: jest.fn().mockReturnValue(undefined),
     isNonAgentTask: jest.fn().mockReturnValue(false),
+    isBackgroundShellToolUse: jest.fn().mockReturnValue(false),
+    getShellTaskToolUseId: jest.fn().mockReturnValue(undefined),
+    getBackgroundTaskCommand: jest.fn().mockReturnValue(undefined),
     hasActiveSkillToolUseId: jest.fn().mockReturnValue(false),
     activeSkillToolUseIdsCount: jest.fn().mockReturnValue(0),
     snapshotActiveSkillToolUseIds: jest.fn().mockReturnValue([]),
@@ -34,7 +41,12 @@ function makeState(): jest.Mocked<TransformerState> {
     setTaskParent: jest.fn(),
     clearTaskParent: jest.fn(),
     markTaskStartedEmitted: jest.fn(),
+    markBackgroundAnnounced: jest.fn(),
+    clearBackgroundAnnounced: jest.fn(),
     markNonAgentTask: jest.fn(),
+    recordBackgroundBashCommand: jest.fn(),
+    retainBackgroundTaskCommands: jest.fn(),
+    cacheBackgroundTasksSnapshot: jest.fn(),
     addActiveSkillToolUseId: jest.fn(),
     clearActiveSkillToolUseIds: jest.fn(),
     clearStreamingState: jest.fn(),
@@ -55,6 +67,8 @@ function makeHelpers(): jest.Mocked<TransformerHelpers> {
       setTaskId: jest.fn(),
       pruneSession: jest.fn(),
       get: jest.fn().mockReturnValue(undefined),
+      hasHeldUnboundStarts: jest.fn().mockReturnValue(false),
+      bindHeldStartToToolCall: jest.fn().mockReturnValue('no-held-start'),
     },
     modelResolver: {
       resolveForPricing: jest.fn().mockImplementation((m: string) => m),
@@ -115,7 +129,155 @@ describe('AssistantMessageTransformer', () => {
     const kinds = events.map((e) => e.eventType);
     expect(kinds).toEqual(['message_start', 'text_delta', 'message_complete']);
     expect((events[1] as { delta: string }).delta).toBe('hello');
+    expect(events[2]).toEqual(
+      expect.objectContaining({
+        tokenUsage: { input: 10, output: 5 },
+        cost: null,
+      }),
+    );
     expect((events[2] as { model?: string }).model).toBe('claude-opus');
+  });
+
+  it('prices cache reads and cache creation like the result stats path', () => {
+    const pricing = {
+      inputCostPerToken: 3e-6,
+      outputCostPerToken: 15e-6,
+      cacheReadCostPerToken: 0.3e-6,
+      cacheCreationCostPerToken: 3.75e-6,
+    };
+    jest.spyOn(helpers.modelResolver, 'resolveForCost').mockReturnValue({
+      modelId: 'claude-sonnet-4-6',
+      pricing,
+      subscriptionCovered: false,
+    });
+    const msg = {
+      uuid: 'u-cache',
+      message: {
+        id: 'm-cache',
+        model: 'claude-sonnet-4-6',
+        content: [{ type: 'text', text: 'cached response' }],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_input_tokens: 1000,
+          cache_creation_input_tokens: 400,
+        },
+        stop_reason: 'end_turn',
+      },
+    } as never;
+
+    const events = transformer.transform(
+      msg,
+      state,
+      helpers,
+      'sess-cache' as never,
+    );
+    const expectedCost = calculateMessageCost(
+      'claude-sonnet-4-6',
+      { input: 100, output: 50, cacheHit: 1000, cacheCreation: 400 },
+      pricing,
+    );
+
+    expect(events[2]).toEqual(
+      expect.objectContaining({
+        tokenUsage: {
+          input: 100,
+          output: 50,
+          cacheRead: 1000,
+          cacheCreation: 400,
+        },
+        cost: expectedCost,
+      }),
+    );
+  });
+
+  describe('subagent contextTokens (F11)', () => {
+    function completeFor(
+      usage: Record<string, number>,
+      parentToolUseId: string | null,
+    ): { tokenUsage?: Record<string, number>; parentToolUseId?: string } {
+      const msg = {
+        uuid: 'u-ctx',
+        parent_tool_use_id: parentToolUseId,
+        message: {
+          id: 'm-ctx',
+          model: 'claude-opus',
+          content: [{ type: 'text', text: 'working' }],
+          usage,
+          stop_reason: 'end_turn',
+        },
+      } as never;
+      const events = transformer.transform(
+        msg,
+        state,
+        helpers,
+        'sess-ctx' as never,
+      );
+      const complete = events.find((e) => e.eventType === 'message_complete');
+      return complete as {
+        tokenUsage?: Record<string, number>;
+        parentToolUseId?: string;
+      };
+    }
+
+    it('adds contextTokens = input + cacheRead + cacheCreation on a subagent message', () => {
+      const complete = completeFor(
+        {
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_input_tokens: 1000,
+          cache_creation_input_tokens: 400,
+        },
+        'toolu-agent-1',
+      );
+
+      expect(complete.parentToolUseId).toBe('toolu-agent-1');
+      expect(complete.tokenUsage).toEqual({
+        input: 100,
+        output: 50,
+        cacheRead: 1000,
+        cacheCreation: 400,
+        contextTokens: 1500,
+      });
+    });
+
+    it('omits contextTokens when the provider reports no cache fields (B-m7)', () => {
+      const complete = completeFor(
+        { input_tokens: 120, output_tokens: 7 },
+        'toolu-agent-2',
+      );
+
+      expect(complete.tokenUsage).toEqual({ input: 120, output: 7 });
+      expect(complete.tokenUsage).not.toHaveProperty('contextTokens');
+    });
+
+    it('omits contextTokens when only one cache field is reported (B-m7)', () => {
+      const complete = completeFor(
+        { input_tokens: 120, output_tokens: 7, cache_read_input_tokens: 30 },
+        'toolu-agent-3',
+      );
+
+      expect(complete.tokenUsage).toEqual({
+        input: 120,
+        output: 7,
+        cacheRead: 30,
+      });
+    });
+
+    it('leaves main-session messages without contextTokens', () => {
+      const complete = completeFor(
+        {
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_input_tokens: 1000,
+          cache_creation_input_tokens: 400,
+        },
+        null,
+      );
+
+      expect(complete.parentToolUseId).toBeUndefined();
+      expect(complete.tokenUsage).not.toHaveProperty('contextTokens');
+    });
   });
 
   it('skips a message whose only content is the SDK interrupt sentinel', () => {
@@ -136,6 +298,54 @@ describe('AssistantMessageTransformer', () => {
     );
 
     expect(events).toEqual([]);
+  });
+
+  it('skips the SDK synthetic no-response placeholder', () => {
+    const msg = {
+      uuid: 'u-syn',
+      message: {
+        id: 'm-syn',
+        model: '<synthetic>',
+        usage: { input_tokens: 0, output_tokens: 0 },
+        content: [{ type: 'text', text: 'No response requested.' }],
+      },
+    } as never;
+
+    const events = transformer.transform(
+      msg,
+      state,
+      helpers,
+      'sess-syn' as never,
+    );
+
+    expect(events).toEqual([]);
+  });
+
+  it('renders the same text when a real model said it', () => {
+    const msg = {
+      uuid: 'u-real',
+      message: {
+        id: 'm-real',
+        model: 'claude-opus',
+        content: [{ type: 'text', text: 'No response requested.' }],
+      },
+    } as never;
+
+    const events = transformer.transform(
+      msg,
+      state,
+      helpers,
+      'sess-real' as never,
+    );
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'text_delta',
+          delta: 'No response requested.',
+        }),
+      ]),
+    );
   });
 
   it('suppresses envelopes for signature-only empty thinking', () => {
@@ -301,6 +511,30 @@ describe('AssistantMessageTransformer', () => {
       'tool_start',
       'message_complete',
     ]);
+  });
+
+  it('records the full command for a background Bash tool use', () => {
+    const message = {
+      uuid: 'bash-message',
+      message: {
+        id: 'bash-content',
+        model: 'claude-opus',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'bash-tool',
+            name: 'Bash',
+            input: { command: 'npm test -- --watch', run_in_background: true },
+          },
+        ],
+      },
+    } as never;
+    transformer.transform(message, state, helpers, 'session-1' as never);
+    expect(state.recordBackgroundBashCommand).toHaveBeenCalledWith(
+      'session-1',
+      'bash-tool',
+      'npm test -- --watch',
+    );
   });
 
   it('marks background Task tools through the state mutator and registry', () => {

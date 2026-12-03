@@ -1,16 +1,23 @@
 import type { DependencyContainer } from 'tsyringe';
+import { migrateWorkspaceAnalysisIndex } from '@ptah-extension/agent-generation';
 import {
   PLATFORM_TOKENS,
   ContentDownloadService,
   type IWorkspaceWatcher,
+  type ISessionOrganizationRecorder,
 } from '@ptah-extension/platform-core';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  type BackgroundWorkAdmission,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
   PERSISTENCE_TOKENS,
   type SqliteIntegrityService,
 } from '@ptah-extension/persistence-sqlite';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { InstallScopeMigrationService } from '@ptah-extension/rpc-handlers';
 import {
   bootThothRuntime,
   createActivityEmitter,
@@ -24,6 +31,13 @@ import {
 } from './plugin-activation';
 import type { BootCoordinator } from './boot-coordinator';
 import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
+import { startReviewWorker } from './review-worker.activation';
+import { startTaskEndHook } from './task-end-hook.activation';
+import { startSearchWorkerAfterMigrations } from './search-worker-prestart';
+import { startWalCheckpointsAfterMigrations } from './wal-checkpoint-start';
+import { startTableSizeReportAfterMigrations } from './table-size-report-start';
+import { REVIEW_CORE_TOKENS } from '@ptah-extension/review-core';
+import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
 
 /**
  * The heavy half of Electron activation, extracted from `wire-runtime.ts`
@@ -137,6 +151,93 @@ export function createHeavyServicesBooter(
     releaseWindowGate = resolve;
   });
   let gateOpened = false;
+  let installScopeMigrationStarted = false;
+
+  /** The governor, or `null` when this container has none (a spec, a bare host). */
+  const resolveInstallScopeMigrationGovernor = (): BackgroundWorkAdmission | null => {
+    if (!container.isRegistered(TOKENS.BACKGROUND_WORK_GOVERNOR, true)) {
+      return null;
+    }
+    try {
+      return container.resolve<BackgroundWorkAdmission>(
+        TOKENS.BACKGROUND_WORK_GOVERNOR,
+      );
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - an unresolvable governor means the migration runs ungoverned, exactly as before this fix.
+      console.warn(
+        '[Ptah Electron] Background-work governor unavailable; the install-scope migration runs ungoverned:',
+        error instanceof Error ? error.message : String(error),
+      );
+      return null;
+    }
+  };
+
+  /**
+   * Start the one-time install-scope migration (TASK_2026_853 D-6) without
+   * waiting for it. Electron is the only host that runs it (D-D5); VS Code
+   * and the CLI only serve its notice. Once per process: the service resumes
+   * a partial run itself, so a second workspace boot has nothing to add, and
+   * a failed pass is retried on the next app start.
+   *
+   * Heavy boot calls this after its phases settle. Governor admission skips
+   * the migration during shutdown and fails open on other admission errors.
+   */
+  const startInstallScopeMigration = (): void => {
+    if (installScopeMigrationStarted || signal.aborted) return;
+    installScopeMigrationStarted = true;
+    void (async (): Promise<void> => {
+      try {
+        const governor = resolveInstallScopeMigrationGovernor();
+        if (governor !== null) {
+          try {
+            await governor.whenClear({
+              signal,
+              lane: 'install-scope-migration',
+            });
+          } catch (error: unknown) {
+            // degradation-audit: optional-capability - skipped only when the
+            // governor is disposed (host shutting down); any other wait
+            // failure is a governor defect and falls through to run anyway.
+            if (error instanceof Error && error.name === 'AbortError') {
+              console.log(
+                '[Ptah Electron] Install-scope migration skipped — background-work governor disposed:',
+                error.message,
+              );
+              return;
+            }
+            console.warn(
+              '[Ptah Electron] Install-scope migration — background-work wait failed; running anyway:',
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
+        if (signal.aborted) return;
+        const logger = container.resolve<Logger>(TOKENS.LOGGER);
+        const migration = container.resolve(InstallScopeMigrationService);
+        // degradation-audit: reported - logged at error level; the boot goes on
+        // and the next app start retries the migration from its ledger.
+        await migration.run().catch((error: unknown) => {
+          logger.error(
+            '[Ptah Electron] Install-scope migration failed (non-fatal)',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        });
+      } catch (error: unknown) {
+        // degradation-audit: reported - the boot must not stop for a migration
+        // that could not be constructed (or a governor that threw synchronously);
+        // the next app start tries again.
+        console.error(
+          '[Ptah Electron] Install-scope migration could not start (non-fatal):',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    })();
+  };
+
+  // One task-end hook per process, not per booted root: its detector covers
+  // every registered workspace folder and follows folder changes itself. Set
+  // synchronously so two roots booting at once cannot both start it.
+  let taskEndHookClaimed = false;
 
   const bootHeavyServicesOnce = async (
     workspaceRoot: string | undefined,
@@ -165,6 +266,10 @@ export function createHeavyServicesBooter(
       workspaceRoot,
       logPrefix: '[Ptah Electron]',
       signal,
+      // Capture the trigger when it starts so shutdown stops the live instance.
+      onSkillTriggerStarted: (skillTrigger) => {
+        refs.skillTrigger = skillTrigger;
+      },
     });
     refs.sqliteConnection = thoth.sqliteConnection;
     // The persistence gate opens HERE and nowhere else on the happy path.
@@ -175,11 +280,16 @@ export function createHeavyServicesBooter(
     coordinator.markPersistenceSettled({
       sqliteOpen: thoth.sqliteConnection?.isOpen ?? false,
     });
+    if (workspaceRoot) await migrateWorkspaceAnalysisIndex(container, workspaceRoot);
+    // Migrated: fork the read-only search worker now, not on the first search.
+    if (thoth.sqliteConnection?.isOpen) startSearchWorkerAfterMigrations(container);
+    // Migrated: move WAL checkpoints out of main-thread COMMITs (fix 11).
+    if (thoth.sqliteConnection?.isOpen) {
+      refs.walCheckpointScheduler = startWalCheckpointsAfterMigrations(container);
+    }
     coordinator.setPhase('harness', 'Syncing skills and agents');
     refs.memoryCurator = thoth.memoryCurator;
     refs.memoryTrigger = thoth.memoryTrigger;
-    refs.skillSynthesis = thoth.skillSynthesis;
-    refs.skillTrigger = thoth.skillTrigger;
     refs.symbolWatcher = thoth.symbolWatcher;
     refs.statusBridgeDisposables = thoth.statusBridgeDisposables;
 
@@ -199,6 +309,7 @@ export function createHeavyServicesBooter(
     // behind a per-root coalescer (TASK_2026_345). The three separate calls
     // that used to stand here ran the catalog sync twice on their own and
     // raced the folder listener's propagation for the other two.
+
     await refreshUserLayer(container, workspaceRoot, 'activation');
     emitActivity('harness', 'user-layer', 'User layer refreshed');
     contentDownload
@@ -400,16 +511,54 @@ export function createHeavyServicesBooter(
         const workspaceWatcher = container.resolve<IWorkspaceWatcher>(
           PLATFORM_TOKENS.WORKSPACE_WATCHER,
         );
+        const organization = container.isRegistered(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, true)
+          ? container.resolve<ISessionOrganizationRecorder>(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER)
+          : undefined;
         const watcher = new GitWatcherService(
           gitInfoSvc,
           logger,
           workspaceWatcher,
+          (path) => {
+            const cleanup = organization?.clearRemovedWorktree?.(path);
+            if (cleanup && 'error' in cleanup) logger.warn('[GitWatcher] Worktree removed but session link cleanup failed', { error: cleanup.error.message });
+          },
         );
-        watcher.start(workspaceRoot, (type, payload) => {
+        const broadcast = (type: string, payload: unknown): void => {
           webviewManager.broadcastMessage(type, payload);
-        });
+        };
+        watcher.start(workspaceRoot, broadcast);
         refs.gitWatcher = watcher;
         console.log('[Ptah Electron] Git file system watcher started');
+
+        // Secondary per-root watchers for `git:watchRoots` leases
+        // (TASK_2026_855). Phase 4 binds the pool; it arms leases recorded
+        // before now, and re-reconciles whenever the primary watcher re-arms
+        // so a root skipped as primary is watched once it no longer is.
+        const { GitRootWatcherPool } =
+          await import('../services/git-root-watcher-pool');
+        const pool = container.isRegistered(
+          PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY,
+          true,
+        )
+          ? container.resolve<unknown>(PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY)
+          : null;
+        if (pool instanceof GitRootWatcherPool) {
+          pool.attach({
+            createWatcher: () =>
+              new GitWatcherService(gitInfoSvc, logger, workspaceWatcher),
+            broadcast,
+            primaryRoot: () => watcher.watchedRoot(),
+          });
+          watcher.setRootChangeListener(() => pool.primaryRootChanged());
+          refs.gitRootWatchers = pool;
+        } else if (pool !== null) {
+          // Registered, but not the pool this boot knows how to arm: leases
+          // would be recorded and never watched. Say so instead of failing
+          // silently.
+          logger.warn(
+            '[Ptah Electron] GIT_ROOT_WATCH_REGISTRY is not a GitRootWatcherPool; secondary git watchers are off',
+          );
+        }
       } catch (error: unknown) {
         console.warn(
           '[Ptah Electron] Git watcher setup failed (non-fatal):',
@@ -419,6 +568,28 @@ export function createHeavyServicesBooter(
     }
     if (signal.aborted) return;
     coordinator.setPhase('index', 'Starting background services');
+    if (container.isRegistered(REVIEW_CORE_TOKENS.ORCHESTRATOR)) {
+      refs.reviewWorker = await startReviewWorker(
+        container,
+        signal,
+        container.resolve<Logger>(TOKENS.LOGGER),
+      );
+    }
+    if (signal.aborted) return;
+    // Registered only when SQLite is (Batch 17 composition); the guard keeps
+    // a host without it from resolving the logger for nothing.
+    if (
+      !taskEndHookClaimed &&
+      container.isRegistered(TASK_END_TOKENS.DETECTOR)
+    ) {
+      taskEndHookClaimed = true;
+      refs.taskEndHook = await startTaskEndHook(
+        container,
+        signal,
+        container.resolve<Logger>(TOKENS.LOGGER),
+      );
+    }
+    if (signal.aborted) return;
     await startThothCron(container, thoth, {
       logPrefix: '[Ptah Electron]',
       // The cron start is what arms the 60 s integrity boot dispatch, and that
@@ -438,6 +609,12 @@ export function createHeavyServicesBooter(
           PERSISTENCE_TOKENS.SQLITE_INTEGRITY_SERVICE,
         )
       : null;
+    // Start background maintenance after the startup phases have settled.
+    // Yield so the coordinator can publish readiness before migration work runs.
+    setImmediate(startInstallScopeMigration);
+    if (!signal.aborted && thoth.sqliteConnection?.isOpen) {
+      startTableSizeReportAfterMigrations(container, signal);
+    }
   };
 
   return {

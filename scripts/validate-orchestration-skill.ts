@@ -14,6 +14,15 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import matter from 'gray-matter';
+import * as ts from 'typescript';
+import {
+  PHASE_KINDS,
+  PHASE_CONTRACT_VERSION,
+  MACHINE_CAPABILITIES,
+} from '../libs/shared/src/lib/types/phase-contract.types';
+import { RETIRED_ROLES } from '../libs/shared/src/lib/types/retired-roles';
+import { parsePack } from './orchestration-skill/pack-parser';
 
 /**
  * Represents a validation error found during checks.
@@ -98,29 +107,20 @@ const REQUIRED_STRATEGIES: readonly string[] = [
 ] as const;
 
 /**
- * Required agents that must be documented (the 14 orchestration-roster agents).
+ * Active agents that must be documented and have a shipped template.
  *
  * NOTE: this is the orchestration skill's roster, NOT the full agent-template
- * set. Standalone templates such as `video-director` are intentionally absent
+ * set. Standalone templates such as `sample-agent` are intentionally absent
  * here — they are not part of the /orchestrate workflow and must not be forced
- * into agent-catalog.md or .claude/agents by this validator.
+ * into agent-catalog.md or the shipped agent templates by this validator.
  */
-const REQUIRED_AGENTS: readonly string[] = [
-  'project-manager',
-  'software-architect',
-  'team-leader',
-  'backend-developer',
-  'frontend-developer',
-  'devops-engineer',
-  'senior-tester',
-  'code-style-reviewer',
-  'code-logic-reviewer',
-  'researcher-expert',
-  'modernization-detector',
-  'ui-ux-designer',
-  'visual-reviewer',
-  'technical-content-writer',
-] as const;
+const REQUIRED_AGENTS: readonly string[] = [];
+
+/** Each retired role must remain documented as an alias of its phase kind. */
+const RETIRED_ALIASES = RETIRED_ROLES.map(({ slug, phaseKind }) => ({
+  slug,
+  kind: phaseKind,
+}));
 
 /** Required sections in SKILL.md */
 const SKILL_REQUIRED_SECTIONS: readonly RequiredSection[] = [
@@ -135,23 +135,364 @@ const SKILL_REQUIRED_SECTIONS: readonly RequiredSection[] = [
 const REQUIRED_REFERENCES: readonly string[] = [
   'strategies.md',
   'agent-catalog.md',
-  'team-leader-modes.md',
+  'phase-mode-compatibility.md',
   'task-tracking.md',
   'checkpoints.md',
   'git-standards.md',
   'lane-assignment.md',
+  'fleet.md',
 ] as const;
 
 /** Target line count for SKILL.md */
 const TARGET_SKILL_LINES = 300;
 const SKILL_ROOT: string = path.join(
   process.cwd(),
+  'plugins',
+  'ptah-core',
+  'skills',
+  'orchestration',
+);
+const AGENTS_DIR: string = path.join(
+  process.cwd(),
+  'libs',
+  'backend',
+  'agent-generation',
+  'templates',
+  'agents',
+);
+const LANE_SKILL_FILE = path.join(
+  path.dirname(SKILL_ROOT),
+  'agent-lanes',
+  'SKILL.md',
+);
+const REFERENCES_DIR: string = path.join(SKILL_ROOT, 'references');
+const MIRROR_ROOT = path.join(
+  process.cwd(),
   '.claude',
   'skills',
   'orchestration',
 );
-const AGENTS_DIR: string = path.join(process.cwd(), '.claude', 'agents');
-const REFERENCES_DIR: string = path.join(SKILL_ROOT, 'references');
+const PHASE_HEADINGS = [
+  'Method',
+  'Output contract',
+  'Return value',
+  'Refusals',
+  'Escalation protocol',
+] as const;
+const REVIEW_KINDS: readonly string[] = [
+  'review',
+  'document-review',
+  'visual-review',
+];
+
+function error(file: string, message: string): ValidationError {
+  return {
+    file,
+    type: 'content',
+    message,
+    suggestion: 'Correct the orchestration skill contract',
+  };
+}
+
+function listFiles(
+  root: string,
+  errors: ValidationError[] = [],
+  relativeRoot = '',
+): string[] {
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+    const absolute = path.join(root, entry.name);
+    const relative = path.join(relativeRoot, entry.name).replace(/\\/g, '/');
+    if (entry.isSymbolicLink()) {
+      errors.push(error(relative, `Symbolic link in skill copy: ${relative}`));
+      return [];
+    }
+    if (entry.isDirectory())
+      return listFiles(absolute, errors, relative).map((file) =>
+        path.join(entry.name, file),
+      );
+    return entry.isFile() ? [entry.name] : [];
+  });
+}
+
+function validateMirror(): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const pluginFiles = new Set(listFiles(SKILL_ROOT, errors));
+  const mirrorFiles = new Set(listFiles(MIRROR_ROOT, errors));
+  for (const relative of new Set([...pluginFiles, ...mirrorFiles])) {
+    if (!pluginFiles.has(relative) || !mirrorFiles.has(relative)) {
+      errors.push(
+        error(
+          relative,
+          `Mirror file missing: ${relative} in ${pluginFiles.has(relative) ? '.claude' : 'plugin'} copy`,
+        ),
+      );
+    } else if (
+      !fs
+        .readFileSync(path.join(SKILL_ROOT, relative))
+        .equals(fs.readFileSync(path.join(MIRROR_ROOT, relative)))
+    ) {
+      errors.push(error(relative, `Mirror bytes differ: ${relative}`));
+    }
+  }
+  return errors;
+}
+
+function retiredRoles(): string[] {
+  const sourcePath = path.join(
+    process.cwd(),
+    'tools',
+    'role-census',
+    'check-role-census.ts',
+  );
+  const source = ts.createSourceFile(
+    sourcePath,
+    fs.readFileSync(sourcePath, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (
+        !ts.isIdentifier(declaration.name) ||
+        declaration.name.text !== 'ROLES' ||
+        !declaration.initializer ||
+        !ts.isArrayLiteralExpression(declaration.initializer)
+      )
+        continue;
+      const roles = declaration.initializer.elements;
+      if (!roles.length || !roles.every(ts.isStringLiteral))
+        throw new Error('Role census ROLES must contain string literals');
+      return roles.map((role) => (role as ts.StringLiteral).text);
+    }
+  }
+  throw new Error('Role census ROLES list was not found');
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+// Keep heading rules aligned with libs/backend/lane-routing/src/lib/contracts/phase-definition-resolver.ts.
+function maskFences(body: string): string {
+  let fence: { marker: string; length: number } | undefined;
+  return body.replace(/^.*(?:\n|$)/gm, (line) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!fence && marker)
+      fence = { marker: marker.charAt(0), length: marker.length };
+    else if (
+      fence &&
+      marker?.charAt(0) === fence.marker &&
+      marker.length >= fence.length
+    )
+      fence = undefined;
+    return fence || marker ? line.replace(/[^\r\n]/g, ' ') : line;
+  });
+}
+
+function validatePhase(
+  file: string,
+  roles: readonly string[],
+): ValidationError[] {
+  const relative = path.relative(SKILL_ROOT, file).replace(/\\/g, '/');
+  const content = fs.readFileSync(file, 'utf8');
+  const errors: ValidationError[] = [];
+  let data: Record<string, unknown> | undefined;
+  try {
+    data = record(matter(content, { language: 'yaml' }).data);
+  } catch (caught: unknown) {
+    return [
+      error(
+        relative,
+        `Invalid phase YAML: ${caught instanceof Error ? caught.message : String(caught)}`,
+      ),
+    ];
+  }
+  if (!content.startsWith('---'))
+    errors.push(error(relative, 'Missing phase YAML frontmatter'));
+  const topKeys = [
+    'version',
+    'kind',
+    'input',
+    'deliverable',
+    'verdict',
+    'acceptanceStep',
+    'requiredCapabilities',
+    'machineCapabilities',
+    'toolProfile',
+  ];
+  for (const key of Object.keys(data ?? {}))
+    if (!topKeys.includes(key))
+      errors.push(error(relative, `Unknown phase field: ${key}`));
+  if (data?.version !== 1 && data?.version !== PHASE_CONTRACT_VERSION)
+    errors.push(
+      error(
+        relative,
+        `Invalid phase field: version must be 1 or ${PHASE_CONTRACT_VERSION}`,
+      ),
+    );
+  if (
+    data?.version === PHASE_CONTRACT_VERSION &&
+    data.machineCapabilities === undefined
+  )
+    errors.push(
+      error(
+        relative,
+        'Invalid phase field: version 2 requires machineCapabilities',
+      ),
+    );
+  if (
+    data?.machineCapabilities !== undefined &&
+    (!Array.isArray(data.machineCapabilities) ||
+      !data.machineCapabilities.every((value) =>
+        MACHINE_CAPABILITIES.includes(
+          value as (typeof MACHINE_CAPABILITIES)[number],
+        ),
+      ))
+  )
+    errors.push(
+      error(
+        relative,
+        'Invalid phase field: machineCapabilities contains an unknown token',
+      ),
+    );
+  const kind = path.basename(file, '.md');
+  if (
+    !PHASE_KINDS.includes(kind as (typeof PHASE_KINDS)[number]) ||
+    data?.kind !== kind
+  )
+    errors.push(
+      error(relative, `Invalid phase field: kind must equal filename ${kind}`),
+    );
+  for (const field of [
+    'input',
+    'deliverable',
+    'verdict',
+    'acceptanceStep',
+    'requiredCapabilities',
+  ] as const) {
+    if (
+      !Array.isArray(data?.[field]) ||
+      !data[field].length ||
+      !data[field].every((value) => typeof value === 'string' && value.trim())
+    )
+      errors.push(
+        error(
+          relative,
+          `Invalid phase field: ${field} must be a nonempty list of nonempty strings`,
+        ),
+      );
+  }
+  const profile = record(data?.toolProfile);
+  for (const key of Object.keys(profile ?? {}))
+    if (!['disallowedTools', 'permission'].includes(key))
+      errors.push(error(relative, `Unknown toolProfile field: ${key}`));
+  if (
+    !profile ||
+    !Array.isArray(profile.disallowedTools) ||
+    !profile.disallowedTools.every(
+      (value) => typeof value === 'string' && value.trim(),
+    ) ||
+    !['allow', 'deny', 'prompt'].includes(String(profile.permission))
+  )
+    errors.push(
+      error(
+        relative,
+        'Invalid phase field: toolProfile requires disallowedTools and permission allow|deny|prompt',
+      ),
+    );
+  const body = matter(content, { language: 'yaml' }).content;
+  const matches = [...maskFences(body).matchAll(/^## ([^\r\n]+)\r?$/gm)];
+  const sections = new Map<string, string[]>();
+  for (let index = 0; index < matches.length; index++) {
+    const match = matches[index];
+    if (!match) continue;
+    const heading = match[1]?.trim();
+    if (!heading) continue;
+    if (![...PHASE_HEADINGS, 'Reviewer stance'].includes(heading)) continue;
+    const start = match.index! + match[0].length;
+    sections.set(heading, [
+      ...(sections.get(heading) ?? []),
+      body.slice(start, matches[index + 1]?.index ?? body.length).trim(),
+    ]);
+  }
+  for (const heading of [
+    ...PHASE_HEADINGS,
+    ...(REVIEW_KINDS.includes(kind) ? ['Reviewer stance'] : []),
+  ]) {
+    if (!sections.get(heading)?.[0])
+      errors.push(
+        error(relative, `Missing or empty phase section: ${heading}`),
+      );
+  }
+  for (const [heading, values] of sections)
+    if (values.length > 1)
+      errors.push(error(relative, `Duplicate phase section: ${heading}`));
+  if (!REVIEW_KINDS.includes(kind) && sections.has('Reviewer stance'))
+    errors.push(error(relative, 'Unexpected phase section: Reviewer stance'));
+  for (const role of roles)
+    if (content.includes(role))
+      errors.push(
+        error(relative, `Retired role name in phase definition: ${role}`),
+      );
+  return errors;
+}
+
+function validatePacks(): ValidationError[] {
+  const directory = path.join(SKILL_ROOT, 'packs');
+  if (!fs.existsSync(directory)) return [];
+  const errors: ValidationError[] = [];
+  const files = fs.readdirSync(directory).filter((n) => n.endsWith('.md'));
+  for (const name of files) {
+    const relative = `packs/${name}`;
+    const content = fs.readFileSync(path.join(directory, name), 'utf8');
+    try {
+      parsePack(path.basename(name, '.md'), content);
+    } catch (cause) {
+      errors.push(error(relative, (cause as Error).message));
+    }
+  }
+  return errors;
+}
+
+function validatePhases(): ValidationError[] {
+  const directory = path.join(SKILL_ROOT, 'phases');
+  const files = fs.existsSync(directory)
+    ? fs.readdirSync(directory).filter((name) => name.endsWith('.md'))
+    : [];
+  const roles = retiredRoles();
+  const errors = files.flatMap((name) =>
+    validatePhase(path.join(directory, name), roles),
+  );
+  const skill = fs.readFileSync(path.join(SKILL_ROOT, 'SKILL.md'), 'utf8');
+  const active = /^## Packs and phase-kind flows\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(
+    maskFences(skill),
+  );
+  if (!active) {
+    errors.push(error('SKILL.md', 'Required section missing: Packs and phase-kind flows'));
+  } else {
+    const expected = new Set(PHASE_KINDS.map((kind) => `${kind}.md`));
+    for (const name of expected)
+      if (!files.includes(name))
+        errors.push(
+          error(`phases/${name}`, `Required phase file missing: ${name}`),
+        );
+    for (const name of files)
+      if (!expected.has(name))
+        errors.push(error(`phases/${name}`, `Unexpected phase file: ${name}`));
+    // The mask keeps the string length, so the offsets of the masked match are valid in the original text.
+    const flow = skill.slice(active.index, active.index + active[0].length);
+    for (const role of roles)
+      if (flow.includes(role))
+        errors.push(
+          error('SKILL.md', `Retired role name in active phase flow: ${role}`),
+        );
+  }
+  return errors;
+}
 
 /**
  * Logs a colored message to console.
@@ -299,8 +640,7 @@ function extractMarkdownLinks(content: string): ExtractedLink[] {
       if (
         link !== undefined &&
         !link.startsWith('http://') &&
-        !link.startsWith('https://') &&
-        !link.startsWith('#')
+        !link.startsWith('https://')
       ) {
         links.push({ link, line: index + 1 });
       }
@@ -321,13 +661,12 @@ function validateInternalReferences(
   content: string,
 ): ValidationError[] {
   const errors: ValidationError[] = [];
-  const links = extractMarkdownLinks(content);
+  const links = extractMarkdownLinks(maskFences(content));
   const fileDir = path.dirname(filePath);
 
   for (const { link, line } of links) {
-    const linkPath = link.split('#')[0];
-    if (!linkPath) continue;
-    const resolvedPath = path.resolve(fileDir, linkPath);
+    const [linkPath, anchor] = link.split('#');
+    const resolvedPath = linkPath ? path.resolve(fileDir, linkPath) : filePath;
 
     if (!fs.existsSync(resolvedPath)) {
       errors.push({
@@ -340,6 +679,19 @@ function validateInternalReferences(
         )}`,
         line,
       });
+    } else if (anchor && fs.statSync(resolvedPath).isFile()) {
+      const target = maskFences(fs.readFileSync(resolvedPath, 'utf8'));
+      const slugs = [...target.matchAll(/^#{1,6}\s+(.+)$/gm)].map((match) =>
+        (match[1] ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/[`*_~]/g, '')
+          .replace(/[^\p{L}\p{N} -]/gu, '')
+          .replace(/ /g, '-'),
+      );
+      if (!slugs.includes(decodeURIComponent(anchor).toLowerCase())) {
+        errors.push(error(filePath, `Broken heading anchor: ${link}`));
+      }
     }
   }
 
@@ -398,25 +750,40 @@ function validateAgentsDocumented(
     }
   }
 
+  for (const { slug, kind } of RETIRED_ALIASES) {
+    const rowPattern = new RegExp(
+      `^\\|\\s*${slug}\\s*\\|\\s*Retired; alias of .*\`${kind}\``,
+      'im',
+    );
+    if (!rowPattern.test(content)) {
+      errors.push(
+        error(
+          path.relative(process.cwd(), catalogFile),
+          `Missing retired ${kind} alias: ${slug}`,
+        ),
+      );
+    }
+  }
+
   return errors;
 }
 
 /**
- * Validates agent files exist in .claude/agents/.
+ * Validates that every orchestration agent has a shipped template.
  * @returns Array of content validation errors
  */
 function validateAgentFilesExist(): ValidationError[] {
   const errors: ValidationError[] = [];
 
   for (const agent of REQUIRED_AGENTS) {
-    const agentFile = path.join(AGENTS_DIR, `${agent}.md`);
+    const agentFile = path.join(AGENTS_DIR, `${agent}.template.md`);
 
     if (!fs.existsSync(agentFile)) {
       errors.push({
-        file: `.claude/agents/${agent}.md`,
+        file: path.relative(process.cwd(), agentFile),
         type: 'content',
-        message: `Agent file missing: ${agent}.md`,
-        suggestion: `Create agent file at .claude/agents/${agent}.md`,
+        message: `Agent template missing: ${agent}.template.md`,
+        suggestion: `Create agent template at ${path.relative(process.cwd(), agentFile)}`,
       });
     }
   }
@@ -500,10 +867,10 @@ function validateReferenceFilesExist(): ValidationError[] {
 
     if (!fs.existsSync(refPath)) {
       errors.push({
-        file: `references/${refFile}`,
+        file: path.relative(process.cwd(), refPath),
         type: 'content',
         message: `Required reference file missing: ${refFile}`,
-        suggestion: `Create reference file at .claude/skills/orchestration/references/${refFile}`,
+        suggestion: `Create reference file at ${path.relative(process.cwd(), refPath)}`,
       });
     }
   }
@@ -536,6 +903,196 @@ function validateSkillLineCount(
   return warnings;
 }
 
+/** Checks ordered policy markers only inside the named Markdown section. */
+function validateRuleMarkers(
+  filePath: string,
+  section: string,
+  markers: readonly string[],
+  stopAtNextBoldBullet = false,
+): ValidationError[] {
+  const file = path.relative(process.cwd(), filePath);
+  if (!fs.existsSync(filePath)) {
+    // The required-file checks report missing references and agent templates.
+    return filePath === LANE_SKILL_FILE
+      ? [
+          {
+            file,
+            type: 'content',
+            message: 'Agent-lanes skill missing',
+            suggestion: `Create ${file}`,
+          },
+        ]
+      : [];
+  }
+
+  const lines = fs.readFileSync(filePath, 'utf-8').split('\n');
+  const start = lines.findIndex((line) => {
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line.trim());
+    return heading?.[2]?.toLowerCase() === section.toLowerCase();
+  });
+  if (start < 0) {
+    return [
+      {
+        file,
+        type: 'content',
+        message: `Missing policy section: ${section}`,
+        suggestion: `Add the ${section} section`,
+      },
+    ];
+  }
+
+  const level = /^(#+)/.exec((lines[start] ?? '').trim())?.[1]?.length ?? 6;
+  let end = lines.length;
+  let inFence = false;
+  for (let index = start + 1; index < lines.length; index++) {
+    const line = (lines[index] ?? '').trim();
+    if (/^(?:`{3,}|~{3,})/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const next = /^(#{1,6})\s+/.exec(line);
+    if (next?.[1] && next[1].length <= level) {
+      end = index;
+      break;
+    }
+  }
+
+  let sectionContent = lines.slice(start + 1, end).join('\n');
+  if (stopAtNextBoldBullet) {
+    const first = sectionContent.indexOf(markers[0] ?? '');
+    const next = sectionContent.indexOf(
+      '\n- **',
+      first + (markers[0]?.length ?? 0),
+    );
+    if (first >= 0 && next >= 0) sectionContent = sectionContent.slice(0, next);
+  }
+  const content = sectionContent.replace(/\s+/g, ' ');
+  const errors: ValidationError[] = [];
+  let cursor = 0;
+  for (const marker of markers) {
+    const found = content.indexOf(marker, cursor);
+    if (found < 0) {
+      errors.push({
+        file,
+        type: 'content',
+        message: `Missing or out-of-order policy marker in ${section}: ${marker}`,
+        suggestion: `Place "${marker}" in ${section}, after the preceding required marker`,
+        line: start + 1,
+      });
+    } else {
+      cursor = found + marker.length;
+    }
+  }
+  return errors;
+}
+
+/** Validates the lanes-first rules in the shipped plugin. */
+function validateLanesFirstRules(): ValidationError[] {
+  const checkpoints = path.join(REFERENCES_DIR, 'checkpoints.md');
+  const assignment = path.join(REFERENCES_DIR, 'lane-assignment.md');
+  const fleet = path.join(REFERENCES_DIR, 'fleet.md');
+  const gitStandards = path.join(REFERENCES_DIR, 'git-standards.md');
+  return [
+    ...validateRuleMarkers(checkpoints, 'Checkpoint 0.1: CLI Lane Mode', [
+      'ptah_memory_search',
+      'no recorded preference | `enabled`',
+      'No spawnable lane',
+      '`disabled`',
+    ]),
+    ...validateRuleMarkers(checkpoints, 'Checkpoint 0.1: CLI Lane Mode', [
+      '"use lanes more"',
+      '`lane-review` with a spawnable lane, unless "gate me"',
+    ]),
+    ...validateRuleMarkers(checkpoints, 'Approval mode', [
+      'Escalate to the user',
+      'REVISE',
+      'same-side',
+      'removal',
+    ]),
+    ...validateRuleMarkers(assignment, 'Batches on lanes', [
+      'CLI lane',
+      'Subagent reason',
+    ]),
+    ...validateRuleMarkers(
+      path.join(SKILL_ROOT, 'phases', 'batch.md'),
+      'Method',
+      ['Recommend a capable CLI lane by default'],
+    ),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '4. Run', [
+      'one `<agent-lane-completed>` signal per lane turn',
+      'queued',
+      'later signal',
+      'supersedes',
+      'pending',
+    ]),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '4. Run', [
+      'push is unavailable',
+      'make one status/read check',
+      'at most 5 status checks per lane',
+      'at least 60 s apart',
+      'fifth check',
+    ]),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '5. Recover', [
+      'AT LIMIT',
+      'reset unknown',
+    ]),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '5. Recover', [
+      'other family same capability',
+      'same family other provider/model',
+      'subagent',
+    ]),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '5. Recover', [
+      'reset unknown',
+      'skip',
+    ]),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '6. Verify and revise', [
+      '**Document gates',
+      '**Shipping code',
+    ]),
+    ...validateRuleMarkers(
+      LANE_SKILL_FILE,
+      '6. Verify and revise',
+      [
+        '**Shipping code',
+        'different family',
+        'specific reason',
+        'weaker-evidence label',
+      ],
+      true,
+    ),
+    ...validateRuleMarkers(LANE_SKILL_FILE, '6. Verify and revise', [
+      'same-side',
+      'REVISE at the cap',
+      'removal',
+      'user',
+    ]),
+    ...validateRuleMarkers(fleet, 'Disjoint batching', [
+      'At most 6 files across at most 2 libraries/projects per batch, with one scoped verification command',
+    ]),
+    ...validateRuleMarkers(fleet, 'Checkpoints', [
+      'taskId',
+      'round',
+      'pass',
+      'defects',
+      'testsRan',
+      'mentorNote',
+    ]),
+    ...validateRuleMarkers(gitStandards, 'Destructive operations', [
+      'Ask first',
+      'git reset --hard',
+      'git clean -fd',
+      'git checkout .',
+      'git restore .',
+      'git branch -D',
+      'git push --force',
+      'git rebase',
+      'git stash drop',
+      'git stash clear',
+    ]),
+  ];
+}
+
 /**
  * Main validation function that orchestrates all checks.
  * @returns Complete validation result
@@ -556,8 +1113,7 @@ function validateOrchestrationSkill(): ValidationResult {
       file: SKILL_ROOT,
       type: 'content',
       message: 'Skill directory does not exist',
-      suggestion:
-        'Create .claude/skills/orchestration/ directory with SKILL.md',
+      suggestion: `Create ${path.relative(process.cwd(), SKILL_ROOT)} with SKILL.md`,
     });
     result.passed = false;
     return result;
@@ -590,6 +1146,10 @@ function validateOrchestrationSkill(): ValidationResult {
   }
   result.errors.push(...validateAgentFilesExist());
   result.errors.push(...validateReferenceFilesExist());
+  result.errors.push(...validateLanesFirstRules());
+  result.errors.push(...validateMirror());
+  result.errors.push(...validatePhases());
+  result.errors.push(...validatePacks());
   result.passed = result.errors.length === 0;
 
   return result;

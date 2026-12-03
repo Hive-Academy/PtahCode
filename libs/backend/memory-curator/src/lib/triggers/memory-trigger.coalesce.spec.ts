@@ -103,7 +103,6 @@ function makeWorkspace(
     'memory.triggers.idleMs': 0,
     'memory.triggers.turnThreshold': 1,
     'memory.triggers.bootScan': false,
-    'memory.triggers.preCompact': true,
     'memory.triggers.userPromptSubmit.enabled': false,
     'memory.triggers.postToolUse.enabled': false,
     'memory.triggers.turnComplete.enabled': true,
@@ -137,6 +136,7 @@ function makeCurator(): MemoryCuratorService {
     pushEvent: jest.fn(),
     recentEvents: jest.fn(() => []),
     lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+    forgetSession: jest.fn(),
   } as unknown as MemoryCuratorService;
 }
 

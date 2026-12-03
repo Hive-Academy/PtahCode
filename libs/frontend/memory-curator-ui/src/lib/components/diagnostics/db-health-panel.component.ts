@@ -10,7 +10,14 @@ import type {
   MemoryDbHealthDto,
   VecLoadDiagnosticWire,
 } from '@ptah-extension/shared';
-import { NativeCardComponent, type NativeCardTone } from '@ptah-extension/ui';
+import {
+  NativeCardComponent,
+  type NativeCardTone,
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahMeterComponent,
+} from '@ptah-extension/ui';
 
 import { VecEmbedderRecoveryService } from '../../services/vec-embedder-recovery.service';
 
@@ -36,21 +43,34 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
   selector: 'ptah-db-health-panel',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NativeCardComponent],
+  imports: [
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahMeterComponent,
+    NativeCardComponent,
+  ],
   template: `
     <div class="flex flex-col gap-4">
       <section class="flex flex-col gap-2" aria-label="Database health">
         <header class="flex items-center justify-between gap-2">
-          <h3 class="text-sm font-semibold text-base-content">DB Health</h3>
+          <div>
+            <h3 class="text-base font-semibold text-base-content">
+              Index health
+            </h3>
+            <p class="text-sm text-base-content-muted">
+              Search index, vector engine and embedder.
+            </p>
+          </div>
           @if (health(); as h) {
             <span
               class="inline-flex items-center gap-1.5 text-xs text-base-content-muted"
             >
               <span>coherent</span>
               @if (h.coherent) {
-                <span class="badge badge-success badge-sm">true</span>
+                <span ptahBadge tone="ok" size="sm">true</span>
               } @else {
-                <span class="badge badge-error badge-sm">false</span>
+                <span ptahBadge tone="err" size="sm">false</span>
               }
             </span>
           }
@@ -119,7 +139,7 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
           }
         } @else {
           <div
-            class="rounded-xl border border-base-300 bg-base-200/40 px-3 py-3 text-xs text-base-content-muted"
+            class="surface-2 rounded-xl px-3 py-3 text-xs text-base-content-muted"
           >
             No DB health data yet.
           </div>
@@ -137,11 +157,11 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
             sqlite-vec
           </span>
           @if (vecAvailable()) {
-            <span class="badge badge-success badge-sm" data-testid="vec-badge">
+            <span ptahBadge tone="ok" size="sm" data-testid="vec-badge">
               online
             </span>
           } @else {
-            <span class="badge badge-error badge-sm" data-testid="vec-badge">
+            <span ptahBadge tone="err" size="sm" data-testid="vec-badge">
               offline
             </span>
           }
@@ -162,7 +182,7 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
               </dd>
               @if (d.error?.message) {
                 <dt class="font-medium text-error">Error</dt>
-                <dd class="text-error">{{ d.error?.message }}</dd>
+                <dd class="text-error">{{ d.error.message }}</dd>
               }
             </dl>
             @if (d.errorChain && d.errorChain.length > 0) {
@@ -194,7 +214,9 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
         >
           <button
             type="button"
-            class="btn btn-xs btn-primary"
+            ptahButton
+            variant="primary"
+            size="xs"
             [disabled]="vecBusy()"
             (click)="onRetryVec()"
             data-testid="vec-retry-btn"
@@ -206,7 +228,9 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
           </button>
           <button
             type="button"
-            class="btn btn-xs btn-ghost"
+            ptahButton
+            variant="ghost"
+            size="xs"
             [disabled]="!vecDiagnostic()?.attemptedPath"
             (click)="onOpenBindingFolder()"
             data-testid="vec-open-folder-btn"
@@ -227,35 +251,44 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
             Embedder
           </span>
           <span
-            class="badge badge-sm"
-            [class.badge-success]="embedderReady()"
-            [class.badge-warning]="embedderDownloading() && !embedderReady()"
-            [class.badge-error]="
-              !embedderReady() &&
-              !embedderDownloading() &&
-              embedderStatus()?.error !== undefined
-            "
-            [class.badge-ghost]="
-              !embedderReady() &&
-              !embedderDownloading() &&
-              !embedderStatus()?.error
+            ptahBadge
+            size="sm"
+            [tone]="
+              embedderReady()
+                ? 'ok'
+                : embedderDownloading()
+                  ? 'warn'
+                  : embedderStatus()?.error !== undefined
+                    ? 'err'
+                    : 'neutral'
             "
             data-testid="embedder-badge"
           >
-            {{ embedderBadgeLabel() }}
+            <span class="ptah-badge-text">{{ embedderBadgeLabel() }}</span>
           </span>
         </div>
         <div class="text-xs">
           @if (embedderDownloading()) {
             <div class="flex items-center gap-2">
-              <progress
-                class="progress progress-warning h-2 flex-1"
+              <ptah-meter
+                class="block min-w-0 flex-1"
                 [value]="embedderProgressPercent()"
-                max="100"
+                [max]="100"
+                label="ONNX model download"
+                size="md"
+                tone="warn"
+                barRole="progressbar"
+                [indeterminate]="typeof embedderStatus()?.progress !== 'number'"
+                [hideLabel]="true"
+                [showValue]="false"
                 data-testid="embedder-progress"
-              ></progress>
+              />
               <span class="tabular-nums">
-                {{ embedderProgressPercent() }}%
+                @if (typeof embedderStatus()?.progress === 'number') {
+                  {{ embedderProgressPercent() }}%
+                } @else {
+                  In progress
+                }
               </span>
             </div>
             <p class="mt-1 text-base-content-muted">
@@ -282,7 +315,9 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
         >
           <button
             type="button"
-            class="btn btn-xs btn-primary"
+            ptahButton
+            variant="primary"
+            size="xs"
             [disabled]="embedderBusy() || embedderDownloading()"
             (click)="onRetryEmbedder()"
             data-testid="embedder-retry-btn"
@@ -294,7 +329,9 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
           </button>
           <button
             type="button"
-            class="btn btn-xs btn-ghost"
+            ptahButton
+            variant="ghost"
+            size="xs"
             (click)="onCopyDiagnostic()"
             data-testid="copy-diagnostic-btn"
           >
@@ -315,9 +352,10 @@ const VEC_REASON_COPY: Record<VecLoadDiagnosticWire['reason'], string> = {
           <span class="flex-1">{{ t.message }}</span>
           <button
             type="button"
-            class="btn btn-ghost btn-xs"
+            ptahIconButton
+            size="xs"
             (click)="onDismissToast()"
-            aria-label="Dismiss notification"
+            label="Dismiss notification"
           >
             ✕
           </button>
@@ -421,7 +459,7 @@ export class DbHealthPanelComponent implements OnInit {
     return 'neutral';
   });
 
-  ngOnInit(): void {
+  public ngOnInit(): void {
     void this.recovery.prime();
   }
 

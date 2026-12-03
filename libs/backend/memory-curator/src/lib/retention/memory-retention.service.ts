@@ -22,12 +22,14 @@
  * database read: a closed connection cannot answer it.
  * ## Run steps
  *
- * Processed purge → stuck quarantine → ledger prune → page reclaim +
- * passive checkpoint → record. Between committed batches the service checks
- * every hard stop and yields; slow batches and reclaim steps halve their size.
+ * Processed purge → stuck count → ledger prune → page reclaim + passive
+ * checkpoint → record. Between committed batches the service checks every hard
+ * stop and yields; slow batches and reclaim steps halve their size.
  *
  * `run` never rejects and always clears the single-flight flag. Nothing here
- * writes `processed_at`.
+ * writes `processed_at`, and no step deletes a row extraction never processed:
+ * unprocessed rows older than `stuckDays` are counted and warned about, never
+ * removed (TASK_2026_621).
  */
 import { inject, injectable } from 'tsyringe';
 import {
@@ -58,6 +60,11 @@ import {
   type MemoryRetentionSettings,
   readMemoryRetentionSettings,
 } from './memory-retention-config';
+import {
+  MEMORY_TRIGGER_DEFAULTS,
+  MEMORY_TRIGGER_KEYS,
+  MEMORY_TRIGGER_SECTION,
+} from '../triggers/memory-trigger-config';
 import type {
   MemoryRetentionReport,
   MemoryRetentionRunOptions,
@@ -71,7 +78,19 @@ import {
   type RetentionState,
 } from './observation-retention.store';
 import { RetentionRunBudget } from './retention-run-budget';
-import { readMemoryStorageHealth } from './memory-storage-health';
+import {
+  computeRetentionHealthVerdict,
+  readMemoryStorageHealth,
+  type RetentionHealthVerdict,
+} from './memory-storage-health';
+
+/** Shared by service instances; a healthy verdict starts a new warning episode. */
+const warnedHealthVerdicts = new Set<RetentionHealthVerdict>();
+
+/** Reset warning episodes on recovery; exported for isolated tests, not the lib barrel. */
+export function resetRetentionHealthWarnings(): void {
+  warnedHealthVerdicts.clear();
+}
 
 /** `PRAGMA auto_vacuum` value meaning INCREMENTAL. */
 const AUTO_VACUUM_INCREMENTAL = 2;
@@ -125,7 +144,8 @@ function purgeFreedBytes(
 /** Mutable tallies of one run. */
 interface RunTally {
   processedPurged: number;
-  stuckQuarantined: number;
+  /** Unprocessed rows older than stuckDays that retention kept; `null` if unread. */
+  stuckKept: number | null;
   ledgerPruned: number;
   freedBytes: number;
   /** Both purge page-stat samples were valid, so `freedBytes` is a measurement. */
@@ -135,6 +155,7 @@ interface RunTally {
 
 @injectable()
 export class MemoryRetentionService {
+  private loggedUnmeasuredRows = false;
   /** Captured at construction: the boot-deferral gate measures from here. */
   private readonly startedAt = Date.now();
 
@@ -143,6 +164,9 @@ export class MemoryRetentionService {
 
   /** Advisory read failures from the latest lifecycle step in this process. */
   private lifecycleReadErrors: readonly string[] = [];
+
+  /** Consecutive eligible ticks held only by foreground activity. */
+  private consecutiveForegroundSkips = 0;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -172,8 +196,16 @@ export class MemoryRetentionService {
   ): Promise<MemoryRetentionReport> {
     const now = options.now ?? Date.now;
     const settings = this.readSettings();
-    if (!settings.enabled) return this.skip('disabled', now());
-    if (this.running) return this.skip('already-running', now());
+    if (
+      this.workspace.getConfiguration<boolean>(
+        MEMORY_TRIGGER_SECTION,
+        MEMORY_TRIGGER_KEYS.enabled,
+        MEMORY_TRIGGER_DEFAULTS.enabled,
+      ) === false
+    )
+      return this.skip('memory-paused', now(), settings);
+    if (!settings.enabled) return this.skip('disabled', now(), settings);
+    if (this.running) return this.skip('already-running', now(), settings);
 
     this.running = true;
     const startedAt = now();
@@ -190,7 +222,7 @@ export class MemoryRetentionService {
         status: 'failed',
         reason: 'unexpected-error',
         processedPurged: 0,
-        stuckQuarantined: 0,
+        stuckKept: null,
         ledgerPruned: 0,
         freedBytes: 0,
         pagesReclaimed: 0,
@@ -233,13 +265,27 @@ export class MemoryRetentionService {
     startedAt: number,
   ): Promise<MemoryRetentionReport> {
     if (startedAt - this.startedAt < this.limits.bootDeferralMs) {
-      return this.skip('boot-deferred', startedAt);
+      return this.skip('boot-deferred', startedAt, settings);
     }
-    if (options.isOnBattery()) return this.skip('on-battery', startedAt);
-    if (options.msSinceForegroundActivity() < this.limits.foregroundBackoffMs) {
-      return this.skip('foreground-active', startedAt);
+    if (options.isOnBattery())
+      return this.skip('on-battery', startedAt, settings);
+    const foregroundActive =
+      options.msSinceForegroundActivity() < this.limits.foregroundBackoffMs;
+    let allowForegroundWork = false;
+    if (foregroundActive) {
+      if (
+        this.consecutiveForegroundSkips <
+        this.limits.foregroundMaxConsecutiveSkips
+      ) {
+        this.consecutiveForegroundSkips++;
+        return this.skip('foreground-active', startedAt, settings);
+      }
+      allowForegroundWork = true;
+    } else {
+      this.consecutiveForegroundSkips = 0;
     }
-    if (options.signal.aborted) return this.skip('aborted', startedAt);
+    if (options.signal.aborted)
+      return this.skip('aborted', startedAt, settings);
 
     try {
       if (!this.sqlite.db) {
@@ -260,7 +306,22 @@ export class MemoryRetentionService {
       return { status: 'skipped', reason: 'not-due' };
     }
 
-    return this.execute(options, settings, now, startedAt, state);
+    if (allowForegroundWork) {
+      this.consecutiveForegroundSkips = 0;
+      this.logger.info(
+        '[memory-curator] forcing retention after sustained foreground activity',
+        { skippedAttempts: this.limits.foregroundMaxConsecutiveSkips },
+      );
+    }
+
+    return this.execute(
+      options,
+      settings,
+      now,
+      startedAt,
+      state,
+      allowForegroundWork,
+    );
   }
 
   private async execute(
@@ -269,11 +330,12 @@ export class MemoryRetentionService {
     now: () => number,
     startedAt: number,
     previous: RetentionState | null,
+    allowForegroundWork: boolean,
   ): Promise<MemoryRetentionRunReport> {
     const limits = this.limits;
     const tally: RunTally = {
       processedPurged: 0,
-      stuckQuarantined: 0,
+      stuckKept: null,
       ledgerPruned: 0,
       freedBytes: 0,
       freedBytesMeasured: false,
@@ -289,6 +351,7 @@ export class MemoryRetentionService {
       queueBatchSize: settings.batchSize,
       archiveBatchSize: settings.batchSize,
       deleteBatchSize: limits.memoryDeleteBatchSize,
+      allowForegroundWork,
     });
     let stop: RetentionStopReason | null = null;
     let failure: RetentionStepError | Error | null = null;
@@ -320,7 +383,7 @@ export class MemoryRetentionService {
           stop = 'row-budget';
           break;
         }
-        stop = await budget.waitForGovernor();
+        stop = await budget.waitForGovernor('queue');
         if (stop) break;
         const t0 = now();
         const batch = this.store.purgeProcessedBatch(
@@ -345,36 +408,19 @@ export class MemoryRetentionService {
       tally.freedBytes = freed ?? 0;
       tally.freedBytesMeasured = freed !== null;
 
-      // 2. Stuck quarantine — unprocessed and captured before stuckDays.
-      if (!stop) {
-        const stuckCutoff = startedAt - settings.stuckDays * DAY_MS;
-        for (;;) {
-          stop = budget.hardStop();
-          if (stop) break;
-          const rowRoom = budget.queueRowRoom();
-          if (rowRoom <= 0) {
-            stop = 'row-budget';
-            break;
-          }
-          stop = await budget.waitForGovernor();
-          if (stop) break;
-          const t0 = now();
-          const batch = this.store.quarantineStuckBatch(
-            stuckCutoff,
-            Math.min(budget.batchSize('queue'), rowRoom),
-            startedAt,
+      // 2. Stuck count — unprocessed rows captured before stuckDays are KEPT.
+      // Deleting them would silently lose observations extraction never saw;
+      // the count makes a stalled curator visible instead. One index-bounded
+      // read that never throws, so it consumes no row budget.
+      if (stop === null || stop === 'row-budget') {
+        tally.stuckKept = this.store.readLiveStorage(
+          startedAt - settings.stuckDays * DAY_MS,
+        ).stuckEligibleRows;
+        if (tally.stuckKept !== null && tally.stuckKept > 0) {
+          this.logger.warn(
+            '[memory-curator] retention kept unprocessed observations older than stuckDays',
+            { stuckKept: tally.stuckKept, stuckDays: settings.stuckDays },
           );
-          const durationMs = now() - t0;
-          tally.stuckQuarantined += batch.quarantined;
-          budget.consumeQueueRows(batch.quarantined);
-          this.logger.debug('[memory-curator] retention quarantine batch', {
-            quarantined: batch.quarantined,
-            payloadBytes: batch.payloadBytes,
-            durationMs,
-          });
-          budget.observe('queue', durationMs);
-          if (batch.quarantined === 0) break;
-          await budget.yieldToEventLoop();
         }
       }
 
@@ -535,7 +581,7 @@ export class MemoryRetentionService {
       status,
       reason,
       processedPurged: tally.processedPurged,
-      stuckQuarantined: tally.stuckQuarantined,
+      stuckKept: tally.stuckKept,
       ledgerPruned: tally.ledgerPruned,
       freedBytes: tally.freedBytes,
       pagesReclaimed: tally.pagesReclaimed,
@@ -562,14 +608,14 @@ export class MemoryRetentionService {
         reason,
         error,
         processedPurged: report.processedPurged,
-        stuckQuarantined: report.stuckQuarantined,
+        stuckKept: report.stuckKept,
       });
     } else {
       this.logger.info('[memory-curator] memory retention run finished', {
         status,
         reason,
         processedPurged: report.processedPurged,
-        stuckQuarantined: report.stuckQuarantined,
+        stuckKept: report.stuckKept,
         ledgerPruned: report.ledgerPruned,
         freedBytes: report.freedBytes,
         pagesReclaimed: report.pagesReclaimed,
@@ -593,18 +639,9 @@ export class MemoryRetentionService {
     freedBytesMeasured: boolean,
     lifecycleResult: MemoryLifecycleStepResult,
   ): void {
-    let processedRowsAfter: number | null = null;
-    try {
-      const pending = this.store.readLiveStorage(
-        startedAt - settings.stuckDays * DAY_MS,
-      ).pendingRows;
-      if (pending !== null) {
-        processedRowsAfter = Math.max(0, this.store.countTotalRows() - pending);
-      }
-    } catch (error: unknown) {
-      this.logger.debug('[memory-curator] retention row count failed', {
-        error: errorText(error),
-      });
+    if (!this.loggedUnmeasuredRows) {
+      this.logger.debug('[memory-curator] processed row count not measured on main thread');
+      this.loggedUnmeasuredRows = true;
     }
     try {
       this.store.writeRun({
@@ -615,13 +652,14 @@ export class MemoryRetentionService {
         error: report.error,
         durationMs: report.durationMs,
         processedPurged: report.processedPurged,
-        stuckQuarantined: report.stuckQuarantined,
+        // Unprocessed rows are kept, never quarantined (TASK_2026_621).
+        stuckQuarantined: 0,
         ledgerPruned: report.ledgerPruned,
         freedBytes: report.freedBytes,
         pagesReclaimed: report.pagesReclaimed,
         backlogRemaining: report.backlogRemaining,
         completedAt: report.status === 'completed' ? finishedAt : null,
-        processedRowsAfter,
+        processedRowsAfter: null,
         // `null` keeps the previous average: an unmeasured run must not
         // replace it with one derived from an invalid page-stat sample.
         avgProcessedRowBytes:
@@ -634,6 +672,7 @@ export class MemoryRetentionService {
         lifecycleNote: report.lifecycleNote,
         preview: lifecycleResult.preview,
       });
+      this.warnRetentionHealth(settings, finishedAt);
     } catch (error: unknown) {
       this.logger.warn('[memory-curator] retention run record not written', {
         error: sanitizeRetentionError(errorText(error)),
@@ -644,9 +683,11 @@ export class MemoryRetentionService {
   private skip(
     reason: RetentionSkipReason,
     atMs: number,
+    settings: MemoryRetentionSettings,
   ): MemoryRetentionReport {
     try {
-      this.store.writeSkip(atMs, reason);
+      this.store.writeSkip(atMs, reason, reason === 'foreground-active');
+      this.warnRetentionHealth(settings, atMs);
     } catch (error: unknown) {
       this.logger.debug('[memory-curator] retention skip not recorded', {
         reason,
@@ -654,6 +695,46 @@ export class MemoryRetentionService {
       });
     }
     return { status: 'skipped', reason };
+  }
+
+  private warnRetentionHealth(
+    settings: MemoryRetentionSettings,
+    atMs: number,
+  ): void {
+    try {
+      const state = this.store.readState();
+      // Only previously completed, backlog-free records need the live fallback.
+      const pendingRows =
+        settings.enabled &&
+        state?.lastCompletedAt != null &&
+        !state.backlogRemaining
+          ? this.store.readLiveStorage(atMs - settings.stuckDays * DAY_MS)
+              .pendingRows
+          : null;
+      const verdict = computeRetentionHealthVerdict(
+        settings.enabled,
+        state,
+        atMs,
+        pendingRows,
+      );
+      if (verdict === 'healthy') resetRetentionHealthWarnings();
+      if (
+        (verdict !== 'never-completed' && verdict !== 'stalled') ||
+        warnedHealthVerdicts.has(verdict)
+      )
+        return;
+      warnedHealthVerdicts.add(verdict);
+      this.logger.warn('[memory-curator] retention health warning', {
+        verdict,
+        attemptCount: state?.attemptCount ?? 0,
+        firstAttemptAt: state?.firstAttemptAt ?? null,
+      });
+    } catch (error: unknown) {
+      // Advisory health reads must not change an already persisted run's outcome.
+      this.logger.debug('[memory-curator] retention health unreadable', {
+        error: errorText(error),
+      });
+    }
   }
 
   private readSettings(): MemoryRetentionSettings {

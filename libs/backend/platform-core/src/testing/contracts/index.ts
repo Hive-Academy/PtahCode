@@ -26,7 +26,9 @@ export {
 } from './run-editor-provider-contract';
 export {
   runDiagnosticsProviderContract,
+  syntaxOnlyClaimViolations,
   type DiagnosticsProviderSetup,
+  type SyntaxOnlyFixture,
 } from './run-diagnostics-provider-contract';
 export { runTokenCounterContract } from './run-token-counter-contract';
 export {
@@ -47,3 +49,13 @@ export {
   runWorkspaceWatcherContract,
   type WorkspaceWatcherContractSetup,
 } from './run-workspace-watcher-contract';
+export {
+  runHostAttentionContract,
+  type HostAttentionContractSetup,
+} from './run-host-attention-contract';
+export {
+  runDisplayWindowHostContract,
+  type DisplayWindowHostContractSetup,
+} from './run-display-window-host-contract';
+
+export { runSessionDriverLockContract } from './run-session-driver-lock-contract';

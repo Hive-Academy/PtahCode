@@ -7,29 +7,49 @@ import {
 } from '@angular/core';
 import { VSCodeService, rpcCall } from '@ptah-extension/core';
 import type { MessageHandler } from '@ptah-extension/core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  GIT_ROOT_MISSING_MESSAGE,
+  GIT_ROOT_UNAVAILABLE_MESSAGE,
+  MESSAGE_TYPES,
+  normalizeWorkspaceRoot,
+} from '@ptah-extension/shared';
 import type {
   GitInfoResult,
   GitBranchInfo,
   GitFileStatus,
+  GitRepoOperation,
+  GitStatusUnavailableReason,
   GitStatusUpdatePayload,
 } from '@ptah-extension/shared';
 
-/** Reason the backend could not read `git status` (TASK_2026_437). */
-type GitStatusUnavailableReason = NonNullable<
-  GitInfoResult['statusUnavailable']
->;
+/** The git data a workspace shows, without cache bookkeeping. */
+interface GitWorkspaceSnapshot {
+  branch: GitBranchInfo;
+  files: GitFileStatus[];
+  isGitRepo: boolean;
+  /**
+   * Why the latest status read failed, or null when the latest read
+   * succeeded.
+   */
+  statusUnavailable: GitStatusUnavailableReason | null;
+  /**
+   * Set when the latest read failed and `branch`/`files`/`isGitRepo` are the
+   * last successfully read values kept in its place (TASK_2026_576 RC3).
+   * Null when they came from the latest result.
+   */
+  staleReason: GitStatusUnavailableReason | null;
+  /**
+   * The merge, rebase or cherry-pick in progress, or null when none is (or
+   * the latest result did not say).
+   */
+  operation: GitRepoOperation | null;
+}
 
 /**
  * Per-workspace git state snapshot.
  * Cached in the workspace map so switching back is instant.
  */
-interface GitWorkspaceState {
-  branch: GitBranchInfo;
-  files: GitFileStatus[];
-  isGitRepo: boolean;
-  /** Why the status could not be read, or null when `files` is authoritative. */
-  statusUnavailable: GitStatusUnavailableReason | null;
+interface GitWorkspaceState extends GitWorkspaceSnapshot {
   /** When this cache entry was last written (data applied or state saved). */
   lastUpdated: number;
   /**
@@ -46,6 +66,16 @@ const EMPTY_BRANCH: GitBranchInfo = {
   upstream: null,
   ahead: 0,
   behind: 0,
+};
+
+/** State shown for a workspace with no cached or fetched data. */
+const EMPTY_SNAPSHOT: GitWorkspaceSnapshot = {
+  branch: EMPTY_BRANCH,
+  files: [],
+  isGitRepo: false,
+  statusUnavailable: null,
+  staleReason: null,
+  operation: null,
 };
 
 function branchEqual(a: GitBranchInfo, b: GitBranchInfo): boolean {
@@ -75,12 +105,188 @@ function filesEqual(a: GitFileStatus[], b: GitFileStatus[]): boolean {
   return true;
 }
 
+function operationEqual(
+  a: GitRepoOperation | null,
+  b: GitRepoOperation | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.kind === b.kind &&
+    a.conflictedPaths.length === b.conflictedPaths.length &&
+    a.conflictedPaths.every((path, i) => path === b.conflictedPaths[i])
+  );
+}
+
+const OPERATION_KINDS: ReadonlySet<string> = new Set([
+  'merge',
+  'rebase',
+  'cherry-pick',
+]);
+
+/**
+ * The operation a `git:info` result reports, checked at the boundary: a
+ * missing or malformed field reads as no operation, and only string paths
+ * are kept.
+ */
+function readOperation(value: unknown): GitRepoOperation | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { kind, conflictedPaths } = value as Record<string, unknown>;
+  if (typeof kind !== 'string' || !OPERATION_KINDS.has(kind)) return null;
+  const paths = Array.isArray(conflictedPaths)
+    ? conflictedPaths.filter(
+        (path): path is string => typeof path === 'string' && path !== '',
+      )
+    : [];
+  return { kind: kind as GitRepoOperation['kind'], conflictedPaths: paths };
+}
+
+/**
+ * Whether a snapshot holds a successfully read repository state worth keeping
+ * when a later read fails: a git repo whose files were either read by the
+ * latest result or are themselves last-known-good data kept from before.
+ */
+function hasLastGoodData(
+  snapshot: GitWorkspaceSnapshot | undefined,
+): snapshot is GitWorkspaceSnapshot {
+  return (
+    snapshot !== undefined &&
+    snapshot.isGitRepo &&
+    (snapshot.statusUnavailable === null || snapshot.staleReason !== null)
+  );
+}
+
+/**
+ * The snapshot a root shows while its last `git:info` read timed out: marked
+ * the way `markReadFailed` marks a timeout, keeping last good data as stale,
+ * and unavailable rather than "not a Git repository" without it.
+ */
+function timedOutSnapshot(
+  cached: GitWorkspaceSnapshot | undefined,
+): GitWorkspaceSnapshot {
+  if (hasLastGoodData(cached)) {
+    return { ...cached, statusUnavailable: 'timeout', staleReason: 'timeout' };
+  }
+  return { ...(cached ?? EMPTY_SNAPSHOT), statusUnavailable: 'timeout' };
+}
+
+/**
+ * The snapshot a workspace shows after `data` arrives. A result whose status
+ * could not be read keeps the previous good branch, files and repo flag and
+ * marks them stale; without previous good data the result is shown as is.
+ */
+function nextSnapshot(
+  data: GitInfoResult,
+  previous: GitWorkspaceSnapshot | undefined,
+): GitWorkspaceSnapshot {
+  // Every result is a full snapshot: a result without the flag clears it.
+  const statusUnavailable = data.statusUnavailable ?? null;
+  if (statusUnavailable !== null && hasLastGoodData(previous)) {
+    return {
+      branch: previous.branch,
+      files: previous.files,
+      isGitRepo: previous.isGitRepo,
+      statusUnavailable,
+      staleReason: statusUnavailable,
+      operation: previous.operation,
+    };
+  }
+  return {
+    branch: data.branch,
+    files: data.files,
+    isGitRepo: data.isGitRepo,
+    statusUnavailable,
+    staleReason: null,
+    operation: readOperation(data.operation),
+  };
+}
+
+/**
+ * `rpcCall` reports its own renderer-side timeout as a resolved
+ * `{ success: false, error: 'RPC timeout: <method>' }`
+ * (`libs/frontend/core/src/lib/services/rpc-call.util.ts`); that prefix is
+ * the only signal it gives.
+ */
+export const RPC_TIMEOUT_ERROR_PREFIX = 'RPC timeout';
+
+/** Whether an `rpcCall` failure is the renderer giving up waiting. */
+export function isRpcTimeout(error: string | undefined): boolean {
+  return error?.startsWith(RPC_TIMEOUT_ERROR_PREFIX) === true;
+}
+
+/**
+ * Whether an error message is the backend refusing the scoped root: either
+ * its directory is confirmed gone (`GIT_ROOT_MISSING`: a removed worktree)
+ * or it is not a registered, live root (`GIT_ROOT_UNAVAILABLE`). Both mean
+ * the root — not git — is what failed, so both read and back off the same.
+ */
+function isRootRefusal(error: string | undefined): boolean {
+  return (
+    error === GIT_ROOT_UNAVAILABLE_MESSAGE ||
+    error === GIT_ROOT_MISSING_MESSAGE
+  );
+}
+
+/**
+ * Reason for a `git:info` read that produced no usable result: `timeout`
+ * when the RPC itself timed out, `root-unavailable` when the backend refused
+ * the scoped root (see {@link isRootRefusal}), `error` for any other
+ * transport failure or a malformed payload.
+ */
+function readFailureReason(
+  success: boolean,
+  error: string | undefined,
+): GitStatusUnavailableReason {
+  if (success) return 'error';
+  if (isRpcTimeout(error)) return 'timeout';
+  return isRootRefusal(error) ? 'root-unavailable' : 'error';
+}
+
+/**
+ * One root's in-flight `git:info` reads. Kept only while `pending > 0`.
+ */
+interface RootReads {
+  /** How many reads of the root have not settled yet. */
+  pending: number;
+  /** Generation of the newest read of the root; only it may apply. */
+  latest: number;
+  /**
+   * Order stamp of the newest accepted healthy observation (a read outcome
+   * or a watcher push). A failure from a read that started before it is
+   * dropped. Healthy outcomes are always accepted: renderer arrival order is
+   * not host read order, so a healthy read is not dropped for a failure push
+   * that merely arrived after it was dispatched.
+   */
+  healthySeq: number;
+  /**
+   * Order stamp of the newest accepted failure observation. An older failure
+   * must not replace it, nor set or clear the timeout backoff behind it.
+   */
+  failureSeq: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class GitStatusService implements MessageHandler {
   private readonly vscodeService = inject(VSCodeService);
   private readonly destroyRef = inject(DestroyRef);
 
+  /**
+   * Per-root cache, keyed by {@link normalizeWorkspaceRoot} so two spellings of
+   * one directory (a startup root vs the watcher's echo, a session worktree as
+   * recorded vs as listed by git) land on ONE entry (TASK_2026_855).
+   *
+   * Map insertion order is the recency order: every write re-inserts its key
+   * at the end, so the first key is the least recently updated. Bounded at
+   * {@link MAX_CACHED_ROOTS}; see {@link writeCache}.
+   */
   private readonly _workspaceGitState = new Map<string, GitWorkspaceState>();
+
+  /**
+   * Upper bound on cached roots. The dock now visits session worktrees as well
+   * as workspace folders, and secondary watchers push for roots in the
+   * background, so the cache must not grow with every session ever viewed.
+   * The active root is never evicted.
+   */
+  static readonly MAX_CACHED_ROOTS = 12;
 
   /**
    * How long a restored cache entry is considered fresh on workspace switch.
@@ -88,10 +294,13 @@ export class GitStatusService implements MessageHandler {
    * switching does not re-hit `git:info` every time.
    *
    * Trade-off (do NOT restore the old 30s value without re-reading this): the
-   * Electron git watcher only watches ONE workspace at a time
-   * (`git-watcher.service.ts` re-arms a single target on switch), so NO
-   * `git:status-update` push is generated for a workspace while it is in the
-   * background. A background change (e.g. a background agent session
+   * Electron primary git watcher only watches ONE root at a time
+   * (`git-watcher.service.ts` re-arms a single target on switch). Since
+   * TASK_2026_855 the roots of open sessions also get secondary watchers
+   * through `git:watchRoots` leases, but only up to a small cap, and VS Code
+   * has none — so this window still holds for any root without a live
+   * watcher: no `git:status-update` push is generated for it while it is in
+   * the background. A background change (e.g. a background agent session
    * committing in workspace A while the user views B) therefore leaves A's
    * cache stale until the next fetch. 5s bounds that staleness while still
    * collapsing the rapid-thrash fetches this optimization targets; missing or
@@ -110,6 +319,58 @@ export class GitStatusService implements MessageHandler {
   private readonly _isLoading = signal(false);
   private readonly _statusUnavailable =
     signal<GitStatusUnavailableReason | null>(null);
+  private readonly _staleReason = signal<GitStatusUnavailableReason | null>(
+    null,
+  );
+  private readonly _operation = signal<GitRepoOperation | null>(null, {
+    equal: operationEqual,
+  });
+  private fetchGeneration = 0;
+  /**
+   * How long a backend-refused root (see `isRootRefusal`) goes unread: the
+   * same 60 s `UnavailableGitRootsStore` records, so every surface re-probes
+   * a refused root on one cadence. A successful read clears it early.
+   */
+  static readonly UNAVAILABLE_ROOT_BACKOFF_MS = 60_000;
+  /**
+   * How long after a timeout {@link switchWorkspace} keeps treating a root
+   * as not worth an eager re-read: a `git status` slow enough to time out
+   * almost always means the host is overloaded, so an automatic re-fetch
+   * right away — on the very next switch back to this root, say — only
+   * queues another child process behind the same stalled host and
+   * reproduces the same timeout (issue #1602). Matches the backend's own
+   * `GIT_STATUS_TIMEOUT_BACKOFF_MS` (`git-info.service.ts`), which already
+   * skips its watcher-driven refresh on this timeline.
+   *
+   * Scoped to the automatic switch fetch only — unlike
+   * {@link UNAVAILABLE_ROOT_BACKOFF_MS}, this is never consulted by
+   * {@link fetchGitInfo} itself, so an explicit Retry (via {@link refresh})
+   * always makes a fresh attempt, same as any other failure reason.
+   */
+  static readonly TIMEOUT_BACKOFF_MS = 30_000;
+  private readonly unavailableRoots = new Map<string, number>();
+  /** Root (normalized) to when its last `git:info` read timed out; read only by {@link switchWorkspace}. */
+  private readonly lastTimeoutAt = new Map<string, number>();
+  /**
+   * Per root, the bookkeeping of its in-flight `git:info` reads; an entry
+   * exists only while at least one read of the root is pending, and
+   * {@link removeWorkspaceState} deletes it, so a removed root keeps no
+   * ordering state and a read whose record is gone was started before the
+   * removal and is dropped. See {@link RootReads}.
+   */
+  private readonly rootReads = new Map<string, RootReads>();
+  private observationSeq = 0;
+  /**
+   * Per root, the identity of its current outage: kept while the reason
+   * stays the same, advanced when the root recovers or the reason changes —
+   * also for updates applied to an inactive root's cache.
+   */
+  private readonly outages = new Map<
+    string,
+    { id: number; reason: GitStatusUnavailableReason }
+  >();
+  private outageSeq = 0;
+  private readonly _outageId = signal<number | null>(null);
 
   /** Current branch info for the active workspace. */
   readonly branch = this._branch.asReadonly();
@@ -124,9 +385,10 @@ export class GitStatusService implements MessageHandler {
   readonly isLoading = this._isLoading.asReadonly();
 
   /**
-   * Why the active workspace's status could not be read, or null. While set,
-   * `files` is empty because nothing was read — NOT because the tree is clean —
-   * so `changedFileCount` / `hasChanges` must not be presented as "no changes".
+   * Why the active workspace's latest status read failed, or null. While set,
+   * `files` is either the last known list (see {@link staleReason}) or empty
+   * because nothing was ever read — NOT because the tree is clean — so
+   * `changedFileCount` / `hasChanges` must not be presented as "no changes".
    */
   readonly statusUnavailable = this._statusUnavailable.asReadonly();
 
@@ -134,6 +396,30 @@ export class GitStatusService implements MessageHandler {
   readonly isStatusUnavailable = computed(
     () => this._statusUnavailable() !== null,
   );
+
+  /**
+   * Why the active workspace shows last-known data instead of the latest
+   * read, or null. Set only when a read failed and an earlier successful read
+   * of the same workspace exists; `branch`, `files` and `isGitRepo` then hold
+   * that earlier read (TASK_2026_576 RC3).
+   */
+  readonly staleReason = this._staleReason.asReadonly();
+
+  /**
+   * Identity of the active workspace's current outage, null while its status
+   * is available. Equal ids mean the same unresolved problem; a recovery or a
+   * changed reason in between yields a new id.
+   */
+  readonly outageId = this._outageId.asReadonly();
+
+  /** Whether the active workspace shows last-known data from an earlier read. */
+  readonly isStale = computed(() => this._staleReason() !== null);
+
+  /**
+   * The merge, rebase or cherry-pick in progress in the active workspace,
+   * with its still-conflicted paths; null when none is.
+   */
+  readonly operation = this._operation.asReadonly();
 
   /** Number of changed files. */
   readonly changedFileCount = computed(() => this._files().length);
@@ -158,7 +444,11 @@ export class GitStatusService implements MessageHandler {
   /** Count of unstaged files. */
   readonly unstagedCount = computed(() => this.unstagedFiles().length);
 
-  /** The currently active workspace path (for path normalization in components). */
+  /**
+   * The root the dock is scoped to: a workspace folder, or (Electron, since
+   * TASK_2026_855) the active or pinned session's worktree. Every dock read
+   * and write sends this root.
+   */
   readonly activeWorkspacePath = this._activeWorkspacePath.asReadonly();
 
   constructor() {
@@ -171,21 +461,27 @@ export class GitStatusService implements MessageHandler {
    * Triggers an immediate git:info fetch for the new workspace.
    */
   switchWorkspace(workspacePath: string): void {
-    if (this._activeWorkspacePath() === workspacePath) return;
+    if (this.isActive(workspacePath)) return;
     this.saveCurrentState();
     this._activeWorkspacePath.set(workspacePath);
-    const cached = this._workspaceGitState.get(workspacePath);
-    if (cached) {
-      this._branch.set(cached.branch);
-      this._files.set(cached.files);
-      this._isGitRepo.set(cached.isGitRepo);
-      this._statusUnavailable.set(cached.statusUnavailable);
-    } else {
-      this._branch.set(EMPTY_BRANCH);
-      this._files.set([]);
-      this._isGitRepo.set(false);
-      this._statusUnavailable.set(null);
-    }
+    const cached = this._workspaceGitState.get(
+      normalizeWorkspaceRoot(workspacePath),
+    );
+    // Also skip the eager fetch for a root that timed out a moment ago (see
+    // TIMEOUT_BACKOFF_MS): an automatic re-fetch on switch would otherwise
+    // reproduce the same timeout on an already-overloaded host, every time
+    // the user switches back (issue #1602). An explicit Retry (`refresh`)
+    // is unaffected — it never checks this map.
+    const timedOutAt = this.lastTimeoutAt.get(normalizeWorkspaceRoot(workspacePath));
+    const inTimeoutBackoff =
+      timedOutAt !== undefined &&
+      Date.now() - timedOutAt < GitStatusService.TIMEOUT_BACKOFF_MS;
+    // A timeout that resolved after the user switched away never reached
+    // this root's cache entry, so restore it with the timeout markers
+    // instead of as current data or as "not a Git repository".
+    this.setSignals(
+      inTimeoutBackoff ? timedOutSnapshot(cached) : cached ?? EMPTY_SNAPSHOT,
+    );
 
     // Skip the eager fetch when the restored cache entry is still fresh —
     // repeated A↔B switching otherwise re-hits `git:info` every time. The
@@ -197,9 +493,20 @@ export class GitStatusService implements MessageHandler {
     const isFresh =
       fetchedAt !== undefined &&
       Date.now() - fetchedAt < GitStatusService.CACHE_TTL_MS;
-    if (!isFresh) {
+    if (
+      !isFresh &&
+      !inTimeoutBackoff &&
+      (this.unavailableRoots.get(normalizeWorkspaceRoot(workspacePath)) ?? 0) <= Date.now()
+    ) {
       this.fetchGitInfo();
+      return;
     }
+    // The restored cache entry is fresh, so no request is pending for THIS
+    // workspace. A request still in flight for the one we left owns the
+    // loading flag; disown it, or the restored dock shows "Loading…" until
+    // that other workspace answers — forever if it never does.
+    this.fetchGeneration++;
+    this._isLoading.set(false);
   }
 
   /**
@@ -207,13 +514,14 @@ export class GitStatusService implements MessageHandler {
    * Called when a workspace folder is removed from the layout.
    */
   removeWorkspaceState(workspacePath: string): void {
-    this._workspaceGitState.delete(workspacePath);
-    if (this._activeWorkspacePath() === workspacePath) {
+    this._workspaceGitState.delete(normalizeWorkspaceRoot(workspacePath));
+    this.unavailableRoots.delete(normalizeWorkspaceRoot(workspacePath));
+    this.lastTimeoutAt.delete(normalizeWorkspaceRoot(workspacePath));
+    this.rootReads.delete(normalizeWorkspaceRoot(workspacePath));
+    this.outages.delete(normalizeWorkspaceRoot(workspacePath));
+    if (this.isActive(workspacePath)) {
       this._activeWorkspacePath.set(null);
-      this._branch.set(EMPTY_BRANCH);
-      this._files.set([]);
-      this._isGitRepo.set(false);
-      this._statusUnavailable.set(null);
+      this.setSignals(EMPTY_SNAPSHOT);
     }
   }
 
@@ -269,6 +577,15 @@ export class GitStatusService implements MessageHandler {
   }
 
   /**
+   * Re-read `git:info` for the active workspace now. For callers that just
+   * ran a git operation (pull, push, stash pop) and cannot rely on a watcher
+   * push — VS Code and the CLI have no `.git` watcher.
+   */
+  refresh(): Promise<void> {
+    return this.fetchGitInfo();
+  }
+
+  /**
    * Apply a git info result to the workspace it belongs to.
    * Used by both push events and on-demand RPC responses.
    *
@@ -279,35 +596,115 @@ export class GitStatusService implements MessageHandler {
    * workspace folders from contaminating each other: backend pushes for a
    * newly-activated folder can arrive while this service still displays the
    * previous one.
+   *
+   * A result whose status could not be read keeps the target workspace's
+   * previous good data, marked stale (see {@link nextSnapshot}). The previous
+   * data is always the target's own — the live signals for the active
+   * workspace, its cache entry otherwise — never another workspace's.
    */
   private applyGitInfo(
     data: GitInfoResult,
     workspaceRoot: string | null,
+    observedSeq = ++this.observationSeq,
   ): void {
     const active = this._activeWorkspacePath();
     const target = workspaceRoot ?? active;
     if (!target) return;
 
-    // Every result is a full snapshot: a result without the flag clears it.
-    const statusUnavailable = data.statusUnavailable ?? null;
+    // Also reached by a watcher push (`handleMessage`), not only the RPC
+    // path above — a push carrying a healthy read is what proves this root
+    // recovered, so it must clear a stale timeout backoff the same way a
+    // successful on-demand read does.
+    this.noteTimeout(target, data.statusUnavailable ?? null, observedSeq);
 
-    if (target === active) {
-      this._branch.set(data.branch);
-      this._files.set(data.files);
-      this._isGitRepo.set(data.isGitRepo);
-      this._statusUnavailable.set(statusUnavailable);
+    if (this.isActive(target)) {
+      this.setSignals(nextSnapshot(data, this.currentSnapshot()));
       // Fresh data just arrived for the active workspace — stamp fetchedAt.
       this.saveCurrentState(Date.now());
     } else {
-      this._workspaceGitState.set(target, {
-        branch: data.branch,
-        files: data.files,
-        isGitRepo: data.isGitRepo,
-        statusUnavailable,
-        lastUpdated: Date.now(),
-        fetchedAt: Date.now(),
+      const now = Date.now();
+      const key = normalizeWorkspaceRoot(target);
+      this.writeCache(key, {
+        ...nextSnapshot(data, this._workspaceGitState.get(key)),
+        lastUpdated: now,
+        fetchedAt: now,
       });
     }
+  }
+
+  /** Whether `root` names the active root (case/separator-folded). */
+  private isActive(root: string): boolean {
+    const active = this._activeWorkspacePath();
+    return (
+      active !== null &&
+      normalizeWorkspaceRoot(active) === normalizeWorkspaceRoot(root)
+    );
+  }
+
+  /**
+   * Write one cache entry as the most recently updated, then evict the least
+   * recently updated entries beyond {@link MAX_CACHED_ROOTS} — never the
+   * active root's.
+   */
+  private writeCache(key: string, state: GitWorkspaceState): void {
+    this._workspaceGitState.delete(key);
+    this._workspaceGitState.set(key, state);
+    this.trackOutage(key, state.statusUnavailable);
+    if (this._workspaceGitState.size <= GitStatusService.MAX_CACHED_ROOTS) {
+      return;
+    }
+    const active = this._activeWorkspacePath();
+    const activeKey = active === null ? null : normalizeWorkspaceRoot(active);
+    for (const candidate of this._workspaceGitState.keys()) {
+      if (this._workspaceGitState.size <= GitStatusService.MAX_CACHED_ROOTS) {
+        return;
+      }
+      if (candidate === activeKey) continue;
+      this._workspaceGitState.delete(candidate);
+      this.outages.delete(candidate);
+    }
+  }
+
+  /** Keep, start or end `key`'s outage identity (see {@link outageId}). */
+  private trackOutage(
+    key: string,
+    reason: GitStatusUnavailableReason | null,
+  ): void {
+    if (reason === null) {
+      this.outages.delete(key);
+    } else if (this.outages.get(key)?.reason !== reason) {
+      this.outages.set(key, { id: ++this.outageSeq, reason });
+    }
+  }
+
+  /** The active workspace's live signal values. */
+  private currentSnapshot(): GitWorkspaceSnapshot {
+    return {
+      branch: this._branch(),
+      files: this._files(),
+      isGitRepo: this._isGitRepo(),
+      statusUnavailable: this._statusUnavailable(),
+      staleReason: this._staleReason(),
+      operation: this._operation(),
+    };
+  }
+
+  /** Publish a snapshot to the live signals. */
+  private setSignals(snapshot: GitWorkspaceSnapshot): void {
+    this._branch.set(snapshot.branch);
+    this._files.set(snapshot.files);
+    this._isGitRepo.set(snapshot.isGitRepo);
+    this._statusUnavailable.set(snapshot.statusUnavailable);
+    this._staleReason.set(snapshot.staleReason);
+    this._operation.set(snapshot.operation);
+    const active = this._activeWorkspacePath();
+    if (active === null) {
+      this._outageId.set(null);
+      return;
+    }
+    const key = normalizeWorkspaceRoot(active);
+    this.trackOutage(key, snapshot.statusUnavailable);
+    this._outageId.set(this.outages.get(key)?.id ?? null);
   }
 
   /**
@@ -317,34 +714,190 @@ export class GitStatusService implements MessageHandler {
   private async fetchGitInfo(): Promise<void> {
     const workspaceAtFetchTime = this._activeWorkspacePath();
     if (!workspaceAtFetchTime) return;
+    if ((this.unavailableRoots.get(normalizeWorkspaceRoot(workspaceAtFetchTime)) ?? 0) > Date.now()) return;
+
+    const rootKey = normalizeWorkspaceRoot(workspaceAtFetchTime);
+    const generation = ++this.fetchGeneration;
+    const readStartedSeq = ++this.observationSeq;
+    let record = this.rootReads.get(rootKey);
+    if (!record) {
+      record = { pending: 0, latest: 0, healthySeq: 0, failureSeq: 0 };
+      this.rootReads.set(rootKey, record);
+    }
+    record.pending++;
+    record.latest = generation;
+    const reads = record;
+    // The root's state was removed after this read started (see
+    // `removeWorkspaceState`): its outcome belongs to that earlier opening.
+    // A newer read of the same root supersedes this one: it must not touch
+    // the cache, the backoff or the live signals, whether or not the root is
+    // still active, because the two reads may settle in either order.
+    const isOwner = (): boolean =>
+      this.rootReads.get(rootKey) === reads && reads.latest === generation;
+    // Only the newest read of the active root publishes to the live signals.
+    // Switching away and back without a new read keeps it current.
+    const isCurrent = (): boolean => this.isActive(workspaceAtFetchTime);
 
     this._isLoading.set(true);
+    try {
+      const result = await rpcCall<GitInfoResult>(
+        this.vscodeService,
+        'git:info',
+        { workspaceRoot: workspaceAtFetchTime },
+        75_000,
+      );
+      if (!isOwner()) return;
 
-    const result = await rpcCall<GitInfoResult>(
-      this.vscodeService,
-      'git:info',
-      { workspaceRoot: workspaceAtFetchTime },
-    );
+      // Explicit null checks, not truthiness: the payload shape is what gates
+      // the update, never the value of a field inside it.
+      const hasUsableData =
+        result.success &&
+        result.data !== undefined &&
+        result.data !== null &&
+        result.data.branch !== undefined &&
+        result.data.branch !== null &&
+        result.data.files !== undefined &&
+        result.data.files !== null;
+      const reason = hasUsableData
+        ? (result.data as GitInfoResult).statusUnavailable ?? null
+        : readFailureReason(result.success, result.error);
+      // Tracked for the root itself, independent of whether this is still
+      // the active workspace: the user may already have switched away, but
+      // a later switch back must still see this root's own last-known
+      // timeout, or it would immediately re-hammer the same stalled host
+      // (issue #1602).
+      // A failure from a read that started before a newer healthy
+      // observation of this root (a later read or a watcher push) is dropped.
+      const accepted = this.noteTimeout(workspaceAtFetchTime, reason, readStartedSeq);
 
-    if (this._activeWorkspacePath() !== workspaceAtFetchTime) {
-      return;
+      if (!accepted) return;
+      if (!isCurrent()) {
+        // The user switched away: a healthy read still updates its own
+        // root's cache and ends its outage, or a later same-reason failure
+        // there would inherit the outage this read recovered from. A
+        // structured failure does not: a newer watcher observation may
+        // already hold that cache entry. The live signals stay guarded by
+        // `isCurrent`.
+        if (hasUsableData && reason === null && !this.isActive(workspaceAtFetchTime)) {
+          this.applyGitInfo(
+            result.data as GitInfoResult,
+            workspaceAtFetchTime,
+            readStartedSeq,
+          );
+        }
+        return;
+      }
+
+      if (hasUsableData) {
+        this.unavailableRoots.delete(normalizeWorkspaceRoot(workspaceAtFetchTime));
+        this.applyGitInfo(
+          result.data as GitInfoResult,
+          workspaceAtFetchTime,
+          readStartedSeq,
+        );
+      } else {
+        // A refused root goes unread for the backoff window; a matching
+        // watcher push still applies (it carries a read that succeeded).
+        if (isRootRefusal(result.error)) {
+          this.unavailableRoots.set(
+            normalizeWorkspaceRoot(workspaceAtFetchTime),
+            Date.now() + GitStatusService.UNAVAILABLE_ROOT_BACKOFF_MS,
+          );
+        }
+        // Not null here: `hasUsableData` is false in this branch, so
+        // `reason` was always assigned from `readFailureReason`, above.
+        this.markReadFailed(reason as GitStatusUnavailableReason);
+      }
+    } catch {
+      // degradation-audit: reported - a thrown transport failure is published
+      // through `staleReason` when last good data exists; without it the
+      // service stays in its "no data" state rather than inventing a repo.
+      // Tracked for the root regardless of `isCurrent()`, same as above.
+      if (!isOwner()) return;
+      const accepted = this.noteTimeout(workspaceAtFetchTime, 'error', readStartedSeq);
+      if (accepted && isCurrent()) this.markReadFailed('error');
+    } finally {
+      reads.pending--;
+      if (reads.pending === 0 && this.rootReads.get(rootKey) === reads) {
+        this.rootReads.delete(rootKey);
+      }
+      if (generation === this.fetchGeneration) {
+        this._isLoading.set(false);
+      }
     }
+  }
 
-    // Explicit null checks, not truthiness: the payload shape is what gates
-    // the update, never the value of a field inside it.
-    if (
-      result.success &&
-      result.data !== undefined &&
-      result.data !== null &&
-      result.data.branch !== undefined &&
-      result.data.branch !== null &&
-      result.data.files !== undefined &&
-      result.data.files !== null
-    ) {
-      this.applyGitInfo(result.data, workspaceAtFetchTime);
+  /**
+   * Record or clear {@link lastTimeoutAt} for `workspacePath` from a read's
+   * resulting reason. Called on every `git:info` outcome, whether it reached
+   * this method through a successful RPC carrying `statusUnavailable:
+   * 'timeout'` or through a failed one — either way this is the one place
+   * that decides whether {@link switchWorkspace} should back off.
+   *
+   * @param observedSeq Order stamp of the observation: for a `git:info` read
+   *   the stamp taken when it started, for a watcher push a new stamp. A
+   *   failure older than the root's newest accepted observation, healthy or
+   *   failed, is dropped while the root has a read in flight; see
+   *   {@link RootReads}. With no read in flight there is nothing older
+   *   left to fence, so no order stamp is kept.
+   * @returns Whether the outcome was accepted.
+   */
+  private noteTimeout(
+    workspacePath: string,
+    reason: GitStatusUnavailableReason | null | undefined,
+    observedSeq: number,
+  ): boolean {
+    const key = normalizeWorkspaceRoot(workspacePath);
+    const reads = this.rootReads.get(key);
+    if (reads) {
+      if (reason) {
+        if (reads.healthySeq > observedSeq || reads.failureSeq > observedSeq) {
+          return false;
+        }
+        reads.failureSeq = observedSeq;
+      } else {
+        reads.healthySeq = Math.max(reads.healthySeq, observedSeq);
+      }
     }
+    if (reason === 'timeout') {
+      this.lastTimeoutAt.set(key, Date.now());
+    } else {
+      this.lastTimeoutAt.delete(key);
+    }
+    return true;
+  }
 
-    this._isLoading.set(false);
+  /**
+   * The active workspace's `git:info` read failed before any git result
+   * arrived (transport failure, renderer timeout or malformed payload). Keep
+   * its last good data and mark it stale with `reason`; with no last good
+   * data, only replace the reason of an existing unavailable marker (with
+   * no stale data), otherwise leave the state alone — a failed read proves nothing about
+   * the repository, so it must not be shown as "not a Git repository" nor as
+   * a repository with a clean tree (TASK_2026_576 RC3).
+   *
+   * The cache entry's `fetchedAt` is cleared: the kept data is known to be
+   * out of date, so a switch back must read again instead of skipping the
+   * fetch as fresh.
+   */
+  private markReadFailed(reason: GitStatusUnavailableReason): void {
+    const active = this._activeWorkspacePath();
+    const previous = this.currentSnapshot();
+    if (!active) return;
+    const keepsData = hasLastGoodData(previous);
+    // Without last good data, only an existing unavailable marker is
+    // replaced, so it reports the latest failure rather than an older one.
+    if (!keepsData && this._statusUnavailable() === null) return;
+    const stale: GitWorkspaceSnapshot = {
+      ...previous,
+      statusUnavailable: reason,
+      staleReason: keepsData ? reason : null,
+    };
+    this.setSignals(stale);
+    this.writeCache(normalizeWorkspaceRoot(active), {
+      ...stale,
+      lastUpdated: Date.now(),
+    });
   }
 
   /**
@@ -359,12 +912,10 @@ export class GitStatusService implements MessageHandler {
     const activePath = this._activeWorkspacePath();
     if (!activePath) return;
 
-    const existing = this._workspaceGitState.get(activePath);
-    this._workspaceGitState.set(activePath, {
-      branch: this._branch(),
-      files: this._files(),
-      isGitRepo: this._isGitRepo(),
-      statusUnavailable: this._statusUnavailable(),
+    const key = normalizeWorkspaceRoot(activePath);
+    const existing = this._workspaceGitState.get(key);
+    this.writeCache(key, {
+      ...this.currentSnapshot(),
       lastUpdated: Date.now(),
       fetchedAt: fetchedAt ?? existing?.fetchedAt,
     });

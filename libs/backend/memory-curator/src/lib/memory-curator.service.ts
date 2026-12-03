@@ -30,6 +30,11 @@ import {
 } from '@ptah-extension/platform-core';
 import { blankToUndefined } from '@ptah-extension/shared';
 import { MEMORY_TOKENS } from './di/tokens';
+import {
+  MEMORY_TRIGGER_DEFAULTS,
+  MEMORY_TRIGGER_KEYS,
+  MEMORY_TRIGGER_SECTION,
+} from './triggers/memory-trigger-config';
 import { MemoryStore } from './memory.store';
 import { baseSalience } from './salience-ranking';
 import type {
@@ -39,8 +44,11 @@ import type {
   ResolvedMemoryDraft,
 } from './curator-llm/curator-llm.interface';
 import { CuratorWindowRunner } from './curator-llm/curator-window-runner';
+import { MergeCandidateCollector } from './curator-llm/merge-candidate-collector';
+import type { MemorySearchService } from './memory-search.service';
 import {
   CuratorActivityLog,
+  curatorRunMessage,
   type CuratorRunStats,
   type MemoryCuratorEventListener,
 } from './curator-llm/curator-activity-log';
@@ -54,7 +62,7 @@ import {
   QueueSlotRetryBudget,
 } from './curator-llm/queue-slot-timeout';
 import type { CuratorWindow } from './curator-llm/transcript-windows';
-import { memoryId, type MemoryTier } from './memory.types';
+import { memoryId, type MemoryId, type MemoryTier } from './memory.types';
 import type { MemoryCuratorEvent } from './diagnostics.types';
 import type { CorpusStore } from './knowledge-agents/corpus.store';
 import type { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
@@ -106,6 +114,19 @@ const MANUAL_COMPACTION_MAX_WINDOWS = 1;
  */
 const INTERNAL_QUERY_SESSION_PREFIX = 'internal-query-';
 
+/**
+ * The shortest gap between two PreCompact-triggered curations of one session
+ * (TASK_2026_597 A7, R5.5).
+ *
+ * A session close to its context limit can compact several times in a few
+ * minutes, and every PreCompact queued a full curation pass on the same
+ * provider account the user's turns run on. The transcript between two such
+ * compactions is mostly the same text, so the second pass re-extracts what the
+ * first just stored. A PreCompact inside this interval is skipped and logged;
+ * the reactor stays registered, so the next one after the interval runs.
+ */
+export const CURATOR_PRECOMPACT_MIN_INTERVAL_MS = 900_000;
+
 export type {
   CuratorRunOutcome,
   CuratorRunStats,
@@ -155,6 +176,25 @@ export class MemoryCuratorService {
     string,
     { lastRebuildAt: number }
   >();
+  /**
+   * Per-session watermark of the last PreCompact that started a curation.
+   * Keyed by session id; the entry is removed by {@link forgetSession} when the
+   * session ends, and moved by {@link rekeySession}.
+   */
+  private readonly preCompactWatermarks = new Map<
+    string,
+    { lastFiredAt: number }
+  >();
+  /**
+   * Per-session reservation of an AUTO PreCompact pass that has started and
+   * not settled. Taken synchronously before the handler's first `await`, so a
+   * second auto PreCompact arriving meanwhile is skipped instead of reading the
+   * transcript again. The token is the pass's identity: {@link rekeySession}
+   * moves it, {@link forgetSession} drops it, and the pass stamps the
+   * watermark only for the key that still holds its token — so a completion
+   * can neither stamp a stale id nor revive an ended session.
+   */
+  private readonly preCompactPending = new Map<string, symbol>();
   /** The window-and-extract collaborator. See its own file for why it is not injected. */
   private readonly windowRunner: CuratorWindowRunner;
   /**
@@ -168,6 +208,8 @@ export class MemoryCuratorService {
   private readonly activity: CuratorActivityLog;
   /** Governor clearance before the queue, and the network back-off (C14 f). */
   private readonly admission: CuratorPassAdmission;
+  /** Tier-1 plus tier-2 resolve candidates; constructed like {@link windowRunner}. */
+  private readonly mergeCandidates: MergeCandidateCollector;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -186,21 +228,42 @@ export class MemoryCuratorService {
     @inject(PLATFORM_TOKENS.TRACER)
     private readonly tracer: ITracer = new NoopTracer(),
     /**
-     * Optional and LAST: specs construct this service positionally, and a host
-     * without a governor admits every pass at once.
+     * Optional and after every required parameter: specs construct this
+     * service positionally, and a host without a governor admits every pass
+     * at once.
      */
     @inject(TOKENS.BACKGROUND_WORK_GOVERNOR, { isOptional: true })
     governor: BackgroundWorkAdmission | null = null,
+    /**
+     * Optional and after `governor` for the same reason: positional spec
+     * construction stays valid, and without search the resolve candidates are
+     * tier 1 only.
+     */
+    @inject(MEMORY_TOKENS.MEMORY_SEARCH, { isOptional: true })
+    search: MemorySearchService | null = null,
   ) {
     this.windowRunner = new CuratorWindowRunner(this.logger, this.llm);
     this.activity = new CuratorActivityLog(this.logger);
     this.admission = new CuratorPassAdmission(this.logger, governor);
+    this.mergeCandidates = new MergeCandidateCollector(
+      this.logger,
+      this.store,
+      search,
+    );
   }
 
   /** Begin listening for PreCompact events. Idempotent. */
   start(): void {
     if (this.disposer) return;
     this.disposer = this.registry.register((data) => {
+      if (
+        this.workspace?.getConfiguration<boolean>(
+          MEMORY_TRIGGER_SECTION,
+          MEMORY_TRIGGER_KEYS.enabled,
+          MEMORY_TRIGGER_DEFAULTS.enabled,
+        ) === false
+      )
+        return;
       if (data.sessionId.startsWith(INTERNAL_QUERY_SESSION_PREFIX)) {
         this.logger.debug(
           '[memory-curator] ignoring a PreCompact fan-out for an internal one-shot query; it names no session',
@@ -208,6 +271,8 @@ export class MemoryCuratorService {
         );
         return;
       }
+      if (this.coalescePreCompact(data.sessionId, data.trigger)) return;
+      const reservation = this.reservePreCompact(data.sessionId, data.trigger);
       this.running = (async () => {
         const cwd =
           typeof data.cwd === 'string' && data.cwd.length > 0 ? data.cwd : null;
@@ -242,20 +307,125 @@ export class MemoryCuratorService {
               ? MANUAL_COMPACTION_MAX_WINDOWS
               : undefined,
         });
-      })().catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        this.pushEvent({
-          kind: 'error',
-          timestamp: Date.now(),
-          error: message,
+      })()
+        .then(
+          // Stamp an auto pass that dispatched. A thrown or stalled/deferred
+          // pass releases its reservation and leaves the watermark alone so
+          // the next PreCompact can retry. A `'failed'` pass stamps, as it did
+          // while it was reported as `'ran'`: TASK_2026_621 bounds failed-pass
+          // retries in the trigger's observation queue, not here.
+          (stats) =>
+            this.settlePreCompact(reservation, stats.outcome !== 'stalled'),
+          (err: unknown) => {
+            this.settlePreCompact(reservation, false);
+            throw err;
+          },
+        )
+        .catch((err) => {
+          // The event gets the fixed sentence; the raw error, which can hold
+          // provider text, goes to the log line below only (TASK_2026_878).
+          this.pushEvent({
+            kind: 'error',
+            timestamp: Date.now(),
+            error: curatorRunMessage('curator-error'),
+          });
+          this.logger.error(
+            '[memory-curator] curate() failed',
+            err instanceof Error ? err : new Error(String(err)),
+          );
         });
-        this.logger.error(
-          '[memory-curator] curate() failed',
-          err instanceof Error ? err : new Error(String(err)),
-        );
-      });
     });
     this.logger.info('[memory-curator] started — subscribed to PreCompact');
+  }
+
+  /**
+   * `true` when this PreCompact must be skipped: an auto pass for the same
+   * session is still pending, or it arrives within
+   * {@link CURATOR_PRECOMPACT_MIN_INTERVAL_MS} of the last auto PreCompact that
+   * started a SUCCESSFUL curation. Read-only: the reservation is taken by
+   * {@link reservePreCompact} and the watermark stamped by
+   * {@link settlePreCompact}. A manual compaction and a blank session id (no
+   * identity to throttle on, see {@link coalesceKey}) are never skipped.
+   */
+  private coalescePreCompact(
+    sessionId: string,
+    trigger: 'manual' | 'auto',
+  ): boolean {
+    // A manual `/compact` is the user asking; it is never coalesced.
+    if (trigger === 'manual') return false;
+    const key = blankToUndefined(sessionId);
+    if (key === undefined) return false;
+    if (this.preCompactPending.has(key)) {
+      this.logger.info(
+        '[memory-curator] skipping a PreCompact curation; a PreCompact curation for this session is already in flight',
+        { sessionId: key, trigger },
+      );
+      return true;
+    }
+    const now = Date.now();
+    const watermark = this.preCompactWatermarks.get(key);
+    if (
+      watermark !== undefined &&
+      now - watermark.lastFiredAt < CURATOR_PRECOMPACT_MIN_INTERVAL_MS
+    ) {
+      this.logger.info(
+        '[memory-curator] skipping a PreCompact curation; this session was curated on PreCompact within the minimum interval',
+        {
+          sessionId: key,
+          trigger,
+          sinceLastMs: now - watermark.lastFiredAt,
+          minIntervalMs: CURATOR_PRECOMPACT_MIN_INTERVAL_MS,
+        },
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Reserve the pending slot of an AUTO PreCompact pass, synchronously, before
+   * the handler's first `await`. `null` for a manual compaction or a blank
+   * session id: neither is coalesced, so neither reserves nor stamps.
+   */
+  private reservePreCompact(
+    sessionId: string,
+    trigger: 'manual' | 'auto',
+  ): symbol | null {
+    if (trigger !== 'auto') return null;
+    const key = blankToUndefined(sessionId);
+    if (key === undefined) return null;
+    const token = Symbol(key);
+    this.preCompactPending.set(key, token);
+    return token;
+  }
+
+  /**
+   * Release a reservation and, when its pass ran, convert it into the
+   * completed watermark. The key is found by token, so it is the session's
+   * CURRENT id after any {@link rekeySession}; a reservation dropped by
+   * {@link forgetSession} (or by a refused rekey) is found nowhere and stamps
+   * nothing.
+   */
+  private settlePreCompact(token: symbol | null, ran: boolean): void {
+    if (token === null) return;
+    for (const [key, pending] of this.preCompactPending) {
+      if (pending !== token) continue;
+      this.preCompactPending.delete(key);
+      if (ran) this.preCompactWatermarks.set(key, { lastFiredAt: Date.now() });
+      return;
+    }
+  }
+
+  /**
+   * Drop the PreCompact watermark and any pending reservation of a session
+   * that has ended. Called by `MemoryTriggerService` on session end, so the
+   * maps hold live sessions only and an outstanding pass cannot restore one.
+   */
+  forgetSession(sessionId: string): void {
+    const key = blankToUndefined(sessionId);
+    if (key === undefined) return;
+    this.preCompactWatermarks.delete(key);
+    this.preCompactPending.delete(key);
   }
 
   pushEvent(ev: MemoryCuratorEvent): void {
@@ -458,6 +628,25 @@ export class MemoryCuratorService {
     const to = blankToUndefined(toId);
     if (from === undefined || to === undefined || from === to) return;
 
+    // The PreCompact watermark merges onto `toId`, keeping the later one: the
+    // more recent pass is what the interval is measured from.
+    const watermark = this.preCompactWatermarks.get(from);
+    this.preCompactWatermarks.delete(from);
+    const existing = this.preCompactWatermarks.get(to);
+    if (
+      watermark !== undefined &&
+      (existing === undefined || watermark.lastFiredAt > existing.lastFiredAt)
+    ) {
+      this.preCompactWatermarks.set(to, watermark);
+    }
+    // A pending reservation moves under the refuse-overwrite rule; a refused
+    // one is dropped, so its pass settles without stamping a stale id.
+    const pending = this.preCompactPending.get(from);
+    this.preCompactPending.delete(from);
+    if (pending !== undefined && !this.preCompactPending.has(to)) {
+      this.preCompactPending.set(to, pending);
+    }
+
     for (const [key, work] of [...this.inFlight]) {
       const split = key.lastIndexOf('::');
       if (split < 0 || key.slice(split + 2) !== from) continue;
@@ -511,6 +700,9 @@ export class MemoryCuratorService {
   private async doCurate(input: CurateInput): Promise<CuratorRunStats> {
     const callOptions: CuratorCallOptions = {
       userInitiated: input.userInitiated,
+      // The adapter resolves provider, model and cwd for the session's own
+      // workspace, not the active one (the pass may run much later).
+      workspaceRoot: input.workspaceRoot ?? null,
     };
     // A pass can sit in the job queue for minutes, and the caller that queued it
     // may have withdrawn in that time. Running the pipeline for it would spend a
@@ -600,16 +792,16 @@ export class MemoryCuratorService {
         { ...EMPTY_RUN },
       );
     }
-    const subjects = new Set(
-      drafts.map((d) => d.subject).filter((s): s is string => !!s),
-    );
-    const related =
-      subjects.size > 0
-        ? this.store
-            .list({ workspaceRoot: input.workspaceRoot ?? null, limit: 200 })
-            .memories.filter((m) => m.subject && subjects.has(m.subject))
-            .map((m) => ({ id: m.id, subject: m.subject, content: m.content }))
-        : [];
+    const { candidates: related, ...candidateDiagnostics } =
+      await this.mergeCandidates.collect(
+        drafts,
+        input.workspaceRoot,
+        input.signal,
+      );
+    this.logger.debug('[memory-curator] resolve merge candidates collected', {
+      sessionId: input.sessionId,
+      ...candidateDiagnostics,
+    });
 
     let resolved: readonly ResolvedMemoryDraft[];
     try {
@@ -643,23 +835,46 @@ export class MemoryCuratorService {
       );
     }
 
+    // A merge target must be one the resolver was actually shown, and still be
+    // an active row in this pass's exact workspace. Anything else is inserted
+    // as new rather than appended to a row the pass had no business touching.
+    const candidateIds = new Set(related.map((c) => c.id));
     let merged = 0;
     let created = 0;
     let skipped = 0;
     for (const r of resolved) {
       try {
         if (r.mergeTargetId) {
-          const target = this.store.getById(memoryId(r.mergeTargetId));
+          const target = this.eligibleMergeTarget(
+            r.mergeTargetId,
+            candidateIds,
+            input.workspaceRoot ?? null,
+          );
           if (target) {
-            await this.store.appendChunks(target.id, [
+            // The store re-checks eligibility inside its write transaction:
+            // the row can be quarantined or moved while the chunk is embedded.
+            const appended = await this.store.appendChunks(
+              target,
+              [
+                {
+                  ord: 0,
+                  text: r.content,
+                  tokenCount: this.estimateTokens(r.content),
+                },
+              ],
+              { workspaceRoot: input.workspaceRoot ?? null },
+            );
+            if (appended === 'appended') {
+              merged++;
+              continue;
+            }
+            this.logger.info(
+              '[memory-curator] resolver merge target refused; inserting the draft as new',
               {
-                ord: 0,
-                text: r.content,
-                tokenCount: this.estimateTokens(r.content),
+                mergeTargetId: r.mergeTargetId,
+                reason: 'ineligible-at-commit',
               },
-            ]);
-            merged++;
-            continue;
+            );
           }
         }
         const memorySalience = baseSalience(
@@ -742,6 +957,37 @@ export class MemoryCuratorService {
   }
 
   /**
+   * The merge target the resolver chose, or `null` when the draft must be
+   * inserted as new (TASK_2026_563 M5 criterion 8). The id must be in the
+   * candidate list this pass sent, and `getMergeTarget` must confirm an active
+   * (not quarantined) row in exactly this workspace.
+   */
+  private eligibleMergeTarget(
+    mergeTargetId: string,
+    candidateIds: ReadonlySet<string>,
+    workspaceRoot: string | null,
+  ): MemoryId | null {
+    if (!candidateIds.has(mergeTargetId)) {
+      this.logger.info(
+        '[memory-curator] resolver merge target refused; inserting the draft as new',
+        { mergeTargetId, reason: 'not-in-candidates' },
+      );
+      return null;
+    }
+    const target = this.store.getMergeTarget(
+      memoryId(mergeTargetId),
+      workspaceRoot,
+    );
+    if (target === null) {
+      this.logger.info(
+        '[memory-curator] resolver merge target refused; inserting the draft as new',
+        { mergeTargetId, reason: 'ineligible' },
+      );
+    }
+    return target;
+  }
+
+  /**
    * Fire-and-forget post-curate hook: rebuilds every workspace-scoped corpus
    * so they re-include the freshly-created memories.
    *
@@ -765,6 +1011,8 @@ export class MemoryCuratorService {
     try {
       corpora = this.corpusStore.list({ workspaceRoot });
     } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn here; no corpus is
+      // auto-rebuilt on this pass, and the next trigger tries again.
       this.logger.warn('[memory-curator] auto-rebuild corpus listing failed', {
         error: err instanceof Error ? err.message : String(err),
       });

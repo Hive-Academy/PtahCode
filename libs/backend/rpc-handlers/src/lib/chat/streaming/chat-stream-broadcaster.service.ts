@@ -1,12 +1,12 @@
-﻿/**
+/**
  * Chat stream broadcaster.
  *
  * Owns the webview broadcast loop (`streamEventsToWebview`). Moves
- * byte-identically from `chat-rpc.handlers.ts`. The streaming lifecycle
+ * the events from `chat-rpc.handlers.ts` to each host. The streaming lifecycle
  * preserves:
  *
- *   - `isUserAbort` substring match (`'aborted by user' | 'abort' | 'cancelled' | 'canceled'`).
- *   - `isCorruptedResume` cleanup path (`eventCount === 0 && !isUserAbort`).
+ *   - Typed provider failures and legacy abort classification.
+ *   - Token-owned cleanup on stream exit, including a failed start or resume.
  *   - Every `MESSAGE_TYPES.CHAT_*` payload shape.
  *   - Ptah-CLI child-session metadata save.
  *   - Background-agent registration on `background_agent_started` events.
@@ -52,16 +52,15 @@ import {
 import type { SentryService } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
+  ProviderTurnEndError,
   SessionMetadataStore,
   SessionTurnStateRegistry,
   toTurnStateEvent,
+  isWebviewReportedError,
 } from '@ptah-extension/agent-sdk';
-import {
-  PLATFORM_TOKENS,
-  type IWorkspaceProvider,
-} from '@ptah-extension/platform-core';
 import type {
   IAgentAdapter,
+  SessionEndCause,
   SessionId,
   FlatStreamEventUnion,
   BackgroundAgentStartedEvent,
@@ -71,6 +70,21 @@ import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
 import { StreamBatchBuffer } from './stream-batch-buffer';
+import type { ChatStreamDeliveryCoordinator } from './chat-stream-delivery-coordinator.service';
+
+/**
+ * Same symbol as `CLI_AGENT_RUNTIME_TOKENS.HANDOFF_TURN_FLUSH`. Inlined so
+ * this class does not value-import the cli-agent-runtime barrel: several
+ * rpc-handlers specs replace that barrel with a partial `jest.mock`.
+ */
+const HANDOFF_TURN_FLUSH = Symbol.for('HandoffTurnFlush');
+
+interface HandoffTurnFlushHook {
+  onCallerTurnFlushed(notice: {
+    readonly tabId: string;
+    readonly sessionId: string;
+  }): void;
+}
 
 export interface WebviewManager {
   sendMessage(viewType: string, type: string, payload: unknown): Promise<void>;
@@ -97,15 +111,60 @@ export class ChatStreamBroadcaster {
     private readonly sentryService: SentryService,
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE)
     private readonly sessionMetadataStore: SessionMetadataStore,
-    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
-    private readonly workspaceProvider: IWorkspaceProvider,
     @inject(CHAT_TOKENS.PTAH_CLI)
     private readonly ptahCli: ChatPtahCliService,
     @inject(SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY)
     private readonly turnState: SessionTurnStateRegistry,
+    @inject(CHAT_TOKENS.STREAM_DELIVERY_COORDINATOR, { isOptional: true })
+    private readonly deliveryCoordinator: ChatStreamDeliveryCoordinator | null = null,
+    @inject(HANDOFF_TURN_FLUSH, { isOptional: true })
+    private readonly handoffTurnFlush: HandoffTurnFlushHook | null = null,
   ) {}
 
-  private readonly streamingSessionIds = new Set<string>();
+  private readonly streamingSessionIds = new Map<string, object>();
+  private readonly streamRunsByTab = new Map<string, { sessionId: string; stopped: boolean }>();
+  private readonly streamEnds = new Map<string, {
+    readonly tabId: string;
+    readonly endedAt: number;
+    readonly clean: boolean;
+    stopped: boolean;
+    tabRebound?: boolean;
+  }>();
+
+  getStreamEnd(sessionId: string) {
+    return this.streamEnds.get(sessionId);
+  }
+
+  invalidateStreamEndsForTab(tabId: string, boundSessionId: string): void {
+    for (const [sessionId, end] of this.streamEnds) {
+      if (end.tabId === tabId && sessionId !== boundSessionId) end.tabRebound = true;
+    }
+  }
+
+  noteUserStop(id: string): void {
+    for (const [tabId, run] of this.streamRunsByTab) {
+      if (tabId === id || run.sessionId === id) run.stopped = true;
+    }
+    for (const [sessionId, end] of this.streamEnds) {
+      if (sessionId === id || end.tabId === id) end.stopped = true;
+    }
+  }
+
+  /**
+   * Mark stopped only the run/end record that is still exactly this
+   * (tabId, sessionId) pair (#1577). Unlike `noteUserStop`, this never
+   * touches a run or end whose session no longer matches: `tabId` may
+   * already be rebound to a different session by the time this
+   * fire-and-forget `chat:tab-closed` notification arrives, and a plain
+   * tabId match (as `noteUserStop` does) would then wrongly stop that
+   * newer, unrelated session's run or stream-end record.
+   */
+  noteTabClosed(tabId: string, sessionId: string): void {
+    const run = this.streamRunsByTab.get(tabId);
+    if (run?.sessionId === sessionId) run.stopped = true;
+    const end = this.streamEnds.get(sessionId);
+    if (end?.tabId === tabId) end.stopped = true;
+  }
 
   /**
    * True while a broadcast loop is attached to this id — the liveness signal
@@ -146,44 +205,94 @@ export class ChatStreamBroadcaster {
     let childMetadataSaved = false;
     const isPtahCliSession = this.ptahCli.hasSession(tabId);
     let streamExitedNormally = false;
+    let endCause: SessionEndCause = 'stream-exit';
     let recordReplaced = false;
+    let sessionConfirmedEnded = false;
+    let endedByThisLoop = false;
     // The id the turn state is keyed under. `sessionId` is the tabId for a
     // fresh session; the events carry the real SDK UUID once known, and the
     // registry's alias (`rekey`) covers the gap either way (TASK_2026_360).
     let turnSessionId: string = sessionId;
-    const pushTurnState = (
-      state: ReturnType<SessionTurnStateRegistry['forceIdle']>,
-    ): void => {
-      batch.push({
-        type: MESSAGE_TYPES.CHAT_CHUNK,
-        payload: {
-          tabId,
-          sessionId: turnSessionId,
-          event: toTurnStateEvent(turnSessionId, state),
-          ...(surfaceMode ? { surfaceMode: true } : {}),
-        },
-      });
-    };
-
-    this.streamingSessionIds.add(sessionId as string);
+    const run = { sessionId: turnSessionId, stopped: false };
+    this.streamRunsByTab.set(tabId, run);
+    for (const [id, end] of this.streamEnds) {
+      if (id === sessionId || end.tabId === tabId) this.streamEnds.delete(id);
+    }
+    this.streamingSessionIds.set(sessionId, run);
     // Identity of the record this loop is the consumer OF, captured before the
     // first event. The finally block compares against it so teardown can only
     // ever hit the record streamed here.
     const recordToken = this.sdkAdapter.getSessionToken(sessionId);
-    const batch = new StreamBatchBuffer({
-      sink: (type, payload) =>
-        this.webviewManager.broadcastMessage(type, payload),
-      onError: (error: unknown) =>
-        this.logger.warn(
-          `[RPC] Failed to deliver a chat batch for session ${sessionId}`,
-          { error: error instanceof Error ? error.message : String(error) },
-        ),
-    });
+    const batch = this.deliveryCoordinator
+      ? null
+      : new StreamBatchBuffer({
+          sink: (type, payload) =>
+            this.webviewManager.broadcastMessage(type, payload),
+          onError: (error: unknown) =>
+            this.logger.warn(
+              `[RPC] Failed to deliver a chat batch for session ${sessionId}`,
+              { error: error instanceof Error ? error.message : String(error) },
+            ),
+        });
+    const publish = (
+      event: FlatStreamEventUnion,
+      eventSessionId: string | undefined,
+    ): void | Promise<void> =>
+      this.deliveryCoordinator
+        ? this.deliveryCoordinator.publish(
+            tabId,
+            eventSessionId,
+            event,
+            surfaceMode,
+          )
+        : batch?.push({
+            type: MESSAGE_TYPES.CHAT_CHUNK,
+            payload: {
+              tabId,
+              sessionId: eventSessionId,
+              event,
+              ...(surfaceMode ? { surfaceMode: true } : {}),
+            },
+          });
+    const flush = (): Promise<void> =>
+      this.deliveryCoordinator
+        ? this.deliveryCoordinator.flushBeforeTerminal(tabId)
+        : (batch?.flush() ?? Promise.resolve());
+    const settle = (): Promise<void> =>
+      this.deliveryCoordinator
+        ? this.deliveryCoordinator.settle()
+        : (batch?.settle() ?? Promise.resolve());
+    const publishTerminal = (type: string, payload: unknown): Promise<void> =>
+      this.deliveryCoordinator
+        ? this.deliveryCoordinator.publishTerminal(tabId, type, payload)
+        : this.webviewManager.broadcastMessage(type, payload);
+    const notifyHandoffFlushed = (): void => {
+      const hook = this.handoffTurnFlush;
+      if (!hook) return;
+      try {
+        hook.onCallerTurnFlushed({
+          tabId,
+          sessionId: String(sessionId),
+        });
+      } catch (error: unknown) {
+        this.logger.error(
+          '[RPC] Handoff turn flush hook failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    };
+    const pushTurnState = (
+      state: ReturnType<SessionTurnStateRegistry['forceIdle']>,
+    ): void => {
+      void publish(toTurnStateEvent(turnSessionId, state), turnSessionId);
+    };
     try {
       for await (const event of stream) {
         eventCount++;
-        if (event.sessionId) {
+        if (event.sessionId && event.sessionId !== turnSessionId) {
           turnSessionId = event.sessionId;
+          run.sessionId = turnSessionId;
+          if (this.streamRunsByTab.get(tabId) === run) this.streamEnds.delete(turnSessionId);
         }
         if (eventCount % DEBUG_LOG_EVERY_N_EVENTS === 0) {
           this.logger.debug(
@@ -203,11 +312,18 @@ export class ChatStreamBroadcaster {
           event.sessionId !== tabId
         ) {
           childMetadataSaved = true;
-          const workspacePath = this.workspaceProvider.getWorkspaceRoot() ?? '';
+          // The folder chat:start ran in, not the active one: the user may
+          // have switched projects since (PTAH-37).
+          const workspacePath = this.ptahCli.getWorkspacePath(tabId);
           const ptahCliAgentId = this.ptahCli.getAgentId(tabId);
           const sessionName = this.ptahCli.getSessionName(tabId);
           try {
-            if (sessionName?.trim()) {
+            if (!workspacePath) {
+              this.logger.warn(
+                '[RPC] Ptah CLI session folder unknown — child metadata was not replaced',
+                { tabId, sessionId: event.sessionId },
+              );
+            } else if (sessionName?.trim()) {
               await this.sessionMetadataStore.createChild(
                 event.sessionId,
                 workspacePath,
@@ -230,22 +346,14 @@ export class ChatStreamBroadcaster {
             );
           }
         }
-        const backPressure = batch.push({
-          type: MESSAGE_TYPES.CHAT_CHUNK,
-          payload: {
-            tabId, // For frontend tab routing
-            sessionId: event.sessionId, // Real SDK UUID from the event
-            event,
-            ...(surfaceMode ? { surfaceMode: true } : {}),
-          },
-        });
+        const backPressure = publish(event, event.sessionId);
         // Most events stay on the allocation-free path. Once the send window is
         // retained by the transport, pause the SDK drain until one releases;
         // this is a bounded overlap, not the old per-send transport await.
         if (backPressure !== undefined) {
           await backPressure;
         }
-        if (event.eventType === 'message_start') {
+        if (event.eventType === 'message_start' && !event.parentToolUseId) {
           turnCompleteSent = false;
         }
         if (event.eventType === 'background_agent_started') {
@@ -260,54 +368,65 @@ export class ChatStreamBroadcaster {
           }
         }
 
-        if (event.eventType === 'message_complete' && !turnCompleteSent) {
+        if (
+          event.eventType === 'message_complete' &&
+          !event.parentToolUseId &&
+          !turnCompleteSent
+        ) {
           turnCompleteSent = true;
           // A turn boundary is the one place the buffer MUST NOT wait for its
           // timer: `chat:complete` closes the turn in the UI, so it arriving
           // ahead of the chunks it completes renders a truncated message.
-          await batch.flush();
-          await this.webviewManager.broadcastMessage(
-            MESSAGE_TYPES.CHAT_COMPLETE,
-            {
-              tabId,
-              sessionId,
-              code: 0,
-              ...(surfaceMode ? { surfaceMode: true } : {}),
-            },
-          );
-        }
-      }
-
-      await batch.flush();
-      if (!turnCompleteSent) {
-        await this.webviewManager.broadcastMessage(
-          MESSAGE_TYPES.CHAT_COMPLETE,
-          {
+          await flush();
+          await publishTerminal(MESSAGE_TYPES.CHAT_COMPLETE, {
             tabId,
             sessionId,
             code: 0,
             ...(surfaceMode ? { surfaceMode: true } : {}),
-          },
-        );
+          });
+          notifyHandoffFlushed();
+        }
+      }
+
+      await flush();
+      if (!turnCompleteSent) {
+        await publishTerminal(MESSAGE_TYPES.CHAT_COMPLETE, {
+          tabId,
+          sessionId,
+          code: 0,
+          ...(surfaceMode ? { surfaceMode: true } : {}),
+        });
+        notifyHandoffFlushed();
       }
       streamExitedNormally = true;
     } catch (error) {
       // Deliver whatever arrived before the failure. These chunks are real
       // output the user already paid for, and the error message reads as a
       // non-sequitur without them.
-      await batch.flush();
+      await flush();
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       const lowerMessage = errorMessage.toLowerCase();
-      const isUserAbort =
-        lowerMessage.includes('aborted by user') ||
+      const providerFailure = error instanceof ProviderTurnEndError ? error : null;
+      const isUserAbort = !providerFailure && (
         lowerMessage.includes('abort') ||
         lowerMessage.includes('cancelled') ||
-        lowerMessage.includes('canceled');
+        lowerMessage.includes('canceled')
+      );
+      endCause = providerFailure?.endCause ?? (
+        lowerMessage.includes('compaction did not finish')
+          ? 'compaction-abort'
+          : lowerMessage.includes('no stream activity')
+            ? 'no-activity-timeout'
+            : isUserAbort
+              ? 'internal-abort'
+              : 'provider-error'
+      );
 
       if (isUserAbort) {
         this.logger.info(
-          `[RPC] Session ${sessionId} aborted by user after ${eventCount} events`,
+          `[RPC] Session ${sessionId} stream aborted after ${eventCount} events`,
+          { endCause },
         );
       } else {
         this.logger.error(
@@ -321,51 +440,64 @@ export class ChatStreamBroadcaster {
       }
       // The turn is over whatever happened; tell the UI IN the chunk stream so
       // the idle state lands after the chunks and before CHAT_ERROR.
-      pushTurnState(
-        this.turnState.forceIdle(
-          turnSessionId,
-          isUserAbort ? 'aborted_streaming' : undefined,
-        ),
-      );
-      await batch.flush();
-      const isCorruptedResume = eventCount === 0 && !isUserAbort;
-      if (isCorruptedResume) {
-        this.logger.warn(
-          `[RPC] Session ${sessionId} failed during resume (0 events), cleaning up dead session. Original error: ${errorMessage}`,
+      if (this.turnState.get(turnSessionId)?.phase !== 'failed')
+        pushTurnState(
+          this.turnState.forceIdle(
+            turnSessionId,
+            isUserAbort ? 'aborted_streaming' : undefined,
+          ),
         );
-        try {
-          await this.sdkAdapter.endSession(sessionId);
-        } catch (cleanupErr) {
-          this.logger.warn(
-            `[RPC] Failed to clean up corrupted session ${sessionId}`,
-            cleanupErr instanceof Error
-              ? cleanupErr
-              : new Error(String(cleanupErr)),
-          );
+      await flush();
+      notifyHandoffFlushed();
+      const isZeroEventFailure = eventCount === 0 && !isUserAbort;
+      const isFailedStart = isZeroEventFailure && sessionId === tabId;
+      if (isZeroEventFailure) {
+        this.logger.warn(
+          isFailedStart
+            ? `[RPC] Session ${sessionId} failed to start (0 events). Original error: ${errorMessage}`
+            : `[RPC] Session ${sessionId} failed during resume (0 events). Original error: ${errorMessage}`,
+        );
+        // Token-owned streams use the single atomic teardown in finally.
+        // Preserve cleanup for adapters that do not expose a token. The SDK
+        // adapter has no record to end when neither token lookup finds one.
+        if (recordToken === null && this.sdkAdapter.getSessionToken(sessionId) === null) {
+          try {
+            await this.sdkAdapter.endSession(sessionId, endCause);
+          } catch (cleanupErr) {
+            this.logger.warn(
+              `[RPC] Failed to clean up failed session ${sessionId}`,
+              cleanupErr instanceof Error
+                ? cleanupErr
+                : new Error(String(cleanupErr)),
+            );
+          }
         }
       }
-      if (!isUserAbort) {
-        await this.webviewManager.broadcastMessage(MESSAGE_TYPES.CHAT_ERROR, {
+      if (!isUserAbort && !isWebviewReportedError(error)) {
+        await publishTerminal(MESSAGE_TYPES.CHAT_ERROR, {
           tabId,
           sessionId,
-          error: isCorruptedResume
-            ? 'Session could not be resumed. The conversation data may be corrupted. Please start a new session.'
-            : errorMessage,
+          error: providerFailure || !isZeroEventFailure
+            ? errorMessage
+            : isFailedStart
+              ? `The session could not start: ${errorMessage}`
+              : 'Session could not be resumed. The conversation data may be corrupted. Please start a new session.',
           ...(surfaceMode ? { surfaceMode: true } : {}),
         });
       }
     } finally {
+      const endedAt = Date.now();
       // A loop that exits mid-turn (clean end with no `result`) leaves the UI
       // believing the agent still generates. Settle it before teardown.
       if (this.turnState.get(turnSessionId)?.phase === 'generating') {
         pushTurnState(this.turnState.forceIdle(turnSessionId));
-        await batch.flush();
+        await flush();
       }
       // Release the timer and let any size-triggered flush that is still in
       // flight land before teardown ends the session underneath it.
-      batch.dispose();
-      await batch.settle();
-      this.streamingSessionIds.delete(sessionId as string);
+      batch?.dispose();
+      await settle();
+      if (this.streamingSessionIds.get(sessionId) === run) this.streamingSessionIds.delete(sessionId);
       this.ptahCli.deleteSession(sessionId as string);
       this.ptahCli.deleteSession(tabId);
       // This loop is the session's ONLY consumer, so its exit — for any
@@ -390,8 +522,11 @@ export class ChatStreamBroadcaster {
           const ended = await this.sdkAdapter.endSessionIfTokenMatches(
             sessionId,
             recordToken,
+            endCause,
           );
           if (ended) {
+            endedByThisLoop = true;
+            sessionConfirmedEnded = true;
             this.logger.info(
               `[RPC] Session ${sessionId} cleaned up after stream exit`,
               { normalExit: streamExitedNormally, eventCount },
@@ -414,6 +549,7 @@ export class ChatStreamBroadcaster {
             const currentToken = this.sdkAdapter.getSessionToken(sessionId);
             recordReplaced =
               currentToken !== null && currentToken !== recordToken;
+            sessionConfirmedEnded = currentToken === null;
             this.logger.info(
               recordReplaced
                 ? `[RPC] Session ${sessionId} record was replaced before stream exit — leaving the newer query alone`
@@ -432,9 +568,41 @@ export class ChatStreamBroadcaster {
       }
       // The turn state dies with the session — but not when a newer record
       // under the same id is already streaming its own (slash follow-up race).
+      if (this.streamRunsByTab.get(tabId) === run) {
+        this.streamRunsByTab.delete(tabId);
+        if (!recordReplaced && this.sdkAdapter.getSessionToken(sessionId) === null) {
+          this.streamEnds.delete(turnSessionId);
+          this.streamEnds.set(turnSessionId, {
+            tabId,
+            endedAt,
+            clean: streamExitedNormally && endedByThisLoop && !run.stopped,
+            stopped: run.stopped,
+          });
+          if (this.streamEnds.size > 128) {
+            const oldest = this.streamEnds.keys().next();
+            if (!oldest.done) this.streamEnds.delete(oldest.value);
+          }
+        }
+      }
       if (!recordReplaced) {
         this.turnState.clear(turnSessionId);
         this.turnState.clear(sessionId);
+        if (sessionConfirmedEnded) {
+          try {
+            await this.webviewManager.broadcastMessage(
+              MESSAGE_TYPES.CHAT_SESSION_ENDED,
+              {
+                tabId,
+                sessionId: turnSessionId,
+              },
+            );
+          } catch (error: unknown) {
+            this.logger.warn(
+              `[RPC] Failed to broadcast session end for ${turnSessionId}`,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          }
+        }
       }
     }
   }

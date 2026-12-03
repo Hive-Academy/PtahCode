@@ -25,6 +25,10 @@
 export { StreamingHandlerService } from './lib/streaming-handler.service';
 export { TurnStateApplier } from './lib/turn-state-applier.service';
 export { MessageFinalizationService } from './lib/message-finalization.service';
+export {
+  HistoryMessageBuilder,
+  type HistoryMessageBuildOptions,
+} from './lib/history-message-builder.service';
 export { EventDeduplicationService } from './lib/event-deduplication.service';
 export { BatchedUpdateService } from './lib/batched-update.service';
 export { PermissionHandlerService } from './lib/permission-handler.service';
@@ -39,14 +43,47 @@ export {
 } from './lib/session-manager.service';
 export { ExecutionTreeBuilderService } from './lib/execution-tree-builder.service';
 export {
+  SubagentExecutionStore,
+  type SubagentExecutionEntry,
+  type SubagentExecutionEntryView,
+  type SubagentHistoryState,
+} from './lib/subagent-execution.store';
+export {
   BackgroundAgentStore,
   type BackgroundAgentEntry,
 } from './lib/background-agent.store';
+export { BackgroundTaskStore } from './lib/background-task.store';
 export {
   AgentMonitorStore,
+  LIVE_SUBAGENT_STATUSES,
+  subagentUsageView,
+  type AgentCacheState,
+  type AgentUsageView,
   type MonitoredAgent,
   type SubagentRecord,
+  type SubagentUsageTotals,
 } from './lib/agent-monitor.store';
+export {
+  AgentDeliveryStore,
+  formatDeliveryAge,
+  type DeliveryAction,
+  type DeliveryActionKind,
+  type DeliveryStatus,
+  type LaneMessageDirection,
+  type ParentDeliveryItem,
+  type RecoveredLaneMessage,
+} from './lib/agent-delivery.store';
+export { messageOutcomeText } from './lib/agent-message-outcome-text';
+export {
+  LaneTurnSettingsStore,
+  LANE_OPTIONS_CHECKING_TEXT,
+  LANE_OPTIONS_ERROR_TEXT,
+  LANE_OPTIONS_STALE_TEXT,
+  LANE_OPTIONS_UNREPORTED_TEXT,
+  type LaneCatalogStatus,
+  type LaneComposerCatalog,
+  type LaneTurnInputState,
+} from './lib/lane-turn-settings.store';
 export { agentVisibleInSession, knownSessionId } from './lib/session-scope';
 /**
  * Retention markers. Exported so the agent card's stdout/segment renderers can

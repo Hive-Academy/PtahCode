@@ -32,10 +32,27 @@ import { TabSessionBinding } from './tab-session-binding.service';
 import { TabWorkspacePartitionService } from './tab-workspace-partition.service';
 import {
   PERSISTED_TAB_STATE_VERSION,
+  projectTabForPersist,
   sanitizeRestoredTab,
 } from './tab-persistence';
 
 const LEGACY_KEY = 'ptah.tabs';
+
+it('persists and restores a workflow first-message preamble', () => {
+  const workflow = storedTab('workflow', 'draft', {
+    workflow: 'harness-new-project',
+    firstMessagePreamble: 'NEW PROJECT SEED',
+  }) as TabState;
+  const persisted = projectTabForPersist(workflow);
+  expect(persisted.firstMessagePreamble).toBe('NEW PROJECT SEED');
+  expect(sanitizeRestoredTab(persisted).firstMessagePreamble).toBe(
+    'NEW PROJECT SEED',
+  );
+  expect(
+    sanitizeRestoredTab(storedTab('legacy', 'draft') as TabState)
+      .firstMessagePreamble,
+  ).toBeNull();
+});
 const WORKSPACE_PATH = '/ws/restore';
 
 /** Every status that names work in flight, and therefore cannot be restored. */
@@ -148,6 +165,18 @@ describe('restored tabs — one sanitize, both readers', () => {
     },
   ];
 
+  it('clears the global active ID when its legacy Setup tab is dropped', () => {
+    writeEnvelope(LEGACY_KEY, [
+      storedTab('setup-1', 'loaded', { workflow: 'setup-project-prompt' }),
+      storedTab('chat-1', 'loaded'),
+    ]);
+
+    tabManager.loadTabState();
+
+    expect(tabManager.tabs().map((tab) => tab.id)).toEqual(['chat-1']);
+    expect(tabManager.activeTabId()).toBeNull();
+  });
+
   describe.each(readers)('$name', ({ restore }) => {
     it.each(IN_FLIGHT_STATUSES)(
       'coerces "%s" to loaded — the process that owned it is gone',
@@ -205,6 +234,67 @@ describe('restored tabs — one sanitize, both readers', () => {
       expect(tab.messages).toHaveLength(1);
     });
 
+    it('migrates a legacy compact-tall tab to compact (TASK_2026_583)', () => {
+      const [tab] = restore([
+        storedTab('tab-1', 'loaded', { viewMode: 'compact-tall' }),
+      ]);
+      expect(tab.viewMode).toBe('compact');
+    });
+
+    it('preserves the stored view mode on compact and full tabs', () => {
+      const tabs = restore([
+        storedTab('tab-1', 'loaded', { viewMode: 'compact' }),
+        storedTab('tab-2', 'loaded', { viewMode: 'full' }),
+      ]);
+      expect(tabs.map((tab) => tab.viewMode)).toEqual(['compact', 'full']);
+    });
+
+    it('old payload with compactHeightUnits loads and the field is dropped', () => {
+      const tabs = restore([
+        storedTab('tab-1', 'loaded', {
+          viewMode: 'compact',
+          compactHeightUnits: 4,
+        }),
+        storedTab('tab-2', 'loaded', {
+          viewMode: 'full',
+          compactHeightUnits: 5,
+        }),
+        storedTab('tab-3', 'loaded', {
+          viewMode: 'compact-tall',
+          compactHeightUnits: 5,
+        }),
+        // A garbage height value must not break the load either.
+        storedTab('tab-4', 'loaded', {
+          viewMode: 'compact',
+          compactHeightUnits: '4',
+        }),
+      ]);
+
+      // The load succeeds and every mode survives it (incl. the migration).
+      expect(tabs.map((tab) => tab.viewMode)).toEqual([
+        'compact',
+        'full',
+        'compact',
+        'compact',
+      ]);
+      // The retired key is gone from the restored tabs, so the next save
+      // cannot write it back either (code-logic-review-R9r.md Minor 2).
+      expect(tabs.map((tab) => 'compactHeightUnits' in tab)).toEqual([
+        false,
+        false,
+        false,
+        false,
+      ]);
+      expect(
+        tabs.map((tab) => 'compactHeightUnits' in projectTabForPersist(tab)),
+      ).toEqual([false, false, false, false]);
+    });
+
+    it('leaves a tab with no view mode without a mode', () => {
+      const [tab] = restore([storedTab('tab-1', 'loaded')]);
+      expect(tab.viewMode).toBeUndefined();
+    });
+
     it('sanitizes every tab in the set, not just the first', () => {
       const tabs = restore([
         storedTab('tab-1', 'loaded'),
@@ -220,6 +310,111 @@ describe('restored tabs — one sanitize, both readers', () => {
       expect(tabs.every((tab) => tab.queuedContent === null)).toBe(true);
       expect(tabs.every((tab) => tab.attachedBinding === null)).toBe(true);
     });
+
+    it('keeps valid child model, effort and sources on agentOrigin (TASK_2026_930_4e06)', () => {
+      const maxLenModel = 'm'.repeat(200);
+      const [tab] = restore([
+        storedTab('tab-child', 'loaded', {
+          agentOrigin: {
+            parentTabId: 'parent-1',
+            parentSessionId: 'sess-parent-1',
+            label: 'Child session',
+            branch: 'feat/child',
+            worktreePath: '/ws/child',
+            startedAt: 1_700_000_000_000,
+            model: maxLenModel,
+            effort: 'xhigh',
+            modelSource: 'pin',
+            effortSource: 'model',
+          },
+        }),
+      ]);
+
+      expect(tab.agentOrigin).toEqual({
+        parentTabId: 'parent-1',
+        parentSessionId: 'sess-parent-1',
+        label: 'Child session',
+        branch: 'feat/child',
+        worktreePath: '/ws/child',
+        startedAt: 1_700_000_000_000,
+        model: maxLenModel,
+        effort: 'xhigh',
+        modelSource: 'pin',
+        effortSource: 'model',
+      });
+    });
+
+    it('drops invalid child model, effort and sources without dropping agentOrigin or the tab (TASK_2026_930_4e06)', () => {
+      const tabs = restore([
+        storedTab('tab-too-long-model', 'loaded', {
+          agentOrigin: {
+            parentTabId: 'parent-1',
+            parentSessionId: null,
+            label: 'Child 1',
+            branch: 'feat/child-1',
+            worktreePath: '/ws/child-1',
+            startedAt: 1_700_000_000_000,
+            model: 'm'.repeat(201),
+            effort: 'turbo',
+            modelSource: 'bogus',
+            effortSource: 42,
+          },
+        }),
+        storedTab('tab-empty-model', 'loaded', {
+          agentOrigin: {
+            parentTabId: 'parent-1',
+            parentSessionId: null,
+            label: 'Child 2',
+            branch: 'feat/child-2',
+            worktreePath: '/ws/child-2',
+            startedAt: 1_700_000_000_000,
+            model: '',
+            effort: 'low',
+            modelSource: 'ranking',
+            effortSource: 'default',
+          },
+        }),
+      ]);
+
+      expect(tabs).toHaveLength(2);
+      expect(tabs[0].agentOrigin).toEqual({
+        parentTabId: 'parent-1',
+        parentSessionId: null,
+        label: 'Child 1',
+        branch: 'feat/child-1',
+        worktreePath: '/ws/child-1',
+        startedAt: 1_700_000_000_000,
+      });
+      expect('model' in (tabs[0].agentOrigin ?? {})).toBe(false);
+      expect('effort' in (tabs[0].agentOrigin ?? {})).toBe(false);
+      expect('modelSource' in (tabs[0].agentOrigin ?? {})).toBe(false);
+      expect('effortSource' in (tabs[0].agentOrigin ?? {})).toBe(false);
+
+      expect(tabs[1].agentOrigin).toEqual({
+        parentTabId: 'parent-1',
+        parentSessionId: null,
+        label: 'Child 2',
+        branch: 'feat/child-2',
+        worktreePath: '/ws/child-2',
+        startedAt: 1_700_000_000_000,
+        effort: 'low',
+        modelSource: 'ranking',
+        effortSource: 'default',
+      });
+      expect('model' in (tabs[1].agentOrigin ?? {})).toBe(false);
+    });
+  });
+
+  // TASK_2026_627 Task 15.4: a live budget stage belongs to a turn that ended
+  // with the old process; it is neither written nor restored.
+  it('drops the live budget stage on the way out and on the way back in', () => {
+    const stored = storedTab('tab-1', 'loaded', {
+      liveBudgetStage: 'handoff',
+    }) as unknown as TabState;
+
+    expect(projectTabForPersist(stored).liveBudgetStage).toBeNull();
+    expect(sanitizeRestoredTab(stored).liveBudgetStage).toBeNull();
+    expect(stored.liveBudgetStage).toBe('handoff');
   });
 
   it('does not mutate the object it was handed', () => {

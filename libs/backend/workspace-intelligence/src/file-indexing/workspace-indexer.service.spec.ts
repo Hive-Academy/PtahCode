@@ -3,6 +3,7 @@
  */
 
 import 'reflect-metadata';
+import * as path from 'node:path';
 import { WorkspaceIndexerService } from './workspace-indexer.service';
 import { FileSystemService } from '../services/file-system.service';
 import { TokenCounterService } from '../services/token-counter.service';
@@ -11,6 +12,7 @@ import { IgnorePatternResolverService } from './ignore-pattern-resolver.service'
 import { FileTypeClassifierService } from '../context-analysis/file-type-classifier.service';
 import { FileType } from '../types/workspace.types';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { IncompleteFileSearchError } from '@ptah-extension/platform-core';
 
 /**
  * The libuv detail text each errno carries, so a fixture reads like the error
@@ -120,6 +122,7 @@ describe('WorkspaceIndexerService', () => {
     patternMatcher = {
       isMatch: jest.fn(),
       matchFiles: jest.fn(),
+      compilePatternSet: jest.fn(() => () => false),
       getCacheStats: jest.fn(),
     } as unknown as jest.Mocked<PatternMatcherService>;
 
@@ -162,6 +165,128 @@ describe('WorkspaceIndexerService', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+  });
+
+  describe('isIgnoredForIndex', () => {
+    const file = path.join(WORKSPACE_ROOT, 'src', 'generated.ts');
+    const gitignore = 'src/generated.ts\n';
+    let gitignoreStat: Awaited<ReturnType<FileSystemService['stat']>> | undefined;
+
+    beforeEach(() => {
+      gitignoreStat = undefined;
+      fileSystemService.stat.mockImplementation(async (filePath) => {
+        if (path.basename(filePath) === '.gitignore' && gitignoreStat) {
+          return gitignoreStat;
+        }
+        throw statError(filePath, 'ENOENT');
+      });
+      fileSystemService.readFile.mockResolvedValue(gitignore);
+    });
+
+    function writeGitignore(content: string): void {
+      gitignoreStat = { type: 1, mtime: 100, ctime: 100, size: content.length };
+      fileSystemService.readFile.mockResolvedValue(content);
+    }
+
+    function withRealResolver(): WorkspaceIndexerService {
+      return new WorkspaceIndexerService(
+        fileSystemService,
+        patternMatcher,
+        new IgnorePatternResolverService(fileSystemService, patternMatcher),
+        fileClassifier,
+        tokenCounter,
+        mockFsProvider,
+        logger,
+      );
+    }
+
+    it('applies .gitignore and reuses the matcher after re-statting unchanged files', async () => {
+      writeGitignore(gitignore);
+      const indexer = withRealResolver();
+
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(true);
+      const statCalls = fileSystemService.stat.mock.calls.length;
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(true);
+      expect(fileSystemService.readFile).toHaveBeenCalledTimes(1);
+      expect(fileSystemService.stat).toHaveBeenCalledTimes(statCalls + 5);
+    });
+
+    it('detects an ignore file created after warming the cache', async () => {
+      const indexer = withRealResolver();
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(false);
+
+      writeGitignore(gitignore);
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(true);
+    });
+
+    it('does not cache a matcher when the ignore file changes during parsing', async () => {
+      writeGitignore(gitignore);
+      const replacement = gitignore.replace('generated', 'different');
+      fileSystemService.readFile.mockImplementationOnce(async () => {
+        writeGitignore(replacement);
+        if (gitignoreStat) gitignoreStat = { ...gitignoreStat, ctime: 101 };
+        return gitignore;
+      });
+      const indexer = withRealResolver();
+
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(true);
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(false);
+      expect(fileSystemService.readFile).toHaveBeenCalledTimes(2);
+    });
+
+    it('fails open on a stat error, invalidates the cached matcher and warns once per root', async () => {
+      await service.isIgnoredForIndex(WORKSPACE_ROOT, file);
+      for (let i = 0; i < 2; i++) {
+        fileSystemService.stat.mockRejectedValueOnce(statError(file, 'EIO'));
+        await expect(
+          service.isIgnoredForIndex(WORKSPACE_ROOT, file),
+        ).resolves.toBe(false);
+      }
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      await service.isIgnoredForIndex(WORKSPACE_ROOT, file);
+      expect(ignoreResolver.compileMatcher).toHaveBeenCalledTimes(2);
+    });
+
+    it('fails open on a parse error and retries with the same stat tuple', async () => {
+      writeGitignore(gitignore);
+      fileSystemService.readFile.mockRejectedValueOnce(statError(file, 'EIO'));
+      const indexer = withRealResolver();
+
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(false);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      await expect(
+        indexer.isIgnoredForIndex(WORKSPACE_ROOT, file),
+      ).resolves.toBe(true);
+    });
+
+    it('keeps at most 16 roots and evicts the least recently used matcher', async () => {
+      const checkRoot = (index: number) => {
+        const root = path.join(WORKSPACE_ROOT, `root-${index}`);
+        return service.isIgnoredForIndex(root, path.join(root, 'file.ts'));
+      };
+      for (let index = 0; index < 16; index++) await checkRoot(index);
+      await checkRoot(0);
+      await checkRoot(16);
+      await checkRoot(0);
+      expect(ignoreResolver.compileMatcher).toHaveBeenCalledTimes(17);
+
+      await checkRoot(1);
+      expect(ignoreResolver.compileMatcher).toHaveBeenCalledTimes(18);
+    });
   });
 
   /**
@@ -235,7 +360,7 @@ describe('WorkspaceIndexerService', () => {
         size: 1000,
       });
 
-      // Non-empty ignore file set so isIgnored is consulted per file
+      // Non-empty ignore file set so the compiled ignore predicate is applied
       ignoreResolver.parseWorkspaceIgnoreFiles.mockResolvedValue([
         {
           filePath: '/workspace/.gitignore',
@@ -252,12 +377,9 @@ describe('WorkspaceIndexerService', () => {
         },
       ]);
 
-      (ignoreResolver.isIgnored as unknown as jest.Mock).mockImplementation(
-        (relativePath: string) =>
-          Promise.resolve({
-            filePath: relativePath,
-            ignored: relativePath.includes('node_modules'),
-          }),
+      // Compiled once per walk (fix-10); the predicate runs per file.
+      ignoreResolver.compileMatcher.mockReturnValue((relativePath: string) =>
+        relativePath.includes('node_modules'),
       );
 
       fileClassifier.classifyFile.mockReturnValue({
@@ -388,17 +510,11 @@ describe('WorkspaceIndexerService', () => {
 
       ignoreResolver.parseWorkspaceIgnoreFiles.mockResolvedValue([]);
 
-      // One result per INPUT path, matched and unmatched alike — the real
-      // `matchFiles` contract. This mock used to `.filter()` the unmatched
-      // entries away, which is a contract the service does not have and is
-      // what let the caller read `excluded.length > 0` as "excluded".
-      patternMatcher.matchFiles.mockImplementation((paths: string[]) => {
-        return paths.map((path) => ({
-          path,
-          matched: path.includes('test'),
-          matchedPatterns: path.includes('test') ? ['**/test/**'] : [],
-        }));
-      });
+      // Exclude patterns compile once per walk into a predicate (fix-10);
+      // `compilePatternSet` parity with `matchFiles` is pinned in its own spec.
+      patternMatcher.compilePatternSet.mockReturnValue((path: string) =>
+        path.includes('test'),
+      );
 
       fileClassifier.classifyFile.mockReturnValue({
         type: FileType.Source,
@@ -491,6 +607,29 @@ describe('WorkspaceIndexerService', () => {
       await expect(service.indexWorkspace()).rejects.toThrow(
         'No workspace folder available for indexing',
       );
+    });
+
+    // TASK_2026_559 Batch 25a (review r5 B1): the adapters now reject an
+    // unlimited search of a missing root with `IncompleteFileSearchError`.
+    // The indexer must hand that failure to its caller, never turn it into
+    // a successful zero-file index. The adapter-level FB specs live in
+    // platform-cli / platform-electron; this pins the indexer's half.
+    it('rejects with the search failure when the root cannot be searched, never an empty index', async () => {
+      const failure = new IncompleteFileSearchError([], {
+        total: 1,
+        byCode: { ENOENT: 1 },
+      });
+      mockFsProvider.findFiles.mockRejectedValue(failure);
+
+      await expect(
+        service.indexWorkspace({
+          workspaceFolder: WORKSPACE_ROOT,
+          respectIgnoreFiles: false,
+        }),
+      ).rejects.toBe(failure);
+      await expect(
+        service.getFileCount({ workspaceFolder: WORKSPACE_ROOT }),
+      ).rejects.toBe(failure);
     });
   });
 
@@ -592,12 +731,9 @@ describe('WorkspaceIndexerService', () => {
         },
       ]);
 
-      (ignoreResolver.isIgnored as unknown as jest.Mock).mockImplementation(
-        (relativePath: string) =>
-          Promise.resolve({
-            filePath: relativePath,
-            ignored: relativePath.includes('node_modules'),
-          }),
+      // Compiled once per walk (fix-10); the predicate runs per file.
+      ignoreResolver.compileMatcher.mockReturnValue((relativePath: string) =>
+        relativePath.includes('node_modules'),
       );
 
       fileClassifier.classifyFile.mockReturnValue({
@@ -1069,6 +1205,200 @@ describe('WorkspaceIndexerService', () => {
   });
 
   /**
+   * fix-10 — the startup symbol index drives `indexWorkspaceStream`. It used to
+   * await `isIgnored` per file, which (with 138 patterns against a 100-entry
+   * matcher LRU) recompiled every pattern for every file and never handed the
+   * loop back across a run of ignored paths: the 1.4-6 s max lags of fix-9.
+   */
+  describe('indexWorkspaceStream — compiled filter and cooperative walk', () => {
+    const GITIGNORE = [
+      'node_modules',
+      'dist/',
+      '*.log',
+      '!keep.log',
+      'tmp/**',
+      '!tmp/keep/**',
+      '# comment',
+      'coverage',
+    ].join('\n');
+    const PRETTIERIGNORE = ['*.md', '!README.md'].join('\n');
+    const RELATIVE_PATHS = [
+      'src/app.ts',
+      'node_modules/pkg/index.js',
+      'dist/bundle.js',
+      'logs/server.log',
+      'logs/keep.log',
+      'tmp/cache/a.json',
+      'tmp/keep/b.json',
+      'docs/guide.md',
+      'README.md',
+      'coverage/lcov.info',
+      'src/nested/deep/util.ts',
+    ];
+
+    /** Real resolver + matcher; the ignore files come from mocked reads. */
+    async function realIgnoreSetup(): Promise<{
+      resolver: IgnorePatternResolverService;
+      ignoreFiles: Awaited<
+        ReturnType<IgnorePatternResolverService['parseWorkspaceIgnoreFiles']>
+      >;
+    }> {
+      fileSystemService.readFile.mockImplementation((filePath: string) =>
+        Promise.resolve(
+          filePath.endsWith('.gitignore') ? GITIGNORE : PRETTIERIGNORE,
+        ),
+      );
+      const resolver = new IgnorePatternResolverService(
+        fileSystemService,
+        new PatternMatcherService(),
+      );
+      const ignoreFiles = [
+        await resolver.parseIgnoreFile('/workspace/.gitignore'),
+        await resolver.parseIgnoreFile('/workspace/.prettierignore'),
+      ];
+      return { resolver, ignoreFiles };
+    }
+
+    function streamService(
+      resolver: IgnorePatternResolverService,
+    ): WorkspaceIndexerService {
+      return new WorkspaceIndexerService(
+        fileSystemService,
+        new PatternMatcherService(),
+        resolver,
+        fileClassifier,
+        tokenCounter,
+        mockFsProvider,
+        logger,
+      );
+    }
+
+    async function collectRelative(
+      indexer: WorkspaceIndexerService,
+    ): Promise<string[]> {
+      const out: string[] = [];
+      for await (const file of indexer.indexWorkspaceStream({
+        workspaceFolder: WORKSPACE_ROOT,
+      })) {
+        out.push(file.relativePath.replace(/\\/g, '/'));
+      }
+      return out;
+    }
+
+    beforeEach(() => {
+      fileSystemService.stat.mockResolvedValue({
+        type: FileType.Source as unknown as number,
+        ctime: 0,
+        mtime: 0,
+        size: 10,
+      });
+      fileClassifier.classifyFile.mockReturnValue({
+        type: FileType.Source,
+        language: 'typescript',
+        confidence: 1.0,
+      });
+    });
+
+    it('compiles the ignore predicate once per stream and never calls isIgnored', async () => {
+      const { resolver, ignoreFiles } = await realIgnoreSetup();
+      jest
+        .spyOn(resolver, 'parseWorkspaceIgnoreFiles')
+        .mockResolvedValue(ignoreFiles);
+      const compileSpy = jest.spyOn(resolver, 'compileMatcher');
+      const isIgnoredSpy = jest.spyOn(resolver, 'isIgnored');
+      mockFsProvider.findFiles.mockResolvedValue(
+        RELATIVE_PATHS.map((p) => `${WORKSPACE_ROOT}/${p}`),
+      );
+
+      await collectRelative(streamService(resolver));
+
+      expect(compileSpy).toHaveBeenCalledTimes(1);
+      expect(isIgnoredSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps exactly the files the per-file isIgnored reference keeps (ignore + negation)', async () => {
+      const { resolver, ignoreFiles } = await realIgnoreSetup();
+      jest
+        .spyOn(resolver, 'parseWorkspaceIgnoreFiles')
+        .mockResolvedValue(ignoreFiles);
+      mockFsProvider.findFiles.mockResolvedValue(
+        RELATIVE_PATHS.map((p) => `${WORKSPACE_ROOT}/${p}`),
+      );
+
+      const kept = await collectRelative(streamService(resolver));
+
+      // The pre-fix decision, computed path by path with the reference API.
+      const reference: string[] = [];
+      for (const relativePath of RELATIVE_PATHS) {
+        const result = await resolver.isIgnored(relativePath, ignoreFiles);
+        if (!result.ignored) reference.push(relativePath);
+      }
+      expect(kept).toEqual(reference);
+      // Sanity: the fixture really exercises ignores AND negations, so the
+      // parity above is not two empty (or two complete) lists agreeing.
+      expect(kept).toEqual(
+        expect.arrayContaining(['tmp/keep/b.json', 'README.md', 'src/app.ts']),
+      );
+      expect(kept).not.toContain('docs/guide.md');
+      expect(kept).not.toContain('tmp/cache/a.json');
+      expect(kept).not.toContain('dist/bundle.js');
+    });
+
+    it('yields to the event loop during a long run of ignored paths', async () => {
+      const { resolver, ignoreFiles } = await realIgnoreSetup();
+      jest
+        .spyOn(resolver, 'parseWorkspaceIgnoreFiles')
+        .mockResolvedValue(ignoreFiles);
+      // 5,000 ignored paths and one kept: no stat between them, so without a
+      // budgeted yield the whole run is one synchronous slice.
+      const paths = Array.from(
+        { length: 5000 },
+        (_, i) => `${WORKSPACE_ROOT}/tmp/cache/f${i}.json`,
+      );
+      paths.push(`${WORKSPACE_ROOT}/src/app.ts`);
+      mockFsProvider.findFiles.mockResolvedValue(paths);
+      // A deterministic clock that only the ignore filter advances (1 ms per
+      // path), so the 16 ms budget can only expire inside the filtered walk.
+      let clock = 0;
+      const nowSpy = jest
+        .spyOn(performance, 'now')
+        .mockImplementation(() => clock);
+      jest
+        .spyOn(resolver, 'compileMatcher')
+        .mockImplementation((files, root) => {
+          const real =
+            IgnorePatternResolverService.prototype.compileMatcher.call(
+              resolver,
+              files,
+              root,
+            );
+          return (relativePath: string) => {
+            clock += 1;
+            return real(relativePath);
+          };
+        });
+      let immediateFired = false;
+      setImmediate(() => {
+        immediateFired = true;
+      });
+      try {
+        const indexer = streamService(resolver);
+        const stream = indexer.indexWorkspaceStream({
+          workspaceFolder: WORKSPACE_ROOT,
+        });
+        const first = await stream.next();
+        // The walk reached the one kept file only after the loop ran a
+        // macrotask (our setImmediate) in the middle of the ignored run.
+        expect(first.done).toBe(false);
+        expect(immediateFired).toBe(true);
+        await stream.return(undefined);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+  });
+
+  /**
    * TASK_2026_344 — the path-only walk the `@`-mention index consumes.
    *
    * The index needs paths and nothing else, but it used to drive
@@ -1127,6 +1457,40 @@ describe('WorkspaceIndexerService', () => {
 
       expect(batches).toEqual([['/workspace/src/app.ts']]);
       expect(compile).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * review-10 finding 3: the batch yield only fires once a batch FILLS, so
+     * an all-ignored discovery set used to be one uninterrupted loop.
+     */
+    it('yields to the event loop across an all-ignored discovery set', async () => {
+      mockFsProvider.findFiles.mockResolvedValue(
+        Array.from({ length: 5000 }, (_, i) => `/workspace/dist/f${i}.js`),
+      );
+      // A clock only the ignore predicate advances (1 ms per path), so the
+      // 16 ms budget can only expire inside the filtered walk.
+      let clock = 0;
+      const nowSpy = jest
+        .spyOn(performance, 'now')
+        .mockImplementation(() => clock);
+      ignoreResolver.compileMatcher.mockReturnValue(() => {
+        clock += 1;
+        return true;
+      });
+      let immediateFired = false;
+      setImmediate(() => {
+        immediateFired = true;
+      });
+      try {
+        const batches = await collect({ workspaceFolder: WORKSPACE_ROOT });
+
+        expect(batches).toEqual([]);
+        // Every mock settles as a microtask, so only a yield inside the walk
+        // lets our macrotask run before the walk finishes.
+        expect(immediateFired).toBe(true);
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
 
     it('reuses ignore files the caller already parsed', async () => {

@@ -130,8 +130,12 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
             tokenUsage: { input: 10, output: 20 },
           },
         ],
+        // The backend session snapshot (TASK_2026_533): the renderer shows it
+        // as sent and recomputes nothing, so `tokenCount` carries the total.
         stats: {
+          sessionId: SHARED_SESSION_ID,
           totalCost: 35.668,
+          tokenCount: 226_728,
           tokens: {
             input: 200_000,
             output: 26_000,
@@ -145,15 +149,17 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
     });
 
     await ui.goto('chat');
-    const tiles = page.locator('[data-testid="canvas-tile"]');
-    await expect(tiles).toHaveCount(1);
+    // The Rail shows one focused pane while a single session is open; the
+    // second session is shown beside it further down.
+    const panes = ui.canvasPanes();
+    await expect(panes).toHaveCount(1);
 
-    const firstTile = tiles.nth(0);
-    await chooseFableModel(firstTile);
-    await firstTile
+    const soloPane = panes.first();
+    await chooseFableModel(soloPane);
+    await soloPane
       .locator('ptah-chat-input textarea[role="combobox"]')
       .fill('Bind the first tile');
-    await firstTile.locator('[data-testid="chat-send-btn"]').click();
+    await soloPane.locator('[data-testid="chat-send-btn"]').click();
     await expect
       .poll(async () => (await ui.getObservedCalls('chat:start')).length)
       .toBe(1);
@@ -164,11 +170,22 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
     });
     await ui.pushEvent(turnStateIdle(firstTabId, 1));
 
-    await page.locator('[title="Add new session tile"]').click();
+    await page.locator('[data-testid="canvas-footer-new-session"]').click();
     await page.getByRole('button', { name: 'Create', exact: true }).click();
-    await expect(tiles).toHaveCount(2);
+    const cards = page.locator('ptah-canvas-rail [data-rail-card]');
+    await expect(cards).toHaveCount(2);
+    await expect(panes).toHaveCount(1);
 
-    const secondTile = tiles.nth(1);
+    // The new session took the single pane. Open the first session beside it
+    // so both are live: it takes the opposite pane (the invoked, active one)
+    // and the new session keeps its pane. Pane sides are stable host ids.
+    // The rail groups cards by status, so pick the first session by its tab id.
+    const { opened: firstTile, kept: secondTile } =
+      await ui.openRailCardBeside(
+        cards.and(page.locator(`[data-tab-id="${firstTabId}"]`)),
+      );
+    await expect(panes).toHaveCount(2);
+
     await chooseFableModel(secondTile);
     await secondTile
       .locator('ptah-chat-input textarea[role="combobox"]')
@@ -206,6 +223,11 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
     );
 
     const resumeBaseline = (await ui.getObservedCalls('chat:resume')).length;
+    // The compact_boundary emitter (SystemMessageTransformer) identifies the
+    // boundary by the SDK message uuid and attaches a measurement only when
+    // both endpoints come from that same compact_metadata object. The marker
+    // says "shrank" only for such a same-boundary SDK pair (TASK_2026_418).
+    const boundaryId = randomUUID();
     await ui.pushEvent({
       type: 'session:compactionComplete',
       payload: {
@@ -226,6 +248,14 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
           eventType: 'compaction_complete',
           timestamp: Date.now(),
           sessionId: SHARED_SESSION_ID,
+          messageId: `compaction-${boundaryId}`,
+          boundaryId,
+          measurement: {
+            source: 'sdk-compact-metadata',
+            boundaryId,
+            preTokens: 8_000,
+            postTokens: 1_500,
+          },
           trigger: 'manual',
           preTokens: 8_000,
           postTokens: 1_500,
@@ -247,18 +277,25 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
       .sort();
     expect(resumeTabIds).toEqual([firstTabId, secondTabId].sort());
 
+    // In split the sidebar shows the focused pane (the second tile). Both
+    // tiles hold the same session, so one stats check covers both.
+    const board = page.locator('ptah-canvas-rail-board:visible');
+    await board.locator('[data-inspector-rail] [data-inspector-expand]').click();
+    const stats = board.locator(
+      'ptah-session-inspector:visible [data-testid="inspector-session-stats"]',
+    );
+    await expect(stats).toContainText('Tokens');
+    await expect(stats).toContainText('226.7k');
+    await expect(stats).toContainText('Cost');
+    // The cost is 35.668 and the stats floor it (never round a cost up).
+    await expect(stats).toContainText('$35.66');
+    // The compaction count moved to the Orchestrator detail of the AGENTS
+    // section; the compaction markers below prove the compaction itself.
+
     for (const tile of [firstTile, secondTile]) {
       await expect(
         tile.locator('[data-testid="chat-tool-output"]'),
       ).toContainText(RESTORED_TRANSCRIPT);
-
-      const stats = tile.locator('ptah-session-stats-summary');
-      await expect(stats).toContainText('Tokens');
-      await expect(stats).toContainText('226.7k');
-      await expect(stats).toContainText('Cost');
-      await expect(stats).toContainText('$35.67');
-      await expect(stats).toContainText('Compactions');
-      await expect(stats).toContainText('1');
 
       const marker = tile.locator('ptah-compaction-marker');
       await expect(marker).toContainText('Context compacted');
@@ -271,6 +308,17 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
       ).toBeVisible();
     }
 
+    // In split the expanded sidebar overlays the transcript as a dialog. Collapse
+    // it back to the rail through its visible control before opening the
+    // compaction marker beneath it.
+    const detailsDialog = board.locator(
+      '[role="dialog"][aria-label="Session details"]',
+    );
+    await detailsDialog
+      .getByRole('button', { name: 'Compact session details', exact: true })
+      .click();
+    await expect(detailsDialog).toHaveCount(0);
+
     await secondTile
       .locator('ptah-compaction-marker')
       .getByRole('button', { name: 'View' })
@@ -279,16 +327,11 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
       secondTile.locator('ptah-compaction-marker dialog'),
     ).toContainText(COMPACTION_SUMMARY);
 
-    // A targeted compaction reload must not create a third tile or activate
-    // the array-first match. The non-first origin remains focused throughout.
-    await expect(tiles).toHaveCount(2);
-    await expect(firstTile.locator('.canvas-tile')).toHaveAttribute(
-      'data-focused',
-      'false',
-    );
-    await expect(secondTile.locator('.canvas-tile')).toHaveAttribute(
-      'data-focused',
-      'true',
-    );
+    // A targeted compaction reload must not create a third pane or activate
+    // the array-first match. The non-first origin remains focused throughout:
+    // the active pane's label ends ", active".
+    await expect(panes).toHaveCount(2);
+    await expect(firstTile).not.toHaveAttribute('aria-label', /, active$/);
+    await expect(secondTile).toHaveAttribute('aria-label', /, active$/);
   });
 });

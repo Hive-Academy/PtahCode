@@ -10,6 +10,7 @@ import type { MemoryIndexRow } from '@ptah-extension/shared';
 import { TimelineStateService } from '../services/timeline-state.service';
 
 import { TimelineFiltersComponent } from './timeline-filters.component';
+import { PtahButtonDirective, PtahSurfaceDirective } from '@ptah-extension/ui';
 
 /**
  * TimelineViewComponent
@@ -27,7 +28,7 @@ import { TimelineFiltersComponent } from './timeline-filters.component';
   selector: 'ptah-timeline-view',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, TimelineFiltersComponent],
+  imports: [PtahButtonDirective, PtahSurfaceDirective, CommonModule, TimelineFiltersComponent],
   template: `
     <div class="flex h-full w-full flex-col gap-3">
       <ptah-timeline-filters />
@@ -46,7 +47,9 @@ import { TimelineFiltersComponent } from './timeline-filters.component';
           </span>
           <button
             type="button"
-            class="btn btn-xs btn-ghost"
+            ptahButton
+            variant="ghost"
+            size="xs"
             (click)="onClearAnchor()"
             aria-label="Clear timeline anchor"
           >
@@ -55,12 +58,13 @@ import { TimelineFiltersComponent } from './timeline-filters.component';
         </div>
       }
 
-      <section aria-label="Memory timeline rows">
+      <section
+        aria-label="Memory timeline rows"
+        data-testid="thoth-section-memory-timeline"
+      >
         @if (state.loading() && state.rows().length === 0) {
-          <div
-            class="overflow-hidden rounded-xl border border-base-300 bg-base-200/40"
-          >
-            <div class="divide-y divide-base-300/70">
+          <div ptahSurface variant="surface-2" padding="none" class="overflow-hidden rounded-xl">
+            <div class="divide-y divide-surface-border">
               @for (n of skeletonRows; track n) {
                 <div class="flex flex-col gap-2 px-4 py-3">
                   <div class="skeleton h-3 w-40"></div>
@@ -78,12 +82,13 @@ import { TimelineFiltersComponent } from './timeline-filters.component';
           </div>
         } @else {
           <ul
-            class="divide-y divide-base-300/70 overflow-hidden rounded-xl border border-base-300 bg-base-200/40"
+            ptahSurface variant="surface-2" padding="none"
+            class="divide-y divide-surface-border overflow-hidden rounded-xl"
           >
             @for (row of state.rows(); track row.id) {
               <li
-                class="group flex flex-col gap-1 px-4 py-3 transition-colors duration-150 hover:bg-base-300/30"
-                [class.bg-base-300/30]="row.id === state.anchorId()"
+                class="group flex flex-col gap-1 px-4 py-3 transition-colors duration-150 hover:bg-surface-3"
+                [class.surface-3]="row.id === state.anchorId()"
               >
                 <div class="flex flex-wrap items-center gap-1.5 text-xs">
                   <span
@@ -96,7 +101,10 @@ import { TimelineFiltersComponent } from './timeline-filters.component';
                   </span>
                   <button
                     type="button"
-                    class="btn btn-ghost btn-xs ml-auto text-base-content-muted opacity-60 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
+                    class="ml-auto text-base-content-muted opacity-60 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
                     (click)="onDrill(row.id)"
                     [attr.aria-label]="'Drill into timeline for ' + row.id"
                   >
@@ -130,7 +138,7 @@ import { TimelineFiltersComponent } from './timeline-filters.component';
         <div class="flex justify-center pb-2">
           <button
             type="button"
-            class="btn btn-sm btn-outline"
+            ptahButton
             [disabled]="state.loading()"
             (click)="onLoadMore()"
             aria-label="Load more timeline rows"

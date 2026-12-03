@@ -30,6 +30,7 @@
 
 import 'reflect-metadata';
 import * as path from 'path';
+import { claudeProjectDir } from '@ptah-extension/shared';
 import { Readable } from 'node:stream';
 import { expectNormalizedPath } from '@ptah-extension/shared/testing';
 
@@ -387,7 +388,7 @@ describe('JsonlReaderService', () => {
         mockedStat.mockResolvedValue(dirStats(1000));
         mockedReaddir.mockResolvedValue(
           workspaces.map((w) =>
-            w.replace(/[:\\/]/g, '-'),
+            claudeProjectDir(w),
           ) as unknown as Awaited<ReturnType<typeof fs.readdir>>,
         );
 
@@ -413,7 +414,7 @@ describe('JsonlReaderService', () => {
         mockedStat.mockResolvedValue(dirStats(1000));
         mockedReaddir.mockResolvedValue(
           [hot, ...filler].map((w) =>
-            w.replace(/[:\\/]/g, '-'),
+            claudeProjectDir(w),
           ) as unknown as Awaited<ReturnType<typeof fs.readdir>>,
         );
 
@@ -562,6 +563,87 @@ describe('JsonlReaderService', () => {
       expect(out[1].isSynthetic).toBeUndefined();
     });
 
+    it('preserves the author fields replay uses to tell a peer turn from a typed prompt', async () => {
+      const jsonl = [
+        JSON.stringify({
+          uuid: 'u-human',
+          type: 'user',
+          origin: { kind: 'human' },
+          turnOrigin: 'human',
+          message: { role: 'user', content: 'typed' },
+        }),
+        JSON.stringify({
+          uuid: 'u-peer',
+          type: 'user',
+          turnOrigin: 'sdk',
+          isSidechain: true,
+          message: { role: 'user', content: 'injected' },
+        }),
+        JSON.stringify({
+          uuid: 'u-malformed',
+          type: 'user',
+          origin: 'human',
+          turnOrigin: 7,
+          isSidechain: 'yes',
+          message: { role: 'user', content: 'odd' },
+        }),
+      ].join('\n');
+      mockedStat.mockResolvedValueOnce(statsWithSize(Buffer.byteLength(jsonl)));
+      primeFileContent(jsonl);
+
+      const out = await service.readJsonlMessages('/tmp/session.jsonl');
+
+      expect(out[0]).toMatchObject({
+        origin: { kind: 'human' },
+        turnOrigin: 'human',
+      });
+      expect(out[0].isSidechain).toBeUndefined();
+      expect(out[1]).toMatchObject({ turnOrigin: 'sdk', isSidechain: true });
+      expect(out[1].origin).toBeUndefined();
+      expect(out[2].origin).toBeUndefined();
+      expect(out[2].turnOrigin).toBeUndefined();
+      expect(out[2].isSidechain).toBeUndefined();
+    });
+
+    it('projects only a literal true compact-summary flag without changing other fields', async () => {
+      const baseLine = {
+        uuid: 'u-summary',
+        sessionId: 's1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        type: 'user',
+        isSidechain: true,
+        origin: { kind: 'human' },
+        turnOrigin: 'human',
+        message: { role: 'user', content: 'summary' },
+      };
+      const jsonl = [true, false, 'true', 1, undefined]
+        .map((isCompactSummary) =>
+          JSON.stringify({ ...baseLine, isCompactSummary }),
+        )
+        .join('\n');
+      mockedStat.mockResolvedValueOnce(statsWithSize(Buffer.byteLength(jsonl)));
+      primeFileContent(jsonl);
+
+      const out = await service.readJsonlMessages('/tmp/session.jsonl');
+
+      expect(out).toHaveLength(5);
+      expect(out[0]).toEqual({ ...out[4], isCompactSummary: true });
+      expect(out[4]).toMatchObject({
+        uuid: 'u-summary',
+        sessionId: 's1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        type: 'user',
+        isSidechain: true,
+        origin: { kind: 'human' },
+        turnOrigin: 'human',
+        message: { role: 'user', content: 'summary' },
+      });
+      for (const message of out.slice(1)) {
+        expect(message).toEqual(out[4]);
+        expect(Object.hasOwn(message, 'isCompactSummary')).toBe(false);
+      }
+    });
+
     it('rejects files over the 50 MB cap with SdkError before reading content', async () => {
       // `await expect(...).rejects.toThrow(...)` invokes the thunk once, so we
       // need exactly one stat reply — any extra primed replies stay queued
@@ -695,6 +777,54 @@ describe('JsonlReaderService', () => {
       const out = await service.loadAgentSessions(sessionsDir, parentId);
 
       expect(out.map((a) => a.agentId)).toEqual(['agent-ok']);
+    });
+
+    // TASK_2026_533 review F6: accounting must learn what could not be read.
+    it('reports an unreadable nested member with its owned file-name identity', async () => {
+      mockedReaddir.mockResolvedValueOnce([
+        'agent-broken.jsonl',
+      ] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+      mockedStat.mockRejectedValueOnce(new Error('EACCES'));
+      const unreadable: unknown[] = [];
+
+      await service.loadAgentSessions(sessionsDir, parentId, (member) =>
+        unreadable.push(member),
+      );
+
+      expect(unreadable).toEqual([{ agentId: 'agent-broken', owned: true }]);
+    });
+
+    it('reports an unreadable flat legacy file without assigning it an owner', async () => {
+      mockedReaddir.mockRejectedValueOnce(
+        Object.assign(new Error('missing'), { code: 'ENOENT' }),
+      );
+      mockedReaddir.mockResolvedValueOnce([
+        'agent-legacy-broken.jsonl',
+      ] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+      mockedStat.mockRejectedValueOnce(new Error('EACCES'));
+      const unreadable: unknown[] = [];
+
+      await service.loadAgentSessions(sessionsDir, parentId, (member) =>
+        unreadable.push(member),
+      );
+
+      expect(unreadable).toEqual([{ agentId: null, owned: false }]);
+    });
+
+    it('reports a subagents directory that exists but cannot be listed', async () => {
+      mockedReaddir.mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code: 'EACCES' }),
+      );
+      mockedReaddir.mockResolvedValueOnce(
+        [] as unknown as Awaited<ReturnType<typeof fs.readdir>>,
+      );
+      const unreadable: unknown[] = [];
+
+      await service.loadAgentSessions(sessionsDir, parentId, (member) =>
+        unreadable.push(member),
+      );
+
+      expect(unreadable).toEqual([{ agentId: null, owned: true }]);
     });
   });
 

@@ -15,7 +15,6 @@ import {
   ExecutionNode,
   createExecutionChatMessage,
   MessageCompleteEvent,
-  MessageStartEvent,
   ExecutionChatMessage,
   SubagentRecord,
 } from '@ptah-extension/shared';
@@ -25,7 +24,12 @@ import { SessionManager } from './session-manager.service';
 import { ExecutionTreeBuilderService } from './execution-tree-builder.service';
 import { BatchedUpdateService } from './batched-update.service';
 import { capFinalizedTree } from './execution-tree-retention';
+import { QueuedPromptRecord } from './queued-prompt-record.service';
 import type { StreamingState } from '@ptah-extension/chat-types';
+import {
+  HistoryMessageBuilder,
+  extractHistoryTextForMessage,
+} from './history-message-builder.service';
 
 /**
  * Splice a turn's new messages into the transcript in ROOT order.
@@ -46,7 +50,8 @@ import type { StreamingState } from '@ptah-extension/chat-types';
  *
  * Appending every new message after the existing ones moved the part of the
  * turn that ran BEFORE the prompt below it the moment the turn settled.
- * Without an anchor this is the plain append. Existing assistant ids are not
+ * Without an anchor ordinary turns append. A repaired resync owner uses its
+ * recorded frozen predecessor in either branch. Existing assistant ids are not
  * anchors: a reused state can still hold an earlier turn's root, and anchoring
  * on it would pull a later idle-sent prompt below this turn.
  */
@@ -74,71 +79,69 @@ function placeFinalizedTrees(
     if (isPrompt) firstAnchor ??= message;
     rootOrder.push(message);
   }
-  if (!firstAnchor) return [...existing, ...newMessages];
-
-  const anchorIndex = existing.indexOf(firstAnchor);
-  const placed = existing.slice(0, anchorIndex);
-  const placedIds = new Set(placed.map((m) => m.id));
-  // A new message whose node matched no root still belongs to this turn;
-  // appending it is better than losing it.
-  for (const message of [...rootOrder, ...newMessages]) {
-    if (placedIds.has(message.id)) continue;
-    placed.push(message);
-    placedIds.add(message.id);
+  let placed: ExecutionChatMessage[];
+  if (!firstAnchor) {
+    placed = [...existing, ...newMessages];
+  } else {
+    const anchorIndex = existing.indexOf(firstAnchor);
+    placed = existing.slice(0, anchorIndex);
+    const placedIds = new Set(placed.map((m) => m.id));
+    // A new message whose node matched no root still belongs to this turn.
+    for (const message of [...rootOrder, ...newMessages]) {
+      if (placedIds.has(message.id)) continue;
+      placed.push(message);
+      placedIds.add(message.id);
+    }
+    for (const message of existing.slice(anchorIndex)) {
+      if (!placedIds.has(message.id)) placed.push(message);
+    }
   }
-  for (const message of existing.slice(anchorIndex)) {
-    if (!placedIds.has(message.id)) placed.push(message);
+  const insertedOwners = new Set<string>();
+  for (const message of newMessages) {
+    const predecessor = state.resyncOwnerPredecessors?.get(message.id);
+    if (predecessor === undefined) continue;
+    const currentIndex = placed.findIndex(
+      (candidate) => candidate.id === message.id,
+    );
+    if (currentIndex < 0) continue;
+    const predecessorIndex =
+      predecessor === null
+        ? -1
+        : placed.findIndex((candidate) => candidate.id === predecessor);
+    if (predecessor !== null && predecessorIndex < 0) continue;
+    placed.splice(currentIndex, 1);
+    let insertionIndex =
+      predecessor === null
+        ? 0
+        : placed.findIndex((candidate) => candidate.id === predecessor) + 1;
+    while (
+      placed[insertionIndex] &&
+      insertedOwners.has(placed[insertionIndex].id)
+    )
+      insertionIndex++;
+    placed.splice(insertionIndex, 0, message);
+    insertedOwners.add(message.id);
   }
   return placed;
 }
 
-/** The first `message_start` and `message_complete` recorded for one message. */
-interface MessageBoundaries {
-  start?: MessageStartEvent;
-  complete?: MessageCompleteEvent;
-}
-
 /**
- * Index every message's boundary events in ONE pass over `events`.
+ * The `message_start` timestamp of a finalized root, or `undefined` when the
+ * event is gone (cap eviction) or its time is not finite.
  *
- * First match wins, in map iteration order — the same event the per-message
- * `[...events.values()].find(...)` this replaces returned, so a message with
- * two `message_start` events still resolves to the earlier one.
+ * A root node's id is its `message_start` event id (`buildMessageNode`), and
+ * `events` is keyed by event id. History reload stamps the same value
+ * (`HistoryMessageBuilder`), so a live-finalized message and its reloaded copy
+ * carry the same `timestamp`. On `undefined` the factory's `Date.now()`
+ * default stays.
  */
-function indexMessageBoundaries(
-  events: StreamingState['events'],
-): Map<string, MessageBoundaries> {
-  const byMessage = new Map<string, MessageBoundaries>();
-  for (const event of events.values()) {
-    if (
-      event.eventType !== 'message_start' &&
-      event.eventType !== 'message_complete'
-    ) {
-      continue;
-    }
-    let entry = byMessage.get(event.messageId);
-    if (!entry) {
-      entry = {};
-      byMessage.set(event.messageId, entry);
-    }
-    if (event.eventType === 'message_start') {
-      entry.start ??= event;
-    } else {
-      entry.complete ??= event;
-    }
-  }
-  return byMessage;
-}
-
-/** Root trees by id, keeping the first tree for a repeated id (`find` order). */
-function indexTreesById(
-  trees: readonly ExecutionNode[],
-): Map<string, ExecutionNode> {
-  const byId = new Map<string, ExecutionNode>();
-  for (const tree of trees) {
-    if (!byId.has(tree.id)) byId.set(tree.id, tree);
-  }
-  return byId;
+function messageStartTimestamp(
+  state: StreamingState,
+  rootId: string,
+): number | undefined {
+  const event = state.events.get(rootId);
+  if (event?.eventType !== 'message_start') return undefined;
+  return Number.isFinite(event.timestamp) ? event.timestamp : undefined;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -147,6 +150,8 @@ export class MessageFinalizationService {
   private readonly sessionManager = inject(SessionManager);
   private readonly treeBuilder = inject(ExecutionTreeBuilderService);
   private readonly batchedUpdate = inject(BatchedUpdateService);
+  private readonly historyBuilder = inject(HistoryMessageBuilder);
+  private readonly queuedPrompts = inject(QueuedPromptRecord);
 
   /**
    * Finalize the current streaming message
@@ -167,10 +172,17 @@ export class MessageFinalizationService {
    * `streamingState`, which the reload sanitize then nulled — a silent data loss
    * (TASK_2026_154 Wave 2 revision).
    */
-  finalizeCurrentMessage(tabId?: string, isAborted = false): void {
+  finalizeCurrentMessage(
+    tabId?: string,
+    isAborted = false,
+    isInterrupted = false,
+    stopCause?: ExecutionChatMessage['stopCause'],
+  ): void {
     this.batchedUpdate.flushSync();
     const targetTabId = tabId ?? this.tabManager.activeTabId();
     if (!targetTabId) return;
+    // isAborted controls only the tree's visual state. A retained session can
+    // interrupt P while Q remains queued; TurnStateApplier retires P by id.
     const targetTab = tabId
       ? this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab
       : this.tabManager.activeTab();
@@ -178,7 +190,24 @@ export class MessageFinalizationService {
     const streamingState = targetTab?.streamingState;
     const messageId = streamingState?.currentMessageId;
 
-    if (!streamingState || !messageId) return;
+    if (!streamingState || !messageId) {
+      if (isInterrupted && targetTab) {
+        const stats = streamingState?.pendingStats;
+        this.recordInterruptedTurn(
+          targetTabId,
+          targetTab.messages,
+          stats
+            ? {
+                tokens: { ...stats.tokens },
+                cost: stats.cost,
+                duration: stats.duration,
+              }
+            : undefined,
+          stopCause,
+        );
+      }
+      return;
+    }
     const stateCopy = this.deepCopyStreamingState(streamingState);
     const cacheKey = `tab-${targetTabId}`;
     let finalTree = this.treeBuilder.buildTree(stateCopy, cacheKey);
@@ -197,9 +226,8 @@ export class MessageFinalizationService {
     ) as MessageCompleteEvent | undefined;
     const pendingStats = stateCopy.pendingStats;
     let tokens:
-      | { input: number; output: number; cacheHit?: number }
-      | undefined;
-    let cost: number | undefined;
+      { input: number; output: number; cacheHit?: number } | undefined;
+    let cost: number | null | undefined;
     let duration: number | undefined;
 
     if (pendingStats) {
@@ -224,6 +252,17 @@ export class MessageFinalizationService {
     const newMessages: ExecutionChatMessage[] = [];
 
     if (finalTree.length === 0) {
+      if (isInterrupted) {
+        this.recordInterruptedTurn(
+          targetTabId,
+          existingMessages,
+          pendingStats
+            ? { tokens: finalTokens, cost: finalCost, duration: finalDuration }
+            : undefined,
+          stopCause,
+        );
+        return;
+      }
       // Nothing renderable reached a root message. This used to mint an
       // assistant message with `streamingState: null` anyway, and that is
       // exactly the empty "Assistant response" bubble: a background subagent
@@ -269,12 +308,17 @@ export class MessageFinalizationService {
           continue;
         }
         const isLast = i === lastIdx;
+        const startTimestamp = messageStartTimestamp(stateCopy, tree.id);
         newMessages.push(
           createExecutionChatMessage({
             id: tree.id,
             role: 'assistant',
             streamingState: tree,
+            ...(isLast && isInterrupted ? { isInterrupted: true, stopCause } : {}),
             sessionId: targetTab?.claudeSessionId ?? undefined,
+            ...(startTimestamp !== undefined
+              ? { timestamp: startTimestamp }
+              : {}),
             ...(isLast
               ? {
                   tokens: finalTokens,
@@ -288,6 +332,17 @@ export class MessageFinalizationService {
     }
 
     if (newMessages.length === 0) {
+      if (isInterrupted) {
+        this.recordInterruptedTurn(
+          targetTabId,
+          existingMessages,
+          pendingStats
+            ? { tokens: finalTokens, cost: finalCost, duration: finalDuration }
+            : undefined,
+          stopCause,
+        );
+        return;
+      }
       this.tabManager.clearStreamingForLoaded(targetTabId);
       return;
     }
@@ -308,6 +363,60 @@ export class MessageFinalizationService {
     if (this.tabManager.activeTabId() === targetTabId) {
       this.sessionManager.setStatus('loaded');
     }
+  }
+
+  /**
+   * Mark the interrupted turn on the preceding assistant message, or add a
+   * placeholder row when the turn produced none. The turn's stats ride on the
+   * marked message, like the empty-tree fold in `finalizeCurrentMessage`.
+   */
+  private recordInterruptedTurn(
+    tabId: string,
+    messages: readonly ExecutionChatMessage[],
+    stats?: Pick<ExecutionChatMessage, 'tokens' | 'cost' | 'duration'>,
+    stopCause?: ExecutionChatMessage['stopCause'],
+  ): void {
+    const queued = this.queuedPrompts.queuedAtTail(tabId, messages);
+    let insertAt = messages.length;
+    while (insertAt > 0 && queued.has(messages[insertAt - 1].id)) {
+      insertAt--;
+    }
+    const previous = messages[insertAt - 1];
+    if ((!stopCause || stopCause === 'internal-abort') && previous?.role !== 'assistant') {
+      this.tabManager.clearStreamingForLoaded(tabId);
+      return;
+    }
+    if (previous?.role === 'assistant' && previous.isInterrupted && !stats) return;
+    const marker =
+      previous?.role === 'assistant'
+        ? { ...previous, isInterrupted: true, stopCause: stopCause ?? previous.stopCause, ...(stats ?? {}) }
+        : createExecutionChatMessage({
+            id: `interrupted-${tabId}-${previous?.id ?? 'empty'}`,
+            role: 'assistant',
+            isInterrupted: true,
+            stopCause,
+            ...(stats ?? {}),
+          });
+    this.tabManager.applyFinalizedTurn(tabId, [
+      ...messages.slice(
+        0,
+        Math.max(0, insertAt - (previous?.role === 'assistant' ? 1 : 0)),
+      ),
+      marker,
+      ...messages.slice(insertAt),
+    ]);
+    if (this.tabManager.activeTabId() === tabId) {
+      this.sessionManager.setStatus('loaded');
+    }
+  }
+
+  /** Drop the tab's pending identities only after confirmed session teardown. */
+  clearPendingPrompts(tabId: string): void {
+    this.queuedPrompts.clear(tabId);
+  }
+
+  clearPendingPromptsForSession(tabId: string, sessionId: string): void {
+    this.queuedPrompts.clearSession(tabId, sessionId);
   }
 
   /**
@@ -336,110 +445,11 @@ export class MessageFinalizationService {
       return [];
     }
     const stateCopy = this.deepCopyStreamingState(streamingState);
-    const cacheKey = `tab-${tabId}`;
-    let allTrees = this.treeBuilder.buildTree(stateCopy, cacheKey);
-    if (resumableSubagents && resumableSubagents.length > 0) {
-      const resumableToolCallIds = new Set(
-        resumableSubagents.map((s) => s.toolCallId),
-      );
-      allTrees = allTrees.map((tree) =>
-        this.markResumableAgentsAsInterrupted(tree, resumableToolCallIds),
-      );
-    }
-
-    const messages: ExecutionChatMessage[] = [];
-    const usedTreeNodeIds = new Set<string>();
-    // One pass over the events and one over the trees, then the message loop
-    // is lookups. Scanning `events` twice per message made a long session's
-    // finalization O(M × E) on the renderer main thread (TASK_2026_437 C16).
-    const boundaries = indexMessageBoundaries(stateCopy.events);
-    const treeById = indexTreesById(allTrees);
-    for (const messageId of stateCopy.messageEventIds) {
-      const messageStartEvent = boundaries.get(messageId)?.start;
-
-      if (!messageStartEvent) {
-        continue;
-      }
-      if (messageStartEvent.parentToolUseId) {
-        continue;
-      }
-
-      const role = messageStartEvent.role;
-      const treeNode = treeById.get(messageStartEvent.id);
-      const completeEvent = boundaries.get(messageId)?.complete;
-      let tokens:
-        | { input: number; output: number; cacheHit?: number }
-        | undefined;
-      let cost: number | undefined;
-      let duration: number | undefined;
-
-      if (completeEvent?.tokenUsage) {
-        tokens = {
-          input: completeEvent.tokenUsage.input,
-          output: completeEvent.tokenUsage.output,
-        };
-        cost = completeEvent.cost;
-        duration = completeEvent.duration;
-      }
-
-      if (role === 'user') {
-        const textContent = this.extractTextForMessage(stateCopy, messageId);
-
-        messages.push(
-          createExecutionChatMessage({
-            id: messageId,
-            role: 'user',
-            rawContent: textContent,
-            sessionId: targetTab?.claudeSessionId ?? undefined,
-            timestamp: messageStartEvent.timestamp,
-            ...(messageStartEvent.imageCount
-              ? { imageCount: messageStartEvent.imageCount }
-              : {}),
-            // Set only when the turn came from another session; the key stays
-            // absent for an ordinary user turn, exactly as imageCount does.
-            ...(messageStartEvent.inboundPeer
-              ? { inboundPeer: messageStartEvent.inboundPeer }
-              : {}),
-          }),
-        );
-      } else {
-        if (!treeNode) {
-          continue;
-        }
-
-        if (usedTreeNodeIds.has(treeNode.id)) {
-          continue;
-        }
-
-        usedTreeNodeIds.add(treeNode.id);
-        messages.push(
-          createExecutionChatMessage({
-            id: treeNode.id,
-            role: 'assistant',
-            streamingState: treeNode,
-            sessionId: targetTab?.claudeSessionId ?? undefined,
-            tokens,
-            cost,
-            duration,
-            timestamp: messageStartEvent.timestamp,
-          }),
-        );
-      }
-    }
-    const finalMessages = messages.map((msg) => {
-      if (msg.role === 'assistant' && msg.streamingState) {
-        const cleaned = this.markStreamingAgentsAsInterrupted(
-          msg.streamingState,
-        );
-        // Same bound as the live path. A restored tab whose nodes already carry
-        // a `retention` notice accumulates counts here rather than truncating
-        // an already-truncated payload.
-        const capped = capFinalizedTree(cleaned);
-        if (capped !== msg.streamingState) {
-          return { ...msg, streamingState: capped };
-        }
-      }
-      return msg;
+    const finalMessages = this.historyBuilder.build(stateCopy, {
+      cacheKey: `tab-${tabId}`,
+      releaseCacheAfterBuild: false,
+      sessionId: targetTab?.claudeSessionId ?? undefined,
+      resumableSubagents,
     });
     this.tabManager.applyFinalizedHistory(tabId, finalMessages);
 
@@ -452,6 +462,17 @@ export class MessageFinalizationService {
    */
   deepCopyStreamingState(state: StreamingState): StreamingState {
     return {
+      resyncOwnerPredecessors: state.resyncOwnerPredecessors
+        ? new Map(state.resyncOwnerPredecessors)
+        : undefined,
+      latestTodoWrite: state.latestTodoWrite
+        ? {
+            ...state.latestTodoWrite,
+            input: state.latestTodoWrite.input
+              ? { ...state.latestTodoWrite.input }
+              : undefined,
+          }
+        : undefined,
       events: new Map(state.events),
       messageEventIds: [...state.messageEventIds],
       toolCallMap: new Map(
@@ -459,10 +480,6 @@ export class MessageFinalizationService {
       ),
       textAccumulators: new Map(state.textAccumulators),
       toolInputAccumulators: new Map(state.toolInputAccumulators),
-      agentSummaryAccumulators: new Map(state.agentSummaryAccumulators),
-      agentContentBlocksMap: new Map(
-        [...state.agentContentBlocksMap.entries()].map(([k, v]) => [k, [...v]]),
-      ),
       currentMessageId: state.currentMessageId,
       currentTokenUsage: state.currentTokenUsage
         ? { ...state.currentTokenUsage }
@@ -495,37 +512,6 @@ export class MessageFinalizationService {
         children: updatedChildren,
       };
     }
-    return node;
-  }
-
-  /**
-   * Safety net for historical session replay. Marks any agent nodes still in
-   * 'streaming' status as 'interrupted' on history finalization. Required for
-   * JSONL replay where no live Stop or SubagentStop event fires — orphaned
-   * streaming agent nodes from prior sessions would otherwise render stuck
-   * forever. Idempotent for live sessions where SubagentStop already marked
-   * nodes complete.
-   */
-  private markStreamingAgentsAsInterrupted(node: ExecutionNode): ExecutionNode {
-    const updatedChildren = node.children.map((child) =>
-      this.markStreamingAgentsAsInterrupted(child),
-    );
-
-    if (node.type === 'agent' && node.status === 'streaming') {
-      return {
-        ...node,
-        status: 'interrupted',
-        children: updatedChildren,
-      };
-    }
-
-    if (updatedChildren !== node.children) {
-      return {
-        ...node,
-        children: updatedChildren,
-      };
-    }
-
     return node;
   }
 
@@ -672,55 +658,9 @@ export class MessageFinalizationService {
   }
 
   /**
-   * Recursively mark agent nodes with matching toolCallIds as 'interrupted'.
-   *
-   * When loading a session from history, the tree is rebuilt but the 'interrupted' status
-   * is lost. This method uses the resumable subagent records from the backend registry
-   * to re-apply the 'interrupted' status to matching agent nodes so the Resume button appears.
-   *
-   * @param node - ExecutionNode tree to process
-   * @param resumableToolCallIds - Set of toolCallIds from resumable subagents
-   * @returns Updated node with 'interrupted' status on matching agents
-   */
-  private markResumableAgentsAsInterrupted(
-    node: ExecutionNode,
-    resumableToolCallIds: Set<string>,
-  ): ExecutionNode {
-    const updatedChildren = node.children.map((child) =>
-      this.markResumableAgentsAsInterrupted(child, resumableToolCallIds),
-    );
-    if (
-      node.type === 'agent' &&
-      node.toolCallId &&
-      resumableToolCallIds.has(node.toolCallId)
-    ) {
-      return {
-        ...node,
-        status: 'interrupted',
-        children: updatedChildren,
-      };
-    }
-    if (updatedChildren !== node.children) {
-      return {
-        ...node,
-        children: updatedChildren,
-      };
-    }
-    return node;
-  }
-
-  /**
    * Extract accumulated text content for a specific message
    */
   extractTextForMessage(state: StreamingState, messageId: string): string {
-    const textParts: { blockIndex: number; text: string }[] = [];
-    for (const [key, text] of state.textAccumulators.entries()) {
-      if (key.startsWith(`${messageId}-block-`)) {
-        const blockIndex = parseInt(key.split('-block-')[1], 10) || 0;
-        textParts.push({ blockIndex, text });
-      }
-    }
-    textParts.sort((a, b) => a.blockIndex - b.blockIndex);
-    return textParts.map((p) => p.text).join('\n');
+    return extractHistoryTextForMessage(state, messageId);
   }
 }

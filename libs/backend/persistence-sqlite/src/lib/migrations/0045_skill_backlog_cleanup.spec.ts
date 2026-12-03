@@ -23,13 +23,15 @@ describe('migration 0045_skill_backlog_cleanup — registry entry', () => {
     expect(entry?.run).toBeUndefined();
   });
 
-  it('is registered exactly once, follows 44, and is the highest version', () => {
+  it('is registered exactly once and follows version 44', () => {
     expect(
       MIGRATIONS.filter((migration) => migration.version === 45),
     ).toHaveLength(1);
     const versions = MIGRATIONS.map((migration) => migration.version);
     expect(versions).toContain(44);
-    expect(Math.max(...versions)).toBe(45);
+    // 48 and 49 since TASK_2026_563 appended 0048_memory_quarantine and 0049_memory_sediment_quarantine.
+    // 51 since TASK_2026_578 appended 0051_skill_lifecycle.
+    expect(MIGRATIONS.findIndex((m) => m.version === 45)).toBe(44);
   });
 });
 

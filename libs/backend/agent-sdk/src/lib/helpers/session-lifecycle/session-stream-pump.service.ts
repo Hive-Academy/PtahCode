@@ -30,22 +30,170 @@
  */
 
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { SessionId, InlineImageAttachment } from '@ptah-extension/shared';
+import type {
+  AIMessageOptions,
+  HeldPeerMessage,
+  SessionId,
+  InlineImageAttachment,
+  QueuedFollowUpSnapshot,
+  QueuedFollowUpStateChange,
+  SteerQueuedFollowUpResult,
+} from '@ptah-extension/shared';
 
-import { SdkError } from '../../errors';
+import { SdkError, SessionAdmissionRefusedError } from '../../errors';
 import type {
   SDKMessageOrigin,
   SDKUserMessage,
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SdkMessageFactory } from '../sdk-message-factory';
-import type { SessionRegistry } from './session-registry.service';
+import type {
+  QueuedUserTurn,
+  SessionRecord,
+  SessionRegistry,
+} from './session-registry.service';
 
 export class SessionStreamPump {
+  /** Synchronous removal cannot interleave with the iterator's shift/yield. */
+  claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[] {
+    const record = this.registry.find(sessionId as string);
+    if (!record) return [];
+    const claimed: HeldPeerMessage[] = [];
+    for (let index = 0; index < record.messageQueue.length;) {
+      const turn = record.messageQueue[index];
+      if (turn.heldPeer) {
+        claimed.push(turn.heldPeer);
+        record.messageQueue.splice(index, 1);
+      } else index++;
+    }
+    return claimed;
+  }
+  private readonly acceptedLaneDeliveries = new Map<string, string>();
+  private readonly receipts = new WeakMap<
+    SessionRecord,
+    Map<
+      string,
+      {
+        fingerprint: string;
+        state: 'queued' | 'delivered' | 'withdrawn' | 'failed';
+      }
+    >
+  >();
+  private readonly followUpListeners = new Set<
+    (change: QueuedFollowUpStateChange) => void
+  >();
   constructor(
     private readonly logger: Logger,
     private readonly registry: SessionRegistry,
     private readonly messageFactory: SdkMessageFactory,
-  ) {}
+  ) {
+    registry.onRecordRemoved((record) => {
+      for (const turn of record.messageQueue) {
+        if (turn.followUp && turn.sessionId) {
+          this.emit({
+            sessionId: turn.sessionId,
+            clientMessageId: turn.followUp.clientMessageId,
+            state: 'failed',
+            reason: 'Session ended',
+          });
+        }
+      }
+      record.messageQueue.length = 0;
+    });
+  }
+
+  onQueuedFollowUpState(
+    listener: (change: QueuedFollowUpStateChange) => void,
+  ): () => void {
+    this.followUpListeners.add(listener);
+    return () => this.followUpListeners.delete(listener);
+  }
+
+  listQueuedFollowUps(sessionId: SessionId): readonly QueuedFollowUpSnapshot[] {
+    return (
+      this.registry
+        .find(sessionId as string)
+        ?.messageQueue.flatMap((turn) =>
+          turn.followUp ? [turn.followUp] : [],
+        ) ?? []
+    );
+  }
+
+  withdrawQueuedFollowUp(
+    sessionId: SessionId,
+    clientMessageId: string,
+  ): boolean {
+    const record = this.registry.find(sessionId as string);
+    if (!record) return false;
+    const index = record.messageQueue.findIndex(
+      (turn) =>
+        turn.followUp?.clientMessageId === clientMessageId &&
+        turn.recordToken === record.token,
+    );
+    if (index < 0) return false;
+    const [turn] = record.messageQueue.splice(index, 1);
+    this.emit({
+      sessionId: turn.sessionId ?? sessionId,
+      clientMessageId,
+      state: 'withdrawn',
+    });
+    return true;
+  }
+
+  async steerQueuedFollowUp(
+    sessionId: SessionId,
+    clientMessageId: string,
+    interrupt: () => Promise<boolean>,
+  ): Promise<SteerQueuedFollowUpResult> {
+    const record = this.registry.find(sessionId as string);
+    if (!record || record.abortController.signal.aborted)
+      return { ok: false, code: 'SESSION_ENDED' };
+    const index = record.messageQueue.findIndex(
+      (turn) =>
+        turn.followUp?.clientMessageId === clientMessageId &&
+        turn.recordToken === record.token,
+    );
+    if (index < 0) return { ok: false, code: 'NOT_QUEUED' };
+    if (record.promotingFollowUpId) return { ok: false, code: 'TURN_CHANGED' };
+    const [turn] = record.messageQueue.splice(index, 1);
+    record.messageQueue.unshift(turn);
+    if (!record.turnInFlight) {
+      record.resolveNext?.();
+      record.resolveNext = null;
+      return { ok: true, mode: 'admitted' };
+    }
+    record.promotingFollowUpId = clientMessageId;
+    try {
+      const interrupted = await interrupt();
+      if (!interrupted) {
+        const currentIndex = record.messageQueue.indexOf(turn);
+        if (currentIndex >= 0) {
+          record.messageQueue.splice(currentIndex, 1);
+          record.messageQueue.splice(index, 0, turn);
+        }
+        return { ok: false, code: 'INTERRUPT_FAILED' };
+      }
+      return { ok: true, mode: 'interrupt' };
+    } finally {
+      record.promotingFollowUpId = null;
+    }
+  }
+
+  private emit(change: QueuedFollowUpStateChange): void {
+    const record = this.registry.find(change.sessionId as string);
+    const receipt =
+      record && this.receipts.get(record)?.get(change.clientMessageId);
+    if (receipt && change.state !== 'steered') receipt.state = change.state;
+    for (const listener of this.followUpListeners) {
+      try {
+        listener(change);
+      } catch (error: unknown) {
+        this.logger.warn(
+          '[SessionLifecycle] Follow-up listener failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+  }
 
   /**
    * Create a user message stream for SDK consumption
@@ -61,6 +209,8 @@ export class SessionStreamPump {
   ): AsyncIterable<SDKUserMessage> {
     const registry = this.registry;
     const logger = this.logger;
+    const emit = (change: QueuedFollowUpStateChange) => this.emit(change);
+    const ownerToken = registry.find(sessionId as string)?.token;
 
     return {
       async *[Symbol.asyncIterator]() {
@@ -72,20 +222,107 @@ export class SessionStreamPump {
             );
             return;
           }
-          while (session.messageQueue.length > 0 && !session.turnInFlight) {
-            const message = session.messageQueue.shift();
-            if (message) {
+          if (
+            session.abortController.signal.aborted ||
+            session.ending ||
+            session.token !== ownerToken
+          )
+            return;
+          while (
+            !session.ending && session.messageQueue.length > 0 && !session.turnInFlight
+          ) {
+            const turn = session.messageQueue.shift();
+            if (turn) {
+              if (turn.recordToken && turn.recordToken !== session.token) {
+                if (turn.followUp && turn.sessionId)
+                  emit({
+                    sessionId: turn.sessionId,
+                    clientMessageId: turn.followUp.clientMessageId,
+                    state: 'failed',
+                    reason: 'Session ended',
+                  });
+                continue;
+              }
+              if (turn.automaticContinuation && !turn.automaticContinuation.admit()) continue;
               // Claim the turn BEFORE yielding: this both ends the drain loop
               // after one message and blocks any message that arrives while
               // the SDK is generating (TASK_2026_294).
               registry.markTurnStarted(session);
+              registry.falseCancellation.recordHostTurn(
+                session,
+                turn.automaticContinuation ? 'auto-continuation' : turn.message.origin?.kind ?? 'human',
+              );
+              session.yieldSequence = (session.yieldSequence ?? 0) + 1;
+              if (
+                session.interruptAwaitingResultYieldSequence !== null &&
+                session.yieldSequence >
+                  session.interruptAwaitingResultYieldSequence + 1
+              ) {
+                session.interruptAwaitingResultYieldSequence = null;
+                session.interruptedTurnUserMessageUuid = null;
+              }
+              // Keep an owed interrupt result until result metadata identifies
+              // either that result or the new turn's result.
+              session.resultYieldSequence = null;
+              if (session.currentTurnClientMessageId !== null) {
+                (session.displacedRetirements ??= []).push(
+                  session.currentTurnClientMessageId,
+                );
+                session.retirementWake?.();
+              }
+              if (session.awaitingEcho !== null) {
+                logger.debug('[SessionLifecycle] Replacing unechoed turn', {
+                  unechoedTurnDropped: true,
+                });
+              }
+              session.awaitingEcho = turn;
+              session.currentTurnClientMessageId = turn.clientMessageId ?? null;
+              session.currentTurnUserMessageUuid = turn.message.uuid;
+              if (turn.followUp && turn.sessionId)
+                emit({
+                  sessionId: turn.sessionId,
+                  clientMessageId: turn.followUp.clientMessageId,
+                  state: 'delivered',
+                });
               logger.debug(
                 `[SessionLifecycle] Yielding message (${session.messageQueue.length} held)`,
               );
-              yield message;
+              const stopContext = registry.takeStopContext(session);
+              if (!stopContext) {
+                yield turn.message;
+              } else {
+                const { message } = turn.message;
+                const content = typeof message.content === 'string'
+                  ? [{ type: 'text' as const, text: message.content }]
+                  : message.content;
+                const firstText = content.find((block) => block.type === 'text');
+                if (firstText?.text.trimStart().startsWith('/')) {
+                  // Keep the slash command at the start of its own input so
+                  // the SDK can dispatch it. This context does not open a turn.
+                  yield {
+                    type: 'user',
+                    parent_tool_use_id: null,
+                    session_id: turn.message.session_id,
+                    isSynthetic: true,
+                    shouldQuery: false,
+                    message: { role: 'user', content: stopContext },
+                  };
+                  if (abortController.signal.aborted || session.ending) return;
+                  yield turn.message;
+                } else {
+                  yield {
+                    ...turn.message,
+                    message: {
+                      ...message,
+                      content: [{ type: 'text', text: stopContext }, ...content],
+                    },
+                  };
+                }
+              }
             }
             if (abortController.signal.aborted) return;
           }
+          if (session.ending) return;
           const waitResult = await new Promise<'message' | 'aborted'>(
             (resolve) => {
               const abortHandler = () => resolve('aborted');
@@ -184,19 +421,99 @@ export class SessionStreamPump {
    *   injecting a turn on someone else's behalf (a peer session, a channel, a
    *   coordinator) must pass an explicit origin, because that origin is the
    *   only thing that stops the message rendering as the user's own words.
+   *   `admission: 'require-idle'` admits the message only onto a live, idle
+   *   record and otherwise throws `SessionAdmissionRefusedError` without
+   *   queueing anything; absent, a message sent mid-turn is held as today.
+   *   `background: true` marks an automatic send on the session's own behalf
+   *   (idle `/compact`): it does not make this session the active one, so a
+   *   background tab cannot take over active-session lookups.
    */
   async sendMessage(
     sessionId: SessionId,
     content: string,
     files?: string[],
     images?: InlineImageAttachment[],
-    options?: { origin?: SDKMessageOrigin },
+    options?: {
+      origin?: SDKMessageOrigin;
+      admission?: AIMessageOptions['admission'];
+      clientMessageId?: string;
+      queueIntent?: AIMessageOptions['queueIntent'];
+      beforeEnqueue?: () => void;
+      resolveContent?: AIMessageOptions['resolveContent'];
+      background?: boolean;
+      automaticContinuation?: QueuedUserTurn['automaticContinuation'];
+    },
   ): Promise<void> {
+    const requireIdle = options?.admission === 'require-idle';
+    if (options?.queueIntent && !options.clientMessageId)
+      throw new SdkError('Queued follow-up requires clientMessageId');
+    const markActive = (): void => {
+      if (!options?.background) this.registry.markActive(sessionId as string);
+    };
     const session = this.registry.find(sessionId as string);
     if (!session) {
+      if (requireIdle) {
+        throw new SessionAdmissionRefusedError(
+          'session-ended',
+          sessionId as string,
+        );
+      }
       throw new SdkError(`Session not found: ${sessionId}`);
     }
-    this.registry.markActive(sessionId as string);
+    const fingerprint = JSON.stringify([content, files ?? [], images ?? []]);
+    const laneDeliveryId = options?.clientMessageId?.startsWith(
+      'lane-delivery:',
+    )
+      ? options.clientMessageId
+      : undefined;
+    if (laneDeliveryId) {
+      const accepted = this.acceptedLaneDeliveries.get(laneDeliveryId);
+      if (accepted !== undefined) {
+        if (accepted !== fingerprint)
+          throw new SdkError('Lane delivery ID reused with different content');
+        return;
+      }
+    }
+    const receipts =
+      this.receipts.get(session) ??
+      new Map<
+        string,
+        {
+          fingerprint: string;
+          state: 'queued' | 'delivered' | 'withdrawn' | 'failed';
+        }
+      >();
+    this.receipts.set(session, receipts);
+    if (options?.queueIntent) {
+      const existing = receipts.get(options.clientMessageId!);
+      if (existing) {
+        if (
+          existing.fingerprint !== fingerprint ||
+          existing.state === 'withdrawn' ||
+          existing.state === 'failed'
+        )
+          throw new SdkError(
+            'FOLLOW_UP_ID_CONFLICT: clientMessageId was reused',
+          );
+        return;
+      }
+    }
+    if (requireIdle) {
+      // Fail fast before building the message. Not sufficient on its own: the
+      // await below yields, so the same check runs again before the push.
+      this.assertAdmissible(sessionId, session);
+    } else {
+      markActive();
+    }
+    if (options?.queueIntent) {
+      receipts.set(options.clientMessageId!, { fingerprint, state: 'queued' });
+    }
+    if (
+      !options?.background && !options?.automaticContinuation &&
+      (!options?.origin || options.origin.kind === 'human')
+    ) {
+      this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
+    }
 
     this.logger.info(`[SessionLifecycle] Sending message to ${sessionId}`, {
       contentLength: content.length,
@@ -205,14 +522,90 @@ export class SessionStreamPump {
       originKind: options?.origin?.kind,
     });
 
-    const sdkUserMessage = await this.messageFactory.createUserMessage({
-      content,
-      sessionId,
-      files,
-      images,
-      origin: options?.origin,
-    });
-    session.messageQueue.push(sdkUserMessage);
+    let sdkUserMessage: SDKUserMessage;
+    try {
+      sdkUserMessage = await this.messageFactory.createUserMessage({
+        content,
+        sessionId,
+        files,
+        images,
+        origin: options?.origin,
+      });
+    } catch (error: unknown) {
+      if (options?.queueIntent)
+        receipts.get(options.clientMessageId!)!.state = 'failed';
+      throw error;
+    }
+    if (
+      options?.queueIntent &&
+      (this.registry.find(sessionId as string) !== session ||
+        session.abortController.signal.aborted)
+    ) {
+      receipts.get(options.clientMessageId!)!.state = 'failed';
+      throw new SdkError('Session ended before follow-up admission');
+    }
+    if (requireIdle) {
+      // Synchronous from here to the push: no competing send, teardown or
+      // turn start can interleave between this check and the enqueue.
+      this.assertAdmissible(sessionId, session);
+      options?.beforeEnqueue?.();
+      markActive();
+    }
+    // The message was built across an await; take the sender's current text
+    // here, synchronously before the push (TASK_2026_2378 D18).
+    const admitted = options?.resolveContent?.() ?? content;
+    if (admitted !== content) {
+      sdkUserMessage = this.messageFactory.withText(sdkUserMessage, admitted);
+      content = admitted;
+    }
+    const followUp: QueuedFollowUpSnapshot | undefined = options?.queueIntent
+      ? {
+          clientMessageId: options.clientMessageId!,
+          content,
+          files: files ? [...files] : undefined,
+          images: images ? images.map((image) => ({ ...image })) : undefined,
+        }
+      : undefined;
+    const automaticContinuation = options?.automaticContinuation;
+    const queuedTurn: QueuedUserTurn = {
+      message: sdkUserMessage,
+      automaticContinuation,
+      heldPeer:
+        options?.origin?.kind === 'peer' && !followUp
+          ? {
+              content,
+              origin: options.origin,
+              files: files ? [...files] : undefined,
+              images: images
+                ? images.map((image) => ({ ...image }))
+                : undefined,
+            }
+          : undefined,
+      clientMessageId: options?.clientMessageId,
+      followUp,
+      sessionId: followUp ? sessionId : undefined,
+      recordToken: followUp ? session.token : undefined,
+    };
+    if (
+      automaticContinuation &&
+      (this.registry.find(sessionId as string) !== session ||
+        session.ending || session.abortController.signal.aborted ||
+        session.messageQueue.length > 0 || !automaticContinuation.isCurrent())
+    ) return;
+    session.messageQueue.push(queuedTurn);
+    if (laneDeliveryId) {
+      this.acceptedLaneDeliveries.set(laneDeliveryId, fingerprint);
+      if (this.acceptedLaneDeliveries.size > 1024) {
+        const oldest = this.acceptedLaneDeliveries.keys().next().value;
+        if (oldest !== undefined) this.acceptedLaneDeliveries.delete(oldest);
+      }
+    }
+    if (followUp)
+      this.emit({
+        sessionId,
+        clientMessageId: followUp.clientMessageId,
+        state: 'queued',
+      });
     if (session.resolveNext) {
       session.resolveNext();
       session.resolveNext = null;
@@ -223,5 +616,32 @@ export class SessionStreamPump {
         ? `[SessionLifecycle] Message held for ${sessionId} — turn in flight, will send at turn end`
         : `[SessionLifecycle] Message queued for ${sessionId}`,
     );
+  }
+
+  /**
+   * Throw `SessionAdmissionRefusedError` unless `session` is still the live
+   * registered record for `sessionId` and is idle. `session-ended` covers a
+   * removed or displaced record and an aborted one; `busy` covers a turn in
+   * flight or a message already queued.
+   */
+  private assertAdmissible(sessionId: SessionId, session: SessionRecord): void {
+    if (
+      this.registry.find(sessionId as string) !== session ||
+      session.abortController.signal.aborted
+    ) {
+      this.logger.info(
+        `[SessionLifecycle] Admission refused for ${sessionId}: session ended`,
+      );
+      throw new SessionAdmissionRefusedError(
+        'session-ended',
+        sessionId as string,
+      );
+    }
+    if (session.turnInFlight || session.messageQueue.length > 0) {
+      this.logger.info(
+        `[SessionLifecycle] Admission refused for ${sessionId}: busy`,
+      );
+      throw new SessionAdmissionRefusedError('busy', sessionId as string);
+    }
   }
 }

@@ -1,335 +1,203 @@
-# Ptah
+# CLAUDE.md
 
-## Overview
+## STRICT: Verification commands (memory-safe)
 
-Ptah is an "AI coding orchestra" delivered as a VS Code extension, Electron desktop app, and headless CLI — all sharing a hexagonal Nx monorepo core powered by `@anthropic-ai/claude-agent-sdk` with adapter SDKs for Copilot and Codex.
+Wide test runs exhaust the developer machine's RAM. These rules are mandatory for the main
+agent, every subagent and every CLI lane. Repeat them in any task prompt you hand to a lane.
 
-## Architecture
+- Pull-request CI is the full verification gate (see "Two-level check"). Locally, verify only the
+  changed files with `npm run verify` and its filters (CLI lanes: focused checks only). Without
+  filters it runs `nx affected -t lint test typecheck --base=main`.
+  - In a worktree, `npm run verify` and the pre-push hook use `NX_DAEMON=false` so no daemon
+    stays alive there;
+    set `NX_DAEMON=true` to override.
+  - Only some projects or targets: `npm run verify -- -p A,B` / `npm run verify -- -t test -p A`.
+  - Extra Nx or Jest flags go after a second `--`: `npm run verify -- -p A -- --testPathPatterns=foo`.
+  - `typecheck` does not compile Angular templates. After a template change run
+    `npm run verify -- -t typecheck-templates -p ptah-extension-webview` (`ngc --noEmit`, about
+    90 s and 2 GB). It also checks the templates of each lib that the renderer imports. It is not in
+    the default target list.
+- `npm run verify` takes a slot of a machine-wide FIFO counting lock first, so at most 3 heavy
+  checks run at a time across all sessions, lanes and worktrees. Another check starts only while
+  at least 5 GB of memory is free and the newest check has run for 30 s. A check on an empty lock
+  always starts. While it waits it prints why (`waiting for a slot` / `waiting for memory`). Do
+  not message other sessions about a "slot". `node scripts/verify.mjs --status` shows the slot
+  holders, the queue and the free memory. A slot whose process is dead or older than 120 minutes
+  is taken over automatically.
+  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 3; 1 restores one check at a time),
+    `PTAH_VERIFY_MIN_FREE_GB` (default 5), `PTAH_VERIFY_SETTLE_SEC` (default 30).
+- `npm run verify` runs lint/typecheck with 2 Nx tasks (override with
+  `PTAH_VERIFY_LINT_PARALLEL`) before tests with 1 Nx task and 2 Jest workers
+  (`jest.preset.js`). Both phases run and report failures. Do not raise the test caps or
+  `nx.json` `parallel: 1`: Nx tasks, Jest workers and lock slots multiply. Run any
+  other heavy command under the same lock:
+  `node scripts/verify.mjs --exec --task <name> -- <command> [args...]`.
+- Test, lint and typecheck results are cached in one Nx cache that the main checkout and every
+  worktree share (`~/.nx/<workspace-id>/`). A check that main already passed is a cache hit.
+  Do not set `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
+- Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
+- Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
+- Prefer one foreground run with a long timeout. Write its output to `.ptah/tmp/<name>.log` and
+  filter the file (`tail`, `grep`). A filter on the live stream can hide a failure. Do not run
+  the command again only to read its output.
 
-**Pattern**: Nx monorepo + hexagonal (ports & adapters) + feature-sliced Angular libs.
+### Two-level check
 
-```
-ptah-extension/
-├── apps/                              # 13 Nx projects (9 shipping + 4 e2e)
-│   ├── ptah-extension-vscode/         # VS Code extension host (esbuild → main.mjs)
-│   ├── ptah-extension-webview/        # Angular 21 webview shell (Zone-based)
-│   ├── ptah-electron/                 # Electron 40 desktop app
-│   ├── ptah-cli/                      # @hive-academy/ptah-cli (JSON-RPC stdio)
-│   ├── ptah-tui/                      # Ink TUI → tui.mjs inside @hive-academy/ptah-cli
-│   ├── ptah-license-server/           # NestJS 11 + Prisma + Paddle + WorkOS + Resend
-│   ├── ptah-landing-page/             # Angular marketing site
-│   ├── ptah-docs/                     # Astro Starlight (docs.ptah.live)
-│   ├── ptah-video-studio/             # Remotion compositor (tooling; never shipped)
-│   └── *-e2e/                         # ptah-electron | ptah-extension-vscode |
-│                                      # ptah-landing-page | ptah-license-server
-│
-├── libs/backend/                      # 29 runtime-agnostic libs (DI: tsyringe)
-│   ├── platform-core/                 # ★ Port interfaces + 28 PLATFORM_TOKENS
-│   ├── platform-{cli,electron,vscode} #   Adapter trio (mutually exclusive)
-│   ├── agent-sdk/                     # Claude/Codex SDK wrapper, compaction
-│   ├── auth-providers/                # Auth strategies + provider trees (one-way → agent-sdk)
-│   ├── auth-providers-tokens/         # Zero-dep AUTH_PROVIDERS_TOKENS
-│   ├── cli-agent-runtime/             # Rival-CLI orchestration + cross-CLI MCP install
-│   ├── cli-engine/                    # In-process backend host for ptah-cli / ptah-tui
-│   ├── agent-generation/              # Setup-wizard generation pipeline
-│   ├── harness-sync/                  # ★ One reconciler: user layer → every AI tool's harness dirs
-│   │                                  #   (agents are keyed per workspace, TASK_2026_365)
-│   ├── workspace-intelligence/        # AST + symbol indexer + analysis
-│   ├── rpc-handlers/                  # 30+ handlers (dual-registration rule)
-│   ├── vscode-core/                   # Logger, RpcHandler, License, FeatureGate
-│   ├── vscode-lm-tools/               # Code-exec MCP + browser/web capabilities
-│   ├── settings-core/                 # ~/.ptah/settings.json store + secret envelopes
-│   ├── plugin-marketplace/            # External marketplaces + two-call consent install
-│   ├── output-styles/                 # Output-style discovery + activation decision
-│   ├── persistence-sqlite/            # ~/.ptah/ptah.db + migrations + IEmbedder
-│   ├── memory-contracts/              # Zero-dep memory port interfaces
-│   ├── memory-curator/                # Letta-style memory + IndexingControl
-│   ├── messaging-gateway/             # Telegram/Discord/Slack + voice
-│   ├── gateway-chat-bridge/           # Gateway inbound → agent session → outbound
-│   ├── voice-contracts/               # Zero-dep voice ports + error taxonomy
-│   ├── voice-providers/               # Whisper/Kokoro + cloud voice adapters
-│   ├── cron-scheduler/                # SQLite-backed slot-claim cron
-│   ├── task-specs/                    # .ptah/specs/ task.md frontmatter contract
-│   ├── skill-synthesis/               # Trajectory extraction + judge
-│   └── thoth-runtime/                 # Runtime-agnostic Thoth channel boot + cron
-│
-├── libs/api/                          # 15 NestJS libs — ptah-license-server ONLY
-├── libs/api-contracts/                # 1 lib (community) — member/admin wire contracts
-│
-├── libs/frontend/                     # 25 Angular 21 libs (signals, OnPush)
-│   ├── core/                          # VSCodeService, MESSAGE_HANDLERS, RPC client
-│   ├── ui/                            # Floating-UI primitives (Native*) + legacy CDK
-│   ├── markdown/                      # ★ Single XSS chokepoint (DOMPurify + marked)
-│   ├── chat/                          # Orchestrator + ChatStore facade
-│   ├── chat-{state,streaming,routing,ui,types,execution-tree}/
-│   ├── canvas/                        # Multi-tile orchestra (gridstack, 9-tile cap)
-│   ├── dashboard/                     # Card-driven home
-│   ├── setup-wizard/                  # 7-step premium-gated onboarding
-│   ├── harness-builder/               # Streamed harness builder
-│   ├── marketplace/                   # Plugins / Smithery / OAuth surfaces
-│   ├── tribunal-panel/                # Multi-vendor tribunal wizard + tile host
-│   ├── tasks-ui/                      # Six-column Kanban over .ptah/specs/
-│   ├── workspace-indexing/            # Shared indexing panel (breaks chat ↔ memory cycle)
-│   ├── thoth-shell/                   # 4-tab inner chrome (Memory/Skills/Cron/Gateway)
-│   ├── memory-curator-ui/             # Electron-only Memory tab
-│   ├── cron-scheduler-ui/             # Electron-only Schedules tab
-│   ├── messaging-gateway-ui/          # Electron-only Gateway tab
-│   ├── skill-synthesis-ui/            # Skills tab (VS Code + Electron)
-│   └── webview-e2e-harness/           # Playwright harness w/ postmessage bridge
-│
-├── libs/web/                          # 10 Angular libs — ptah-landing-page ONLY
-│
-├── libs/shared/                       # Cross-side types, RPC contracts, messages
-└── libs/showcase-manifest/            # Scene/beat manifest types (e2e capture ↔ Remotion)
-```
+The Nx cache is per project. Each edit in a project makes its full test run a cache miss that
+runs every suite, so do not run the full test target after each edit.
 
-**Hexagonal rule**: backend libs depend on `platform-core` interfaces. Concrete adapters live in `platform-{vscode,electron,cli}`. Add a new runtime by adding a fourth adapter family — never by branching inside an existing one.
+- Inner loop, after each batch of edits: `npm run verify -- --related -p A,B`. It runs only the
+  tests related to the files changed since `main` (Jest `--changedSince`).
+  `--related` accepts no other target. Run lint and typecheck as a second, separate command:
+  `npm run verify -- -t lint,typecheck -p A,B`.
+- Full gate: pull-request CI (`.github/workflows/ci.yml`). On every push it runs `nx affected`
+  for `lint`, `test`, `typecheck`, `build` and `validate-deps`. The renderer `build` compiles
+  the Angular templates. Do not run a local full gate (`npm run verify -- -p A,B` or
+  wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
+  --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
+  user asks for it or when CI cannot run.
+- Before a push, run only the inner loop above, or the focused checks below, for the files that
+  changed.
+- CLI lanes do not run `npm run verify` or `nx`. A lane runs only focused checks:
+  `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`,
+  `npx tsc --noEmit --project <tsconfig>` and `npx eslint <changed files>`. The coordinating
+  agent runs the inner loop, pushes, and reads the CI results. Write this rule in each lane
+  brief.
+- A pull request is ready for review only when its CI checks pass. Report a failed, pending or
+  unavailable CI check. Do not report it as a pass.
+- Do not start a check of a project while a lane edits files of that project.
 
-**Frontend ↔ backend isolation**: frontend libs MUST NOT import backend libs and vice versa. `libs/shared` is the one bridge.
+## Product focus: Electron first
 
-**Product ↔ platform isolation**: `libs/api/**` and `libs/web/**` are the **web product** (license server + landing page). They MUST NOT import `libs/backend/**` or `libs/frontend/**`, and neither imports the other — `libs/api-contracts/**` is their one bridge. Two exceptions, both deliberate: `libs/frontend/markdown`, which the member panel consumes as the single XSS chokepoint, and `@ptah-extension/shared/testing` — a test-only secondary entry point (`freezeTime()` and friends) imported by `libs/api` spec files and never by production code.
+The Electron desktop app (`apps/ptah-electron`) is the priority host. These rules apply to the
+main agent, every subagent and every CLI lane. Repeat them in any task prompt you hand to a lane.
 
-## Tech Stack
+- Plan, build and verify features for Electron first.
+- Keep the Electron renderer in `apps/ptah-extension-webview`; its name does not make it a VS Code host.
+- Run visual reviews and screenshots in Electron only.
+- When a change touches a shared lib, run scoped checks for the affected Electron and renderer projects.
+- Keep provider CLI lanes and the benchmark's `platform-cli` and `cli-engine` libraries working.
 
-- **Language**: TypeScript 5.9 (strict, `catch (error: unknown)`)
-- **Frameworks**: Angular 21 (signals, zoneless in libs / Zone in webview shell, OnPush mandatory), NestJS 11, Electron 40
-- **AI**: `@anthropic-ai/claude-agent-sdk`, `@github/copilot-sdk`, `@openai/codex-sdk`, Tavily, Exa
-- **Persistence**: better-sqlite3, sqlite-vec, Prisma 7 + PostgreSQL (license server only)
-- **DI**: tsyringe (`Symbol.for(...)` tokens, `register.ts` per lib)
-- **UI**: Tailwind 3, daisyui 4, lucide-angular, gsap / @hive-academy/angular-gsap, Monaco, gridstack
-- **Validation**: Zod 4 at all external boundaries
-- **Build**: Nx 22.6, esbuild, ng-packagr, electron-builder, Astro 6
+## Git: start every task in its own worktree
 
-## Setup
+- Start a new task in this order, before you write any file for it:
+  1. Update local `main` first: in the main checkout run `git fetch origin` and
+     `git merge --ff-only origin/main`. A worktree or child session made from a stale `main`
+     misses merged work. `ptah_session_start` and `ptah_git_worktree_add` branch from local
+     `main`; to be safe, also pass `baseRef: origin/main` to `ptah_session_start`.
+  2. Create the worktree on a new branch from `main`. Prefer `ptah_git_worktree_add`, which
+     links the worktree to the chat session. Otherwise run
+     `git worktree add -b <type>/<short-name> .claude-worktrees/<short-name> main`.
+     `.claude-worktrees/` is git-ignored. Keep `<type>` to the commit type (`fix`, `feat`, ...).
 
-```bash
-cp .env.example .env                 # DATABASE_URL lives here — repo root, not the app dir
-npm install                          # Triggers postinstall (electron native rebuild)
-npm run docker:db:start              # Postgres for license server
-npm run prisma:migrate:dev           # Prisma migrations
-```
+     After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
+  3. Create the task folder inside that worktree: `ptah_task_create { worktreePath }`, or
+     `.ptah/specs/<TASK_ID>/` under the worktree by hand.
+- Never create task files (`.ptah/specs/**`) or task changes in the main checkout.
+- Make every edit, check and commit of the task inside that worktree. The main checkout stays
+  on `main` with no task changes in it. Give the worktree path to each subagent and as the
+  `workingDirectory` of each CLI lane for that task.
+- Pure questions, read-only investigation and status commands need no worktree.
+- Recovery only, not a normal step: if task changes already exist in the main checkout, move
+  them before more work starts. Create the worktree, copy the changed files, confirm they are
+  identical (`cmp`), and only then revert them in the main checkout.
+- The worktree and its branch stay until the user says to remove them. After the PR merges
+  and the user authorizes cleanup, use `git worktree remove .claude-worktrees/<short-name>`.
 
-**`DATABASE_URL` comes from the repo-root `.env`**, not from
-`apps/ptah-license-server/.env` (which does not exist — its `.env.example` is an
-admin/marketing subset with no `DATABASE_URL` in it). Skip the first line and every
-`prisma:*` script fails with `Error: Connection url is empty`, which reads like a
-dead database but is a missing env file. Pinned by
-`apps/ptah-license-server/src/common/prisma-config-env.spec.ts`.
+  Before removing a worktree, verify that its `node_modules` entry is the link to the primary checkout. Remove only the link. On Windows use a nonrecursive `rmdir` on the junction without `/s`. On other platforms use `unlink` on the symlink. Stop if the entry is a real directory or the link target cannot be verified. Once the link is gone, remove the worktree with Git. Verify that the primary checkout's `node_modules/.bin` still contains its entries. Never recursively delete through the link.
 
-## Development Commands
+  The setting `taskCloseOut.autoRemoveMergedWorktreeAndBranch` is explicit opt-in authorization
+  (default `false`) for the host close-out workflow. It removes only a clean task worktree whose
+  branch is merged; otherwise cleanup reports `pending-user-approval`. Agents never remove
+  worktrees without user authorization.
 
-```bash
-npm run dev                          # Watch extension + webview
-npm run build:all                    # Build everything
-npm run lint:all
-npm run typecheck:all                # nx affected -t typecheck
-npm run test                         # Jest across extension/webview/shared
-npm run electron:serve               # Electron dev
-npm run cli:dev                      # Headless CLI
-nx serve ptah-license-server         # NestJS API
-nx graph                             # Visualize dep graph
-```
+## Git: complete the task through PR checks and review
 
-**Never run `nx test projA projB projC`.** Nx runs the target for the FIRST
-project only and hands the trailing names to Jest, where they become test-path
-filters. Measured 2026-08-25: `npx nx test @ptah-extension/thoth-shell
-@ptah-extension/markdown` printed `No tests found, exiting with code 0` and then
-`Successfully ran target test` — ZERO tests ran and the command exited 0. That is
-a confident green tick for work that was never tested. Use `run-many`:
+- The default task workflow is worktree → implement → verify → review → commit → push →
+  open a pull request → watch CI jobs and code reviews → address actionable findings.
+  Do not finish a completed task with uncommitted changes or an unpublished branch.
+- This is standing authorization to commit verified task changes, push the task branch,
+  and open or update its pull request without a separate request for each step. It replaces
+  older project preferences that require explicit follow-up approval for commits, pushes,
+  or pull requests. Apply this authorization when a skill says the user handles Git or
+  requires a separate commit/push request. Keep worker-lane ownership restrictions intact.
+  A current user instruction to stop, keep work local, or defer delivery takes precedence.
+  If a tool denies an action, stop that action and report the blocker.
+- Only the coordinating agent commits, pushes, and manages the pull request. Delegate these
+  actions explicitly if needed. Implementation lanes report their changes to that agent
+  and must not push or open competing pull requests on their own.
+- Inspect the worktree status and the complete task diff before each commit. Stage only
+  task files by explicit path. Preserve unrelated changes. Follow `.commitlintrc.json` and
+  the repository commit conventions. Do not bypass hooks or signing.
+- Complete scoped verification and an independent review before the initial push. If a
+  check cannot run or a failure blocks delivery, report the exact blocker. Do not claim
+  success, suppress failures, or publish unfinished work as ready for review.
+- Open the pull request against `main`. Inspect every task commit, not only the latest.
+  Keep the title under 70 characters. Include `## Summary` and `## Test plan`, with actual
+  verification results and any checks that did not run. Reuse an existing task PR.
+- After each push, watch the PR's CI jobs and code reviews with `gh`. Use a background
+  watcher for long waits. Inspect failed job logs, review comments, and unresolved threads.
+  Address confirmed task-related defects, verify the fixes, create new commits, and push
+  again. Explain why any disputed finding needs no change. Repeat for the new PR head.
+- Do not treat a successful push as task completion. Report the PR URL, current head,
+  CI results, and review state. If CI or reviews remain pending, explicitly report that
+  state and keep the watch active while the session permits. Report failed, cancelled,
+  timed-out, or unavailable checks and any blocker that needs the user's decision.
+- Once the task PR opens, agents set `task.md` to `in_review`. After review and merge, the host shows
+  the task as `done` from the close-out store without rewriting the carrier, and starts close-out in the background: task memory curation, learning,
+  and cleanup evaluation. Skill-trajectory harvest no longer runs on Stop. It runs as the
+  close-out learning step, or explicitly through `skillSynthesis:harvestSpecs`.
+  To start or retry close-out by hand for a done task with a merged PR, call
+  `ptah_task_close_out { taskId, workspaceRoot }` and read it with
+  `ptah_task_close_out_status { runId }`. The manual cleanup hook
+  `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
+  returns `pending-user-approval` unless the opt-in setting below allows removal.
+- This authorization does not permit merges, force pushes, history rewrites, branch
+  deletion, or worktree removal. Keep the branch and worktree until the user authorizes
+  cleanup. Never bypass a permission denial through another tool or agent.
 
-```bash
-npx nx run-many -t test -p projA projB projC
-```
+## Sessions: one coordinator per worktree
 
-The project name is the one in `project.json`, which for a lib is the package
-alias (`@ptah-extension/thoth-shell`), not the folder name. A misspelled name is
-silently dropped from a `run-many` set, so read the `Running target test for N
-projects` header and check that N is the number you asked for.
+- One session coordinates a worktree. Only that session writes lane briefs, starts lanes, runs
+  the gate, commits and pushes there. It can delegate a commit or a push explicitly.
+- A parent orchestrator that started a child session for a worktree does not start lanes or
+  commit in that worktree while the child is live. It sends instructions to the child
+  (`ptah_session_send`), or it stops the child first (`ptah_session_stop`).
+- Before each commit, the coordinator reads `git log -3` and `git status`. If it finds a commit
+  or a changed file that it did not make, it makes no commit, reports the fact, and asks which
+  session coordinates.
+- A child session reports to its parent at the end of each batch. If the report is not
+  delivered, the child writes the same text to `status.md` in the task folder.
+- A program (epic) task keeps one table of its phases in its `context.md`: phase, task ID, pull
+  request, state. The session that changes the state of a phase updates the row in the same
+  pull request. A side task records the program in `relatesTo`.
 
-**After editing a `project.json`, run `npx nx reset` before you trust a target.**
-The Nx daemon serves the stale project graph even with `--skip-nx-cache` — that
-flag skips the computation cache, not the daemon's own snapshot — so a new or
-renamed target reads as missing and an edited one runs with its old options
-(TASK_2026_380 item 15 / TASK_2026_383 R-10). The reset is process-wide, though:
-**never run it while another executor is working in the same worktree**, because
-it kills their daemon and clears their cache mid-run. With parallel batches
-sharing a worktree, reset before the first command of a `project.json`-touching
-batch, not opportunistically.
+## Git: commit in the foreground, push in the background
 
-## Coding Standards
+- Run `git commit` in the foreground. Never run it in the background: lint-staged hides
+  unstaged changes during the hook and restores them afterwards, so a file edited while the
+  hook runs can be committed or lost (see the TASK_2026_224 comment in `.husky/pre-commit`).
+  The pre-commit hook is lint-staged only, so it is fast.
+- Run `git push` (chained with `gh pr create` when a PR is due) as one background command
+  (the Bash tool's `run_in_background`) and continue with other work; act on the result when
+  it completes. The pre-push hook runs di-lint and the Electron `validate-deps` build gate on
+  every push. A failed gate needs a fix commit on top, then push again. The hook takes the
+  same verify lock as `npm run verify`, so a push can wait in the queue behind another check.
 
-- **Type safety**: `catch (error: unknown)`, narrow with `instanceof Error` before `.message`. No `@ts-ignore` without `@ts-expect-error + reason`.
-- **Validation**: Zod schemas at every external boundary (HTTP, IPC, file I/O, AI tool args). Trust internal types past that.
-- **SOLID**: New libs own one concern (do NOT replicate the agent-sdk monolith). Backend depends on `platform-core` ports, never adapters.
-- **Naming**: `kebab-case.ts` files; `I`-prefix for platform ports; DI tokens `UPPER_SNAKE` as `Symbol.for(...)`; adapters `{platform}-{capability}.ts`.
-- **Angular**: signals + `inject()`, `ChangeDetectionStrategy.OnPush` mandatory, no `[innerHTML]` on AI markdown (route through `libs/frontend/markdown`).
-- **NestJS**: read env via `ConfigService`, never `process.env[...]` directly. Global `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })`. Never expose raw `error.message` to clients.
-- **RPC dual-registration**: new RPC namespace requires BOTH `libs/shared/.../rpc.types.ts` (compile-time) AND `libs/backend/vscode-core/src/messaging/rpc-handler.ts:46` `ALLOWED_METHOD_PREFIXES` (runtime guard).
-- **File size**: soft ceiling 700 lines (`eslint.config.mjs` `max-lines`, warn-level — TASK_2026_268); past 1000 means a deliberate look, not an alarm. Line count alone is not the signal — a contract barrel or exhaustive type union can be long and correct. When a split is warranted, use the **facade rule**: the public class keeps its name, DI token and method signatures; the extracted concern becomes a collaborator injected into it (worked example: `SkillSynthesisService` / `StageHandlersService`, TASK_2026_256). Guardrails against fragment sprawl: the extracted piece must pass a nameability test (no `helpers`/`utils`/`common`/`misc`); no file under ~150 lines created just to satisfy the cap; a split pushing a constructor past ~8 injected deps cut in the wrong place; prefer 2–3 collaborators over 6 fragments.
-- **Windows paths**: always use complete absolute Windows paths for Read/Write — there's a Claude Code bug with relative paths in this workspace.
+## Repo-local fleet rules
 
-## Task Specs (`.ptah/specs/`)
+- The commitlint scope enum and other enforced commit rules live in `.commitlintrc.json`.
+  Read that config before committing. Keep the subject at most 72 characters and every body
+  line at most 100 characters; wrap body text at 72. `security` and `git` are not scopes.
+- A multi-scope subject with commas is allowed, e.g. `fix(agent-sdk,chat): ...`.
+- To test only the changed projects, run `npm run verify -- -t test -p A,B` and confirm that
+  the output header says "Running target test for N projects" with N equal to the number
+  requested. Never use positional `nx test A B` because those names become Jest path filters.
 
-- **Carrier**: each `TASK_YYYY_NNN_xxxx/` folder MUST contain `task.md` — YAML frontmatter (`status`, `type`, `title`) + short body. A folder without it is invisible to the Tasks board.
-- **Prose**: user intent and narrative go in `context.md`. The team-leader batch breakdown goes in `batches.md` (its former name `tasks.md` is still read, permanently). Never put prose in the carrier.
-- **`description` is ALWAYS a `>-` block scalar** — a plain YAML scalar ends at the first colon-space, so a description quoting code makes the whole carrier unparseable and the task vanishes from the board. Three carriers were dark for exactly this (repaired 2026-08-09). Same rule for `title` when it contains a colon.
-- **Status change**: `Edit` exactly the `status:` line in `task.md` (`backlog | in_progress | in_review | blocked | done | cancelled`). Never rewrite the whole carrier with `Write`.
-- **ID allocation**: scan `.ptah/specs` on `origin/main` (`git fetch`, then `git ls-tree`), every path from `git worktree list`, and the local folder. Take the highest `NNN` for the current year, add 1, zero-pad to at least three digits, and append `_` plus four random lowercase hex characters (`TASK_YYYY_NNN_xxxx`). Claim the folder with an exclusive, fail-if-exists `mkdir`; it is the lock. NEVER derive the ID from `registry.md` (it is generated and can be stale). Never rename an existing folder.
-- **Folder name is the canonical ID**: a mismatched `id:` field inside the frontmatter is a warning; do not "fix" it by renaming folders.
-
-## VS Code Marketplace (BLOCKING)
-
-Scanner rejects extensions containing trademarked AI product names (`copilot`, `codex`, `claude`, `openai`, `anthropic`) in **non-JS files**. Rules:
-
-- JS bundles (`main.mjs`, webview chunks, WASM) pass — these names are safe there.
-- `LICENSE.md`, plugin/template markdown, and verbose READMEs are flagged. `.vscodeignore` excludes them.
-- Plugins + templates download at runtime via `ContentDownloadService` from GitHub — **never** re-add them as VSIX assets.
-- Provider settings with trademarked keys moved to `~/.ptah/settings.json` (transparent via `IWorkspaceProvider.getConfiguration()`). Never re-add to `package.json contributes.configuration`.
-- **Once an extension ID fails marketplace validation, that ID is permanently burned.** Test throwaway IDs first.
-
-## Release Branches (`release/electron | landing | docs`)
-
-- **Never merge into a release branch, and never open a PR against one.** They
-  carry no work of their own — they are deploy triggers that mirror `main`.
-  Release with the **Sync Release Branch** workflow (`workflow_dispatch`), which
-  fast-forwards `release/<target>` to `main` and then dispatches its pipeline.
-- **Why the ban**: `main` ships files that `nx format:check` flags (there is no
-  format gate) and `.lintstagedrc.mjs` runs `nx format:write` on staged
-  `*.{ts,js,json,md}`. A _local_ merge into a release branch that hits conflicts
-  stages those files, so committing fires husky and reformats them — the merge
-  commit now differs from `main` in files nobody edited. The next merge then
-  conflicts on them, and hand-resolving mints content that exists nowhere in
-  `main` and never goes away. That is how `release/electron` still held the
-  pre-open-source premium gating in `gateway-chat-bridge.ts` months after `main`
-  deleted it (PR #443). A fast-forward has no merge commit, runs no hook, and
-  has nothing to resolve.
-- **A push made with `GITHUB_TOKEN` does not trigger other workflows**, so the
-  `on: push: release/*` deploy jobs do not fire from the sync. The sync workflow
-  dispatches them explicitly; that is deliberate, not a workaround to remove.
-- If the sync fails with "not an ancestor of main", the branch has drifted.
-  Port anything real onto `main` first — do **not** merge the branch back.
-
-## Module Index
-
-### Apps
-
-- [ptah-extension-vscode](./apps/ptah-extension-vscode/CLAUDE.md) — VS Code extension host
-- [ptah-extension-webview](./apps/ptah-extension-webview/CLAUDE.md) — Angular webview shell (Zone-based)
-- [ptah-electron](./apps/ptah-electron/CLAUDE.md) — Electron desktop app
-- [ptah-electron-e2e](./apps/ptah-electron-e2e/CLAUDE.md) — Playwright electron tests
-- [ptah-cli](./apps/ptah-cli/CLAUDE.md) — Headless JSON-RPC CLI
-- [ptah-tui](./apps/ptah-tui/CLAUDE.md) — Ink TUI on `cli-engine`; not its own npm package — builds to `tui.mjs` inside `@hive-academy/ptah-cli`, launched by `ptah tui` (hence `private: true`)
-- [ptah-license-server](./apps/ptah-license-server/CLAUDE.md) — NestJS license API
-- [ptah-license-server-e2e](./apps/ptah-license-server-e2e/CLAUDE.md) — License e2e
-- [ptah-landing-page](./apps/ptah-landing-page/CLAUDE.md) — Angular marketing
-- ptah-landing-page-e2e — Playwright marketing-site tests
-- [ptah-extension-vscode-e2e](./apps/ptah-extension-vscode-e2e/CLAUDE.md) — VS Code e2e
-- [ptah-docs](./apps/ptah-docs/CLAUDE.md) — Astro Starlight docs
-- ptah-video-studio — Remotion compositor + selfshot pipeline (tooling only)
-
-### Backend Libs
-
-- [platform-core](./libs/backend/platform-core/CLAUDE.md) — ★ Ports + 28 PLATFORM_TOKENS
-- [platform-cli](./libs/backend/platform-cli/CLAUDE.md) — CLI adapters
-- [platform-electron](./libs/backend/platform-electron/CLAUDE.md) — Electron adapters
-- [platform-vscode](./libs/backend/platform-vscode/CLAUDE.md) — VS Code adapters
-- [agent-sdk](./libs/backend/agent-sdk/CLAUDE.md) — Claude/Codex SDK wrapper
-- [auth-providers](./libs/backend/auth-providers/CLAUDE.md) — Auth strategies + provider trees
-- auth-providers-tokens — Zero-dep `AUTH_PROVIDERS_TOKENS` (no CLAUDE.md yet)
-- [cli-agent-runtime](./libs/backend/cli-agent-runtime/CLAUDE.md) — Rival-CLI orchestration + MCP install
-- [cli-engine](./libs/backend/cli-engine/CLAUDE.md) — In-process backend host for ptah-cli / ptah-tui
-- [agent-generation](./libs/backend/agent-generation/CLAUDE.md) — Generation pipeline
-- [harness-sync](./libs/backend/harness-sync/CLAUDE.md) — ★ The one harness reconciler: `~/.ptah/user` + MCP intents → Claude, Codex, Copilot, Cursor, Antigravity and VS Code, as manifest-owned copies. No junctions, no teardown on deactivate
-- [workspace-intelligence](./libs/backend/workspace-intelligence/CLAUDE.md) — AST + symbols
-- [rpc-handlers](./libs/backend/rpc-handlers/CLAUDE.md) — RPC handler classes
-- [vscode-core](./libs/backend/vscode-core/CLAUDE.md) — Logger, License, RPC infra
-- [vscode-lm-tools](./libs/backend/vscode-lm-tools/CLAUDE.md) — Code-exec MCP + browser
-- settings-core — `~/.ptah/settings.json` store + secret envelopes (no CLAUDE.md yet)
-- plugin-marketplace — External `.claude-plugin/marketplace.json` repos + the two-call consent install. Nothing reaches disk without a token bound to the resolved version + file hashes; `PluginLoaderService` resolves an external id only if the consent store has a record (never `fs.existsSync`) (no CLAUDE.md yet)
-- [output-styles](./libs/backend/output-styles/CLAUDE.md) — Output-style discovery + activation
-- [persistence-sqlite](./libs/backend/persistence-sqlite/CLAUDE.md) — SQLite + migrations
-- [memory-contracts](./libs/backend/memory-contracts/CLAUDE.md) — Memory port interfaces
-- [memory-curator](./libs/backend/memory-curator/CLAUDE.md) — Letta-style memory
-- [messaging-gateway](./libs/backend/messaging-gateway/CLAUDE.md) — Telegram/Discord/Slack
-- [gateway-chat-bridge](./libs/backend/gateway-chat-bridge/CLAUDE.md) — Gateway ↔ agent session
-- [voice-contracts](./libs/backend/voice-contracts/CLAUDE.md) — Zero-dep voice ports
-- [voice-providers](./libs/backend/voice-providers/CLAUDE.md) — Whisper/Kokoro + cloud voice
-- [cron-scheduler](./libs/backend/cron-scheduler/CLAUDE.md) — SQLite cron loop
-- [task-specs](./libs/backend/task-specs/CLAUDE.md) — `.ptah/specs/` task.md contract
-- [skill-synthesis](./libs/backend/skill-synthesis/CLAUDE.md) — Trajectory extraction
-- [thoth-runtime](./libs/backend/thoth-runtime/CLAUDE.md) — Runtime-agnostic Thoth channel boot + cron start
-
-### API Libs
-
-`@ptah-api/*` — NestJS libs consumed **only** by `apps/ptah-license-server`. None has a
-per-lib `CLAUDE.md` yet; each entry below is the whole of its documentation.
-
-- admin — Admin controllers: licenses, users, waitlist, records, stats
-- audit — Append-only admin audit log
-- billing — Paddle checkout + webhooks + subscription state
-- community — Cohorts, Builders sessions (Google Calendar), packs registry, Circle provisioning
-- core — `PrismaService`, config, Sentry, and the gitignored generated Prisma client
-- email — Resend provider + transactional email services
-- forum — Native community forum: categories, topics, posts, reactions, read state, search
-- identity — WorkOS SSO, JWT guards, admin-email allowlist
-- learning — Native course platform: courses, modules, lessons, progress, lesson comments
-- licensing — Ed25519 license issue/verify, auth endpoints, license events
-- marketing — Contact, waitlist and marketing-session capture
-- member-hub — The two aggregate endpoints `/members` needs before it can render
-- membership — ★ The single definition of "paid Builders member" + cohort lookup + request guard
-- notifications — Member-owned in-app notification inbox (poll-only; no email, no SSE)
-- youtube — The one outbound YouTube Data API v3 call, made at authoring time only
-
-### API Contracts
-
-- api-contracts/community — ★ Member/admin wire contracts (the member/admin split): forum, courses, live + private sessions, packs, notifications (no CLAUDE.md yet)
-
-### Web Libs
-
-`@ptah-web/*` — Angular libs consumed **only** by `apps/ptah-landing-page`. None has a
-per-lib `CLAUDE.md` yet; each entry below is the whole of its documentation.
-
-- account — Contact, profile and session pages for signed-in users
-- admin — Admin panel: overview, users, builders, groups, waitlist, marketing, failed webhooks
-- auth — Sign-in / sign-up page, auth services and guards config
-- core — Guards, interceptors, API services, app state, runtime config
-- landing — Public marketing page sections + console demo
-- legal — Terms, privacy and refund pages
-- members — The Ptah Builders member panel, mounted at `/members`
-- panel-ui — ★ Primitives shared by the member AND admin panels: layout, nav, detail drawer, stat tile, status badge, thread row, selection toolbar, empty state
-- pricing — Pricing page, plan models and comparison
-- ui — Shared site chrome: navigation, footer, countdown, session calendar
-
-### Frontend Libs
-
-- [core](./libs/frontend/core/CLAUDE.md) — VSCodeService, MESSAGE_HANDLERS, RPC
-- [ui](./libs/frontend/ui/CLAUDE.md) — Floating-UI Native\* primitives
-- [markdown](./libs/frontend/markdown/CLAUDE.md) — ★ DOMPurify XSS chokepoint
-- [chat](./libs/frontend/chat/CLAUDE.md) — Chat orchestrator + ChatStore
-- [chat-state](./libs/frontend/chat-state/CLAUDE.md) — TabManager + ConversationRegistry
-- [chat-streaming](./libs/frontend/chat-streaming/CLAUDE.md) — Streaming write path
-- [chat-routing](./libs/frontend/chat-routing/CLAUDE.md) — StreamRouter + SurfaceRegistry
-- [chat-ui](./libs/frontend/chat-ui/CLAUDE.md) — Presentational atoms + molecules
-- [chat-types](./libs/frontend/chat-types/CLAUDE.md) — Framework-agnostic types
-- [chat-execution-tree](./libs/frontend/chat-execution-tree/CLAUDE.md) — Execution tree builder
-- [canvas](./libs/frontend/canvas/CLAUDE.md) — Multi-tile orchestra (gridstack)
-- [dashboard](./libs/frontend/dashboard/CLAUDE.md) — Card-driven home
-- [setup-wizard](./libs/frontend/setup-wizard/CLAUDE.md) — 7-step onboarding
-- [harness-builder](./libs/frontend/harness-builder/CLAUDE.md) — Streamed harness builder
-- marketplace — Plugins / Smithery / OAuth surfaces (no CLAUDE.md yet)
-- tribunal-panel — Multi-vendor tribunal wizard + tile host (no CLAUDE.md yet)
-- [tasks-ui](./libs/frontend/tasks-ui/CLAUDE.md) — Six-column Kanban over `.ptah/specs/`
-- workspace-indexing — Shared indexing panel, breaks chat ↔ memory cycle (no CLAUDE.md yet)
-- [thoth-shell](./libs/frontend/thoth-shell/CLAUDE.md) — 4-tab inner chrome (Electron)
-- [memory-curator-ui](./libs/frontend/memory-curator-ui/CLAUDE.md) — Memory tab (Electron)
-- [cron-scheduler-ui](./libs/frontend/cron-scheduler-ui/CLAUDE.md) — Schedules tab (Electron)
-- [messaging-gateway-ui](./libs/frontend/messaging-gateway-ui/CLAUDE.md) — Gateway tab (Electron)
-- [skill-synthesis-ui](./libs/frontend/skill-synthesis-ui/CLAUDE.md) — Skills tab
-- [webview-e2e-harness](./libs/frontend/webview-e2e-harness/CLAUDE.md) — Playwright harness
-
-### Shared
-
-- [shared](./libs/shared/CLAUDE.md) — Cross-side types, RPC contracts, messages
-- showcase-manifest — Scene/beat/shot manifest types bridging the e2e capture harness and the Remotion compositor (no CLAUDE.md yet)
-
-## Use caveman skill to talk percisly and on point
+<!-- ptah:analysis:begin -->
+Workspace analysis (read a file only when the task needs it):
+- `.ptah/analysis/ptah-extension/01-project-profile.md`
+- `.ptah/analysis/ptah-extension/02-architecture-assessment.md`
+- `.ptah/analysis/ptah-extension/03-quality-audit.md`
+- `.ptah/analysis/ptah-extension/04-elevation-plan.md`
+<!-- ptah:analysis:end -->

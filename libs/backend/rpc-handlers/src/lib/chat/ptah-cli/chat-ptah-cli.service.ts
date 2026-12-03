@@ -1,8 +1,10 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { endCauseForAbortSource } from '../session/abort-end-cause';
 import { injectable, inject } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import { claudeProjectDir } from '@ptah-extension/shared';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
   PtahCliRegistry,
@@ -34,6 +36,8 @@ interface PtahCliSessionEntry {
    * sessions 1 and 2 are still using).
    */
   readonly leaseKey: string;
+  /** The folder the session runs in, from chat:start or chat:resume. */
+  readonly workspacePath?: string;
 }
 
 /**
@@ -107,8 +111,8 @@ export class ChatPtahCliService {
     // Everything from here to the session entry runs under the lease taken by
     // `getProfile` above, and the lease is only ever given back from a session
     // entry (`handleAbort` / `deleteSession` read `entry.leaseKey`). So a throw
-    // in between — `ensureRegisteredForSubagents` failing to write `.mcp.json`,
-    // or the spawn itself — used to strand the reference forever: the proxy's
+    // in between — `ensureRegisteredForSubagents` rejecting, or the spawn
+    // itself — used to strand the reference forever: the proxy's
     // refCount never returned to zero, its listening socket stayed up for the
     // life of the host, and the next attempt on the same agent took a second
     // one. Release on the failure path, then rethrow untouched (TASK_2026_326).
@@ -142,17 +146,16 @@ export class ChatPtahCliService {
       });
 
       if (mcpServerRunning) {
-        // Awaited: the CLI spawned below reads `.mcp.json` to discover this
-        // server, so the entry has to be on disk first (TASK_2026_318) — and
-        // the outcome decides the flag we pass to the spawn (TASK_2026_332).
-        // Telling the CLI the server is running when the file it reads has no
-        // `ptah` key is the false assurance this replaces.
+        // A readiness answer (TASK_2026_979 B19): the spawned CLI gets `ptah`
+        // in its own spawn config, so nothing is written. The outcome still
+        // decides the flag passed to the spawn (TASK_2026_332): a server being
+        // torn down must not be advertised as running.
         const registration =
           await this.codeExecutionMcp.ensureRegisteredForSubagents();
         if (!registration.registered) {
           mcpServerRunning = false;
           this.logger.warn(
-            '[RPC] chat:start - .mcp.json entry absent, spawning Ptah CLI without MCP',
+            '[RPC] chat:start - Ptah MCP server not ready, spawning Ptah CLI without MCP',
             { tabId, ptahCliId: agentId, reason: registration.reason },
           );
         }
@@ -184,6 +187,7 @@ export class ChatPtahCliService {
       agentName,
       sessionName,
       leaseKey,
+      workspacePath,
     });
 
     this.logger.info('[RPC] chat:start - Ptah CLI session started', {
@@ -253,7 +257,7 @@ export class ChatPtahCliService {
         await this.codeExecutionMcp.ensureRegisteredForSubagents();
       if (!registration.registered) {
         this.logger.warn(
-          '[RPC] chat:continue - .mcp.json entry absent for Ptah CLI turn',
+          '[RPC] chat:continue - Ptah MCP server not ready for Ptah CLI turn',
           { sessionId, tabId, reason: registration.reason },
         );
       }
@@ -289,7 +293,10 @@ export class ChatPtahCliService {
       ptahCliAgentId: entry.agentId,
     });
 
-    this.agentAdapter.endSession(sessionId);
+    this.agentAdapter.endSession(
+      sessionId,
+      endCauseForAbortSource(params.source),
+    );
 
     this.ptahCliSessions.delete(sessionId as string);
     await this.ptahCliRegistry.releaseProfile(entry.leaseKey);
@@ -325,6 +332,10 @@ export class ChatPtahCliService {
     return this.ptahCliSessions.get(key)?.sessionName;
   }
 
+  getWorkspacePath(key: string): string | undefined {
+    return this.ptahCliSessions.get(key)?.workspacePath;
+  }
+
   setSdkSessionId(key: string, sdkSessionId: string): void {
     this.ptahCliSdkSessionIds.set(key, sdkSessionId);
   }
@@ -351,11 +362,13 @@ export class ChatPtahCliService {
     sessionId: string,
     ptahCliId: string,
     tabId: string | undefined,
+    workspacePath: string,
   ): void {
     const entry: PtahCliSessionEntry = {
       agentId: ptahCliId,
       agentName: ptahCliId,
       leaseKey: tabId ?? sessionId,
+      workspacePath,
     };
     this.ptahCliSessions.set(sessionId, entry);
     if (tabId) {
@@ -397,7 +410,7 @@ export class ChatPtahCliService {
     }
 
     const projectsDir = path.join(os.homedir(), '.claude', 'projects');
-    const escapedPath = workspacePath.replace(/[:\\/]/g, '-');
+    const escapedPath = claudeProjectDir(workspacePath);
 
     let dirs: string[];
     try {

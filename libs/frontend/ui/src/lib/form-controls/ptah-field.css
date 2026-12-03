@@ -1,0 +1,526 @@
+/* Ptah field look: notch label, slots, rail (TASK_2026_950_ed73,
+   TASK_2026_969_3aab round 3).
+   Scope: the ptah-field owner (.ptah-field and its parts) and the family
+   controls inside it. Uses --ptah-* tokens only.
+   The box draws the edge, the fill and the focus ring. The control inside is
+   transparent. The rail at the bottom edge carries error and busy states.
+   A control inside the body is reset with :is(.ptah-field__body, #ptah-field),
+   which adds one id to the control rules of ptah-form-controls.css, so the
+   reset wins without !important. Layout utilities on <ptah-field> still win:
+   no rule here targets the host. State attributes: data-invalid and data-busy
+   are absent when idle. */
+
+/* A field fills the width of its container by default (also in a flex row),
+   so fields never take a short intrinsic width. :where() has no weight: a
+   width utility on <ptah-field> still wins. */
+:where(ptah-field) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+/* A field projected straight into the control slot of a setting row has the
+   compact control width of the row (ptah-select.css has the same rule). */
+:where(ptah-field):where([data-ptah-setting-control] > *) {
+  inline-size: var(--ptah-setting-row-control-w);
+}
+
+@container (width < 40rem) {
+  :where(ptah-field):where([data-ptah-setting-control] > *) {
+    inline-size: 100%;
+  }
+}
+
+.ptah-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ptah-space-1);
+  min-width: 0;
+}
+
+/* Fixed message slot in a field grid: a field without a hint or an error
+   keeps an empty line of the same height, so the fields of one row have the
+   same top and bottom and the next row does not move when an error shows. */
+.ptah-field:where([data-ptah-pattern='field-grid'] *):not(:has(> .ptah-field__footer))::after {
+  content: '';
+  display: block;
+  block-size: var(--ptah-text-label-leading);
+}
+
+.ptah-field__box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-space-2);
+  min-height: var(--ptah-field-h-md);
+  padding-inline: var(--ptah-field-pad-x);
+  border: var(--ptah-border-width) solid var(--ptah-field-border);
+  border-radius: var(--ptah-field-radius);
+  background-color: var(--ptah-field-bg);
+  color: var(--ptah-field-fg);
+  transition-property: border-color, background-color;
+  transition-duration: var(--ptah-duration-fast);
+  transition-timing-function: var(--ptah-ease-standard);
+}
+
+/* Glass (round 3): keep the translucent fill inside the border, so the
+   translucent border does not show a second tonal line. :where() keeps the
+   owner class first and adds no weight. */
+.ptah-field__box:where(:root[data-glass='on'] *) {
+  background-clip: padding-box;
+}
+
+.ptah-field[data-size='lg'] .ptah-field__box {
+  min-height: var(--ptah-field-h-lg);
+}
+
+.ptah-field[data-size='sm'] {
+  --ptah-field-textarea-min-h: var(--ptah-field-h-sm);
+  --ptah-field-textarea-pad-y: var(--ptah-space-2);
+}
+
+.ptah-field[data-size='sm'] .ptah-field__box {
+  min-height: var(--ptah-field-h-sm);
+}
+
+.ptah-field[data-size='sm'] .ptah-field__body :is(input, select, textarea, button[ptahFieldTrigger]) {
+  font-size: var(--ptah-text-label-size);
+}
+
+.ptah-field[data-size='sm'][data-appearance='floating'] .ptah-field__label {
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+}
+
+/* The resting label of an empty compact control matches the compact control text. It stays before
+   the floated rule below (same specificity), so focus still floats the label. */
+.ptah-field[data-size='sm'][data-appearance='floating']:has(.ptah-field__body :is(input, textarea):placeholder-shown) .ptah-field__label {
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+}
+
+.ptah-field[data-size='sm'][data-appearance='floating'] .ptah-field__body:has(textarea) .ptah-field__label {
+  top: calc(var(--ptah-field-textarea-pad-y) + var(--ptah-text-label-leading) / 2);
+}
+
+.ptah-field[data-size='sm'][data-appearance='floating']:is(:focus-within, :has(.ptah-field__body :is(input, textarea):not(:placeholder-shown)), :has(.ptah-field__body select), :has(.ptah-field__body button[ptahFieldTrigger])) .ptah-field__label {
+  top: calc(var(--ptah-border-width) * -1);
+  font-size: var(--ptah-field-label-float-size);
+  line-height: var(--ptah-field-label-float-leading);
+}
+
+.ptah-field[data-appearance='stacked'] .ptah-field__box {
+  min-height: var(--ptah-control-h-md);
+}
+
+.ptah-field[data-appearance='stacked'][data-size='lg'] .ptah-field__box {
+  min-height: var(--ptah-field-h-md);
+}
+
+.ptah-field__box:has(textarea) {
+  align-items: stretch;
+}
+
+.ptah-field__body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 0;
+}
+
+/* Label */
+.ptah-field__label {
+  color: var(--ptah-field-label-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-weight: var(--ptah-text-label-weight);
+}
+
+.ptah-field[data-appearance='floating'] .ptah-field__label {
+  position: absolute;
+  inset-inline-start: calc(var(--ptah-field-notch-pad-x) * -1);
+  top: 50%;
+  max-width: calc(100% + var(--ptah-field-notch-pad-x) * 2);
+  padding-inline: var(--ptah-field-notch-pad-x);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transform: translateY(-50%);
+  background-color: transparent;
+  font-size: var(--ptah-text-body-size);
+  line-height: var(--ptah-text-body-leading);
+  font-weight: var(--ptah-text-body-weight);
+  pointer-events: none;
+  transition-property: top, font-size, line-height, color, background-color;
+  transition-duration: var(--ptah-duration-base);
+  transition-timing-function: var(--ptah-ease-standard);
+}
+
+/* Notch label. At rest (an empty control, no focus) the label sits at the
+   text start and the text size: centered for input and select, on the first
+   text line for textarea. The negative inline start and the same inline
+   padding keep the label text on the control text start. */
+.ptah-field[data-appearance='floating']:has(.ptah-field__body :is(input, textarea):placeholder-shown) .ptah-field__label {
+  background-color: transparent;
+  font-size: var(--ptah-text-body-size);
+  line-height: var(--ptah-text-body-leading);
+}
+
+.ptah-field[data-appearance='floating'] .ptah-field__body:has(textarea) .ptah-field__label {
+  top: calc(var(--ptah-field-textarea-pad-y) + var(--ptah-text-body-leading) / 2);
+}
+
+/* Floated: focus, a value, autofill, a native select, or an open or filled
+   rich select. A real placeholder does not hold the label up (user decision
+   of 2026-11-17, docs/design-system/settings/README.md): the placeholder is
+   transparent at rest and shows only on focus. The label is centered on the
+   top border line, small, and has an opaque fill that cuts the border. Set
+   --ptah-field-notch-bg to the surface under the field (see ptah-tokens.css). */
+.ptah-field[data-appearance='floating']:is(
+    :focus-within,
+    :has(.ptah-field__body :is(input, textarea):not(:placeholder-shown)),
+    :has(.ptah-field__body :is(input, textarea):autofill),
+    :has(.ptah-field__body select),
+    :has(.ptah-field__body button[ptahFieldTrigger]),
+    :has(.ptah-field__body .ptah-select:is([data-open], [data-ptah-filled]))
+  )
+  .ptah-field__label {
+  top: calc(var(--ptah-border-width) * -1);
+  transform: translateY(-50%);
+  background-color: var(--ptah-field-notch-bg);
+  font-size: var(--ptah-field-label-float-size);
+  line-height: var(--ptah-field-label-float-leading);
+  font-weight: var(--ptah-field-label-float-weight);
+}
+
+/* Focus color only on focus. The select panel is inside the select host, so
+   focus in the open panel is still focus within the box. */
+.ptah-field__box:focus-within .ptah-field__label {
+  color: var(--ptah-field-label-fg-active);
+}
+
+/* True floating label: at rest the label takes the place of the placeholder,
+   so the placeholder is transparent. Focus floats the label and shows the
+   placeholder. The id in :is() beats the placeholder color of
+   ptah-form-controls.css without !important. The glass theme sets the
+   placeholder color with !important, so the rest state also clears the text
+   fill (Chromium paints placeholder text with -webkit-text-fill-color). */
+.ptah-field[data-appearance='floating'] :is(.ptah-field__body, #ptah-field) :is(input, textarea, #ptah-control)::placeholder {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  transition: color var(--ptah-duration-base) var(--ptah-ease-standard);
+}
+
+.ptah-field[data-appearance='floating'] .ptah-field__box:focus-within :is(.ptah-field__body, #ptah-field) :is(input, textarea, #ptah-control)::placeholder {
+  color: var(--ptah-field-placeholder);
+  -webkit-text-fill-color: currentColor;
+}
+
+/* A native select whose chosen option has an empty value (a "Select..."
+   option) is empty: without focus the label rests and the option text is
+   hidden. These rules have more weight than the floated rules above. */
+.ptah-field[data-appearance='floating']:not(:focus-within):has(.ptah-field__body select option[value='']:checked) .ptah-field__label {
+  top: 50%;
+  background-color: transparent;
+  font-size: var(--ptah-text-body-size);
+  line-height: var(--ptah-text-body-leading);
+  font-weight: var(--ptah-text-body-weight);
+}
+
+.ptah-field[data-size='sm'][data-appearance='floating']:not(:focus-within):has(.ptah-field__body select option[value='']:checked) .ptah-field__label {
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+}
+
+.ptah-field[data-appearance='floating']:not(:focus-within) :is(.ptah-field__body, #ptah-field) select:has(option[value='']:checked):is(.select, #ptah-control) {
+  color: transparent;
+}
+
+.ptah-field__required {
+  color: var(--ptah-state-err);
+}
+
+/* Controls inside the body. The reset matches each native text control or
+   select with a DaisyUI root class (ptahInput, ptahTextarea, ptahSelect and
+   ptahFieldControl), not only [data-ptah-control]. The field box is the only
+   edge, so a second .input placed in the body also loses its own border. */
+:is(.ptah-field__body, #ptah-field) :is(input, textarea, select):is(.input, .textarea, .select, #ptah-control),
+:is(.ptah-field__body, #ptah-field) .ptah-select__trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding-inline-start: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+:is(.ptah-field__body, #ptah-field) :is(input, select):is(.input, .select, #ptah-control),
+:is(.ptah-field__body, #ptah-field) .ptah-select__trigger {
+  align-self: stretch;
+}
+
+:is(.ptah-field__body, #ptah-field) textarea:is(.textarea, #ptah-control) {
+  min-height: var(--ptah-field-textarea-min-h);
+  padding-inline-end: 0;
+  resize: none;
+}
+
+.ptah-field[data-appearance='floating'] :is(.ptah-field__body, #ptah-field) textarea:is(.textarea, #ptah-control) {
+  padding-block: var(--ptah-field-textarea-pad-y);
+}
+
+/* The trigger's chevron uses the Lucide ChevronDown path (24 unit viewBox). */
+.ptah-field__body ptah-native-popover,
+.ptah-field__body ptah-native-popover .popover-trigger {
+  display: flex;
+  align-self: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.ptah-field__body button[ptahFieldTrigger] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ptah-space-2);
+  align-self: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ptah-field__body button[ptahFieldTrigger]::after {
+  content: '';
+  flex: none;
+  width: var(--ptah-field-icon);
+  height: var(--ptah-field-icon);
+  background-color: var(--ptah-field-icon-fg);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.ptah-field__body button[ptahFieldTrigger]:focus-visible {
+  outline: none;
+}
+
+.ptah-field__body button[ptahFieldTrigger]:disabled {
+  cursor: not-allowed;
+}
+
+/* The field clear action replaces the browser search action. */
+.ptah-field__body input[type='search']::-webkit-search-cancel-button,
+.ptah-field__body input[type='search']::-webkit-search-decoration {
+  display: none;
+  -webkit-appearance: none;
+}
+
+/* Hover, focus ring and rail */
+.ptah-field__box:hover:not(:has(:disabled)) {
+  border-color: var(--ptah-field-border-hover);
+  background-color: var(--ptah-field-bg-hover);
+}
+
+/* The box owns focus. Beat the glass and family host rules for both click and keyboard focus. */
+:is(.ptah-field__body, #ptah-field) :is(input, textarea, select):is(:focus, :focus-visible):is(.input, .textarea, .select, #ptah-control),
+:is(.ptah-field__body, #ptah-field) .ptah-select__trigger:is(:focus, :focus-visible):is(.ptah-select__trigger, #ptah-control) {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+}
+
+/* The box does not clip (the notch label crosses its top border). The rail
+   covers the padding box with the inner radius, and a mask shows only its
+   bottom band, so the band follows the rounded corners. */
+.ptah-field__rail {
+  position: absolute;
+  inset: 0;
+  border-radius: calc(var(--ptah-field-radius) - var(--ptah-border-width));
+  mask-image: linear-gradient(to top, var(--ptah-field-rail-color) var(--ptah-field-rail-h), transparent var(--ptah-field-rail-h));
+  background-color: var(--ptah-field-rail-color);
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+  transition: transform var(--ptah-duration-base) var(--ptah-ease-emphasis);
+}
+
+/* Error: the field error or aria-invalid="true" on the control */
+.ptah-field:is([data-invalid='true'], :has(.ptah-field__body [aria-invalid='true'])) .ptah-field__box {
+  border-color: var(--ptah-field-border-invalid);
+}
+
+.ptah-field:is([data-invalid='true'], :has(.ptah-field__body [aria-invalid='true'])) .ptah-field__rail {
+  background-color: var(--ptah-field-border-invalid);
+  transform: scaleX(1);
+}
+
+.ptah-field:is([data-invalid='true'], :has(.ptah-field__body [aria-invalid='true'])) .ptah-field__label {
+  color: var(--ptah-state-err);
+}
+
+/* Busy: a sweep on the rail. Reduced motion: a still rail. */
+.ptah-field[data-busy='true'] .ptah-field__rail {
+  transform: scaleX(1);
+  background-color: var(--ptah-field-rail-busy);
+  background-image: linear-gradient(90deg, transparent, var(--ptah-field-rail-color), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: ptah-field-busy var(--ptah-field-busy-duration) linear infinite;
+}
+
+@keyframes ptah-field-busy {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 140% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ptah-field[data-busy='true'] .ptah-field__rail {
+    animation: none;
+    background-image: none;
+  }
+
+  .ptah-field[data-appearance='floating'] .ptah-field__label {
+    transition: none;
+  }
+
+  .ptah-field[data-appearance='floating'] :is(.ptah-field__body, #ptah-field) :is(input, textarea, #ptah-control)::placeholder {
+    transition: none;
+  }
+}
+
+/* Disabled and read-only */
+.ptah-field:has(.ptah-field__body :disabled) .ptah-field__box {
+  background-color: var(--ptah-field-disabled-bg);
+  border-color: var(--ptah-border-color);
+  opacity: var(--ptah-field-disabled-opacity);
+  cursor: not-allowed;
+}
+
+:is(.ptah-field__body, #ptah-field) :is(input, textarea, select):disabled:is(.input, .textarea, .select, #ptah-control) {
+  background-color: transparent;
+  opacity: 1;
+}
+
+.ptah-field:has(.ptah-field__body [readonly]) .ptah-field__box {
+  border-style: dashed;
+  background-color: transparent;
+}
+
+/* One contiguous focus edge: the inset band meets the border without changing geometry. */
+.ptah-field .ptah-field__box:has(.ptah-field__body :focus) {
+  border-color: var(--ptah-focus-ring-color);
+  border-style: solid;
+  box-shadow: inset 0 0 0 calc(var(--ptah-focus-ring-width) - var(--ptah-border-width)) var(--ptah-focus-ring-color);
+  outline: none;
+}
+
+/* Slots and actions */
+.ptah-field [ptahFieldLeading],
+.ptah-field [ptahFieldTrailing],
+.ptah-field__action {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--ptah-field-icon-fg);
+}
+
+.ptah-field :is([ptahFieldLeading], [ptahFieldTrailing]) svg,
+.ptah-field__action svg {
+  width: var(--ptah-field-icon);
+  height: var(--ptah-field-icon);
+}
+
+.ptah-field__box:focus-within [ptahFieldLeading] {
+  color: var(--ptah-field-label-fg-active);
+}
+
+.ptah-field__action {
+  width: var(--ptah-field-action-size);
+  height: var(--ptah-field-action-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ptah-radius-control);
+  background-color: transparent;
+  cursor: pointer;
+}
+
+.ptah-field__action svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.ptah-field__action:hover {
+  background-color: var(--ptah-select-option-active-bg);
+  color: var(--ptah-field-fg);
+}
+
+.ptah-field__action:focus-visible {
+  outline: var(--ptah-focus-ring-width) solid var(--ptah-focus-ring-color);
+  outline-offset: calc(var(--ptah-focus-ring-width) * -1);
+}
+
+/* Info inherits the action size, color and focus ring. Keep its host from
+   shrinking when the field also has a trailing unit or suffix. */
+.ptah-field__box > ptah-native-popover:has(.ptah-field__info) {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.ptah-field__info-panel {
+  max-inline-size: calc(var(--ptah-space-4) * 20);
+  padding: var(--ptah-space-2);
+  color: var(--ptah-field-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ptah-field:has(.ptah-field__body :is(input, textarea):placeholder-shown) .ptah-field__clear,
+.ptah-field:has(.ptah-field__body :disabled) .ptah-field__action {
+  display: none;
+}
+
+/* Footer: hint or error, character count */
+.ptah-field__footer {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ptah-space-2);
+  padding-inline: var(--ptah-field-pad-x);
+}
+
+.ptah-field__message {
+  margin: 0;
+  color: var(--ptah-field-message-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+}
+
+.ptah-field__message[data-error='true'] {
+  color: var(--ptah-state-err);
+}
+
+.ptah-field__counter {
+  margin-inline-start: auto;
+  color: var(--ptah-field-message-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-variant-numeric: tabular-nums;
+}

@@ -1,25 +1,74 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
-import { VSCodeService } from '@ptah-extension/core';
+import { computed, signal } from '@angular/core';
+import {
+  AppStateManager,
+  PluginCatalogService,
+  ThemeService,
+  VSCodeService,
+} from '@ptah-extension/core';
+import { HarnessHealthStore } from '@ptah-extension/marketplace/services';
 import type {
+  AgentOutcomeSignals,
   AgentScorecard,
+  PhaseScorecard,
   CloneSummary,
+  HarnessHealth,
+  HarnessTargetHealth,
+  PluginConfigHomeStatus,
   SkillSynthesisGetScorecardDetailResult,
+  SkillSynthesisListQuarantinedAgentsResult,
+  SkillSynthesisPreviewEnhancementResult,
+  SkillSynthesisRebaseCloneResult,
   SkillSynthesisSaveCloneBodyResult,
 } from '@ptah-extension/shared';
 
 import { SkillClonesViewComponent } from './skill-clones-view.component';
-import { SkillSynthesisRpcService } from '../../services/skill-synthesis-rpc.service';
+import {
+  SkillSynthesisRpcService,
+  SkillsPausedError,
+} from '../../services/skill-synthesis-rpc.service';
 import {
   SkillClonesStateService,
   SkillCloneDetail,
+  type LibraryChangeNotice,
 } from '../../services/skill-clones-state.service';
+
+function overlay(): HTMLElement {
+  return TestBed.inject(OverlayContainer).getContainerElement();
+}
 
 function vscodeServiceStub(isElectron: boolean): Partial<VSCodeService> {
   return {
     config: signal({ isElectron }),
   } as unknown as Partial<VSCodeService>;
 }
+
+/** `PluginCatalogService` stand-in: only `configHome` and its read. */
+function makeCatalogStub(home: PluginConfigHomeStatus | null = null) {
+  return {
+    configHome: signal<PluginConfigHomeStatus | null>(home),
+    ensureLoaded: jest.fn(async () => undefined),
+  };
+}
+
+type CatalogStub = ReturnType<typeof makeCatalogStub>;
+
+/** `AppStateManager` stand-in: the two A-nav entry points. */
+function makeAppStateStub() {
+  return {
+    setCurrentView: jest.fn(),
+    openMarketplace: jest.fn(),
+  };
+}
+
+type AppStateStub = ReturnType<typeof makeAppStateStub>;
+
+/** The diff surface (ptah-lazy-diff-view) follows the app theme. */
+const themeServiceProvider = {
+  provide: ThemeService,
+  useValue: { isDarkMode: signal(true) },
+};
 
 function clone(overrides: Partial<CloneSummary> = {}): CloneSummary {
   return {
@@ -68,10 +117,19 @@ interface StateStub {
   readonly scorecards: ReturnType<
     typeof signal<Record<string, AgentScorecard>>
   >;
+  readonly phaseScorecards: ReturnType<typeof signal<PhaseScorecard[]>>;
+  readonly agentOutcomeSignals: ReturnType<
+    typeof signal<Record<string, AgentOutcomeSignals>>
+  >;
+  readonly outcomeWindowDays: ReturnType<typeof signal<number | null>>;
+  readonly outcomeStatus: SkillClonesStateService['outcomeStatus'];
+  readonly outcomeReadFailures: ReturnType<typeof signal<number>>;
   readonly scorecardDetails: ReturnType<
     typeof signal<Record<string, SkillSynthesisGetScorecardDetailResult>>
   >;
   readonly scorecardDetailLoading: ReturnType<typeof signal<string | null>>;
+  readonly libraryNotice: ReturnType<typeof signal<LibraryChangeNotice | null>>;
+  readonly clearLibraryNotice: jest.Mock;
   readonly refreshClones: jest.Mock;
   readonly loadDetail: jest.Mock;
   readonly clearDetail: jest.Mock;
@@ -87,10 +145,19 @@ function makeStateStub(initial: CloneSummary[] = []): StateStub {
     detailLoading: signal<boolean>(false),
     detail: signal<SkillCloneDetail | null>(null),
     scorecards: signal<Record<string, AgentScorecard>>({}),
+    phaseScorecards: signal<PhaseScorecard[]>([]),
+    agentOutcomeSignals: signal<Record<string, AgentOutcomeSignals>>({}),
+    outcomeWindowDays: signal<number | null>(null),
+    outcomeStatus: signal<
+      'loading' | 'ready' | 'unavailable' | 'not-persistent'
+    >('ready'),
+    outcomeReadFailures: signal(0),
     scorecardDetails: signal<
       Record<string, SkillSynthesisGetScorecardDetailResult>
     >({}),
     scorecardDetailLoading: signal<string | null>(null),
+    libraryNotice: signal<LibraryChangeNotice | null>(null),
+    clearLibraryNotice: jest.fn(() => undefined),
     refreshClones: jest.fn(async () => undefined),
     loadDetail: jest.fn(async () => undefined),
     clearDetail: jest.fn(() => undefined),
@@ -117,15 +184,25 @@ function saveResult(
 
 function makeRpcStub() {
   return {
-    previewEnhancement: jest.fn(async () => ({
-      proposed: true,
-      skipReason: null,
-      currentBody: '# before',
-      proposedBody: '# after',
-      judgeScore: 8,
-      judgeReason: 'Tighter trigger phrasing.',
-      proposalId: 'prop-1',
-    })),
+    previewEnhancement: jest.fn(
+      async (): Promise<SkillSynthesisPreviewEnhancementResult> => ({
+        proposed: true,
+        skipReason: null,
+        currentBody: '# before',
+        proposedBody: '# after',
+        judgeScore: 8,
+        judgeReason: 'Tighter trigger phrasing.',
+        proposalId: 'prop-1',
+        draft: {
+          before: '# before',
+          after: '# after',
+          diff: 'diff',
+          evidence: { trajectory: '', findings: '', scorecard: '' },
+          model: 'test',
+          sourceHash: `sha256:${'a'.repeat(64)}`,
+        },
+      }),
+    ),
     applyProposal: jest.fn(async () => ({
       applied: true,
       historyTs: '20260101T000000',
@@ -140,14 +217,19 @@ function makeRpcStub() {
       revertedFrom: '20260101T000000',
       newHistoryTs: '20260102T000000',
     })),
-    rebaseClone: jest.fn(async () => ({
-      kind: 'skill' as const,
-      slug: 'deep-research',
-      sourceHash: 'sha256:abc',
-      snapshotPath: null,
-      failed: false,
-      reason: null,
-    })),
+    rebaseClone: jest.fn(
+      async (
+        _kind: string,
+        _slug: string,
+      ): Promise<SkillSynthesisRebaseCloneResult> => ({
+        kind: 'skill' as const,
+        slug: 'deep-research',
+        sourceHash: 'sha256:abc',
+        snapshotPath: null,
+        failed: false,
+        reason: null,
+      }),
+    ),
     keepClone: jest.fn(async () => ({
       kind: 'skill' as const,
       slug: 'deep-research',
@@ -155,24 +237,123 @@ function makeRpcStub() {
     })),
     listClones: jest.fn(async () => []),
     saveCloneBody: jest.fn(async () => saveResult()),
+    listQuarantinedAgents: jest.fn(
+      async (): Promise<SkillSynthesisListQuarantinedAgentsResult> => ({
+        workspaceRoot: '/ws',
+        agentSync: 'enabled',
+        quarantined: [],
+        notOwned: [],
+      }),
+    ),
+    restoreQuarantinedAgent: jest.fn(async () => ({
+      outcome: 'restored' as const,
+      path: '/ws/.claude/agents/x.md',
+      agentSync: 'enabled' as const,
+    })),
   };
 }
 
 type RpcStub = ReturnType<typeof makeRpcStub>;
 
+/**
+ * `HarnessHealthStore` stand-in: the signals the view and the reconcile guard
+ * read, and the two calls they make, as mocks.
+ */
+function makeHarnessStub(health: HarnessHealth | null = null) {
+  const loading = signal<boolean>(false);
+  const reconciling = signal<boolean>(false);
+  return {
+    health: signal<HarnessHealth | null>(health),
+    error: signal<string | null>(null),
+    loading,
+    reconciling,
+    busy: computed(() => loading() || reconciling()),
+    refresh: jest.fn(async () => undefined),
+    reconcile: jest.fn(async () => undefined),
+  };
+}
+
+type HarnessStub = ReturnType<typeof makeHarnessStub>;
+
+function harnessTarget(
+  overrides: Partial<HarnessTargetHealth> = {},
+): HarnessTargetHealth {
+  return {
+    target: 'codex',
+    detected: true,
+    facets: {
+      skills: 'supported',
+      commands: 'supported',
+      agents: 'supported',
+      mcp: 'supported',
+    },
+    expected: 0,
+    found: 0,
+    missing: [],
+    foreign: [],
+    writeFailed: [],
+    keptLocalEdit: [],
+    removed: [],
+    localEdit: [],
+    agentsInSync: [],
+    durationMs: 1,
+    ...overrides,
+  };
+}
+
+function harnessReport(targets: HarnessTargetHealth[]): HarnessHealth {
+  return {
+    workspaceRoot: '/ws',
+    generatedAt: '2026-10-03T00:00:00.000Z',
+    mode: 'preflight',
+    reason: 'test',
+    sources: 'ok',
+    targets,
+    collisions: [],
+  };
+}
+
+/** jsdom implements no HTMLDialogElement methods (same stub as reconcile-guard.spec). */
+beforeAll(() => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function showModal(
+      this: HTMLDialogElement,
+    ) {
+      this.setAttribute('open', '');
+    } as HTMLDialogElement['showModal'];
+  }
+  if (!HTMLDialogElement.prototype.close) {
+    HTMLDialogElement.prototype.close = function close(
+      this: HTMLDialogElement,
+    ) {
+      this.removeAttribute('open');
+    } as HTMLDialogElement['close'];
+  }
+});
+
 function setup(opts: {
   isElectron?: boolean;
   state?: StateStub;
   rpc?: RpcStub;
+  harness?: HarnessStub;
   divergedFilterRequest?: number;
+  skillsPaused?: boolean;
+  catalog?: CatalogStub;
 }) {
   const state = opts.state ?? makeStateStub();
   const rpc = opts.rpc ?? makeRpcStub();
+  const harness = opts.harness ?? makeHarnessStub();
+  const catalog = opts.catalog ?? makeCatalogStub();
+  const appState: AppStateStub = makeAppStateStub();
   TestBed.configureTestingModule({
     imports: [SkillClonesViewComponent],
     providers: [
       { provide: SkillClonesStateService, useValue: state },
       { provide: SkillSynthesisRpcService, useValue: rpc },
+      { provide: HarnessHealthStore, useValue: harness },
+      { provide: PluginCatalogService, useValue: catalog },
+      { provide: AppStateManager, useValue: appState },
+      themeServiceProvider,
       {
         provide: VSCodeService,
         useValue: vscodeServiceStub(opts.isElectron ?? true),
@@ -186,11 +367,14 @@ function setup(opts: {
       opts.divergedFilterRequest,
     );
   }
+  if (opts.skillsPaused) {
+    fixture.componentRef.setInput('skillsPaused', true);
+  }
   fixture.detectChanges();
 
   const el = () => fixture.nativeElement as HTMLElement;
   const q = <T extends HTMLElement>(testId: string): T | null =>
-    el().querySelector<T>(`[data-testid="${testId}"]`);
+    el().querySelector<T>(`[data-testid="${testId}"]`) ?? overlay().querySelector<T>(`[data-testid="${testId}"]`);
   const all = (testId: string): HTMLElement[] =>
     Array.from(el().querySelectorAll(`[data-testid="${testId}"]`));
   const click = async (testId: string): Promise<void> => {
@@ -226,6 +410,9 @@ function setup(opts: {
     fixture,
     state,
     rpc,
+    harness,
+    catalog,
+    appState,
     el,
     q,
     all,
@@ -299,6 +486,50 @@ describe('SkillClonesViewComponent — kind tabs', () => {
 });
 
 describe('SkillClonesViewComponent — detail drawer', () => {
+  it.each([
+    ['skill', 0],
+    ['agent', 1],
+    ['command', 2],
+  ] as const)(
+    'keeps %s card and drawer use and grade in sync',
+    (kind, tabIndex) => {
+      const entry = clone({
+        kind,
+        slug: `${kind}-entry`,
+        invocationCount: 3,
+        successRate: null,
+      });
+      const state = makeStateStub([entry]);
+      const { el, selectTab, openFirstCard } = setup({ state });
+      selectTab(tabIndex);
+
+      const card = el().querySelector('ptah-clone-card');
+      expect(
+        card
+          ?.querySelector('[data-testid="clone-metric-invocations"]')
+          ?.textContent?.trim(),
+      ).toBe('3');
+      expect(
+        card
+          ?.querySelector('[data-testid="clone-metric-success"]')
+          ?.textContent?.trim(),
+      ).toBe('No grade');
+
+      openFirstCard();
+      const drawer = overlay().querySelector('[data-testid="native-drawer-panel"]');
+      expect(
+        drawer
+          ?.querySelector('[data-testid="clone-metric-invocations"]')
+          ?.textContent?.trim(),
+      ).toBe('3');
+      expect(
+        drawer
+          ?.querySelector('[data-testid="clone-metric-success"]')
+          ?.textContent?.trim(),
+      ).toBe('No grade');
+    },
+  );
+
   it('opens the drawer and lazily loads detail when a card is activated', () => {
     const state = makeStateStub([clone()]);
     const { fixture, el } = setup({ state });
@@ -308,20 +539,20 @@ describe('SkillClonesViewComponent — detail drawer', () => {
 
     expect(state.loadDetail).toHaveBeenCalledWith('deep-research', 'skill');
     expect(
-      el().querySelector('[data-testid="native-drawer-panel"]'),
+      overlay().querySelector('[data-testid="native-drawer-panel"]'),
     ).toBeTruthy();
   });
 
   it('loads the scorecard detail only for agent entries', () => {
     const state = makeStateStub([clone({ kind: 'agent', slug: 'planner' })]);
     state.scorecards.set({ planner: scorecard() });
-    const { el, selectTab, openFirstCard } = setup({ state });
+    const { selectTab, openFirstCard } = setup({ state });
 
     selectTab(1);
     openFirstCard();
 
     expect(state.loadScorecardDetail).toHaveBeenCalledWith('planner');
-    expect(el().querySelector('[data-testid="drawer-scorecard"]')).toBeTruthy();
+    expect(overlay().querySelector('[data-testid="drawer-scorecard"]')).toBeTruthy();
   });
 
   it('renders the body through the markdown chokepoint, never raw innerHTML', () => {
@@ -383,6 +614,7 @@ describe('SkillClonesViewComponent — detail drawer', () => {
       'agent',
       'planner',
       '20260101T000000',
+      undefined,
     );
     expect(state.refreshClones).toHaveBeenCalledTimes(2);
   });
@@ -432,8 +664,10 @@ describe('SkillClonesViewComponent — enhancement preview', () => {
     expect(rpc.previewEnhancement).toHaveBeenCalledWith(
       'skill',
       'deep-research',
+      undefined,
     );
     expect(rpc.applyProposal).not.toHaveBeenCalled();
+    expect(rpc.saveCloneBody).not.toHaveBeenCalled();
     expect(q('preview-judge-score')?.textContent).toContain('8');
     expect(q('preview-judge-reason')?.textContent).toContain(
       'Tighter trigger phrasing.',
@@ -441,21 +675,44 @@ describe('SkillClonesViewComponent — enhancement preview', () => {
     expect(q('preview-diff')).toBeTruthy();
   });
 
-  it('applies only on Apply, then refreshes the list', async () => {
+  it('saves only on Save with the draft source hash, then refreshes the list', async () => {
     const state = makeStateStub([clone()]);
     const rpc = makeRpcStub();
     const { click, q } = setup({ state, rpc });
 
     await click('clones-enhance-btn');
-    await click('preview-apply-btn');
+    await click('preview-save-btn');
 
-    expect(rpc.applyProposal).toHaveBeenCalledWith(
+    expect(rpc.saveCloneBody).toHaveBeenCalledWith(
       'skill',
       'deep-research',
-      'prop-1',
+      '# after',
+      `sha256:${'a'.repeat(64)}`,
+      'enhancement',
     );
+    expect(rpc.applyProposal).not.toHaveBeenCalled();
     expect(state.refreshClones).toHaveBeenCalledTimes(2);
-    expect(q('preview-apply-btn')).toBeNull();
+    expect(q('preview-save-btn')).toBeNull();
+  });
+
+  it('keeps the reviewed draft open and shows a stale refusal', async () => {
+    const state = makeStateStub([clone()]);
+    const rpc = makeRpcStub();
+    rpc.saveCloneBody.mockRejectedValueOnce(
+      new Error(
+        'This clone changed since the draft was created. Preview it again before saving.',
+      ),
+    );
+    const { click, q } = setup({ state, rpc });
+
+    await click('clones-enhance-btn');
+    await click('preview-save-btn');
+
+    expect(q('preview-save-error')?.textContent).toContain('Preview it again');
+    expect(q('preview-diff')).toBeTruthy();
+    expect(q('preview-save-btn')).toBeTruthy();
+    expect(state.refreshClones).toHaveBeenCalledTimes(1);
+    expect(rpc.applyProposal).not.toHaveBeenCalled();
   });
 
   it('discards without writing anything', async () => {
@@ -466,11 +723,11 @@ describe('SkillClonesViewComponent — enhancement preview', () => {
     await click('clones-enhance-btn');
     await click('preview-discard-btn');
 
-    expect(rpc.applyProposal).not.toHaveBeenCalled();
-    expect(q('preview-apply-btn')).toBeNull();
+    expect(rpc.saveCloneBody).not.toHaveBeenCalled();
+    expect(q('preview-save-btn')).toBeNull();
   });
 
-  it('disables Apply and surfaces the reason when nothing was proposed', async () => {
+  it('disables Save and surfaces the reason when nothing was proposed', async () => {
     const state = makeStateStub([clone()]);
     const rpc = makeRpcStub();
     rpc.previewEnhancement.mockResolvedValueOnce({
@@ -486,7 +743,7 @@ describe('SkillClonesViewComponent — enhancement preview', () => {
 
     await click('clones-enhance-btn');
 
-    expect(q<HTMLButtonElement>('preview-apply-btn')?.disabled).toBe(true);
+    expect(q<HTMLButtonElement>('preview-save-btn')?.disabled).toBe(true);
     expect(q('preview-skip-reason')?.textContent).toContain(
       'below the acceptance threshold',
     );
@@ -515,6 +772,50 @@ describe('SkillClonesViewComponent — enhancement preview', () => {
     expect(btn?.disabled).toBe(true);
     btn?.click();
     expect(rpc.previewEnhancement).not.toHaveBeenCalled();
+  });
+});
+
+describe('SkillClonesViewComponent — Skills paused', () => {
+  it('greys out Enhance now on every card with the paused reason and shows one notice', () => {
+    const state = makeStateStub([clone()]);
+    const rpc = makeRpcStub();
+    const { q } = setup({ state, rpc, skillsPaused: true });
+
+    const btn = q<HTMLButtonElement>('clones-enhance-btn');
+    expect(btn?.disabled).toBe(true);
+    expect(btn?.getAttribute('title')).toBe('Paused — resume Skills to run');
+    expect(q('clones-paused-notice')?.getAttribute('role')).toBe('status');
+    btn?.click();
+    expect(rpc.previewEnhancement).not.toHaveBeenCalled();
+  });
+
+  it('greys out Enhance now in the detail drawer with the paused reason as text', () => {
+    const state = makeStateStub([clone()]);
+    const { q, openFirstCard } = setup({ state, skillsPaused: true });
+
+    openFirstCard();
+
+    expect(q<HTMLButtonElement>('drawer-enhance-btn')?.disabled).toBe(true);
+    expect(q('drawer-enhance-reason')?.textContent).toContain(
+      'Paused — resume Skills to run',
+    );
+  });
+
+  it('turns a PAUSED refusal into a paused notice, not a preview failure', async () => {
+    const state = makeStateStub([clone()]);
+    const rpc = makeRpcStub();
+    rpc.previewEnhancement.mockRejectedValueOnce(new SkillsPausedError());
+    const { fixture, q, settle } = setup({ state, rpc });
+    const refused = jest.fn();
+    fixture.componentInstance.pausedRefusal.subscribe(refused);
+
+    (q<HTMLButtonElement>('clones-enhance-btn') as HTMLButtonElement).click();
+    await settle();
+
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(q('preview-error')).toBeNull();
+    expect(q('clones-toast')?.textContent).toContain('Skills is paused');
+    expect(q('clones-toast')?.classList).toContain('alert-info');
   });
 });
 
@@ -725,8 +1026,8 @@ describe('SkillClonesViewComponent — bulk rebase', () => {
     await click('clones-bulk-confirm');
 
     expect(rpc.rebaseClone).toHaveBeenCalledTimes(2);
-    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(1, 'skill', 'alpha');
-    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(2, 'skill', 'beta');
+    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(1, 'skill', 'alpha', 'bulk');
+    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(2, 'skill', 'beta', 'bulk');
     // ngOnInit is the first call; the batch adds exactly one more (R1.5).
     expect(state.refreshClones).toHaveBeenCalledTimes(2);
   });
@@ -774,11 +1075,11 @@ describe('SkillClonesViewComponent — bulk rebase', () => {
   it('locks every control that could start a conflicting write while running', async () => {
     const state = makeStateStub(bulkFixture());
     const rpc = makeRpcStub();
-    let release: (() => void) | null = null;
+    const gate: { release?: () => void } = {};
     rpc.rebaseClone.mockImplementation(
       () =>
         new Promise((resolve) => {
-          release = () =>
+          gate.release = () =>
             resolve({
               kind: 'skill' as const,
               slug: 'alpha',
@@ -799,7 +1100,7 @@ describe('SkillClonesViewComponent — bulk rebase', () => {
     expect(q<HTMLButtonElement>('clones-refresh')?.disabled).toBe(true);
     expect(q('clones-bulk-rebase-btn')?.textContent).toContain('Rebasing 1 of');
 
-    release?.();
+    gate.release?.();
     await fixture.whenStable();
     fixture.detectChanges();
   });
@@ -836,8 +1137,8 @@ describe('SkillClonesViewComponent — bulk rebase', () => {
     await settle();
 
     expect(rpc.rebaseClone).toHaveBeenCalledTimes(3);
-    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(2, 'skill', 'beta');
-    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(3, 'skill', 'delta');
+    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(2, 'skill', 'beta', 'bulk');
+    expect(rpc.rebaseClone).toHaveBeenNthCalledWith(3, 'skill', 'delta', 'bulk');
     const toast = q('clones-toast')?.textContent ?? '';
     expect(toast).toContain('Rebased 2 of 3');
     expect(toast).toContain('alpha');
@@ -866,6 +1167,238 @@ describe('SkillClonesViewComponent — bulk rebase', () => {
   });
 });
 
+// ── Agents tab: provider chips, Sync, quarantine panel (TASK_2026_609) ────
+
+describe('SkillClonesViewComponent — Agents tab harness wiring', () => {
+  const agents = () => [
+    clone({ slug: 'deep-research', kind: 'skill' }),
+    clone({ slug: 'planner', kind: 'agent' }),
+  ];
+
+  it('makes no harness or quarantine call on the Skills and Commands tabs', () => {
+    const rpc = makeRpcStub();
+    const { harness, selectTab, q } = setup({
+      state: makeStateStub(agents()),
+      rpc,
+    });
+    selectTab(2);
+
+    expect(harness.refresh).not.toHaveBeenCalled();
+    expect(harness.reconcile).not.toHaveBeenCalled();
+    expect(rpc.listQuarantinedAgents).not.toHaveBeenCalled();
+    expect(q('clones-agent-sync-btn')).toBeNull();
+    expect(q('quarantine-panel')).toBeNull();
+    expect(q('clone-card-sync-chips')).toBeNull();
+  });
+
+  it('makes no harness call in VS Code, even with the Agents tab selected', () => {
+    const rpc = makeRpcStub();
+    const { harness, fixture } = setup({ isElectron: false, rpc });
+    fixture.componentInstance.activeKind.set('agent');
+    fixture.detectChanges();
+
+    expect(harness.refresh).not.toHaveBeenCalled();
+    expect(rpc.listQuarantinedAgents).not.toHaveBeenCalled();
+  });
+
+  it('verifies once per tab entry, fresh, and never polls', () => {
+    const rpc = makeRpcStub();
+    const { harness, selectTab, fixture } = setup({
+      state: makeStateStub(agents()),
+      rpc,
+    });
+
+    selectTab(1);
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(harness.refresh).toHaveBeenCalledTimes(1);
+    expect(harness.refresh).toHaveBeenCalledWith({ refresh: true });
+    expect(rpc.listQuarantinedAgents).toHaveBeenCalledTimes(1);
+
+    selectTab(0);
+    selectTab(1);
+    expect(harness.refresh).toHaveBeenCalledTimes(2);
+    expect(rpc.listQuarantinedAgents).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-verifies once on a workspace switch while the Agents tab is open, and not elsewhere', () => {
+    const { harness, selectTab, fixture } = setup({
+      state: makeStateStub(agents()),
+    });
+    const config = TestBed.inject(VSCodeService).config as unknown as {
+      set(value: { isElectron: boolean; workspaceRoot?: string }): void;
+    };
+    const switchWorkspace = (workspaceRoot: string): void => {
+      config.set({ isElectron: true, workspaceRoot });
+      fixture.detectChanges();
+    };
+
+    switchWorkspace('/ws-a');
+    expect(harness.refresh).not.toHaveBeenCalled();
+
+    selectTab(1);
+    expect(harness.refresh).toHaveBeenCalledTimes(1);
+
+    switchWorkspace('/ws-b');
+    fixture.detectChanges();
+    expect(harness.refresh).toHaveBeenCalledTimes(2);
+    expect(harness.refresh).toHaveBeenLastCalledWith({ refresh: true });
+
+    selectTab(0);
+    switchWorkspace('/ws-c');
+    expect(harness.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('Refresh on the Agents tab re-verifies and re-lists the quarantine once each', async () => {
+    const rpc = makeRpcStub();
+    const { harness, selectTab, click, state } = setup({
+      state: makeStateStub(agents()),
+      rpc,
+    });
+    selectTab(1);
+
+    await click('clones-refresh');
+
+    expect(state.refreshClones).toHaveBeenCalledTimes(2);
+    expect(harness.refresh).toHaveBeenCalledTimes(2);
+    expect(rpc.listQuarantinedAgents).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders provider chips on agent cards from the store report', () => {
+    const harness = makeHarnessStub(
+      harnessReport([
+        harnessTarget({
+          target: 'codex',
+          agentsInSync: ['.codex/agents/planner.toml'],
+        }),
+      ]),
+    );
+    const { selectTab, all } = setup({
+      state: makeStateStub(agents()),
+      harness,
+    });
+    selectTab(1);
+
+    const chips = all('clone-card-sync-chip');
+    const codex = chips.find((c) => c.textContent?.includes('codex'));
+    expect(codex?.getAttribute('data-state')).toBe('in-sync');
+    // Targets the report does not mention are `unknown`, never `in sync`.
+    const cursor = chips.find((c) => c.textContent?.includes('cursor'));
+    expect(cursor?.getAttribute('data-state')).toBe('unknown');
+  });
+
+  it('marks an agent the quarantine kept but this workspace does not own', async () => {
+    const rpc = makeRpcStub();
+    rpc.listQuarantinedAgents.mockResolvedValue({
+      workspaceRoot: '/ws',
+      agentSync: 'enabled',
+      quarantined: [],
+      notOwned: ['planner'],
+    });
+    const { selectTab, settle, q } = setup({
+      state: makeStateStub(agents()),
+      rpc,
+    });
+    selectTab(1);
+    await settle();
+
+    expect(q('clone-card-not-owned')).toBeTruthy();
+  });
+
+  it('renders the quarantine panel outside the empty-state paragraph', async () => {
+    const { selectTab, settle, q } = setup({
+      state: makeStateStub([clone({ kind: 'skill' })]),
+    });
+    selectTab(1);
+    await settle();
+
+    const empty = q('clones-empty');
+    const panel = q('quarantine-panel');
+    expect(empty?.textContent).toContain('No agents');
+    expect(panel).toBeTruthy();
+    expect(empty?.contains(panel)).toBe(false);
+  });
+
+  it('locks the surface-wide actions while a harness call is in flight', () => {
+    const harness = makeHarnessStub();
+    const { selectTab, q, fixture } = setup({
+      state: makeStateStub(agents()),
+      harness,
+    });
+    selectTab(1);
+    harness.loading.set(true);
+    fixture.detectChanges();
+
+    expect(q<HTMLButtonElement>('clones-refresh')?.disabled).toBe(true);
+    expect(q<HTMLButtonElement>('clones-agent-sync-btn')?.disabled).toBe(true);
+
+    harness.loading.set(false);
+    fixture.detectChanges();
+    expect(q<HTMLButtonElement>('clones-refresh')?.disabled).toBe(false);
+  });
+
+  describe('Sync', () => {
+    function syncSetup() {
+      const harness = makeHarnessStub(harnessReport([harnessTarget()]));
+      const harnessSetup = setup({ state: makeStateStub(agents()), harness });
+      harnessSetup.selectTab(1);
+      harness.refresh.mockClear();
+      return harnessSetup;
+    }
+
+    it('cancel at the guard reconciles nothing', async () => {
+      const { click, harness, q } = syncSetup();
+
+      await click('clones-agent-sync-btn');
+      expect(harness.refresh).toHaveBeenCalledWith({ refresh: true });
+      expect(q('reconcile-guard-confirm')?.textContent?.trim()).toBe('Sync');
+
+      await click('reconcile-guard-cancel');
+      expect(harness.reconcile).not.toHaveBeenCalled();
+    });
+
+    it('confirm at the guard runs exactly one reconcile', async () => {
+      // Plain clicks + `settle`: `click` awaits `whenStable()`, which would
+      // wait out the toast's own dismissal timer.
+      const { harness, settle, q } = syncSetup();
+
+      (
+        q<HTMLButtonElement>('clones-agent-sync-btn') as HTMLButtonElement
+      ).click();
+      await settle();
+      (
+        q<HTMLButtonElement>('reconcile-guard-confirm') as HTMLButtonElement
+      ).click();
+      await settle();
+
+      expect(harness.reconcile).toHaveBeenCalledTimes(1);
+      expect(q('clones-toast')?.textContent).toContain(
+        'Provider copies updated.',
+      );
+    });
+
+    it('reports a failed reconcile as an error, not success', async () => {
+      const { harness, settle, q } = syncSetup();
+      harness.reconcile.mockImplementation(async () => {
+        harness.error.set('reconcile timed out');
+      });
+
+      (
+        q<HTMLButtonElement>('clones-agent-sync-btn') as HTMLButtonElement
+      ).click();
+      await settle();
+      (
+        q<HTMLButtonElement>('reconcile-guard-confirm') as HTMLButtonElement
+      ).click();
+      await settle();
+
+      const toast = q('clones-toast');
+      expect(toast?.textContent).toContain('reconcile timed out');
+      expect(Array.from(toast?.classList ?? [])).toContain('alert-error');
+    });
+  });
+});
+
 describe('SkillClonesViewComponent — body save', () => {
   function openDrawerWithBody(body: string | null) {
     const state = makeStateStub([clone()]);
@@ -886,10 +1419,10 @@ describe('SkillClonesViewComponent — body save', () => {
   });
 
   it('saves the edited body, then reloads the detail and the list', async () => {
-    const { click, state, fixture, el } = openDrawerWithBody('# body');
+    const { click, state, fixture } = openDrawerWithBody('# body');
 
     await click('drawer-body-edit-btn');
-    const textarea = el().querySelector(
+    const textarea = overlay().querySelector(
       '[data-testid="clone-body-editor-textarea"]',
     ) as HTMLTextAreaElement;
     textarea.value = '# edited';
@@ -915,9 +1448,9 @@ describe('SkillClonesViewComponent — body save', () => {
     harness: ReturnType<typeof setup>,
     text: string,
   ): Promise<void> {
-    const { click, fixture, el, q, settle } = harness;
+    const { click, fixture, q, settle } = harness;
     await click('drawer-body-edit-btn');
-    const textarea = el().querySelector(
+    const textarea = overlay().querySelector(
       '[data-testid="clone-body-editor-textarea"]',
     ) as HTMLTextAreaElement;
     textarea.value = text;
@@ -1010,11 +1543,16 @@ describe('SkillClonesViewComponent — body save', () => {
     function realStateSetup() {
       const resolvers = new Map<string, (d: Detail) => void>();
       const rpc = {
-        listClones: jest.fn(async () => [
-          clone({ slug: 'alpha', kind: 'skill' }),
-          clone({ slug: 'beta', kind: 'skill' }),
-        ]),
-        getScorecards: jest.fn(async () => ({})),
+        listClones: jest.fn(async () => ({
+          clones: [
+            clone({ slug: 'alpha', kind: 'skill' }),
+            clone({ slug: 'beta', kind: 'skill' }),
+          ],
+        })),
+        getScorecards: jest.fn(async () => ({
+          scorecards: {},
+          phaseScorecards: [],
+        })),
         getClone: jest.fn(
           (slug: string) =>
             new Promise<Detail>((resolve) => resolvers.set(slug, resolve)),
@@ -1026,6 +1564,12 @@ describe('SkillClonesViewComponent — body save', () => {
         imports: [SkillClonesViewComponent],
         providers: [
           { provide: SkillSynthesisRpcService, useValue: rpc },
+          // The view now injects the harness store (Agents tab); this test
+          // stays on the Skills tab, so the stub is never called.
+          { provide: HarnessHealthStore, useValue: makeHarnessStub() },
+          { provide: PluginCatalogService, useValue: makeCatalogStub() },
+          { provide: AppStateManager, useValue: makeAppStateStub() },
+          themeServiceProvider,
           { provide: VSCodeService, useValue: vscodeServiceStub(true) },
         ],
       });
@@ -1034,7 +1578,7 @@ describe('SkillClonesViewComponent — body save', () => {
 
       const el = () => fixture.nativeElement as HTMLElement;
       const q = <T extends HTMLElement>(testId: string): T | null =>
-        el().querySelector<T>(`[data-testid="${testId}"]`);
+        el().querySelector<T>(`[data-testid="${testId}"]`) ?? overlay().querySelector<T>(`[data-testid="${testId}"]`);
       const settle = async (): Promise<void> => {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         fixture.detectChanges();
@@ -1057,7 +1601,7 @@ describe('SkillClonesViewComponent — body save', () => {
     }
 
     it('withholds Edit until the SELECTED entry’s own body has landed', async () => {
-      const { q, el, settle, openCard, resolveDetail, fixture } =
+      const { q, settle, openCard, resolveDetail, fixture } =
         realStateSetup();
       await settle();
 
@@ -1076,7 +1620,7 @@ describe('SkillClonesViewComponent — body save', () => {
       staleEdit?.click();
       fixture.detectChanges();
       expect(
-        el().querySelector<HTMLTextAreaElement>(
+        overlay().querySelector<HTMLTextAreaElement>(
           '[data-testid="clone-body-editor-textarea"]',
         ),
       ).toBeNull();
@@ -1090,7 +1634,7 @@ describe('SkillClonesViewComponent — body save', () => {
       // `[ngModel]` writes to the DOM on the tick after the editor is created.
       await settle();
       expect(
-        el().querySelector<HTMLTextAreaElement>(
+        overlay().querySelector<HTMLTextAreaElement>(
           '[data-testid="clone-body-editor-textarea"]',
         )?.value,
       ).toBe('# beta body');
@@ -1098,12 +1642,12 @@ describe('SkillClonesViewComponent — body save', () => {
   });
 
   it('surfaces a save failure as a toast without refreshing the list', async () => {
-    const { click, state, fixture, el, q, settle } =
+    const { click, state, fixture, q, settle } =
       openDrawerWithBody('# body');
     state.saveCloneBody.mockRejectedValueOnce(new Error('save refused'));
 
     await click('drawer-body-edit-btn');
-    const textarea = el().querySelector(
+    const textarea = overlay().querySelector(
       '[data-testid="clone-body-editor-textarea"]',
     ) as HTMLTextAreaElement;
     textarea.value = '# edited';
@@ -1119,5 +1663,128 @@ describe('SkillClonesViewComponent — body save', () => {
     expect(state.refreshClones).toHaveBeenCalledTimes(1);
     // The draft survives a failure: edit mode is still up (R3.3 failure path).
     expect(q('clone-body-editor')).toBeTruthy();
+  });
+});
+
+describe('SkillClonesViewComponent — Library alignment (F6)', () => {
+  const home = (
+    state: PluginConfigHomeStatus['state'],
+  ): PluginConfigHomeStatus => ({
+    harnessRoot: '/repo',
+    state,
+    candidates: [],
+  });
+
+  it('empty Agents tab: new copy and "Open setup wizard" through setCurrentView (A-nav)', async () => {
+    const { selectTab, q, appState, fixture } = setup({});
+    selectTab(1);
+    fixture.detectChanges();
+
+    expect(q('clones-empty')?.textContent).toContain(
+      'No agents in your Library yet. Agents arrive from the setup wizard, from files in .claude/agents, or from plugins that ship agents.',
+    );
+    const open = q<HTMLButtonElement>('clones-open-wizard');
+    expect(open?.textContent).toContain('Open setup wizard');
+    open?.click();
+    expect(appState.setCurrentView).toHaveBeenCalledWith('onboarding');
+  });
+
+  it('offers the wizard only on the empty Agents tab, not while loading or filtered', () => {
+    const state = makeStateStub();
+    const { selectTab, q, fixture } = setup({ state });
+    expect(q('clones-open-wizard')).toBeNull(); // Skills tab
+
+    selectTab(1);
+    state.loading.set(true);
+    fixture.detectChanges();
+    expect(q('clones-open-wizard')).toBeNull();
+
+    state.loading.set(false);
+    fixture.componentInstance.divergedOnly.set(true);
+    fixture.detectChanges();
+    expect(q('clones-open-wizard')).toBeNull();
+  });
+
+  it.each(['conflict', 'differs'] as const)(
+    'shows the plugin-settings pointer (role=status) for %s and links to Skills & Plugins',
+    (state) => {
+      const { q, appState } = setup({ catalog: makeCatalogStub(home(state)) });
+      const pointer = q('clones-plugin-settings-pointer');
+      expect(pointer?.getAttribute('role')).toBe('status');
+      expect(pointer?.textContent).toContain(
+        'This repository has plugin settings that need a choice.',
+      );
+      const link = q<HTMLButtonElement>('clones-plugin-settings-open');
+      expect(link?.textContent).toContain('Open Skills & Plugins');
+      link?.click();
+      expect(appState.openMarketplace).toHaveBeenCalledWith({ page: 'skills' });
+    },
+  );
+
+  it.each([null, 'home', 'imported'] as const)(
+    'hides the plugin-settings pointer for %s',
+    (state) => {
+      const { q } = setup({
+        catalog: makeCatalogStub(state === null ? null : home(state)),
+      });
+      expect(q('clones-plugin-settings-pointer')).toBeNull();
+    },
+  );
+
+  it('the pointer is Electron only, and VS Code reads no catalog', () => {
+    const catalog = makeCatalogStub(home('conflict'));
+    const { q } = setup({ isElectron: false, catalog });
+    expect(q('clones-plugin-settings-pointer')).toBeNull();
+    expect(catalog.ensureLoaded).not.toHaveBeenCalled();
+  });
+
+  it('reads the plugin catalog on mount in Electron', () => {
+    const { catalog } = setup({});
+    expect(catalog.ensureLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  it('a workspace switch re-reads the list and the catalog once each', () => {
+    const { state, catalog, fixture } = setup({});
+    expect(state.refreshClones).toHaveBeenCalledTimes(1);
+    const config = TestBed.inject(VSCodeService).config as unknown as {
+      set(value: { isElectron: boolean; workspaceRoot?: string }): void;
+    };
+
+    config.set({ isElectron: true, workspaceRoot: '/ws-b' });
+    fixture.detectChanges();
+    expect(state.refreshClones).toHaveBeenCalledTimes(2);
+    expect(catalog.ensureLoaded).toHaveBeenCalledTimes(2);
+
+    // Same root again: nothing.
+    config.set({ isElectron: true, workspaceRoot: '/ws-b' });
+    fixture.detectChanges();
+    expect(state.refreshClones).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders the "Library updated" line as role=status and the failure as role=alert', () => {
+    const state = makeStateStub();
+    const { q, fixture } = setup({ state });
+
+    state.libraryNotice.set({
+      kind: 'updated',
+      message: 'Library updated: 2 agents added by the setup wizard.',
+    });
+    fixture.detectChanges();
+    expect(q('clones-library-updated')?.getAttribute('role')).toBe('status');
+    expect(q('clones-library-updated')?.textContent).toContain(
+      'Library updated: 2 agents added by the setup wizard.',
+    );
+
+    state.libraryNotice.set({ kind: 'failed', message: 'Could not refresh' });
+    fixture.detectChanges();
+    expect(q('clones-library-updated')).toBeNull();
+    expect(q('clones-library-failed')?.getAttribute('role')).toBe('alert');
+  });
+
+  it('opening a card clears the feed line', () => {
+    const state = makeStateStub([clone()]);
+    const { openFirstCard } = setup({ state });
+    openFirstCard();
+    expect(state.clearLibraryNotice).toHaveBeenCalledTimes(1);
   });
 });

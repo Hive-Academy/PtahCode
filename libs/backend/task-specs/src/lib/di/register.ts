@@ -19,6 +19,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { TaskScannerService } from '../task-scanner.service';
 import { TaskWriterService } from '../task-writer.service';
+import { TaskStatusTransitionRegistry } from '../task-status-transition.registry';
 import { TaskDoctorService } from '../task-doctor.service';
 import { TaskSweepService } from '../task-sweep.service';
 import { RegistryGeneratorService } from '../registry-generator.service';
@@ -26,7 +27,8 @@ import {
   SqliteTaskIndexStore,
   InMemoryTaskIndexStore,
 } from '../task-index.store';
-import { TaskIndexService } from '../task-index.service';
+import { TASK_INDEX_CLOCK, TaskIndexService } from '../task-index.service';
+import { TaskDigestService } from '../task-digest/task-digest.service';
 import { TASK_INDEX_NOTIFIER_TOKEN } from '../task-index.port';
 import { TASK_FOLDER_VISIBILITY_TOKEN } from '../task-folder-visibility.port';
 import {
@@ -45,6 +47,10 @@ export function registerTaskSpecsServices(
   container.registerSingleton(TaskScannerService);
   container.registerSingleton(RegistryGeneratorService);
   container.registerSingleton(TaskWriterService);
+  container.registerInstance(
+    TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY,
+    new TaskStatusTransitionRegistry(),
+  );
   // Registered so a surface can resolve it — never invoked from here. The
   // doctor mutates only when something calls `apply()` explicitly; nothing in
   // startup, and nothing in `ensureStarted`, may call it.
@@ -85,8 +91,16 @@ export function registerTaskSpecsServices(
     ),
   });
 
+  // Monotonic clock for the rebuild phase timings. Registered explicitly so
+  // every constructor token has one composition-root binding; tests may
+  // replace it with a fake clock.
+  container.register<() => number>(TASK_INDEX_CLOCK, {
+    useValue: () => performance.now(),
+  });
+
   // Index service — lazy start + watcher + debounce + onDidChangeIndex.
   container.registerSingleton(TaskIndexService);
+  container.registerSingleton(TASK_SPECS_TOKENS.TASK_DIGEST, TaskDigestService);
   container.register(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, {
     useToken: TaskIndexService,
   });

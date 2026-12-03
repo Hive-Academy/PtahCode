@@ -23,6 +23,9 @@ import type {
   GenerationAgentOutcome,
   GenerationCompletePayload,
   Result,
+  SetupGenerationRunBinding,
+  GenerationContextSource,
+  SetupGenerationResultFacts,
 } from '@ptah-extension/shared';
 import type {
   GenerationSummary,
@@ -65,6 +68,11 @@ export interface GenerationOrchestrator {
 }
 
 export interface GenerationRunRequest {
+  tabBinding?: SetupGenerationRunBinding;
+  source?: GenerationContextSource;
+  effectiveProvider?: string;
+  effectiveModel?: string;
+  enhancedPromptsUsed?: boolean;
   orchestrator: GenerationOrchestrator;
   /** Options WITHOUT `abortSignal`; the supervisor attaches its own. */
   options: OrchestratorGenerationOptions;
@@ -92,6 +100,19 @@ export interface SettledGenerationRun {
   abortReason: string | null;
   durationMs: number;
   payload: GenerationCompletePayload;
+  propagation?: SetupGenerationResultFacts['propagation'];
+  resultDetails?: Pick<
+    SetupGenerationResultFacts,
+    | 'agentOutcomes'
+    | 'counts'
+    | 'rejectedSections'
+    | 'tailoredSections'
+    | 'propagation'
+    | 'finalizationFailed'
+    | 'target'
+    | 'libraryPass'
+    | 'libraryDiverged'
+  >;
 }
 
 export interface CompletePayloadInput {
@@ -118,9 +139,11 @@ function describeAbort(
 }
 
 /**
- * Derive the one completion payload from explicit outcomes. Carried-over
- * agents count as `unchanged` — this invocation wrote nothing for them and
- * their file is already current. `success` is true only for a run that
+ * Derive the one completion payload from explicit outcomes, so every count
+ * equals its rows in `agents`. Carried-over agents keep the status their
+ * earlier invocation settled with (`unchanged` for a current file, `kept` or
+ * `changed-since-preview` for a file left alone). A kept agent is settled,
+ * not failed. `success` is true only for a run that
  * completed with no failed agent; a paused or timed-out run is never a success
  * even when every agent it reached was written.
  */
@@ -150,12 +173,15 @@ export function buildCompletePayload(
   return {
     success:
       failure === null &&
+      abortReason === null &&
       (lifecycle === null || lifecycle === 'completed') &&
       failedCount === 0,
     outputDirectory: summary?.outputDirectory ?? input.outputDirectory,
     writtenCount: count('written'),
     unchangedCount: count('unchanged'),
     failedCount,
+    keptCount: count('kept'),
+    changedSincePreviewCount: count('changed-since-preview'),
     rejectedSections: agents.reduce((sum, a) => sum + a.rejectedSections, 0),
     tailoredSections: agents.reduce((sum, a) => sum + a.tailoredSections, 0),
     agents,
@@ -171,12 +197,29 @@ export function buildCompletePayload(
 @injectable()
 export class GenerationRunSupervisor {
   private activeController: AbortController | null = null;
+  private activeBinding: SetupGenerationRunBinding | null = null;
 
   constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
 
   /** True from launch until the completion payload has gone out. */
   get isActive(): boolean {
     return this.activeController !== null;
+  }
+
+  get binding(): SetupGenerationRunBinding | null {
+    return this.activeBinding;
+  }
+
+  abortBound(binding: SetupGenerationRunBinding, reason: string): boolean {
+    const active = this.activeBinding;
+    if (
+      !active ||
+      active.tabId !== binding.tabId ||
+      active.workspacePath !== binding.workspacePath ||
+      active.runId !== binding.runId
+    )
+      return false;
+    return this.abort(reason);
   }
 
   /**
@@ -203,6 +246,7 @@ export class GenerationRunSupervisor {
     }
     const controller = new AbortController();
     this.activeController = controller;
+    this.activeBinding = request.tabBinding ?? null;
     const startTime = Date.now();
     const timeoutMs = request.timeoutMs ?? GENERATION_TIMEOUT_MS;
     const watchdog = setTimeout(() => {
@@ -262,19 +306,57 @@ export class GenerationRunSupervisor {
       };
 
       if (request.onSettled) {
+        let finalizationFailed = false;
         try {
           await request.onSettled(settled);
         } catch (error: unknown) {
-          this.logger.warn('Post-settlement step failed; broadcasting anyway', {
-            error: error instanceof Error ? error.message : String(error),
-          });
+          finalizationFailed = true;
+          this.logger.error(
+            'Post-settlement step failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+          settled.payload = {
+            ...settled.payload,
+            success: false,
+            errors: settled.payload.success
+              ? ['Generation finalization failed. Please retry or resume.']
+              : settled.payload.errors,
+          };
         }
+        if (finalizationFailed) settled.resultDetails = { finalizationFailed };
       }
+      // Every run reports its result facts (target, Library pass, diverged
+      // copies) on completion (A4); only the tab binding is conditional.
+      const status = settled.payload.success
+        ? 'completed'
+        : abortReason === GENERATION_TIMEOUT_REASON
+          ? 'timed-out'
+          : abortReason === GENERATION_CANCEL_REASON
+            ? 'cancelled'
+            : 'failed';
+      settled.payload = {
+        ...settled.payload,
+        ...(request.tabBinding ? { tabBinding: request.tabBinding } : {}),
+        terminalStatus: status,
+        result: {
+          status,
+          success: settled.payload.success,
+          source: request.source ?? {
+            kind: 'workspace-discovery',
+            reason: 'missing',
+          },
+          effectiveProvider: request.effectiveProvider ?? 'unknown',
+          effectiveModel: request.effectiveModel ?? 'unknown',
+          enhancedPromptsUsed: request.enhancedPromptsUsed,
+          ...(settled.resultDetails ?? {}),
+        },
+      };
       await this.broadcastCompletion(request.broadcaster, settled.payload);
       return settled;
     } finally {
       clearTimeout(watchdog);
       this.activeController = null;
+      this.activeBinding = null;
     }
   }
 

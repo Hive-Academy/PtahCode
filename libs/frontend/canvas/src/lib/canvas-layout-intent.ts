@@ -1,14 +1,23 @@
 /** Gridstack column units in one rendered row. */
 export const GRID_COLUMNS = 12;
 
-/** Hard tile cap shared by the store and the persistence boundary. */
-export const MAX_CANVAS_TILES = 9;
+/**
+ * Hard tile cap shared by the store and the persistence boundary.
+ *
+ * Raised from 9 to 20 (TASK_2026_471). An older client whose schema still
+ * caps at 9 rejects a record written at this cap, reports `writable: false` and declines
+ * to overwrite, so the record survives rather than being truncated.
+ */
+export const MAX_CANVAS_TILES = 20;
 
 /** Gridstack row units a full tile occupies. */
 export const FULL_TILE_HEIGHT_UNITS = 6;
 
-/** Gridstack row units a compact tile occupies. */
-export const COMPACT_TILE_HEIGHT_UNITS = 2;
+/** Smallest height, in Gridstack row units, a compact tile may take. */
+export const MIN_COMPACT_TILE_HEIGHT_UNITS = 2;
+
+/** Largest compact height in legacy Gridstack row units. */
+export const MAX_COMPACT_TILE_HEIGHT_UNITS = FULL_TILE_HEIGHT_UNITS - 1;
 
 export const TILE_SPANS = ['third', 'half', 'two-thirds', 'full'] as const;
 export type TileSpan = (typeof TILE_SPANS)[number];
@@ -47,34 +56,74 @@ export interface TileIntent {
   readonly rowBreakBefore: boolean;
 }
 
-export type CanvasLayoutPreset = 'even-grid' | 'one-plus-two' | 'focus-plus-stack';
-
 /**
- * Transient height tier for one tile, derived from the owning tab's view mode
- * in `TabManagerService`. Never stored in `TileIntent` or persistence.
+ * One tile's transient view constraint. Never stored in `TileIntent` or
+ * canvas persistence. This module does not clamp `heightUnits`: the caller
+ * supplies the final value, and a tile without a constraint projects at
+ * `FULL_TILE_HEIGHT_UNITS`.
  */
-export type TileHeightTier = 'full' | 'compact';
-
-/** One tile's transient view constraint: id and height tier only. */
 export interface TileViewConstraint {
   readonly tabId: string;
-  readonly heightTier: TileHeightTier;
+  readonly compact: boolean;
+  readonly heightUnits: number;
 }
 
 /** Ordered transient view constraints; absent ids project as full. */
 export type TileViewConstraints = readonly TileViewConstraint[];
 
 /**
- * Stable fingerprint for an ordered constraint list: length-prefixed id and
- * tier. Gestures compare this string to detect a mid-gesture compact/full
- * change without depending on object identity.
+ * Stable fingerprint for an ordered constraint list: length-prefixed id, mode
+ * and height. Gestures compare this string to detect a mid-gesture view or
+ * height change without depending on object identity.
  */
 export function viewConstraintsFingerprint(
   constraints: TileViewConstraints,
 ): string {
   return constraints
-    .map((c) => `${c.tabId.length}:${c.tabId}=${c.heightTier}`)
+    .map(
+      (c) =>
+        `${c.tabId.length}:${c.tabId}=${c.compact ? 'c' : 'f'}${c.heightUnits}`,
+    )
     .join('|');
+}
+
+/** Structural equality over `(tabId, compact, heightUnits)`, in order. */
+export function sameViewConstraints(
+  a: TileViewConstraints,
+  b: TileViewConstraints,
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (constraint, index) =>
+        constraint.tabId === b[index].tabId &&
+        constraint.compact === b[index].compact &&
+        constraint.heightUnits === b[index].heightUnits,
+    )
+  );
+}
+
+/**
+ * Gridstack live-resize height bounds for one tile. A draggable compact tile
+ * gets the compact range. Every other tile gets explicit `undefined`, which
+ * Gridstack's `update()` assigns and `Utils.sanitizeMinMax` then deletes, so
+ * a tile returning to full sheds its old compact bounds.
+ */
+export function compactResizeBounds(compact: boolean): {
+  readonly minH: number | undefined;
+  readonly maxH: number | undefined;
+} {
+  return compact
+    ? {
+        minH: MIN_COMPACT_TILE_HEIGHT_UNITS,
+        maxH: MAX_COMPACT_TILE_HEIGHT_UNITS,
+      }
+    : { minH: undefined, maxH: undefined };
+}
+
+/** Ids of the compact tiles in a constraint list. */
+function compactIdsOf(constraints: TileViewConstraints): ReadonlySet<string> {
+  return new Set(constraints.filter((c) => c.compact).map((c) => c.tabId));
 }
 
 export interface PackedTile {
@@ -88,6 +137,14 @@ export interface TilePositionObservation {
   readonly y: number;
   readonly w: number;
   readonly h: number;
+}
+
+export function firstTileIdByOrder(
+  tiles: readonly Pick<TileIntent, 'tabId' | 'order'>[],
+): string | undefined {
+  return [...tiles].sort(
+    (a, b) => a.order - b.order || a.tabId.localeCompare(b.tabId),
+  )[0]?.tabId;
 }
 
 /** Complete projected geometry for one tile; concrete values are never stored. */
@@ -186,7 +243,7 @@ function clampCapacity(capacity: number): number {
     : 1;
 }
 
-/** Narrowest unit count that still keeps `MIN_TILE_WIDTH` at this capacity. */
+/** Narrowest unit count allocated to a tile at this capacity. */
 export function minimumUnitsFor(capacity: number): number {
   return Math.ceil(GRID_COLUMNS / clampCapacity(capacity));
 }
@@ -336,16 +393,18 @@ function apportion(
 }
 
 /**
- * Preferred width of every tile under the existing row packing, with compact
- * tiles as fixed participants at the responsive minimum and excluded from
- * auto-weight remainder sharing. Row membership follows `rowBreakBefore`,
+ * Preferred width of every tile under the existing row packing. A compact
+ * tile keeps an explicit span; a compact auto tile is a fixed participant at
+ * the responsive minimum, excluded from auto-weight remainder sharing
+ * (`effectiveUnits` already maps auto to that minimum). Row membership
+ * follows `rowBreakBefore`,
  * span overflow and the layout-focus flush, exactly as `packRows`.
  */
 function resolvePreferredWidths(
   tiles: readonly TileIntent[],
   capacity: number,
   layoutFocusTabId: string | null,
-  tierById: ReadonlyMap<string, TileHeightTier>,
+  compactIds: ReadonlySet<string>,
 ): ReadonlyMap<string, number> {
   const minimum = minimumUnitsFor(capacity);
   const widths = new Map<string, number>();
@@ -353,7 +412,7 @@ function resolvePreferredWidths(
   let used = 0;
   const flush = (): void => {
     if (current.length > 0) {
-      finishPreferredRow(current, capacity, minimum, tierById, widths);
+      finishPreferredRow(current, capacity, minimum, compactIds, widths);
     }
     current = [];
     used = 0;
@@ -365,11 +424,11 @@ function resolvePreferredWidths(
       widths.set(tile.tabId, GRID_COLUMNS);
       continue;
     }
-    const units =
-      tierById.get(tile.tabId) === 'compact'
-        ? minimum
-        : effectiveUnits(tile.width, capacity);
-    if (current.length > 0 && (tile.rowBreakBefore || used + units > GRID_COLUMNS)) {
+    const units = effectiveUnits(tile.width, capacity);
+    if (
+      current.length > 0 &&
+      (tile.rowBreakBefore || used + units > GRID_COLUMNS)
+    ) {
       flush();
     }
     current.push(tile);
@@ -384,29 +443,33 @@ function finishPreferredRow(
   row: readonly TileIntent[],
   capacity: number,
   minimum: number,
-  tierById: ReadonlyMap<string, TileHeightTier>,
+  compactIds: ReadonlySet<string>,
   widths: Map<string, number>,
 ): void {
   const autoWeights: number[] = [];
   let explicitUnits = 0;
   for (const tile of row) {
-    if (tierById.get(tile.tabId) === 'compact') {
-      explicitUnits += minimum;
-    } else if (tile.width.kind === 'auto') {
-      autoWeights.push(normalizeWeight(tile.width.weight));
-    } else {
+    if (tile.width.kind === 'span') {
       explicitUnits += effectiveUnits(tile.width, capacity);
+    } else if (compactIds.has(tile.tabId)) {
+      explicitUnits += minimum;
+    } else {
+      autoWeights.push(normalizeWeight(tile.width.weight));
     }
   }
-  const autoUnits = apportion(autoWeights, GRID_COLUMNS - explicitUnits, minimum);
+  const autoUnits = apportion(
+    autoWeights,
+    GRID_COLUMNS - explicitUnits,
+    minimum,
+  );
   let autoIndex = 0;
   for (const tile of row) {
-    if (tierById.get(tile.tabId) === 'compact') {
-      widths.set(tile.tabId, minimum);
-    } else if (tile.width.kind === 'auto') {
-      widths.set(tile.tabId, autoUnits[autoIndex++]);
-    } else {
+    if (tile.width.kind === 'span') {
       widths.set(tile.tabId, effectiveUnits(tile.width, capacity));
+    } else if (compactIds.has(tile.tabId)) {
+      widths.set(tile.tabId, minimum);
+    } else {
+      widths.set(tile.tabId, autoUnits[autoIndex++]);
     }
   }
 }
@@ -429,12 +492,12 @@ export function projectTileGeometry(
   const ordered = [...tiles].sort(
     (a, b) => a.order - b.order || a.tabId.localeCompare(b.tabId),
   );
-  const tierById = new Map(viewConstraints.map((c) => [c.tabId, c.heightTier]));
+  const constraintById = new Map(viewConstraints.map((c) => [c.tabId, c]));
   const preferred = resolvePreferredWidths(
     ordered,
     capacity,
     layoutFocusTabId,
-    tierById,
+    compactIdsOf(viewConstraints),
   );
   const minimum = minimumUnitsFor(capacity);
 
@@ -459,13 +522,14 @@ export function projectTileGeometry(
     if (tile.rowBreakBefore) {
       readingFloorY = Math.max(readingFloorY, ...skyline);
     }
-    const compact = tierById.get(tile.tabId) === 'compact';
-    const h = compact ? COMPACT_TILE_HEIGHT_UNITS : FULL_TILE_HEIGHT_UNITS;
+    const constraint = constraintById.get(tile.tabId);
+    const compact = constraint?.compact ?? false;
+    const h = constraint?.heightUnits ?? FULL_TILE_HEIGHT_UNITS;
     let candidates: readonly number[];
-    if (compact) {
-      candidates = [minimum];
-    } else if (tile.width.kind === 'span') {
+    if (tile.width.kind === 'span') {
       candidates = [effectiveUnits(tile.width, capacity)];
+    } else if (compact) {
+      candidates = [minimum];
     } else {
       const preferredWidth = preferred.get(tile.tabId) ?? minimum;
       const contraction: number[] = [];
@@ -511,50 +575,13 @@ export function totalExtentOf(
 }
 
 /**
- * Rewrite width, order and row breaks for a durable preset. `focusedTabId`
- * selects the lead tile of `focus-plus-stack`; the first tile leads otherwise.
- */
-export function projectPreset(
-  tiles: readonly TileIntent[],
-  preset: CanvasLayoutPreset,
-  focusedTabId: string | null,
-): readonly TileIntent[] {
-  const ordered = logicalRows(tiles).flat();
-  if (ordered.length === 0) return ordered;
-  if (preset === 'even-grid') {
-    return densify(
-      ordered.map((tile, index) => ({
-        ...tile,
-        width: DEFAULT_TILE_WIDTH,
-        rowBreakBefore: index % 3 === 0,
-      })),
-    );
-  }
-  const lead =
-    (preset === 'focus-plus-stack'
-      ? ordered.find((tile) => tile.tabId === focusedTabId)
-      : undefined) ?? ordered[0];
-  const rest = ordered.filter((tile) => tile !== lead);
-  const full: TileWidthIntent = { kind: 'span', span: 'full' };
-  const half: TileWidthIntent = { kind: 'span', span: 'half' };
-  return densify([
-    { ...lead, width: full, rowBreakBefore: false },
-    ...rest.map((tile, index) => ({
-      ...tile,
-      width: index % 2 === 0 && index === rest.length - 1 ? full : half,
-      rowBreakBefore: index % 2 === 0,
-    })),
-  ]);
-}
-
-/**
  * Translate a complete post-drag Gridstack observation back to logical intent.
  * Observations carry full `(x, y, w, h)`; each `h` must match the tile's
- * projected height tier. Equal `y` no longer identifies a logical row, so at
- * capacity 2/3 the break mask is reconstructed by bounded enumeration: every
+ * projected height (its constraint's `heightUnits`, full when absent). Equal
+ * `y` no longer identifies a logical row, so at capacity 2/3 the break mask is reconstructed by bounded enumeration: every
  * candidate `rowBreakBefore` mask over the observed `(y, x, tabId)` order is
  * run through the same pure skyline projector. Gridstack does not
- * re-apportion untouched tiles mid-gesture, so a full-tier auto tile matches
+ * re-apportion untouched tiles mid-gesture, so a full auto tile matches
  * the candidate projection on `y` and `h` only — its `x`/`w` are re-derived
  * when the committed intent is projected again. Named spans and compact
  * tiles keep the exact `(x, y, w, h)` match, and every tile's `y` is always
@@ -579,11 +606,9 @@ export function projectDragIntent(
     return null;
   }
 
-  const tierById = new Map(viewConstraints.map((c) => [c.tabId, c.heightTier]));
+  const constraintById = new Map(viewConstraints.map((c) => [c.tabId, c]));
   const expectedHeightOf = (tabId: string): number =>
-    tierById.get(tabId) === 'compact'
-      ? COMPACT_TILE_HEIGHT_UNITS
-      : FULL_TILE_HEIGHT_UNITS;
+    constraintById.get(tabId)?.heightUnits ?? FULL_TILE_HEIGHT_UNITS;
 
   const seen = new Set<string>();
   for (const observation of observations) {
@@ -607,7 +632,11 @@ export function projectDragIntent(
   }
   for (let index = 0; index < observations.length; index++) {
     const a = observations[index];
-    for (let otherIndex = index + 1; otherIndex < observations.length; otherIndex++) {
+    for (
+      let otherIndex = index + 1;
+      otherIndex < observations.length;
+      otherIndex++
+    ) {
       const b = observations[otherIndex];
       if (
         a.x < b.x + b.w &&
@@ -664,7 +693,9 @@ export function projectDragIntent(
   }
 
   const count = observed.length;
-  const priorBreaks = observed.map((item) => intentOf(item.tabId).rowBreakBefore);
+  const priorBreaks = observed.map(
+    (item) => intentOf(item.tabId).rowBreakBefore,
+  );
   const observedByTabId = new Map(observed.map((item) => [item.tabId, item]));
   let bestBreaks: boolean[] | null = null;
   let bestHamming = 0;
@@ -689,15 +720,15 @@ export function projectDragIntent(
         exact = false;
         break;
       }
-      // Gridstack leaves untouched auto tiles at their pre-drag widths, so a
-      // Full-tier auto tiles and the actively dragged tile match on row
+      // Gridstack leaves untouched auto tiles at their pre-drag widths, so
+      // full auto tiles and the actively dragged tile match on row
       // placement only; Gridstack may retain a transient x/w for either until
       // committed intent is projected again. Unmoved named/compact tiles keep
       // exact x/w, and y/h are strict for every tile.
       const horizontalPositionIsTransient =
         geometry.tabId === draggedId ||
         (intentOf(geometry.tabId).width.kind === 'auto' &&
-          tierById.get(geometry.tabId) !== 'compact');
+          !(constraintById.get(geometry.tabId)?.compact ?? false));
       if (
         !horizontalPositionIsTransient &&
         (item.x !== geometry.x || item.w !== geometry.w)

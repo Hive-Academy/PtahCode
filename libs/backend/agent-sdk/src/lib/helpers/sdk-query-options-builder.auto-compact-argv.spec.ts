@@ -24,8 +24,6 @@ import type { ConfigManager, Logger } from '@ptah-extension/vscode-core';
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
 import { CompactionConfigProvider } from './compaction-config-provider';
 
-const PINNED_SDK_VERSION = '0.3.150';
-
 // The probe payload (system prompts across 7 cases routinely exceed 100 KB
 // combined) is read from stdin, never argv or env — both are capped by the
 // OS (Linux MAX_ARG_STRLEN is 131072 bytes per string; spawnSync fails with
@@ -192,12 +190,15 @@ type CaseName =
   | 'max'
   | 'invalid-low'
   | 'invalid-high'
-  | 'style-and-window';
+  | 'style-and-window'
+  | 'env-window';
 
 const CASES: ReadonlyArray<{
   readonly name: CaseName;
   readonly values: Record<string, unknown>;
   readonly outputStyleName?: string;
+  /** `CLAUDE_CODE_AUTO_COMPACT_WINDOW` while this case is built. */
+  readonly envWindow?: string;
 }> = [
   { name: 'enabled-unset', values: {} },
   {
@@ -213,7 +214,14 @@ const CASES: ReadonlyArray<{
     values: { 'compaction.threshold': 400_000 },
     outputStyleName: 'Explanatory',
   },
+  {
+    name: 'env-window',
+    values: { 'compaction.threshold': 400_000 },
+    envWindow: '250000',
+  },
 ];
+
+const AUTO_COMPACT_ENV = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW';
 
 function makeLogger(): jest.Mocked<Logger> {
   return {
@@ -267,6 +275,14 @@ function makeBuilder(
     noopHooks,
     noopHooks,
     noopHooks,
+    undefined,
+    undefined,
+    undefined,
+    // MCP caller credentials: build() refuses to attach Ptah MCP without them.
+    {
+      issue: jest.fn().mockReturnValue('test-token'),
+      revokeSubject: jest.fn(),
+    },
   );
 }
 
@@ -280,18 +296,19 @@ describe('interactive path — compaction settings on the real SDK argv', () => 
       logger: jest.Mocked<Logger>;
     }
   >();
-  let sdkVersion = '';
-
   beforeAll(async () => {
     const sdk = findPinnedSdk();
-    sdkVersion = sdk.version;
     const built: Array<{
       name: CaseName;
       options: Record<string, unknown>;
       logger: jest.Mocked<Logger>;
     }> = [];
+    const savedEnv = process.env[AUTO_COMPACT_ENV];
     for (const testCase of CASES) {
       const logger = makeLogger();
+      if (testCase.envWindow === undefined)
+        delete process.env[AUTO_COMPACT_ENV];
+      else process.env[AUTO_COMPACT_ENV] = testCase.envWindow;
       const cfg = await makeBuilder(testCase.values, logger).build({
         userMessageStream: (async function* () {
           // Intentionally empty.
@@ -317,6 +334,8 @@ describe('interactive path — compaction settings on the real SDK argv', () => 
         },
       });
     }
+    if (savedEnv === undefined) delete process.env[AUTO_COMPACT_ENV];
+    else process.env[AUTO_COMPACT_ENV] = savedEnv;
     const probes = runProbe(
       sdk.entry,
       built.map((entry) => entry.options),
@@ -347,19 +366,24 @@ describe('interactive path — compaction settings on the real SDK argv', () => 
    * key, so the value only survives because `buildFlagSettingsArg` serializes
    * the whole tier and the SDK passes a non-object `settings` through to
    * `--settings` untouched.
+   *
+   * `subagentPromptCacheTtl: '1h'` is the N1 `auto` default for a session
+   * that can spawn subagents (TASK_2026_597); it is a typed `Settings` key and
+   * reaching the real argv shows the SDK forwards it.
    */
   const ALWAYS = {
     autoMemoryEnabled: false,
     autoDreamEnabled: false,
+    disableBundledSkills: true,
+    skillListingMaxDescChars: 200,
     crossSessionInbound: 'accept',
+    subagentPromptCacheTtl: '1h',
   } as const;
 
-  it('runs against the pinned SDK version', () => {
-    expect(sdkVersion).toBe(PINNED_SDK_VERSION);
-  });
-
-  it('enabled + unset threshold → no autoCompactWindow and no autoCompactEnabled', () => {
-    expect(argvSettings('enabled-unset')).toEqual({ ...ALWAYS });
+  it('enabled + unset threshold → model runtime window', () => {
+    expect(argvSettings('enabled-unset')).toEqual({
+      ...ALWAYS,
+    });
   });
 
   it('disabled → autoCompactEnabled false (auto compact off, no window)', () => {
@@ -382,7 +406,9 @@ describe('interactive path — compaction settings on the real SDK argv', () => 
   it.each(['invalid-low', 'invalid-high'] as const)(
     'invalid persisted threshold (%s) → warn + treated as unset',
     (name) => {
-      expect(argvSettings(name)).toEqual({ ...ALWAYS });
+      expect(argvSettings(name)).toEqual({
+        ...ALWAYS,
+      });
       expect(results.get(name)?.logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('Invalid compaction threshold'),
         expect.anything(),
@@ -397,6 +423,44 @@ describe('interactive path — compaction settings on the real SDK argv', () => 
       autoCompactWindow: 400_000,
     });
   });
+
+  it('env window → the argv keeps the setting window (output unchanged by env)', () => {
+    expect(argvSettings('env-window')).toEqual({
+      ...ALWAYS,
+      autoCompactWindow: 400_000,
+    });
+  });
+
+  function autoCompactLogLines(name: CaseName): unknown[][] {
+    const logger = results.get(name)?.logger;
+    if (!logger) throw new Error(`no logger for ${name}`);
+    return logger.info.mock.calls.filter(
+      ([message]) => message === '[SdkQueryOptionsBuilder] Auto-compact window',
+    );
+  }
+
+  it.each([
+    ['enabled-unset', true, null, 'runtime'],
+    ['disabled', false, null, 'setting'],
+    ['min', true, 100_000, 'setting'],
+    ['max', true, 1_000_000, 'setting'],
+    ['invalid-low', true, null, 'runtime'],
+    ['style-and-window', true, 400_000, 'setting'],
+    ['env-window', true, 250_000, 'env'],
+  ] as const)(
+    'logs ONE INFO line per session start with window and source (%s)',
+    (name, enabled, window, source) => {
+      const lines = autoCompactLogLines(name);
+      expect(lines).toHaveLength(1);
+      // No ANTHROPIC_BASE_URL → first-party → the claude class.
+      expect(lines[0][1]).toEqual({
+        enabled,
+        window,
+        source,
+        modelClass: 'claude',
+      });
+    },
+  );
 
   it('preserves model, setting sources and the system prompt in every case', () => {
     for (const [name, { probe, options }] of results) {

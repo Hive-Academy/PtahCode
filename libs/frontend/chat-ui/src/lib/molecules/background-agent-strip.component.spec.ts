@@ -11,11 +11,11 @@ function entry(
 ): BackgroundAgentStripEntry {
   return {
     name: overrides.id,
+    origin: 'foreground',
     status: 'running',
     steerable: false,
     stoppable: false,
     canBackground: false,
-    canViewTranscript: false,
     ...overrides,
   };
 }
@@ -100,34 +100,90 @@ describe('BackgroundAgentStripComponent', () => {
     expect(query('[data-test="agent-strip-toggle"]')).toBeNull();
   });
 
+  describe('budget-monitor stop', () => {
+    it('labels the row and shows the full notice as its tooltip', () => {
+      render([
+        entry({
+          id: 'b',
+          origin: 'background',
+          status: 'stopped',
+          description: 'Reading files',
+          stoppedBy: 'budget-monitor',
+          stopReason: 'Ptah stopped `b`: budget. The user did not stop it.',
+        }),
+      ]);
+      expand();
+
+      expect(text('[data-test="agent-strip-status-line"]')).toBe(
+        'Stopped by Ptah budget monitor',
+      );
+      const focus = el('[data-test="agent-strip-focus"]');
+      expect(focus.getAttribute('title')).toBe(
+        'b — Stopped by Ptah budget monitor\n' +
+          'Ptah stopped `b`: budget. The user did not stop it.',
+      );
+      expect(focus.getAttribute('aria-label')).toContain(
+        'Stopped by Ptah budget monitor',
+      );
+    });
+
+    it('keeps the plain Stopped label for a user stop', () => {
+      render([entry({ id: 'u', origin: 'background', status: 'stopped' })]);
+      expand();
+
+      expect(text('[data-test="agent-strip-status-line"]')).toBe('Stopped');
+      expect(el('[data-test="agent-strip-focus"]').getAttribute('title')).toBe(
+        'u — Stopped',
+      );
+    });
+  });
+
   describe('summary row', () => {
-    it('counts each status bucket and omits zero buckets', () => {
+    // TASK_2026_533: the strip lists a DIFFERENT population from the session
+    // AGENTS chip (the backend's lifetime count of unique subagents). It must
+    // name the population it shows instead of calling every entry an agent.
+    it('labels five completed background entries as five background', () => {
+      render(
+        ['a', 'b', 'c', 'd', 'e'].map((id) =>
+          entry({ id, origin: 'background', status: 'completed' }),
+        ),
+      );
+      expect(text('[data-test="agent-strip-summary"]')).toBe(
+        '5 background · 5 done',
+      );
+    });
+
+    it('labels both populations explicitly for mixed entries', () => {
+      render([
+        entry({ id: 'a', origin: 'background', status: 'background' }),
+        entry({ id: 'b', origin: 'background', status: 'completed' }),
+        entry({ id: 'c', origin: 'background', status: 'completed' }),
+        entry({ id: 'd', origin: 'foreground', status: 'running' }),
+        entry({ id: 'e', origin: 'foreground', status: 'running' }),
+      ]);
+      expect(text('[data-test="agent-strip-summary"]')).toBe(
+        '3 background · 2 foreground · 3 running · 2 done',
+      );
+    });
+
+    it('labels foreground-only entries as foreground', () => {
       render([
         entry({ id: 'a', status: 'running' }),
         entry({ id: 'b', status: 'running' }),
-        entry({ id: 'c', status: 'running' }),
-        entry({ id: 'd', status: 'background' }),
       ]);
       expect(text('[data-test="agent-strip-summary"]')).toBe(
-        '4 agents · 3 running · 1 background',
+        '2 foreground · 2 running',
       );
     });
 
     it('includes completed, failed and stopped counts when present', () => {
       render([
-        entry({ id: 'a', status: 'completed' }),
-        entry({ id: 'b', status: 'error' }),
-        entry({ id: 'c', status: 'stopped' }),
+        entry({ id: 'a', origin: 'background', status: 'completed' }),
+        entry({ id: 'b', origin: 'background', status: 'error' }),
+        entry({ id: 'c', origin: 'background', status: 'stopped' }),
       ]);
       expect(text('[data-test="agent-strip-summary"]')).toBe(
-        '3 agents · 1 done · 1 failed · 1 stopped',
-      );
-    });
-
-    it('uses the singular for one agent', () => {
-      render([entry({ id: 'a', status: 'background' })]);
-      expect(text('[data-test="agent-strip-summary"]')).toBe(
-        '1 agent · 1 background',
+        '3 background · 1 done · 1 failed · 1 stopped',
       );
     });
   });
@@ -210,23 +266,6 @@ describe('BackgroundAgentStripComponent', () => {
       steerable: true,
       stoppable: true,
       canBackground: true,
-      canViewTranscript: true,
-    });
-
-    it('lists only the actions the capability flags allow', () => {
-      render([
-        entry({ id: 'b', status: 'background', canViewTranscript: true }),
-      ]);
-      expand();
-      const row = openMenu('b');
-      expect(
-        row.querySelector('[data-test="agent-menu-transcript"]'),
-      ).not.toBeNull();
-      expect(row.querySelector('[data-test="agent-menu-steer"]')).toBeNull();
-      expect(
-        row.querySelector('[data-test="agent-menu-background"]'),
-      ).toBeNull();
-      expect(row.querySelector('[data-test="agent-menu-stop"]')).toBeNull();
     });
 
     it('does not announce the action panel as a listbox', () => {
@@ -243,7 +282,6 @@ describe('BackgroundAgentStripComponent', () => {
     });
 
     it.each([
-      ['agent-menu-transcript', 'viewTranscript'],
       ['agent-menu-background', 'sendToBackground'],
       ['agent-menu-stop', 'stop'],
     ] as const)('%s emits %s and closes the menu', (testId, outputName) => {

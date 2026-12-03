@@ -11,7 +11,7 @@
  *     RpcHandler.
  *
  *   - `ptahCli:list`: returns the registry's `listAgents()` output as-is
- *     under `{ agents }`. A registry throw re-throws to the RPC boundary
+ *     under `{ agents }`. A registry throw becomes fixed public text at the RPC boundary
  *     (the UI surfaces this as a generic failure — it does NOT silently
  *     return an empty list).
  *
@@ -32,11 +32,11 @@
  *     structured negatives). Only actual throws are caught and mapped to
  *     `{ success: false, error }`.
  *
- *   - `ptahCli:listModels`: looks up the agent by id, resolves its
- *     provider via `getAnthropicProvider`, and maps the provider's static
- *     model list into the response. Missing agent / missing provider both
- *     return a structured error (never throw). `isStatic` reflects whether
- *     the provider has a dynamic `modelsEndpoint`.
+ *   - `ptahCli:listModels`: looks up the agent by id, reads its key by the
+ *     registry's credential-source rule, and maps
+ *     `ProviderModelsService.fetchModels` onto `{ models, source,
+ *     failureReason?, error? }`. Missing agent / missing provider both
+ *     return a structured error with `source: 'unavailable'` (never throw).
  *
  * Mocking posture: direct constructor injection, narrow
  * `jest.Mocked<Pick<T,...>>` surfaces, no `as any` casts, no tsyringe
@@ -133,6 +133,7 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
 }));
 
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
+import { RpcUserError } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   createMockSentryService,
@@ -140,7 +141,15 @@ import {
   type MockSentryService,
 } from '@ptah-extension/vscode-core/testing';
 import type { PtahCliRegistry } from '@ptah-extension/cli-agent-runtime';
-import type { PtahCliSummary } from '@ptah-extension/shared';
+import type { ProviderModelsService } from '@ptah-extension/auth-providers';
+import {
+  modelListErrorText,
+  modelListNoticeText,
+} from '@ptah-extension/shared';
+import type {
+  CliAdapterManifest,
+  PtahCliSummary,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -173,7 +182,26 @@ function createMockPtahCliRegistry(): MockPtahCliRegistry {
   };
 }
 
-function makeSummary(overrides: Partial<PtahCliSummary> = {}): PtahCliSummary {
+const manifest: CliAdapterManifest = {
+  messaging: {
+    steer: { state: 'unsupported', reason: 'Unavailable in this fixture.' },
+    interrupt: { state: 'unsupported', reason: 'Unavailable in this fixture.' },
+    continuation: { state: 'supported' },
+    resume: { state: 'supported' },
+  },
+  roleChannel: 'task-prompt',
+  permissionModes: {},
+  networkModes: {
+    allow: { state: 'supported' },
+    deny: { state: 'unsupported', reason: 'Unavailable in this fixture.' },
+  },
+  limitReader: { state: 'no-reliable-source', reason: 'No fixture reader.' },
+  mcp: { state: 'unsupported', reason: 'No fixture transport.' },
+};
+
+function makeSummary(
+  overrides: Partial<PtahCliSummary> = {},
+): PtahCliSummary & { manifest: CliAdapterManifest } {
   return {
     id: 'agent-1',
     name: 'Test Agent',
@@ -184,6 +212,7 @@ function makeSummary(overrides: Partial<PtahCliSummary> = {}): PtahCliSummary {
     status: 'available',
     enabled: true,
     modelCount: 3,
+    manifest,
     ...overrides,
   };
 }
@@ -198,6 +227,8 @@ interface Harness {
   rpcHandler: MockRpcHandler;
   registry: MockPtahCliRegistry;
   sentry: MockSentryService;
+  providerModels: jest.Mocked<Pick<ProviderModelsService, 'fetchModels'>>;
+  authSecrets: { getCredential: jest.Mock; getProviderKey: jest.Mock };
 }
 
 function makeHarness(): Harness {
@@ -205,15 +236,36 @@ function makeHarness(): Harness {
   const rpcHandler = createMockRpcHandler();
   const registry = createMockPtahCliRegistry();
   const sentry = createMockSentryService();
+  const providerModels: Harness['providerModels'] = {
+    fetchModels: jest.fn().mockResolvedValue({
+      models: [],
+      totalCount: 0,
+      source: 'live',
+    }),
+  };
+  const authSecrets = {
+    getCredential: jest.fn().mockResolvedValue(undefined),
+    getProviderKey: jest.fn().mockResolvedValue(undefined),
+  };
 
   const handlers = new PtahCliRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
     registry as unknown as PtahCliRegistry,
     sentry as unknown as SentryService,
+    providerModels,
+    authSecrets,
   );
 
-  return { handlers, logger, rpcHandler, registry, sentry };
+  return {
+    handlers,
+    logger,
+    rpcHandler,
+    registry,
+    sentry,
+    providerModels,
+    authSecrets,
+  };
 }
 
 async function call<TResult>(
@@ -274,9 +326,41 @@ describe('PtahCliRpcHandlers', () => {
       expect(result.agents).toEqual(fixture);
     });
 
-    it('re-throws registry errors to the RPC boundary (captured to Sentry)', async () => {
+    it('preserves an existing public RpcUserError after reporting the failure', async () => {
       const h = makeHarness();
-      h.registry.listAgents.mockRejectedValue(new Error('registry offline'));
+      const error = new RpcUserError(
+        'Sign in to load the CLI agents.',
+        'AUTH_REQUIRED',
+      );
+      h.registry.listAgents.mockRejectedValue(error);
+      h.handlers.register();
+
+      const handler = h.rpcHandler.__handlers().get('ptahCli:list');
+      expect(handler).toBeDefined();
+      await expect(handler?.({})).rejects.toBe(error);
+      expect(h.logger.error).toHaveBeenCalledWith('RPC: ptahCli:list failed', {
+        errorType: 'RpcUserError',
+      });
+      expect(h.sentry.captureException).toHaveBeenCalledTimes(1);
+
+      const response = await h.rpcHandler.handleMessage({
+        method: 'ptahCli:list',
+        params: {},
+        correlationId: 'corr-public',
+      });
+      expect(response).toEqual({
+        success: false,
+        error: error.message,
+        errorCode: 'AUTH_REQUIRED',
+        correlationId: 'corr-public',
+      });
+    });
+
+    it('returns fixed public text at the RPC boundary for registry errors', async () => {
+      const h = makeHarness();
+      h.registry.listAgents.mockRejectedValue(
+        new Error('registry offline sk-test-FAKEKEY123'),
+      );
       h.handlers.register();
 
       const response = await h.rpcHandler.handleMessage({
@@ -286,7 +370,9 @@ describe('PtahCliRpcHandlers', () => {
       });
 
       expect(response.success).toBe(false);
-      expect(response.error).toBe('registry offline');
+      expect(response.error).toBe('Could not load the CLI agents.');
+      expect(JSON.stringify(response)).not.toContain('registry offline');
+      expect(JSON.stringify(response)).not.toContain('sk-test-FAKEKEY123');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
   });
@@ -316,6 +402,7 @@ describe('PtahCliRpcHandlers', () => {
         'My Agent',
         'z-ai',
         'sk-test',
+        undefined,
       );
       expect(result.success).toBe(true);
       expect(result.agent).toEqual(created);
@@ -335,7 +422,7 @@ describe('PtahCliRpcHandlers', () => {
       );
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('Unknown provider: xyz');
+      expect(result.error).toBe('Could not create the Ptah CLI agent.');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
   });
@@ -410,7 +497,7 @@ describe('PtahCliRpcHandlers', () => {
       );
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('Agent not found: a1');
+      expect(result.error).toBe('Could not save the Ptah CLI agent.');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
   });
@@ -444,7 +531,7 @@ describe('PtahCliRpcHandlers', () => {
       );
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('disk full');
+      expect(result.error).toBe('Could not delete the Ptah CLI agent.');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
   });
@@ -505,7 +592,7 @@ describe('PtahCliRpcHandlers', () => {
       );
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('network down');
+      expect(result.error).toBe('Could not test the connection.');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
   });
@@ -515,41 +602,156 @@ describe('PtahCliRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('ptahCli:listModels', () => {
-    it('returns { success=false-ish, error } when the agent id is unknown', async () => {
+    type ListResult = {
+      models: Array<{ id: string; name: string }>;
+      source?: string;
+      failureReason?: string;
+      savedAt?: number;
+      notice?: string;
+      error?: string;
+    };
+    const liveRow = {
+      id: 'vendor/model-a',
+      name: 'Model A',
+      description: '',
+      contextLength: 128000,
+      supportsToolUse: true,
+    };
+
+    it('returns the not-found text with source unavailable when the agent id is unknown', async () => {
       const h = makeHarness();
       h.registry.listAgents.mockResolvedValue([makeSummary({ id: 'other' })]);
       h.handlers.register();
 
-      const result = await call<{
-        models: unknown[];
-        isStatic: boolean;
-        error?: string;
-      }>(h, 'ptahCli:listModels', { id: 'missing' });
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'missing',
+      });
 
-      expect(result.models).toEqual([]);
-      expect(result.isStatic).toBe(true);
-      expect(result.error).toBe('Agent not found');
+      expect(result).toEqual({
+        models: [],
+        source: 'unavailable',
+        error: 'Agent not found',
+      });
+      expect(h.providerModels.fetchModels).not.toHaveBeenCalled();
     });
 
-    it('returns the provider static model list for a known agent (registry provider)', async () => {
-      // 'openrouter' is a well-known provider in ANTHROPIC_PROVIDERS — we
-      // assert only that static models come back and that the flag
-      // correctly reflects "this provider has a dynamic endpoint".
+    it('lists the live catalog through the chain with the agent key', async () => {
       const h = makeHarness();
       h.registry.listAgents.mockResolvedValue([
         makeSummary({ id: 'a1', providerId: 'openrouter' }),
       ]);
+      h.authSecrets.getProviderKey.mockResolvedValue('agent-key');
+      h.providerModels.fetchModels.mockResolvedValue({
+        models: [liveRow],
+        totalCount: 1,
+        source: 'live',
+      });
       h.handlers.register();
 
-      const result = await call<{
-        models: Array<{ id: string; name: string }>;
-        isStatic: boolean;
-        error?: string;
-      }>(h, 'ptahCli:listModels', { id: 'a1' });
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'a1',
+      });
 
+      expect(h.authSecrets.getProviderKey).toHaveBeenCalledWith('ptahCli.a1');
+      expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
+      expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
+        'openrouter',
+        'agent-key',
+        false,
+      );
+      expect(result).toEqual({
+        models: [
+          {
+            id: 'vendor/model-a',
+            name: 'Model A',
+            description: '',
+            contextLength: 128000,
+          },
+        ],
+        source: 'live',
+      });
+    });
+
+    it('reads the host API key for a shared-connection Claude API lane', async () => {
+      const h = makeHarness();
+      h.registry.listAgents.mockResolvedValue([
+        makeSummary({
+          id: 'a1',
+          providerId: 'anthropic-api',
+          credentialSource: 'shared-connection',
+        }),
+      ]);
+      h.authSecrets.getCredential.mockResolvedValue('host-key');
+      h.handlers.register();
+
+      await call<ListResult>(h, 'ptahCli:listModels', { id: 'a1' });
+
+      expect(h.authSecrets.getCredential).toHaveBeenCalledWith('apiKey');
+      expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+      expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
+        'anthropic-api',
+        'host-key',
+        false,
+      );
+    });
+
+    it('passes null when no key is stored and maps unavailable to the fixed error', async () => {
+      const h = makeHarness();
+      h.registry.listAgents.mockResolvedValue([
+        makeSummary({ id: 'a1', providerId: 'openrouter' }),
+      ]);
+      h.authSecrets.getProviderKey.mockResolvedValue('   ');
+      h.providerModels.fetchModels.mockResolvedValue({
+        models: [],
+        totalCount: 0,
+        source: 'unavailable',
+        failureReason: 'no-key',
+      });
+      h.handlers.register();
+
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'a1',
+      });
+
+      expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
+        'openrouter',
+        null,
+        false,
+      );
+      expect(result).toEqual({
+        models: [],
+        source: 'unavailable',
+        failureReason: 'no-key',
+        error: modelListErrorText('no-key', 'OpenRouter'),
+      });
+    });
+
+    it('returns a persisted list with its failure reason', async () => {
+      const h = makeHarness();
+      h.registry.listAgents.mockResolvedValue([
+        makeSummary({ id: 'a1', providerId: 'openrouter' }),
+      ]);
+      h.providerModels.fetchModels.mockResolvedValue({
+        models: [liveRow],
+        totalCount: 1,
+        source: 'persisted',
+        failureReason: 'network',
+        savedAt: 1,
+      });
+      h.handlers.register();
+
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'a1',
+      });
+
+      expect(result.source).toBe('persisted');
+      expect(result.failureReason).toBe('network');
+      expect(result.models.map((m) => m.id)).toEqual(['vendor/model-a']);
       expect(result.error).toBeUndefined();
-      // OpenRouter has a dynamic modelsEndpoint, so isStatic MUST be false.
-      expect(result.isStatic).toBe(false);
+      expect(result.savedAt).toBe(1);
+      expect(result.notice).toBe(
+        modelListNoticeText('network', 'OpenRouter', 1),
+      );
     });
 
     it('returns an error when the provider lookup fails', async () => {
@@ -562,15 +764,15 @@ describe('PtahCliRpcHandlers', () => {
       ]);
       h.handlers.register();
 
-      const result = await call<{
-        models: unknown[];
-        isStatic: boolean;
-        error?: string;
-      }>(h, 'ptahCli:listModels', { id: 'a1' });
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'a1',
+      });
 
-      expect(result.models).toEqual([]);
-      expect(result.isStatic).toBe(true);
-      expect(result.error).toBe('Provider not found');
+      expect(result).toEqual({
+        models: [],
+        source: 'unavailable',
+        error: 'Provider not found',
+      });
     });
 
     it('captures exceptions from registry.listAgents to Sentry and returns error', async () => {
@@ -578,16 +780,186 @@ describe('PtahCliRpcHandlers', () => {
       h.registry.listAgents.mockRejectedValue(new Error('kaboom'));
       h.handlers.register();
 
-      const result = await call<{
-        models: unknown[];
-        isStatic: boolean;
-        error?: string;
-      }>(h, 'ptahCli:listModels', { id: 'a1' });
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'a1',
+      });
 
       expect(result.models).toEqual([]);
-      expect(result.isStatic).toBe(true);
-      expect(result.error).toBe('kaboom');
+      expect(result.source).toBe('unavailable');
+      expect(result.error).toBe('Could not load the model list.');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
+
+    it('never puts the agent key into a log line or the result', async () => {
+      const h = makeHarness();
+      h.registry.listAgents.mockResolvedValue([
+        makeSummary({ id: 'a1', providerId: 'openrouter' }),
+      ]);
+      h.authSecrets.getProviderKey.mockResolvedValue('sk-agent-SECRET');
+      h.handlers.register();
+
+      const result = await call<ListResult>(h, 'ptahCli:listModels', {
+        id: 'a1',
+      });
+
+      const logged = JSON.stringify([
+        h.logger.debug.mock.calls,
+        h.logger.info.mock.calls,
+        h.logger.warn.mock.calls,
+        h.logger.error.mock.calls,
+      ]);
+      expect(logged).not.toContain('sk-agent-SECRET');
+      expect(JSON.stringify(result)).not.toContain('sk-agent-SECRET');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Batch 12b: no raw error text in any RPC result
+  // -------------------------------------------------------------------------
+
+  describe('outer catches never return the thrown error text (Batch 12b)', () => {
+    const FAKE_KEY = 'sk-test-FAKEKEY123';
+    const FAKE_PATH = 'C:\\Users\\someone\\.ptah\\settings.json';
+    const leakyError = () =>
+      new Error(`write ${FAKE_PATH} failed for key ${FAKE_KEY}`);
+
+    it.each<[string, (h: Harness) => void, Record<string, unknown>, string]>([
+      [
+        'ptahCli:create',
+        (h) => h.registry.createAgent.mockRejectedValue(leakyError()),
+        { name: 'A', providerId: 'z-ai', apiKey: FAKE_KEY },
+        'Could not create the Ptah CLI agent.',
+      ],
+      [
+        'ptahCli:update',
+        (h) => h.registry.updateAgent.mockRejectedValue(leakyError()),
+        { id: 'a1', apiKey: FAKE_KEY },
+        'Could not save the Ptah CLI agent.',
+      ],
+      [
+        'ptahCli:delete',
+        (h) => h.registry.deleteAgent.mockRejectedValue(leakyError()),
+        { id: 'a1' },
+        'Could not delete the Ptah CLI agent.',
+      ],
+      [
+        'ptahCli:testConnection',
+        (h) => h.registry.testConnection.mockRejectedValue(leakyError()),
+        { id: 'a1' },
+        'Could not test the connection.',
+      ],
+      [
+        'ptahCli:listModels',
+        (h) => h.registry.listAgents.mockRejectedValue(leakyError()),
+        { id: 'a1' },
+        'Could not load the model list.',
+      ],
+    ])(
+      '%s returns fixed text and no key or path',
+      async (method, arrange, params, fixed) => {
+        const h = makeHarness();
+        arrange(h);
+        h.handlers.register();
+
+        const response = await h.rpcHandler.handleMessage({
+          method,
+          params,
+          correlationId: 'corr-leak',
+        });
+
+        const serialized = JSON.stringify(response);
+        expect(serialized).not.toContain(FAKE_KEY);
+        expect(serialized).not.toContain('someone');
+        expect(serialized).not.toContain('settings.json');
+        expect((response.data as { error?: string }).error).toBe(fixed);
+        // Sentry still gets a capture for diagnosis, by error type only.
+        expect(h.sentry.captureException).toHaveBeenCalledWith(
+          expect.objectContaining({ message: `${method} failed (Error)` }),
+          expect.anything(),
+        );
+      },
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // Final review S-1: the thrown text never reaches the log or Sentry
+  // -------------------------------------------------------------------------
+
+  describe('a thrown error carrying the key never reaches the logger or Sentry (final review S-1)', () => {
+    const FAKE_KEY = 'sk-test-FAKEKEY123';
+    const leakyError = () =>
+      new Error(`registry rejected request with key ${FAKE_KEY}`);
+
+    /** Every logger call and Sentry capture, Error messages and stacks included. */
+    function diagnostics(h: Harness): string {
+      const calls: unknown[] = [
+        ...h.logger.debug.mock.calls,
+        ...h.logger.info.mock.calls,
+        ...h.logger.warn.mock.calls,
+        ...h.logger.error.mock.calls,
+        ...h.sentry.captureException.mock.calls,
+      ];
+      return JSON.stringify(calls, (_key, value: unknown) =>
+        value instanceof Error
+          ? { name: value.name, message: value.message, stack: value.stack }
+          : value,
+      );
+    }
+
+    it.each<[string, (h: Harness) => void, Record<string, unknown>]>([
+      [
+        'ptahCli:list',
+        (h) => h.registry.listAgents.mockRejectedValue(leakyError()),
+        {},
+      ],
+      [
+        'ptahCli:create',
+        (h) => h.registry.createAgent.mockRejectedValue(leakyError()),
+        { name: 'A', providerId: 'z-ai', apiKey: FAKE_KEY },
+      ],
+      [
+        'ptahCli:update',
+        (h) => h.registry.updateAgent.mockRejectedValue(leakyError()),
+        { id: 'a1', apiKey: FAKE_KEY },
+      ],
+      [
+        'ptahCli:delete',
+        (h) => h.registry.deleteAgent.mockRejectedValue(leakyError()),
+        { id: 'a1' },
+      ],
+      [
+        'ptahCli:testConnection',
+        (h) => h.registry.testConnection.mockRejectedValue(leakyError()),
+        { id: 'a1' },
+      ],
+      [
+        'ptahCli:listModels',
+        (h) => h.registry.listAgents.mockRejectedValue(leakyError()),
+        { id: 'a1' },
+      ],
+    ])(
+      '%s logs and captures the error type only',
+      async (method, arrange, params) => {
+        const h = makeHarness();
+        arrange(h);
+        h.handlers.register();
+
+        const response = await h.rpcHandler.handleMessage({
+          method,
+          params,
+          correlationId: 'corr-s1',
+        });
+
+        expect(JSON.stringify(response)).not.toContain(FAKE_KEY);
+        expect(JSON.stringify(response)).not.toContain('registry rejected');
+        const text = diagnostics(h);
+        expect(text).not.toContain(FAKE_KEY);
+        expect(text).not.toContain('registry rejected');
+        expect(h.logger.error).toHaveBeenCalledWith(`RPC: ${method} failed`, {
+          errorType: 'Error',
+        });
+        expect(h.sentry.captureException).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 });

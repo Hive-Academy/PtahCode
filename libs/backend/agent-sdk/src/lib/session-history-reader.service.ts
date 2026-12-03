@@ -18,11 +18,14 @@
  *   — the `chat:resume` transcript (events only; TASK_2026_437 C15)
  * - readHistoryForCuration(sessionId, workspacePath, options?): Promise<{id, role, content, timestamp}[]>
  *   — the memory curator's tool-aware text projection
+ * - readCarryOverTranscript(sessionId, workspacePath, { tailBytes, signal? }): Promise<CarryOverTranscript>
+ *   — the bounded, content-free projection a provider carry-over renders
  *
  */
 
 import { injectable, inject } from 'tsyringe';
 import * as path from 'path';
+import * as fs from 'node:fs/promises';
 import type {
   FlatStreamEventUnion,
   AuthEnv,
@@ -32,15 +35,28 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { extractTokenUsage } from './helpers/usage-extraction.utils';
 import {
-  calculateMessageCost,
-  getModelContextWindow,
-  pickPrimaryModel,
+  contextFillTokens,
+  resolveContextCapacity,
+  type ContextCapacity,
   isDirectAnthropic,
   registerProviderPricing,
   findModelPricing,
-  type ModelUsageEntry,
+  type SessionStatsEntry,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from './di/tokens';
+import { CodexSessionUsageOwner } from './codex-app-server/codex-session-usage-owner';
+import type { SessionMetadataStore } from './session-metadata-store';
+import { aggregateSessionUsage } from './session-stats/session-usage-aggregator';
+import {
+  SessionUsageLedgerBuilder,
+  type SessionUsageLedger,
+} from './session-stats/session-usage-ledger';
+import {
+  parseSavedCostState,
+  type SavedCostState,
+  type SessionStatsOwnerService,
+  type SessionStatsPrefix,
+} from './session-stats/session-stats-owner.service';
 import { isHiddenTranscriptRecord } from './message-transform/message-transform-helpers';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { SdkError } from './errors';
@@ -53,15 +69,26 @@ import type {
   PendingExpectation,
 } from './helpers/compaction-boundary-generation-registry';
 import type { JsonlReaderService } from './helpers/history/jsonl-reader.service';
-import type { SessionReplayService } from './helpers/history/session-replay.service';
+import type {
+  HistoryReplayCollector,
+  SessionReplayService,
+} from './helpers/history/session-replay.service';
 import type { HistoryEventFactory } from './helpers/history/history-event-factory';
-import { SessionHistoryReadTiming } from './helpers/history/session-history-read-timing';
+import { findWorkflowAgentTranscript } from './helpers/workflow-transcript-reader';
+import {
+  SessionHistoryReadTiming,
+  type HistoryReadStopwatch,
+} from './helpers/history/session-history-read-timing';
 import type {
   SessionHistoryMessage,
   AgentSessionData,
+  UnreadableAgentMember,
+  CarryOverTranscript,
+  CarryOverTurn,
 } from './helpers/history/history.types';
 
 const MAX_COMPACTION_RETRIES = 5;
+const MISSING_SESSION_LOG = '[SessionHistoryReader] Session file not found';
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
@@ -92,6 +119,62 @@ export interface TranscriptWindowOptions {
   readonly signal?: AbortSignal;
 }
 
+/** The read bound of {@link SessionHistoryReaderService.readCarryOverTranscript}. */
+export interface CarryOverReadOptions {
+  /** Read at most the last N bytes of the JSONL. Must be a positive number. */
+  readonly tailBytes: number;
+  /** Aborts the read between parse batches. */
+  readonly signal?: AbortSignal;
+}
+
+export interface SubagentEventsReadResult {
+  readonly status: 'ok' | 'not-found' | 'unresolved';
+  readonly agentId: string | null;
+  readonly events: FlatStreamEventUnion[];
+  readonly truncated: boolean;
+}
+
+export class SubagentHistoryValidationError extends SdkError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SubagentHistoryValidationError';
+  }
+}
+
+export const SUBAGENT_EVENTS_TAIL_LIMIT = 10_000;
+
+export function retainSubagentEventsTail(
+  events: FlatStreamEventUnion[],
+): Pick<SubagentEventsReadResult, 'events' | 'truncated'> {
+  const truncated = events.length > SUBAGENT_EVENTS_TAIL_LIMIT;
+  if (!truncated) return { events, truncated };
+  const boundary = events.length - SUBAGENT_EVENTS_TAIL_LIMIT;
+  // Retain complete message groups at the tail boundary.
+  let start = boundary;
+  while (start < events.length && events[start].eventType !== 'message_start')
+    start++;
+  if (start < events.length) return { events: events.slice(start), truncated };
+  // No message_start inside the window: the last message alone is larger than
+  // the limit. Keep the limit, and keep that message well-formed by putting
+  // its message_start before its newest LIMIT - 1 events.
+  let lastStart = boundary - 1;
+  while (lastStart >= 0 && events[lastStart].eventType !== 'message_start')
+    lastStart--;
+  if (lastStart < 0) return { events: events.slice(boundary), truncated };
+  return {
+    events: [events[lastStart], ...events.slice(boundary + 1)],
+    truncated,
+  };
+}
+
+type SessionEventData = {
+  readonly events: FlatStreamEventUnion[];
+  readonly mainMessages: SessionHistoryMessage[];
+  readonly agentSessions: AgentSessionData[];
+  /** Member transcripts that could not be read (TASK_2026_533). */
+  readonly unreadableAgents: readonly UnreadableAgentMember[];
+  readonly staleSnapshot?: true;
+};
 @injectable()
 export class SessionHistoryReaderService {
   /**
@@ -100,6 +183,116 @@ export class SessionHistoryReaderService {
    * This prevents path traversal attacks (e.g., "../../../etc/passwd").
    */
   private readonly SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+  private readonly AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+  /** Read a single agent's structured JSONL history, retaining the newest events. */
+  async readSubagentEvents(
+    sessionId: string,
+    toolCallId: string,
+    agentId?: string,
+  ): Promise<SubagentEventsReadResult> {
+    if (!this.isValidSessionId(sessionId))
+      throw new SubagentHistoryValidationError('Invalid sessionId format');
+    if (!toolCallId || !this.AGENT_ID_PATTERN.test(toolCallId)) {
+      throw new SubagentHistoryValidationError('Invalid tool call id');
+    }
+    if (agentId !== undefined && !this.AGENT_ID_PATTERN.test(agentId)) {
+      throw new SubagentHistoryValidationError('Invalid agent id');
+    }
+    const dirs = await this.jsonlReader.listSessionsDirectories();
+    if (!dirs) throw new SdkError('Subagent history is unavailable');
+
+    try {
+      for (const sessionsDir of dirs) {
+        const mainFile = path.join(sessionsDir, `${sessionId}.jsonl`);
+        const nestedDir = path.join(sessionsDir, sessionId, 'subagents');
+        try {
+          await fs.access(mainFile);
+        } catch (error: unknown) {
+          if (isMissingFileError(error)) continue;
+          throw error;
+        }
+        let resolvedId = agentId;
+        if (!resolvedId) {
+          let mainMessages: SessionHistoryMessage[];
+          try {
+            mainMessages = await this.jsonlReader.readJsonlMessages(mainFile);
+          } catch (error: unknown) {
+            if (isMissingFileError(error)) continue;
+            throw error;
+          }
+          const agents = await this.jsonlReader.loadAgentSessions(
+            sessionsDir,
+            sessionId,
+          );
+          const correlated = this.replayService.correlateAgentId(
+            toolCallId,
+            mainMessages,
+            agents,
+          );
+          if (!correlated) continue;
+          resolvedId = correlated.startsWith('agent-')
+            ? correlated.slice(6)
+            : correlated;
+        }
+        if (!this.AGENT_ID_PATTERN.test(resolvedId)) {
+          throw new SdkError('Invalid agent id');
+        }
+        const fileName = `agent-${resolvedId}.jsonl`;
+        const candidates = [
+          path.join(nestedDir, fileName),
+          path.join(sessionsDir, fileName),
+        ];
+        const workflowFile = await findWorkflowAgentTranscript(
+          sessionId,
+          resolvedId,
+        );
+        if (workflowFile) candidates.push(workflowFile);
+        for (const candidate of candidates) {
+          try {
+            await fs.access(candidate);
+          } catch (error: unknown) {
+            if (isMissingFileError(error)) continue;
+            throw error;
+          }
+          const messages = await this.jsonlReader.readJsonlMessages(candidate);
+          if (
+            candidate === candidates[1] &&
+            messages[0]?.sessionId !== sessionId
+          )
+            continue;
+          const events = this.replayService.replayAgentToStreamEvents(
+            sessionId,
+            toolCallId,
+            messages,
+          );
+          return {
+            status: 'ok',
+            agentId: resolvedId,
+            ...retainSubagentEventsTail(events),
+          };
+        }
+        return {
+          status: 'not-found',
+          agentId: resolvedId,
+          events: [],
+          truncated: false,
+        };
+      }
+      return {
+        status: agentId ? 'not-found' : 'unresolved',
+        agentId: agentId ?? null,
+        events: [],
+        truncated: false,
+      };
+    } catch (error: unknown) {
+      if (error instanceof SubagentHistoryValidationError) throw error;
+      this.logger.warn('[SessionHistoryReader] Subagent history read failed', {
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+      throw new SdkError('Subagent history could not be read');
+    }
+  }
 
   private readonly readTiming: SessionHistoryReadTiming;
 
@@ -121,6 +314,11 @@ export class SessionHistoryReaderService {
     private readonly usageTracker: LiveUsageTracker,
     @inject(SDK_TOKENS.SDK_COMPACTION_BOUNDARY_GENERATION_REGISTRY)
     private readonly compactionBoundaryRegistry: CompactionBoundaryGenerationRegistry,
+    /** Single authority for session stats; a history read seeds its prefix. */
+    @inject(SDK_TOKENS.SDK_SESSION_STATS_OWNER)
+    private readonly statsOwner: SessionStatsOwnerService,
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore?: SessionMetadataStore,
   ) {
     this.readTiming = new SessionHistoryReadTiming(logger);
   }
@@ -164,38 +362,28 @@ export class SessionHistoryReaderService {
   async readSessionHistory(
     sessionId: string,
     workspacePath: string,
-    options?: { checkCompactionBoundary?: boolean },
+    options?: {
+      checkCompactionBoundary?: boolean;
+      includeBlockOwners?: boolean;
+    },
   ): Promise<{
     events: FlatStreamEventUnion[];
-    stats: {
-      totalCost: number | null;
-      tokens: {
-        input: number;
-        output: number;
-        cacheRead: number;
-        cacheCreation: number;
-      };
-      messageCount: number;
-      model?: string;
-      contextSnapshot?: {
-        model: string;
-        contextTokens: number;
-        contextWindow?: number;
-      };
-      /** Number of agent/subagent JSONL files found for this session */
-      agentSessionCount?: number;
-      /** Per-model token and cost breakdown for multi-model sessions */
-      modelUsageList?: Array<{
-        model: string;
-        inputTokens: number;
-        outputTokens: number;
-        costUSD: number | null;
-        contextWindow?: number;
-      }>;
-    } | null;
+    /**
+     * The session's lifetime accounting snapshot (TASK_2026_533): the stats
+     * owner's snapshot when the session already has a running owner,
+     * otherwise this transcript's aggregate. `null` when the transcript has
+     * no usage at all.
+     */
+    stats: SessionStatsEntry | null;
     staleSnapshot?: true;
+    blockOwners?: Map<FlatStreamEventUnion, string>;
+    syntheticToolResults?: Set<FlatStreamEventUnion>;
   }> {
     const checkCompactionBoundary = options?.checkCompactionBoundary ?? false;
+    const collector: HistoryReplayCollector | undefined =
+      options?.includeBlockOwners
+        ? { blockOwners: new Map(), syntheticToolResults: new Set() }
+        : undefined;
     let expectation: PendingExpectation | undefined;
     let staleSnapshot: true | undefined;
     // Slow-read attribution (TASK_2026_437 C13) — see session-history-read-timing.ts.
@@ -203,44 +391,72 @@ export class SessionHistoryReaderService {
 
     try {
       this.validateSessionId(sessionId);
+      let nativeSnapshot: SessionStatsEntry | null = null;
+      try {
+        const metadata = await this.metadataStore?.get(sessionId);
+        if (
+          metadata?.codexExecution?.runtime === 'codex-app-server' &&
+          (metadata.codexUsageCheckpoint !== undefined ||
+            metadata.codexTurnDuration !== undefined)
+        ) {
+          const raw = metadata.codexUsageCheckpoint;
+          // A session whose only turns ended before any usage has turn time
+          // but no checkpoint: its usage stays partial, its Time is kept.
+          const owner = raw
+            ? CodexSessionUsageOwner.restore(sessionId, raw.rootThreadId, raw)
+            : new CodexSessionUsageOwner(sessionId, sessionId);
+          if (!raw) owner.markMissingCheckpoint();
+          owner.restoreDuration(metadata.codexTurnDuration);
+          if (owner.getDiagnostics().length) {
+            // Use the same legacy totals as the sidebar.
+            if (raw)
+              this.logger.warn(
+                '[SessionHistoryReader] Native usage checkpoint rejected',
+                {
+                  sessionId,
+                  diagnostics: owner.getDiagnostics(),
+                },
+              );
+            const input = metadata.totalTokens.input;
+            const output = metadata.totalTokens.output;
+            nativeSnapshot = {
+              ...owner.snapshot(metadata.codexMessageCount ?? 0),
+              tokens: { input, output, cacheRead: 0, cacheCreation: 0 },
+              tokenCount: input + output,
+              coverage: 'partial',
+              status: input + output > 0 ? 'ok' : 'empty',
+            };
+          } else {
+            nativeSnapshot = owner.snapshot(metadata.codexMessageCount ?? 0);
+          }
+        }
+      } catch (error: unknown) {
+        // degradation-audit: reported — history remains readable when metadata storage fails.
+        this.logger.warn(
+          '[SessionHistoryReader] Native usage metadata read failed',
+          {
+            sessionId,
+            reason: error instanceof Error ? error.name : 'unknown',
+          },
+        );
+      }
       if (checkCompactionBoundary) {
         expectation =
           this.compactionBoundaryRegistry.capturePendingExpectation(sessionId);
       }
-      const sessionsDir =
-        await this.jsonlReader.findSessionsDirectory(workspacePath);
-      if (!sessionsDir) {
-        this.logger.warn('[SessionHistoryReader] Sessions directory not found');
-        this.consumeCompactionExpectation(
-          sessionId,
-          checkCompactionBoundary,
-          expectation ? 'stale' : 'none',
-        );
-        return {
-          events: [],
-          stats: null,
-          staleSnapshot:
-            checkCompactionBoundary && expectation !== undefined
-              ? true
-              : undefined,
-        };
-      }
-      const sessionPath = path.join(sessionsDir, `${sessionId}.jsonl`);
-
-      let mainMessages: SessionHistoryMessage[];
-      try {
-        const mainMessagesResult =
-          await this.readMainMessagesWithOptionalCompactionCheck(
+      const loaded = await this.loadSessionEventData(
+        sessionId,
+        workspacePath,
+        (sessionPath) =>
+          this.readMainMessagesWithOptionalCompactionCheck(
             sessionId,
             sessionPath,
             expectation,
-          );
-        staleSnapshot = mainMessagesResult.staleSnapshot;
-        mainMessages = mainMessagesResult.messages;
-      } catch {
-        this.logger.warn('[SessionHistoryReader] Session file not found', {
-          sessionId,
-        });
+          ),
+        timing,
+        collector,
+      );
+      if (!loaded) {
         this.consumeCompactionExpectation(
           sessionId,
           checkCompactionBoundary,
@@ -248,32 +464,34 @@ export class SessionHistoryReaderService {
         );
         return {
           events: [],
-          stats: null,
+          stats: nativeSnapshot,
           staleSnapshot:
             checkCompactionBoundary && expectation !== undefined
               ? true
               : undefined,
+          ...(collector
+            ? {
+                blockOwners: collector.blockOwners,
+                syntheticToolResults: collector.syntheticToolResults,
+              }
+            : {}),
         };
       }
-
-      const agentSessions = await this.jsonlReader.loadAgentSessions(
-        sessionsDir,
-        sessionId,
-      );
-      timing.readDone(mainMessages.length, agentSessions.length);
-      timing.begin('project');
-      const events = this.replayService.replayToStreamEvents(
-        sessionId,
-        mainMessages,
-        agentSessions,
-      );
-      timing.events(events.length);
+      const { events, mainMessages, agentSessions, unreadableAgents } = loaded;
+      staleSnapshot = loaded.staleSnapshot;
       if (isDirectAnthropic(this.authEnv)) {
         timing.begin('pricing');
         await this.hydrateMissingPricing(mainMessages, agentSessions);
       }
       timing.begin('project');
-      const stats = this.aggregateUsageStats(mainMessages, agentSessions);
+      const stats =
+        nativeSnapshot ??
+        this.publishHistoryStats(
+          sessionId,
+          mainMessages,
+          agentSessions,
+          unreadableAgents,
+        );
       this.seedLiveUsageBaseline(sessionId, mainMessages);
       timing.finish(false);
 
@@ -292,7 +510,17 @@ export class SessionHistoryReaderService {
         staleSnapshot,
       });
 
-      return { events, stats, staleSnapshot };
+      return {
+        events,
+        stats,
+        staleSnapshot,
+        ...(collector
+          ? {
+              blockOwners: collector.blockOwners,
+              syntheticToolResults: collector.syntheticToolResults,
+            }
+          : {}),
+      };
     } catch (error) {
       timing.finish(true);
       this.consumeCompactionExpectation(
@@ -313,6 +541,183 @@ export class SessionHistoryReaderService {
             : undefined,
       };
     }
+  }
+
+  /**
+   * The fixed history prefix for a cold-resumed query run: the transcript's
+   * lifetime usage aggregate, its subagent identities and its last saved SDK
+   * `cost-state`. Reads the transcripts but replays nothing.
+   *
+   * Returns `null` when the transcript cannot be read (invalid id, no
+   * sessions directory, missing file, I/O failure) — the caller's owner then
+   * reports the prefix as unknown, never as an empty zero.
+   */
+  async readSessionUsagePrefix(
+    sessionId: string,
+    workspacePath: string,
+  ): Promise<SessionStatsPrefix | null> {
+    if (!this.isValidSessionId(sessionId)) {
+      this.logger.warn(
+        '[SessionHistoryReader] Invalid sessionId, skipping usage prefix read',
+        { sessionId },
+      );
+      return null;
+    }
+    try {
+      const sessionsDir =
+        await this.jsonlReader.findSessionsDirectory(workspacePath);
+      if (!sessionsDir) return null;
+      let mainMessages: SessionHistoryMessage[];
+      try {
+        mainMessages = await this.jsonlReader.readJsonlMessages(
+          path.join(sessionsDir, `${sessionId}.jsonl`),
+        );
+      } catch (error: unknown) {
+        if (!isMissingFileError(error)) throw error;
+        this.logger.warn(MISSING_SESSION_LOG, { sessionId });
+        return null;
+      }
+      const unreadableAgents: UnreadableAgentMember[] = [];
+      const agentSessions = await this.jsonlReader.loadAgentSessions(
+        sessionsDir,
+        sessionId,
+        (member) => unreadableAgents.push(member),
+      );
+      if (isDirectAnthropic(this.authEnv)) {
+        await this.hydrateMissingPricing(mainMessages, agentSessions);
+      }
+      return this.buildUsagePrefix(
+        sessionId,
+        mainMessages,
+        agentSessions,
+        unreadableAgents,
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; `null` makes the prefix unknown.
+      this.logger.warn(
+        '[SessionHistoryReader] Could not read the usage prefix for resume',
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The main transcript's LAST `cost-state` entry — the raw SDK running
+   * totals a process about to start can restore from. Re-read before every
+   * later query run of an owner, so the restore candidate is what is on disk
+   * now; the owner's frozen prefix is never rebuilt from it.
+   *
+   * Streams the file and parses only `cost-state` lines. `null` when there is
+   * none, the last one is malformed, or the transcript cannot be read.
+   */
+  async readLastSavedCostState(
+    sessionId: string,
+    workspacePath: string,
+  ): Promise<SavedCostState | null> {
+    if (!this.isValidSessionId(sessionId)) return null;
+    try {
+      const sessionsDir =
+        await this.jsonlReader.findSessionsDirectory(workspacePath);
+      if (!sessionsDir) return null;
+      let last: SavedCostState | null = null;
+      await this.jsonlReader.projectJsonlLines(
+        path.join(sessionsDir, `${sessionId}.jsonl`),
+        (line) => {
+          if (!line.includes('"cost-state"')) return;
+          const raw = parseJsonObject(line);
+          if (raw?.['type'] === 'cost-state') {
+            last = parseSavedCostState(raw);
+          }
+        },
+      );
+      return last;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; `null` means no restore candidate.
+      this.logger.warn(
+        '[SessionHistoryReader] Could not read the saved cost state for a new run',
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return null;
+    }
+  }
+
+  async readSessionEvents(
+    sessionId: string,
+    workspacePath: string,
+  ): Promise<FlatStreamEventUnion[]> {
+    const loaded = await this.loadSessionEventData(
+      sessionId,
+      workspacePath,
+      async (sessionPath) => ({
+        messages: await this.jsonlReader.readJsonlMessages(sessionPath),
+      }),
+    );
+    return loaded?.events ?? [];
+  }
+
+  private async loadSessionEventData(
+    sessionId: string,
+    workspacePath: string,
+    readMainMessages: (
+      sessionPath: string,
+    ) => Promise<{ messages: SessionHistoryMessage[]; staleSnapshot?: true }>,
+    timing?: HistoryReadStopwatch,
+    collector?: HistoryReplayCollector,
+  ): Promise<SessionEventData | null> {
+    this.validateSessionId(sessionId);
+    const sessionsDir =
+      await this.jsonlReader.findSessionsDirectory(workspacePath);
+    if (!sessionsDir) {
+      this.logger.warn('[SessionHistoryReader] Sessions directory not found');
+      return null;
+    }
+    let main:
+      { messages: SessionHistoryMessage[]; staleSnapshot?: true } | undefined;
+    try {
+      main = await readMainMessages(
+        path.join(sessionsDir, `${sessionId}.jsonl`),
+      );
+    } catch (error: unknown) {
+      if (!isMissingFileError(error)) throw error;
+      this.logger.warn(MISSING_SESSION_LOG, { sessionId });
+    }
+    if (!main) return null;
+    const { messages: mainMessages, staleSnapshot } = main;
+    const unreadableAgents: UnreadableAgentMember[] = [];
+    const agentSessions = await this.jsonlReader.loadAgentSessions(
+      sessionsDir,
+      sessionId,
+      (member) => unreadableAgents.push(member),
+    );
+    timing?.readDone(mainMessages.length, agentSessions.length);
+    timing?.begin('project');
+    const events = collector
+      ? this.replayService.replayToStreamEvents(
+          sessionId,
+          mainMessages,
+          agentSessions,
+          collector,
+        )
+      : this.replayService.replayToStreamEvents(
+          sessionId,
+          mainMessages,
+          agentSessions,
+        );
+    timing?.events(events.length);
+    return {
+      events,
+      mainMessages,
+      agentSessions,
+      unreadableAgents,
+      staleSnapshot,
+    };
   }
 
   /**
@@ -505,6 +910,7 @@ export class SessionHistoryReaderService {
   ): void {
     for (let i = mainMessages.length - 1; i >= 0; i--) {
       const msg = mainMessages[i];
+      if (msg.isSidechain === true) continue;
       if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
         return;
       }
@@ -547,6 +953,137 @@ export class SessionHistoryReaderService {
       (content) => this.eventFactory.extractContentForCuration(content),
       options,
     );
+  }
+
+  /**
+   * Read the newest part of a Claude session for a provider carry-over and
+   * project it to plain turns (tool calls, attachments and system content
+   * already reduced by {@link HistoryEventFactory.extractContentForCarryOver}).
+   *
+   * Bounded: only the last `tailBytes` of the JSONL are read, through
+   * `readJsonlTail`; the whole transcript is never loaded. Unlike the curation
+   * read this throws on every failure (invalid id, missing directory or file,
+   * read error, abort) instead of returning an empty result, and it logs no
+   * transcript content.
+   */
+  async readCarryOverTranscript(
+    sessionId: string,
+    workspacePath: string,
+    options: CarryOverReadOptions,
+  ): Promise<CarryOverTranscript> {
+    this.validateSessionId(sessionId);
+    const tailBytes = Math.floor(options.tailBytes);
+    if (!Number.isFinite(tailBytes) || tailBytes <= 0) {
+      // readJsonlTail answers a non-positive bound with [], which here would
+      // look like an empty conversation rather than a caller error.
+      throw new SdkError('Carry-over read bound must be a positive byte count');
+    }
+    options.signal?.throwIfAborted();
+
+    const sessionsDir =
+      await this.jsonlReader.findSessionsDirectory(workspacePath);
+    if (!sessionsDir) {
+      throw new SdkError('Sessions directory not found for carry-over read');
+    }
+    const sessionFile = path.join(sessionsDir, `${sessionId}.jsonl`);
+    const records = await this.jsonlReader.readJsonlTail(sessionFile, {
+      maxBytes: tailBytes,
+      signal: options.signal,
+    });
+    options.signal?.throwIfAborted();
+    // Measured after the read: the transcript is append-only, so a size that
+    // still fits the bound now also fitted it when the read chose its window.
+    // A stat taken before the read could report "whole history" for a file
+    // that grew past the bound in between.
+    const { size } = await fs.stat(sessionFile);
+    const transcript = this.projectCarryOverTranscript(
+      records,
+      size <= tailBytes,
+    );
+    this.logger.debug('[SessionHistoryReader] Carry-over transcript read', {
+      sessionId,
+      records: records.length,
+      turns: transcript.turns.length,
+      windowCoversWholeHistory: transcript.windowCoversWholeHistory,
+      startsAtCompactionSummary: transcript.startsAtCompactionSummary,
+    });
+    return transcript;
+  }
+
+  /**
+   * Project a tail window to carry-over turns.
+   *
+   * The only start boundary is the latest non-sidechain compaction summary
+   * (`isCompactSummary`) inside the window that has text: the transcript
+   * starts at it. It is kept even when it is marked hidden (`isMeta`). A
+   * `compact_boundary` system record never cuts anything, because without its
+   * summary in the window the turns before it are the only context there is.
+   */
+  private projectCarryOverTranscript(
+    records: readonly SessionHistoryMessage[],
+    windowCoversWholeHistory: boolean,
+  ): CarryOverTranscript {
+    const main = records.filter((r) => r.isSidechain !== true);
+
+    // Alive only for this call: names a tool_result without reading it.
+    const toolNamesById = new Map<string, string>();
+    for (const record of main) {
+      const content = record.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (const block of content) {
+        if (
+          block.type === 'tool_use' &&
+          typeof block.id === 'string' &&
+          typeof block.name === 'string'
+        ) {
+          toolNamesById.set(block.id, block.name);
+        }
+      }
+    }
+
+    const projected: CarryOverTurn[] = [];
+    let startIndex = 0;
+    for (const record of main) {
+      if (record.type === 'system') continue;
+      const compactionSummary = record.isCompactSummary === true;
+      if (!compactionSummary && isHiddenTranscriptRecord(record)) continue;
+      const role = record.message?.role;
+      if (role !== 'user' && role !== 'assistant') continue;
+      const text = this.eventFactory.extractContentForCarryOver(
+        record.message?.content,
+        toolNamesById,
+      );
+      if (!text) continue;
+      if (text.trimStart().startsWith('<task-notification>')) continue;
+      // A summary that projects to no text carries nothing and cuts nothing.
+      if (compactionSummary) startIndex = projected.length;
+      projected.push({ role, text, compactionSummary });
+    }
+
+    const turns: CarryOverTurn[] = [];
+    for (const turn of projected.slice(startIndex)) {
+      const previous = turns[turns.length - 1];
+      // Merge same-role neighbours; a summary always stays its own turn.
+      if (
+        previous &&
+        previous.role === turn.role &&
+        !previous.compactionSummary &&
+        !turn.compactionSummary
+      ) {
+        turns[turns.length - 1] = {
+          ...previous,
+          text: `${previous.text}\n\n${turn.text}`,
+        };
+      } else {
+        turns.push(turn);
+      }
+    }
+
+    return {
+      turns,
+      windowCoversWholeHistory,
+      startsAtCompactionSummary: turns[0]?.compactionSummary === true,
+    };
   }
 
   /**
@@ -759,6 +1296,14 @@ export class SessionHistoryReaderService {
       if (text && text === target) matches.push(uuid);
     }
     if (matches.length === 0) return null;
+    const occurrenceFromEnd = hint.occurrenceFromEnd;
+    if (
+      typeof occurrenceFromEnd === 'number' &&
+      Number.isInteger(occurrenceFromEnd) &&
+      occurrenceFromEnd >= 0
+    ) {
+      return matches[matches.length - 1 - occurrenceFromEnd] ?? null;
+    }
     const occurrence = hint.occurrence ?? 0;
     return matches[occurrence] ?? matches[matches.length - 1];
   }
@@ -835,252 +1380,192 @@ export class SessionHistoryReaderService {
   }
 
   /**
-   * Aggregate usage stats from all session messages
+   * The resume stats for a transcript that was just read.
    *
-   * Kept in facade because:
-   * - Uses existing usage-extraction.utils (not history-specific)
-   * - Simple aggregation logic doesn't warrant a separate service
-   * - Needs access to both main messages and agent sessions
+   * A session with a live stats owner answers with the OWNER's snapshot: the
+   * transcript has grown by the owner's own runs, and counting it again would
+   * double-count. Any other session — one merely browsed — answers with this
+   * transcript's aggregate directly; browsing never creates an owner (an
+   * owner is created only when a query run is prepared). Either way the reply
+   * carries this read's context frame and backend-known context windows.
    */
-  private aggregateUsageStats(
-    mainMessages: SessionHistoryMessage[],
-    agentSessions: AgentSessionData[],
-  ): {
-    totalCost: number | null;
-    tokens: {
-      input: number;
-      output: number;
-      cacheRead: number;
-      cacheCreation: number;
+  private publishHistoryStats(
+    sessionId: string,
+    mainMessages: readonly SessionHistoryMessage[],
+    agentSessions: readonly AgentSessionData[],
+    unreadableAgents: readonly UnreadableAgentMember[],
+  ): SessionStatsEntry | null {
+    const snapshot =
+      this.statsOwner.snapshot(sessionId) ??
+      this.buildUsagePrefix(
+        sessionId,
+        mainMessages,
+        agentSessions,
+        unreadableAgents,
+      ).stats;
+    if (snapshot.status === 'empty') return null;
+    const contextSnapshot = this.extractContextSnapshot(mainMessages);
+    return {
+      ...snapshot,
+      ...(snapshot.modelUsageList && {
+        modelUsageList: snapshot.modelUsageList.map((row) => ({
+          ...row,
+          ...knownContextWindow(row.model),
+        })),
+      }),
+      ...(contextSnapshot && { contextSnapshot }),
     };
-    messageCount: number;
-    model?: string;
-    contextSnapshot?: {
-      model: string;
-      contextTokens: number;
-      contextWindow?: number;
-    };
-    agentSessionCount?: number;
-    modelUsageList?: Array<{
-      model: string;
-      inputTokens: number;
-      outputTokens: number;
-      costUSD: number | null;
-      contextWindow?: number;
-    }>;
-  } | null {
-    let totalInput = 0;
-    let totalOutput = 0;
-    let totalCacheRead = 0;
-    let totalCacheCreation = 0;
-    let messageCount = 0;
-    let hasAnyUsage = false;
-    let detectedModel: string | undefined;
-    const perModelUsage = new Map<
-      string,
-      {
-        input: number;
-        output: number;
-        cost: number;
-        hasCostContribution: boolean;
-      }
-    >();
-    let contextSnapshot:
-      | {
-          model: string;
-          contextTokens: number;
-          contextWindow?: number;
-        }
-      | undefined;
-    // Carry the window on the wire so the renderer never reverse-resolves it
-    // from a name its bundled table cannot know (discovered proxy models).
-    const knownWindow = (model: string): { contextWindow?: number } => {
-      const contextWindow = getModelContextWindow(model);
-      return contextWindow > 0 ? { contextWindow } : {};
-    };
+  }
 
-    const accumulatePerModel = (
-      rawModel: string,
-      input: number,
-      output: number,
-      cacheRead: number,
-      cacheCreation: number,
-    ): string => {
-      const priced = this.modelResolver.resolveForCost(rawModel);
-      const resolvedModel = priced.modelId;
-      const modelKey = resolvedModel || rawModel || 'unknown';
-      const existing = perModelUsage.get(modelKey) || {
-        input: 0,
-        output: 0,
-        cost: 0,
-        hasCostContribution: false,
-      };
-      existing.input += input;
-      existing.output += output;
-      const contribution = calculateMessageCost(
-        resolvedModel,
-        {
-          input,
-          output,
-          cacheHit: cacheRead,
-          cacheCreation,
-        },
-        priced.pricing,
-      );
-      if (contribution !== null) {
-        existing.cost += contribution;
-        existing.hasCostContribution = true;
-      }
-      perModelUsage.set(modelKey, existing);
-      return modelKey;
-    };
-    let statsStartIndex = 0;
+  /**
+   * The transcript's lifetime usage as a stats-owner prefix.
+   *
+   * Parent and subagent transcripts go through the SAME ledger rules as the
+   * sessions list (one record per API message id, last counters win) and the
+   * same `aggregateSessionUsage`, with lifetime `session` scope: compaction
+   * shrinks the context, not what the session consumed. Each model is priced
+   * by its own id through the resolver's rate card. Subagent identity is the
+   * transcript file name, never the number of files. An owned member that
+   * could not be read keeps its file-name identity and makes the total
+   * unknown; a flat file of unknown owner only makes coverage partial.
+   */
+  private buildUsagePrefix(
+    sessionId: string,
+    mainMessages: readonly SessionHistoryMessage[],
+    agentSessions: readonly AgentSessionData[],
+    unreadableAgents: readonly UnreadableAgentMember[],
+  ): SessionStatsPrefix {
+    const subagentIds = [
+      ...agentSessions.map((agent) => agent.agentId),
+      ...unreadableAgents.flatMap((member) =>
+        member.owned && member.agentId !== null ? [member.agentId] : [],
+      ),
+    ];
+    const stats = aggregateSessionUsage(
+      {
+        sessionId,
+        parent: ledgerFromMessages(mainMessages),
+        subagents: agentSessions.map((agent) =>
+          ledgerFromMessages(agent.messages),
+        ),
+        unreadableSubagents: unreadableAgents.length,
+        subagentIds,
+        scope: { kind: 'session' },
+      },
+      (model) => this.modelResolver.resolveForCost(model).pricing,
+    );
+    let savedCostState: SavedCostState | null = null;
     for (let i = mainMessages.length - 1; i >= 0; i--) {
-      if (
-        mainMessages[i].type === 'system' &&
-        mainMessages[i].subtype === 'compact_boundary'
-      ) {
-        statsStartIndex = i + 1;
+      const costState = mainMessages[i].costState;
+      if (costState) {
+        savedCostState = parseSavedCostState(costState);
         break;
       }
     }
-    const effectiveStatsMessages =
-      statsStartIndex > 0 ? mainMessages.slice(statsStartIndex) : mainMessages;
+    return { stats, subagentIds, savedCostState };
+  }
+
+  /**
+   * The latest valid main-session context frame after the last compaction —
+   * the context gauge's figure, kept separate from lifetime accounting.
+   */
+  private extractContextSnapshot(
+    mainMessages: readonly SessionHistoryMessage[],
+  ): SessionStatsEntry['contextSnapshot'] {
+    let detectedModel: string | undefined;
     for (const msg of mainMessages) {
-      if (
-        !detectedModel &&
-        msg.type === 'system' &&
-        msg.subtype === 'init' &&
-        msg.model
-      ) {
+      if (msg.type === 'system' && msg.subtype === 'init' && msg.model) {
         detectedModel = String(msg.model);
         break;
       }
     }
-    for (const msg of effectiveStatsMessages) {
-      if (msg.usage) {
-        hasAnyUsage = true;
-        const tokens = extractTokenUsage(msg.usage);
-        if (tokens) {
-          totalInput += tokens.input;
-          totalOutput += tokens.output;
-          totalCacheRead += tokens.cacheRead ?? 0;
-          totalCacheCreation += tokens.cacheCreation ?? 0;
-          const msgModel =
-            msg.type === 'assistant'
-              ? msg.message?.model || detectedModel || ''
-              : detectedModel || '';
-          if (msgModel) {
-            const modelKey = accumulatePerModel(
-              msgModel,
-              tokens.input,
-              tokens.output,
-              tokens.cacheRead ?? 0,
-              tokens.cacheCreation ?? 0,
-            );
-            if (msg.type === 'assistant') {
-              contextSnapshot = {
-                model: modelKey,
-                contextTokens:
-                  tokens.input +
-                  (tokens.cacheRead ?? 0) +
-                  (tokens.cacheCreation ?? 0),
-                ...knownWindow(modelKey),
-              };
-            }
-          }
-        }
+    for (let i = mainMessages.length - 1; i >= 0; i--) {
+      const msg = mainMessages[i];
+      if (msg.isSidechain === true) continue;
+      if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
+        return undefined;
       }
-      if (msg.type === 'assistant') {
-        messageCount++;
-      }
+      if (msg.type !== 'assistant' || !msg.usage) continue;
+      const tokens = extractTokenUsage(msg.usage);
+      const rawModel = msg.message?.model || detectedModel || '';
+      if (!tokens || !rawModel) continue;
+      const modelKey =
+        this.modelResolver.resolveForCost(rawModel).modelId || rawModel;
+      return {
+        model: modelKey,
+        contextTokens: contextFillTokens(tokens),
+        ...knownContextWindow(modelKey),
+      };
     }
-    for (const agent of agentSessions) {
-      for (const msg of agent.messages) {
-        if (msg.usage) {
-          hasAnyUsage = true;
-          const tokens = extractTokenUsage(msg.usage);
-          if (tokens) {
-            totalInput += tokens.input;
-            totalOutput += tokens.output;
-            totalCacheRead += tokens.cacheRead ?? 0;
-            totalCacheCreation += tokens.cacheCreation ?? 0;
-            const agentMsgModel =
-              msg.type === 'assistant'
-                ? msg.message?.model || detectedModel || ''
-                : detectedModel || '';
-            if (agentMsgModel) {
-              accumulatePerModel(
-                agentMsgModel,
-                tokens.input,
-                tokens.output,
-                tokens.cacheRead ?? 0,
-                tokens.cacheCreation ?? 0,
-              );
-            }
-          }
-        }
-      }
-    }
-
-    if (!hasAnyUsage) {
-      return null;
-    }
-    const modelUsageList: Array<{
-      model: string;
-      inputTokens: number;
-      outputTokens: number;
-      costUSD: number | null;
-      contextWindow?: number;
-    }> = Array.from(perModelUsage.entries())
-      .map(([model, usage]) => ({
-        model,
-        inputTokens: usage.input,
-        outputTokens: usage.output,
-        costUSD: usage.hasCostContribution ? usage.cost : null,
-        ...knownWindow(model),
-      }))
-      .sort((a, b) => (b.costUSD ?? -1) - (a.costUSD ?? -1));
-    const primaryModelEntries: ModelUsageEntry[] = modelUsageList.map((m) => ({
-      model: m.model,
-      totalCost: m.costUSD ?? 0,
-      tokens: { input: m.inputTokens, output: m.outputTokens },
-    }));
-    const primaryModel = pickPrimaryModel(primaryModelEntries) ?? detectedModel;
-    let totalCost: number | null;
-    if (modelUsageList.length > 0) {
-      const contributors = modelUsageList.filter((m) => m.costUSD !== null);
-      totalCost =
-        contributors.length > 0
-          ? contributors.reduce((sum, entry) => sum + (entry.costUSD ?? 0), 0)
-          : null;
-    } else {
-      const priced = this.modelResolver.resolveForCost(detectedModel || '');
-      totalCost = calculateMessageCost(
-        priced.modelId,
-        {
-          input: totalInput,
-          output: totalOutput,
-          cacheHit: totalCacheRead,
-          cacheCreation: totalCacheCreation,
-        },
-        priced.pricing,
-      );
-    }
-
-    return {
-      totalCost,
-      tokens: {
-        input: totalInput,
-        output: totalOutput,
-        cacheRead: totalCacheRead,
-        cacheCreation: totalCacheCreation,
-      },
-      messageCount,
-      model: primaryModel,
-      ...(contextSnapshot && { contextSnapshot }),
-      agentSessionCount: agentSessions.length,
-      ...(modelUsageList.length > 0 && { modelUsageList }),
-    };
+    return undefined;
   }
+}
+
+/**
+ * Carry the window on the wire so the renderer never reverse-resolves it from
+ * a name its bundled table cannot know (discovered proxy models).
+ */
+function knownContextWindow(model: string): {
+  contextWindow: number;
+  contextCapacity: ContextCapacity;
+} {
+  // Transcripts do not carry historical provider capacity evidence. Today's
+  // active provider or discovery registry cannot establish yesterday's route.
+  return {
+    contextWindow: 0,
+    contextCapacity: resolveContextCapacity({ model }),
+  };
+}
+
+/**
+ * Project already-parsed transcript messages into a usage ledger through the
+ * shared builder, so resume and the sessions list count identically.
+ */
+function ledgerFromMessages(
+  messages: readonly SessionHistoryMessage[],
+): SessionUsageLedger {
+  const builder = new SessionUsageLedgerBuilder();
+  for (const msg of messages) {
+    builder.visitRecord({
+      type: msg.type,
+      subtype: msg.subtype,
+      sessionId: msg.sessionId,
+      timestamp: msg.timestamp,
+      model: msg.model,
+      isMeta: msg.isMeta,
+      isSidechain: msg.isSidechain,
+      isCompactSummary: msg.isCompactSummary,
+      message: {
+        role: msg.message?.role,
+        id: msg.message?.id,
+        model: msg.message?.model,
+        content: msg.message?.content,
+        usage: msg.message?.usage ?? msg.usage,
+      },
+    });
+  }
+  return builder.build();
+}
+
+/** A JSON object line, or `null` for anything else. Never throws. */
+function parseJsonObject(line: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    // degradation-audit: optional-capability - a malformed line (commonly a
+    // half-flushed final line) is skipped, as every transcript reader does.
+    return null;
+  }
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'ENOENT'
+  );
 }

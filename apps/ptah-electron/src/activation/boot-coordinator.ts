@@ -53,6 +53,7 @@ import type { DiagnosticsHandle } from '@ptah-extension/vscode-core';
 import type { ThothRuntimeRefs } from '@ptah-extension/thoth-runtime';
 import type { GatewayService } from '@ptah-extension/messaging-gateway';
 import type { GatewayChatBridge } from '@ptah-extension/gateway-chat-bridge';
+import type { LaneOutcomesDisposer } from '@ptah-extension/lane-outcomes';
 import type { UpdateManager } from '../services/update/update-manager';
 
 /**
@@ -106,12 +107,31 @@ export interface BootRefs extends ThothRuntimeRefs {
     stop: () => void;
     switchWorkspace: (p: string) => void;
   } | null;
+  /**
+   * Secondary per-root git watchers (TASK_2026_855). Attached by the heavy
+   * boot after the primary watcher; disposed beside it.
+   */
+  gitRootWatchers: { dispose: () => void } | null;
   /** Telegram / Discord / Slack gateway. Created after the window. */
   messagingGateway: GatewayService | null;
   /** Gateway inbound -> agent session bridge. Created after the gateway. */
   chatBridge: GatewayChatBridge | null;
   /** GitHub-releases update checker. Created after the window. */
   updateManager: UpdateManager | null;
+  remoteMachines: { dispose: () => void } | null;
+  /** Detached review queue worker and its drain interval. */
+  reviewWorker: {
+    dispose: () => void;
+    awaitStopped: () => Promise<void>;
+  } | null;
+  /**
+   * Task-end hook detector and run worker (TASK_2026_886). Started once by
+   * the heavy boot after the review worker; null without SQLite.
+   */
+  taskEndHook: {
+    dispose: () => void;
+    awaitStopped: () => Promise<void>;
+  } | null;
   /**
    * Ptah CLI registry, resolved eagerly while the container is healthy so
    * `will-quit` disposes a captured instance instead of forcing a first-time
@@ -124,6 +144,44 @@ export interface BootRefs extends ThothRuntimeRefs {
    * {@link cliRegistry}.
    */
   agentProcessManager: { disposeAll: () => Promise<void> } | null;
+  /**
+   * Lane-outcomes write drain, captured from `LANE_OUTCOME_TOKENS.DISPOSER`.
+   * Awaited after the agent reap and before SQLite close; it bounds itself.
+   */
+  laneOutcomesDisposer: LaneOutcomesDisposer | null;
+  /** Captured usage write drain, awaited before the session database closes. */
+  sessionUsageSink: {
+    flush: () => Promise<void>;
+    requestFinalization?: (id: string) => Promise<void> | void;
+  } | null;
+  /** SDK teardown must settle before the usage sink is drained. */
+  sdkAdapter: {
+    dispose: () => Promise<void>;
+    getLiveSessionUsageIds?: () => string[];
+  } | null;
+  /**
+   * Child chat session spawner (TASK_2026_584). `dispose()` is synchronous and
+   * idempotent: it ends every live child (`host-shutdown`), clears its timers
+   * and releases its policy and MCP root. Disposed BEFORE
+   * {@link agentProcessManager}; captured eagerly for the same reason as
+   * {@link cliRegistry}.
+   */
+  sessionSpawner: { dispose: () => void } | null;
+  /**
+   * Main-chat SDK sessions (`SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER`).
+   * `disposeAllSessionsForShutdown()` ends every live session and waits for
+   * each named Claude account run lease to be released, a write that goes
+   * through the SQLite connection. Awaited (bounded) BEFORE `SQLite close`;
+   * captured eagerly for the same reason as {@link cliRegistry}.
+   */
+  chatSessions: { disposeAllSessionsForShutdown: () => Promise<void> } | null;
+  /**
+   * Host routing coordinator (`CHAT_TOKENS.HOST_ROUTING_COORDINATOR`).
+   * `dispose()` is synchronous and releases its adapter, session-id and
+   * setting subscriptions. Captured eagerly for the same reason as
+   * {@link cliRegistry}; `null` when it was never registered or resolved.
+   */
+  hostRouting: { dispose: () => void } | null;
   /** Per-workspace isolated provider-proxy pool; shutdown-wide backstop. */
   providerProxyPool: { disposeAll: () => Promise<void> } | null;
   /**
@@ -137,12 +195,34 @@ export interface BootRefs extends ThothRuntimeRefs {
    */
   integrityService: { dispose: () => void } | null;
   /**
+   * `PERSISTENCE_TOKENS.WAL_CHECKPOINT_SCHEDULER`, set only when it started
+   * (main-loop-sync-blocks fix 11). `dispose()` stops its timer, kills the
+   * checkpoint `utilityProcess` and restores SQLite's auto-checkpoint; it
+   * must run BEFORE `SQLite close` so the close's TRUNCATE checkpoint never
+   * waits on the worker's checkpointer lock.
+   */
+  walCheckpointScheduler: { dispose: () => void } | null;
+  /**
    * `PLATFORM_TOKENS.WORKSPACE_WATCHER` — `ElectronWorkspaceWatcher`, which owns
    * the watch host `utilityProcess` (TASK_2026_437 C8). `dispose()` kills the
    * host synchronously and touches no SQLite. Captured pre-window with the
    * other shutdown handles; resolving it forks nothing.
    */
   workspaceWatcher: { dispose: () => void } | null;
+  /**
+   * `MEMORY_TOKENS.SQLITE_SEARCH_WORKER` — `SearchWorkerClient`, which owns the
+   * read-only SQLite search `utilityProcess`. `dispose()` kills it, stops
+   * respawns and settles once the process has exited (bounded at 2 s); it
+   * writes nothing. Captured pre-window; resolving forks nothing.
+   */
+  searchWorker: { dispose: () => Promise<void> } | null;
+  /**
+   * `TOKENS.TREE_SITTER_PARSER_SERVICE`, the instance phase 2 already built
+   * (its registration resolves it). `dispose()` stops the tree-sitter
+   * `utilityProcess` and settles every waiting parse with an error; it
+   * writes nothing. Captured after DI so quit never builds a new parser.
+   */
+  treeSitterParser: { dispose: () => void } | null;
   /**
    * Window-bounds persistence storage. Not a disposable — `app.on('activate')`
    * needs it to recreate the window on macOS.
@@ -157,7 +237,6 @@ export function createEmptyBootRefs(): BootRefs {
     sqliteConnection: null,
     memoryCurator: null,
     memoryTrigger: null,
-    skillSynthesis: null,
     skillTrigger: null,
     cronScheduler: null,
     symbolWatcher: null,
@@ -165,14 +244,27 @@ export function createEmptyBootRefs(): BootRefs {
     // host-owned
     diagnostics: null,
     gitWatcher: null,
+    gitRootWatchers: null,
     messagingGateway: null,
     chatBridge: null,
     updateManager: null,
+    remoteMachines: null,
+    reviewWorker: null,
+    taskEndHook: null,
     cliRegistry: null,
     agentProcessManager: null,
+    laneOutcomesDisposer: null,
+    sessionUsageSink: null,
+    sdkAdapter: null,
+    sessionSpawner: null,
+    chatSessions: null,
+    hostRouting: null,
     providerProxyPool: null,
     integrityService: null,
+    walCheckpointScheduler: null,
     workspaceWatcher: null,
+    searchWorker: null,
+    treeSitterParser: null,
     resolvedStateStorage: null,
   };
 }
@@ -205,7 +297,27 @@ function unrefTimer(timer: unknown): void {
   }
 }
 
+export interface BootCoordinatorOptions {
+  /**
+   * Never arm the warmup barrier; {@link BootCoordinator.armWarmup} becomes a
+   * logged no-op.
+   *
+   * `main.ts` sets this from `PTAH_E2E=1`. A harness launch with no workspace
+   * never creates a memory curator, so the barrier would sit out its full
+   * {@link WARMUP_BARRIER_TIMEOUT_MS} on every test boot and then skip warmup
+   * anyway (TASK_2026_389). Read at the composition point rather than here to
+   * keep this module free of process-level lookups.
+   */
+  skipWarmup?: boolean;
+}
+
 export class BootCoordinator {
+  private readonly skipWarmup: boolean;
+
+  constructor(options: BootCoordinatorOptions = {}) {
+    this.skipWarmup = options.skipWarmup ?? false;
+  }
+
   /**
    * The stable refs object. `readonly` and never reassigned — `main.ts` holds
    * this exact reference for the whole process lifetime.
@@ -240,8 +352,7 @@ export class BootCoordinator {
    * `boot-readiness-broadcaster.ts`.
    */
   private emitReadiness:
-    | ((payload: BootReadinessChangedPayload) => void)
-    | null = null;
+    ((payload: BootReadinessChangedPayload) => void) | null = null;
 
   /**
    * The once-per-boot degradation summary (TASK_2026_383, component 3).
@@ -570,6 +681,17 @@ export class BootCoordinator {
    * the QUESTION of when it may run.
    */
   armWarmup(run: () => void | Promise<void>): void {
+    if (this.skipWarmup) {
+      // Settled, not merely unarmed: `notifyWindowLoaded` must stay a no-op
+      // and no poll or deadline timer may ever be created.
+      if (!this.warmupSettled) {
+        this.warmupSettled = true;
+        console.log(
+          '[BootCoordinator] Embedder warmup skipped — e2e harness (PTAH_E2E=1)',
+        );
+      }
+      return;
+    }
     this.warmupRun = run;
     if (this.warmupArmed) return;
     this.warmupArmed = true;

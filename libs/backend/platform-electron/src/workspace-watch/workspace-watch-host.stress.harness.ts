@@ -89,6 +89,28 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * `process.kill(pid, signal)` on a pid that has already exited throws
+ * `ESRCH` (Node's raw signal-delivery call, unlike `ChildProcess#kill`, which
+ * just returns `false`). AC-7's repeated-kill scenario reads a pid, then
+ * calls this, in two separate steps with the supervisor's own restart/exit
+ * machinery running concurrently in between — a host that already crashed or
+ * was already reaped by the time the SIGKILL lands is not a test failure,
+ * it is the goal ("this host must not be running") already met. Swallowing
+ * ESRCH here does not weaken any assertion: every scenario still asserts on
+ * observed watcher/recorder state (`isDegraded`, overflow counts, delivery
+ * resuming), never on whether this particular call happened to find a live
+ * process to kill.
+ */
+function killIfAlive(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal);
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ESRCH') throw error;
+  }
+}
+
 export async function waitFor(
   predicate: () => boolean,
   what: string,
@@ -255,6 +277,7 @@ export function deleteInChildProcess(targetPath: string): Promise<void> {
 export class WatchHostChildProcess implements WorkspaceWatchHostProcess {
   private readonly child: ChildProcess;
   private stderrTail = '';
+  private readonly subscribedIds = new Set<number>();
 
   constructor(bundlePath: string) {
     this.child = fork(bundlePath, [], {
@@ -262,6 +285,18 @@ export class WatchHostChildProcess implements WorkspaceWatchHostProcess {
     });
     this.child.stderr?.on('data', (chunk: Buffer) => {
       this.stderrTail = (this.stderrTail + chunk.toString()).slice(-4096);
+    });
+    this.child.on('message', (message: unknown) => {
+      if (
+        typeof message === 'object' &&
+        message !== null &&
+        'type' in message &&
+        message.type === 'subscribed' &&
+        'id' in message &&
+        typeof message.id === 'number'
+      ) {
+        this.subscribedIds.add(message.id);
+      }
     });
     // An IPC write racing a kill surfaces as 'error'; the exit follows it.
     this.child.on('error', () => undefined);
@@ -274,6 +309,10 @@ export class WatchHostChildProcess implements WorkspaceWatchHostProcess {
   /** `null` once the child has exited; otherwise `null` too (still running). */
   get exitCode(): number | null {
     return this.child.exitCode;
+  }
+
+  hasSubscriptionCount(count: number): boolean {
+    return this.subscribedIds.size >= count;
   }
 
   postMessage(message: unknown): void {
@@ -617,7 +656,10 @@ export async function runSingleKillScenario(
     subB = watcher.watch(rootB, DEFAULT_WATCH_OPTIONS, recorderB.listener);
 
     await waitFor(() => hosts.length > 0, 'the first host to fork');
-    await sleep(1_500); // let both subscriptions settle before the kill
+    await waitFor(
+      () => hosts[0]?.hasSubscriptionCount(2) === true,
+      'both initial host subscription acknowledgements',
+    );
 
     const doomedPid = hosts[0]?.pid;
     if (doomedPid === undefined) {
@@ -629,7 +671,7 @@ export async function runSingleKillScenario(
     const delay = await measureEventLoopDelay(async () => {
       // REAL kill of the host pid — not the wrapper's own kill() call — per
       // the task's instruction to kill the actual forked process.
-      process.kill(doomedPid, 'SIGKILL');
+      killIfAlive(doomedPid, 'SIGKILL');
       await waitFor(
         () => hosts.length > 1,
         'the supervisor to fork a replacement host',
@@ -641,14 +683,23 @@ export async function runSingleKillScenario(
           recorderA.overflowBatches() >= 1 && recorderB.overflowBatches() >= 1,
         'both subscribers to receive the incident overflow',
       );
-      await sleep(1_000);
+      await waitFor(
+        () => hosts[1]?.hasSubscriptionCount(2) === true,
+        'both replacement host subscription acknowledgements',
+      );
     });
 
     const resumedA = path.join(rootA, 'after-kill.txt');
     writeFile(resumedA, 'x');
+    // Generous like every other mechanism wait in this file (module header
+    // "What is real-time vs shortened"): this is a real restart, on a real
+    // filesystem, observed by polling `hasPath` (never a fixed sleep), so a
+    // longer ceiling only gives a loaded shared runner more real time to
+    // finish the IPC round trip — it does not relax what is being proven.
     await waitFor(
       () => recorderA.hasPath(resumedA),
       'delivery to resume on the surviving subscription after the restart',
+      30_000,
     );
 
     return {
@@ -757,7 +808,7 @@ export async function runDegradedPastBudgetScenario(): Promise<DegradedPathResul
     for (let i = 0; i < 3; i++) {
       const pid = hosts.at(-1)?.pid;
       const hostsBefore = hosts.length;
-      if (pid !== undefined) process.kill(pid, 'SIGKILL');
+      if (pid !== undefined) killIfAlive(pid, 'SIGKILL');
       await waitFor(
         () => hosts.length > hostsBefore || watcher.isDegraded,
         `restart or degradation after kill #${i + 1}`,

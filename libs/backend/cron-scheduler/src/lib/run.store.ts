@@ -1,5 +1,5 @@
 /**
- * RunStore — CRUD over `job_runs` (schema 0004_cron.sql).
+ * RunStore — CRUD over `job_runs` (schema 0004_cron.sql + 0076 `session_id`).
  *
  * The store's load-bearing primitive is {@link RunStore.tryClaim}: it inserts
  * a `pending` row with `UNIQUE(job_id, scheduled_for)`. The caller treats a
@@ -19,17 +19,24 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { RunId, type JobId } from '@ptah-extension/shared';
+import { readOutputJson, missingOutputsSchema } from './output-schema';
 import type { JobRun, JobRunStatus } from './types';
 
 interface JobRunRow {
   id: string;
   job_id: string;
+  terminal_subtype: string | null;
+  num_turns: number | null;
+  stop_reason: string | null;
+  cancel_source: JobRun['cancelSource'];
+  missing_outputs: string | null;
   scheduled_for: number;
   started_at: number | null;
   ended_at: number | null;
   status: JobRunStatus;
   result_summary: string | null;
   error_message: string | null;
+  session_id: string | null;
 }
 
 /** Thrown when a slot is already claimed by another runner. */
@@ -50,8 +57,29 @@ export interface IRunStore {
   tryClaim(jobId: JobId, scheduledFor: number): JobRun;
   markStarted(id: RunId, startedAt?: number): void;
   markSucceeded(id: RunId, summary?: string, endedAt?: number): void;
-  markFailed(id: RunId, errorMessage: string, endedAt?: number): void;
-  markSkipped(id: RunId, reason?: string, endedAt?: number): void;
+  markFailed(
+    id: RunId,
+    errorMessage: string,
+    endedAt?: number,
+    missingOutputs?: string[],
+  ): void;
+  markSkipped(
+    id: RunId,
+    reason?: string,
+    endedAt?: number,
+    cancelSource?: JobRun['cancelSource'],
+  ): void;
+  /**
+   * Records the SDK session id that executes a prompt run. Written once, when
+   * the stream reports it; a second call for the same run is ignored.
+   */
+  setSessionId(id: RunId, sessionId: string): void;
+  setTerminalFacts(
+    id: RunId,
+    subtype: string | null,
+    numTurns: number | null,
+    stopReason: string | null,
+  ): void;
   list(jobId: JobId, opts?: { limit?: number; offset?: number }): JobRun[];
   get(id: RunId): JobRun | null;
   /** Returns the most-recent run for a job (any status) or null. */
@@ -92,6 +120,12 @@ export class RunStore implements IRunStore {
       status: 'pending',
       resultSummary: null,
       errorMessage: null,
+      terminalSubtype: null,
+      numTurns: null,
+      stopReason: null,
+      cancelSource: null,
+      missingOutputs: null,
+      sessionId: null,
     };
   }
 
@@ -122,28 +156,57 @@ export class RunStore implements IRunStore {
     id: RunId,
     errorMessage: string,
     endedAt: number = Date.now(),
+    missingOutputs?: string[],
   ): void {
     this.sqlite.db
       .prepare(
         `UPDATE job_runs SET status = 'failed', ended_at = ?,
-           error_message = ?
+           error_message = ?, missing_outputs = ?
          WHERE id = ?`,
       )
-      .run(endedAt, errorMessage, id);
+      .run(
+        endedAt,
+        errorMessage,
+        missingOutputs ? JSON.stringify(missingOutputs) : null,
+        id,
+      );
   }
 
   markSkipped(
     id: RunId,
     reason: string | undefined,
     endedAt: number = Date.now(),
+    cancelSource?: JobRun['cancelSource'],
   ): void {
     this.sqlite.db
       .prepare(
         `UPDATE job_runs SET status = 'skipped', ended_at = ?,
-           result_summary = ?
+           result_summary = ?, cancel_source = ?
          WHERE id = ?`,
       )
-      .run(endedAt, reason ?? null, id);
+      .run(endedAt, reason ?? null, cancelSource ?? null, id);
+  }
+
+  setTerminalFacts(
+    id: RunId,
+    subtype: string | null,
+    numTurns: number | null,
+    stopReason: string | null,
+  ): void {
+    this.sqlite.db
+      .prepare(
+        'UPDATE job_runs SET terminal_subtype = ?, num_turns = ?, stop_reason = ? WHERE id = ?',
+      )
+      .run(subtype, numTurns, stopReason, id);
+  }
+
+  setSessionId(id: RunId, sessionId: string): void {
+    this.sqlite.db
+      .prepare(
+        `UPDATE job_runs SET session_id = ?
+         WHERE id = ? AND session_id IS NULL`,
+      )
+      .run(sessionId, id);
   }
 
   list(jobId: JobId, opts?: { limit?: number; offset?: number }): JobRun[] {
@@ -157,14 +220,14 @@ export class RunStore implements IRunStore {
          LIMIT ? OFFSET ?`,
       )
       .all(jobId, limit, offset) as JobRunRow[];
-    return rows.map(mapRunRow);
+    return rows.map((row) => mapRunRow(row, this.logger));
   }
 
   get(id: RunId): JobRun | null {
     const row = this.sqlite.db
       .prepare('SELECT * FROM job_runs WHERE id = ?')
       .get(id) as JobRunRow | undefined;
-    return row ? mapRunRow(row) : null;
+    return row ? mapRunRow(row, this.logger) : null;
   }
 
   latestForJob(jobId: JobId): JobRun | null {
@@ -174,11 +237,11 @@ export class RunStore implements IRunStore {
          ORDER BY scheduled_for DESC LIMIT 1`,
       )
       .get(jobId) as JobRunRow | undefined;
-    return row ? mapRunRow(row) : null;
+    return row ? mapRunRow(row, this.logger) : null;
   }
 }
 
-function mapRunRow(row: JobRunRow): JobRun {
+function mapRunRow(row: JobRunRow, logger: Logger): JobRun {
   return {
     // `id` is always minted by `tryClaim` via `ulid()`, so it is validated.
     // `job_id` is NOT: system jobs are upserted with deterministic handles
@@ -194,5 +257,18 @@ function mapRunRow(row: JobRunRow): JobRun {
     status: row.status,
     resultSummary: row.result_summary,
     errorMessage: row.error_message,
+    terminalSubtype: row.terminal_subtype ?? null,
+    numTurns: row.num_turns ?? null,
+    stopReason: row.stop_reason ?? null,
+    cancelSource: row.cancel_source ?? null,
+    missingOutputs: readOutputJson(
+      row.missing_outputs,
+      missingOutputsSchema,
+      () =>
+        logger.warn('[cron-scheduler] invalid stored output JSON', {
+          column: 'missing_outputs',
+        }),
+    ),
+    sessionId: row.session_id ?? null,
   };
 }

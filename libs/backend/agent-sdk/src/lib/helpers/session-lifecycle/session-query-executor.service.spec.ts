@@ -29,25 +29,95 @@ import type {
   AuthEnv,
   ISdkPermissionHandler,
   PermissionLevel,
+  SubagentPromptCacheTtl,
+  PhaseDispatchV1,
 } from '@ptah-extension/shared';
 
 import { SessionControl } from './session-control.service';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import type { IModelResolver } from '../../auth-env.port';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
-import { SessionQueryExecutor } from './session-query-executor.service';
-import { NO_ACTIVITY_TIMEOUT_MS } from '../no-activity-watchdog';
+import {
+  SessionQueryExecutor,
+  classifyUsageCostSource,
+  resolveCapacityRoute,
+  type CompactionCoordinatorSink,
+} from './session-query-executor.service';
+import type { SubagentBudgetSink } from './session-query-executor.service';
+import { CompactionCoordinator } from '../compaction/compaction-coordinator';
+import {
+  SubagentBudgetMonitor,
+  type SubagentHandoffFilesPort,
+  type SubagentHandoffIndexPort,
+  type SubagentHandoffRecordsPort,
+} from '../compaction/subagent-budget-monitor';
+import { SubagentStopNotices } from '../compaction/subagent-stop-notices';
+import { SubagentBudgetStopCallbackRegistry } from '../subagent-budget-stop-callback-registry';
+import type { CompactionConfigProvider } from '../compaction-config-provider';
+import type { IdleCompactionSignals } from '../compaction/idle/idle-compaction.types';
+
+/** A monitor's handoff files when the session has no workspace. */
+const noHandoffFiles: SubagentHandoffFilesPort = {
+  paths: () => undefined,
+  saveTask: async () => false,
+  notesExist: async () => false,
+  redactNotes: async () => false,
+};
+/** A monitor's handoff records: every write succeeds, nothing touches disk. */
+const memoryHandoffRecords: SubagentHandoffRecordsPort = {
+  workspaceOf: () => undefined,
+  writeOnce: async () => ({
+    ok: true,
+    path: '/ws/.ptah/subagent-handoffs/record.handoff.md',
+    workspace: '/ws',
+    name: 'record.handoff.md',
+  }),
+  markInvoked: () => undefined,
+  publishIfOwned: (_toolCallId, _recordPath, publish) => {
+    publish();
+    return true;
+  },
+  withdraw: async () => undefined,
+  disposeUnsafe: async () => undefined,
+  markScrubbed: async () => true,
+  forget: () => undefined,
+  writeStub: async () => undefined,
+};
+/** A monitor's record index that never names a record. */
+const noHandoffIndex: SubagentHandoffIndexPort = {
+  publish: () => undefined,
+  forgetCursor: () => undefined,
+  pointerFor: async () => undefined,
+};
+import {
+  COMPACTION_MAX_DWELL_MS,
+  type CompactionTimers,
+} from '../compaction/compaction-state.types';
+import type {
+  ContextUsageReading,
+  IContextUsagePort,
+} from '../compaction/context-usage.port';
+import type { CanUseTool, SDKMessage } from '../../types/sdk-types/claude-sdk.types';
+import { NO_ACTIVITY_TIMEOUT_MS, ProviderTurnEndError } from '../no-activity-watchdog';
 import { SessionRegistry } from './session-registry.service';
 import { SessionStreamPump } from './session-stream-pump.service';
+import { FALSE_CANCELLATION_CONTINUATION } from './false-cancellation-guard';
 import type { SdkModuleLoader } from '../sdk-module-loader';
 import type { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
 import type { SdkMessageFactory } from '../sdk-message-factory';
 import type { SdkQueryRunner } from '../sdk-query-runner.service';
 import type {
   ExecuteQueryConfig,
+  ExecuteQueryResult,
   Query,
   SDKUserMessage,
 } from '../session-lifecycle-manager';
+import { StreamTransformer } from '../stream-transformer';
+import { SessionStatsOwnerService } from '../../session-stats/session-stats-owner.service';
+import type { SdkMessageTransformer } from '../../sdk-message-transformer';
+import type { IPricingProvider } from '../../pricing.port';
+import type { SessionMcpStatusCallbackRegistry } from '../session-mcp-status-callback-registry';
+import type { SessionPlanLimitCallbackRegistry } from '../plan-limits/session-plan-limit-callback-registry';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -89,21 +159,31 @@ function makeSdkQuery(): Query {
 interface Harness {
   executor: SessionQueryExecutor;
   registry: SessionRegistry;
+  messageFactory: SdkMessageFactory;
   buildSpy: jest.Mock;
   getPermissionLevelSpy: jest.Mock;
   cleanupSpy: jest.Mock;
   sdkQuery: Query;
+  queryRunner: SdkQueryRunner;
+  streamPump: SessionStreamPump;
 }
 
-function makeHarness(globalPermissionLevel: PermissionLevel): Harness {
-  const logger = makeLogger();
+function makeHarness(
+  globalPermissionLevel: PermissionLevel,
+  authEnv: AuthEnv = {} as AuthEnv,
+  compaction: {
+    coordinator?: CompactionCoordinatorSink;
+    port?: IContextUsagePort;
+    subagentMonitor?: SubagentBudgetSink;
+    logger?: Logger;
+    /** What the options build reports as the effective subagent cache TTL. */
+    subagentCacheTtl?: SubagentPromptCacheTtl;
+    idle?: IdleCompactionSignals;
+    canUseTool?: CanUseTool;
+  } = {},
+): Harness {
+  const logger = compaction.logger ?? makeLogger();
   const registry = new SessionRegistry(logger);
-
-  const streamPump = new SessionStreamPump(
-    logger,
-    registry,
-    {} as SdkMessageFactory,
-  );
 
   const getPermissionLevelSpy = jest
     .fn()
@@ -112,6 +192,7 @@ function makeHarness(globalPermissionLevel: PermissionLevel): Harness {
   const permissionHandler = {
     getPermissionLevel: getPermissionLevelSpy,
     cleanupPendingPermissions: cleanupSpy,
+    getPendingPermissionCount: () => 2,
   } as unknown as ISdkPermissionHandler;
 
   const queryFn = jest.fn();
@@ -123,14 +204,20 @@ function makeHarness(globalPermissionLevel: PermissionLevel): Harness {
   // caller-supplied `permissionMode` straight into `options.permissionMode`
   // (sdk-query-options-builder.ts:609,641) — the seam this test asserts on.
   const buildSpy = jest.fn().mockImplementation(
-    async (input: { permissionMode?: string }) =>
+    async (input: { permissionMode?: string; authEnvOverride?: AuthEnv }) =>
       ({
         options: {
           model: 'test-model',
           cwd: '/tmp/test',
           permissionMode: input.permissionMode,
+          canUseTool: compaction.canUseTool,
+          settingSources: ['project', 'local'],
+          env: { ...authEnv, ...input.authEnvOverride },
         },
         prompt: emptyAsyncIterable<SDKUserMessage>(),
+        ...(compaction.subagentCacheTtl
+          ? { subagentPromptCacheTtl: compaction.subagentCacheTtl }
+          : {}),
       }) as const,
   );
   const queryOptionsBuilder = {
@@ -145,8 +232,7 @@ function makeHarness(globalPermissionLevel: PermissionLevel): Harness {
       parent_tool_use_id: null,
     }),
   } as unknown as SdkMessageFactory;
-
-  const authEnv = {} as AuthEnv;
+  const streamPump = new SessionStreamPump(logger, registry, messageFactory);
 
   const sdkQuery = makeSdkQuery();
   const queryRunner = {
@@ -163,17 +249,189 @@ function makeHarness(globalPermissionLevel: PermissionLevel): Harness {
     messageFactory,
     authEnv,
     queryRunner,
+    null,
+    null,
+    compaction.coordinator ?? null,
+    compaction.port ?? null,
+    compaction.subagentMonitor ?? null,
+    compaction.idle ?? null,
   );
 
   return {
     executor,
     registry,
+    messageFactory,
     buildSpy,
     getPermissionLevelSpy,
     cleanupSpy,
     sdkQuery,
+    queryRunner,
+    streamPump,
   };
 }
+
+describe('hosted Claude runtime cancellation', () => {
+  const tab = 'cancellation-tab' as SessionId;
+  const session_id = 'claude-cancellation-session';
+  const toolUseId = 'toolu_cancelled';
+  const assistant = {
+    type: 'assistant',
+    session_id,
+    message: { content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: {} }] },
+  } as SDKMessage;
+  const cancellation = {
+    type: 'user',
+    session_id,
+    parent_tool_use_id: null,
+    message: {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: toolUseId,
+        is_error: true,
+        content: "The user doesn't want to take this action right now. STOP.",
+      }],
+    },
+  } as SDKMessage;
+  const result = { type: 'result', subtype: 'success', session_id } as SDKMessage;
+
+  it.each([false, true])(
+    'recovers the next yielded turn after an interrupt (identified late result: %s)',
+    async (lateResult) => {
+      const h = makeHarness('ask');
+      const run = await h.executor.executeQuery(makeConfig(tab));
+      const rec = h.registry.find(tab);
+      if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
+
+      const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+      await h.streamPump.sendMessage(tab, 'First turn');
+      await input.next();
+      rec.currentTurnUserMessageUuid = 'interrupted-uuid';
+      const control = new SessionControl(
+        makeLogger(), h.registry, {} as ISdkPermissionHandler,
+        {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+      );
+      await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
+
+      await h.streamPump.sendMessage(tab, 'Follow-up turn');
+      await input.next();
+      rec.currentTurnUserMessageUuid = 'follow-up-uuid';
+      await run.onMessage(assistant);
+      await run.onMessage(cancellation);
+      if (lateResult) {
+        await run.onMessage({ ...result, user_message_uuid: 'interrupted-uuid' } as SDKMessage);
+        expect(rec.messageQueue).toHaveLength(0);
+      }
+      await run.onMessage({ ...result, user_message_uuid: 'follow-up-uuid' } as SDKMessage);
+      expect(rec.messageQueue).toHaveLength(1);
+      expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+      await input.return?.();
+    },
+  );
+
+  it.each([
+    { kind: 'native', authEnvOverride: {} },
+    { kind: 'proxy', authEnvOverride: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:418' } },
+  ] as const)('recovers with standard settings tiers on a $kind route', async ({ kind, authEnvOverride }) => {
+    const h = makeHarness('ask');
+    const run = await h.executor.executeQuery(makeConfig(tab, { authEnvOverride }));
+    if (!run.onMessage) throw new Error('Expected a hosted stream');
+    expect(run.capacityRoute?.kind).toBe(kind);
+    expect(h.queryRunner.invokeWithLoadedQuery).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        settingSources: ['project', 'local'],
+        env: authEnvOverride,
+      }),
+    );
+
+    await run.onMessage(cancellation);
+    await run.onMessage(result);
+    expect(h.registry.find(tab)?.messageQueue).toHaveLength(1);
+    expect(h.registry.find(tab)?.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+  });
+
+  it.each([
+    'false cancellation', 'human turn', 'Ptah deny', 'AskUserQuestion decline',
+    'permission failure', 'permission signal aborted', 'host interrupt',
+    'user input', 'stop',
+  ] as const)(
+    'handles %s through the hosted stream and input queue',
+    async (scenario) => {
+      const logger = makeLogger();
+      const h = makeHarness('ask', {}, {
+        logger,
+        canUseTool: async (toolName) => {
+          if (scenario === 'permission failure') throw new Error('Permission gate failed');
+          if (scenario === 'permission signal aborted') return { behavior: 'allow' };
+          return { behavior: 'deny', message: toolName === 'AskUserQuestion' ? 'Declined question' : 'Declined' };
+        },
+      });
+      const run = await h.executor.executeQuery(makeConfig(tab));
+      const rec = h.registry.find(tab);
+      if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
+      h.registry.markTurnStarted(rec);
+      if (scenario === 'human turn') {
+        h.registry.falseCancellation.recordHostTurn(rec, 'human');
+      } else {
+        await run.onMessage({ type: 'system', subtype: 'task_notification', session_id } as SDKMessage);
+      }
+      await run.onMessage(assistant);
+      if (
+        scenario === 'Ptah deny' || scenario === 'AskUserQuestion decline' ||
+        scenario === 'permission failure' || scenario === 'permission signal aborted'
+      ) {
+        const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2];
+        if (!options?.canUseTool) throw new Error('Expected hosted permission handling');
+        const permission = options.canUseTool(scenario === 'AskUserQuestion decline' ? 'AskUserQuestion' : 'Read', {}, {
+          signal: scenario === 'permission signal aborted' ? AbortSignal.abort() : run.abortController.signal,
+          toolUseID: toolUseId,
+          requestId: 'test',
+        });
+        if (scenario === 'permission failure') {
+          await expect(permission).rejects.toThrow('Permission gate failed');
+        } else {
+          await expect(permission).resolves.toMatchObject({
+            behavior: scenario === 'permission signal aborted' ? 'allow' : 'deny',
+          });
+        }
+      }
+      if (scenario === 'host interrupt') {
+        const control = new SessionControl(
+          logger, h.registry, {} as ISdkPermissionHandler,
+          {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+        );
+        await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
+        expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
+          { sessionId: tab, time: expect.any(Number), origin: 'control.interrupt-current-turn' },
+        ]);
+      }
+      await run.onMessage(cancellation);
+      if (scenario === 'user input') await h.streamPump.sendMessage(tab, 'I will take over');
+      if (scenario === 'stop') rec.ending = true;
+      await run.onMessage(result);
+      await run.onMessage(result);
+      const continuations = jest.mocked(h.messageFactory.createUserMessage).mock.calls
+        .filter(([input]) => input.content === FALSE_CANCELLATION_CONTINUATION);
+      const expected = scenario === 'false cancellation' || scenario === 'human turn' ? 1 : 0;
+      expect(continuations).toHaveLength(expected);
+      expect(rec.messageQueue).toHaveLength(expected + (scenario === 'user input' ? 1 : 0));
+      if (expected) {
+        expect(logger.warn).toHaveBeenCalledWith(
+          '[SessionLifecycle] Claude runtime cancelled a tool without a Ptah deny',
+          { sessionId: session_id, toolUseId, toolName: 'Read', turnTrigger: scenario === 'human turn' ? 'human' : 'task-notification' },
+        );
+        expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+        expect(h.registry.markTurnEnded(tab)).toBe(true);
+        const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+        expect(await input.next()).toMatchObject({ done: false, value: { type: 'user' } });
+        expect(rec.messageQueue).toHaveLength(0);
+        await input.return?.();
+      }
+    },
+  );
+});
 
 /**
  * Mirror the streaming pump's first yield: `markTurnStarted` releases the idle
@@ -186,6 +444,18 @@ function startFirstTurn(registry: SessionRegistry, tabId: string): void {
   if (rec) {
     registry.markTurnStarted(rec);
   }
+}
+
+/**
+ * One stream message, as `StreamTransformer` delivers it: the watchdog
+ * observes it, then the run's `onMessage` (TASK_2026_614 D.11).
+ */
+function feed(
+  run: Pick<ExecuteQueryResult, 'activityWatchdog' | 'onMessage'>,
+  message: SDKMessage,
+): void {
+  run.activityWatchdog.observe(message);
+  run.onMessage(message);
 }
 
 function makeConfig(
@@ -202,11 +472,126 @@ function makeConfig(
   };
 }
 
+it('forwards the resolved phase and skills to the SDK options builder', async () => {
+  const { executor, buildSpy } = makeHarness('ask');
+  const toolProfile = { disallowedTools: [], permission: 'allow' as const };
+  const phase: PhaseDispatchV1 = {
+    version: 1,
+    kind: 'implement',
+    text: 'Implement the change',
+    definition: {
+      version: 1,
+      kind: 'implement',
+      input: [],
+      deliverable: [],
+      verdict: [],
+      acceptanceStep: [],
+      requiredCapabilities: [], machineCapabilities: [],
+      toolProfile,
+      discipline: {
+        method: '',
+        outputContract: '',
+        returnValue: '',
+        refusals: '',
+        escalationProtocol: '',
+      },
+    },
+    toolProfile,
+  };
+  const skills = [{ name: 'checks', text: 'Verify output' }];
+  const run = await executor.executeQuery(makeConfig('phase-delivery', { phase, skills }));
+  expect(buildSpy).toHaveBeenCalledWith(expect.objectContaining({ phase, skills }));
+  run.abortController.abort();
+});
+
 // ---------------------------------------------------------------------------
 // Specs
 // ---------------------------------------------------------------------------
 
 describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () => {
+  it('freezes the exact effective profile capacity route on the query record', async () => {
+    const { executor, registry } = makeHarness('ask');
+    const authEnvOverride = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
+      ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+    };
+    const result = await executor.executeQuery(
+      makeConfig('capacity-profile', { authEnvOverride }),
+    );
+    authEnvOverride.ANTHROPIC_AUTH_TOKEN = 'changed-token';
+    expect(result.capacityRoute).toEqual({
+      kind: 'proxy',
+      providerId: 'openrouter',
+    });
+    expect(registry.find('capacity-profile')?.capacityRoute).toBe(
+      result.capacityRoute,
+    );
+    expect(Object.isFrozen(result.capacityRoute)).toBe(true);
+  });
+
+  it('builds the SDK query from the same auth snapshot that classified its capacity route', async () => {
+    // The global env object is mutated in place on an auth change; one that
+    // lands while the query is still initialising must not split the recorded
+    // capacity route from the provider the SDK query actually talks to.
+    const globalAuthEnv: AuthEnv = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
+      ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+    };
+    const { executor, buildSpy } = makeHarness('ask', globalAuthEnv);
+    buildSpy.mockImplementationOnce(
+      async (input: { authEnvOverride?: AuthEnv }) => {
+        expect(input.authEnvOverride).toEqual({
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
+          ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+        });
+        return {
+          options: { model: 'test-model', cwd: '/tmp/test' },
+          prompt: emptyAsyncIterable<SDKUserMessage>(),
+        };
+      },
+    );
+    const pending = executor.executeQuery(makeConfig('capacity-snapshot'));
+    globalAuthEnv.ANTHROPIC_BASE_URL = 'https://openrouter.ai/api';
+    globalAuthEnv.ANTHROPIC_AUTH_TOKEN = 'sk-or-live';
+
+    const result = await pending;
+
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    const buildInput = buildSpy.mock.calls[0][0] as {
+      authEnvOverride?: AuthEnv;
+    };
+    expect(buildInput.authEnvOverride).toBe(result.accountingAuthEnv);
+    expect(Object.isFrozen(buildInput.authEnvOverride)).toBe(true);
+    expect(result.capacityRoute).toEqual({
+      kind: 'proxy',
+      providerId: 'openrouter',
+    });
+  });
+
+  it('rejects route substrings and remote proxy-token impersonation for capacity', () => {
+    expect(resolveCapacityRoute({})).toEqual({
+      kind: 'native',
+      providerId: 'anthropic',
+    });
+    expect(
+      resolveCapacityRoute({
+        ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+      }),
+    ).toEqual({ kind: 'proxy', providerId: 'openrouter' });
+    for (const url of [
+      'https://api.anthropic.com.evil.test',
+      'https://evil.test/openrouter.ai',
+      'https://openrouter.ai/api/v1/custom',
+      'not-a-url',
+    ]) {
+      expect(
+        resolveCapacityRoute({
+          ANTHROPIC_BASE_URL: url,
+          ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+        }),
+      ).toEqual({ kind: 'proxy', providerId: null });
+    }
+  });
   it('config.permissionLevel = "yolo" seeds rec.permissionLevel and maps to SDK permissionMode "default" (never bypassPermissions)', async () => {
     const { executor, registry, buildSpy } = makeHarness('ask');
 
@@ -274,6 +659,71 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
 });
 
 // ---------------------------------------------------------------------------
+// Cost authority frozen at query creation (TASK_2026_533)
+// ---------------------------------------------------------------------------
+
+describe('SessionQueryExecutor — usage cost authority (TASK_2026_533)', () => {
+  it('classifies the route: native SDK-priced -> reported; translated or custom -> unreported', () => {
+    expect(classifyUsageCostSource({} as AuthEnv)).toBe('reported');
+    expect(
+      classifyUsageCostSource({
+        ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      } as AuthEnv),
+    ).toBe('reported');
+    expect(
+      classifyUsageCostSource({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:43123',
+      } as AuthEnv),
+    ).toBe('unreported');
+  });
+
+  it('freezes the authority of the EFFECTIVE route on the record and returns it with the run token', async () => {
+    const { executor, registry, messageFactory } = makeHarness('ask');
+
+    const direct = await executor.executeQuery(makeConfig('tab-direct'));
+    const proxied = await executor.executeQuery(
+      makeConfig('tab-proxied', {
+        authEnvOverride: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:43123',
+        } as AuthEnv,
+      }),
+    );
+
+    expect(direct.usageCostSource).toBe('reported');
+    expect(registry.find('tab-direct')?.usageCostSource).toBe('reported');
+    // The per-session provider profile wins over the global route.
+    expect(proxied.usageCostSource).toBe('unreported');
+    expect(registry.find('tab-proxied')?.usageCostSource).toBe('unreported');
+    expect(proxied.sessionToken).toBe(registry.find('tab-proxied')?.token);
+  });
+
+  // Review F4: pricing alias resolution uses a frozen COPY of the effective
+  // env, so mutating the source env later cannot re-price the running query.
+  it('freezes a copy of the effective auth env for pricing', async () => {
+    const { executor, registry } = makeHarness('ask');
+    const override = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:43123',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'model-a',
+    } as AuthEnv;
+
+    const result = await executor.executeQuery(
+      makeConfig('tab-frozen', { authEnvOverride: override }),
+    );
+    (override as Record<string, string>)['ANTHROPIC_DEFAULT_SONNET_MODEL'] =
+      'model-b';
+
+    expect(result.accountingAuthEnv).not.toBe(override);
+    expect(result.accountingAuthEnv['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe(
+      'model-a',
+    );
+    expect(Object.isFrozen(result.accountingAuthEnv)).toBe(true);
+    expect(registry.find('tab-frozen')?.accountingAuthEnv).toBe(
+      result.accountingAuthEnv,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // No-activity watchdog policy (TASK_2026_190)
 // ---------------------------------------------------------------------------
 //
@@ -286,10 +736,18 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
 
 describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)', () => {
   it('returns a watchdog that, on timeout, cleans up pending permissions then aborts with a surfaced error', async () => {
-    const { executor, registry, cleanupSpy } = makeHarness('ask');
+    const { executor, registry, cleanupSpy, queryRunner } = makeHarness('ask');
 
-    const result = await executor.executeQuery(makeConfig('tab-timeout'));
+    const result = await executor.executeQuery(makeConfig('tab-timeout', {
+      authEnvOverride: { ANTHROPIC_BASE_URL: 'https://private-provider.example' } as AuthEnv,
+      sessionConfig: { model: 'private-model' },
+    }));
     startFirstTurn(registry, 'tab-timeout');
+    expect(queryRunner.invokeWithLoadedQuery).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.anything(),
+      expect.objectContaining({ includeHookEvents: true }),
+    );
 
     // Not aborted before the window elapses.
     expect(result.abortController.signal.aborted).toBe(false);
@@ -306,16 +764,13 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     expect(cleanupSpy).toHaveBeenCalledTimes(1);
     expect(cleanupSpy).toHaveBeenCalledWith('tab-timeout');
 
-    // The controller is aborted with a descriptive Error…
     expect(result.abortController.signal.aborted).toBe(true);
-    const reason = result.abortController.signal.reason as Error;
-    expect(reason).toBeInstanceOf(Error);
-    // …whose wording is NOT classified as a benign user abort by the
-    // StreamTransformer catch (so it surfaces as a real error).
-    const msg = reason.message.toLowerCase();
-    expect(msg).not.toContain('abort');
-    expect(msg).not.toContain('cancel');
-    expect(msg).toContain('no stream activity');
+    const reason = result.abortController.signal.reason as ProviderTurnEndError;
+    expect(reason).toBeInstanceOf(ProviderTurnEndError);
+    expect(reason.endCause).toBe('provider-no-response');
+    expect(reason.message).toBe(result.activityWatchdog.failure?.message);
+    expect(reason.message).toContain('Ptah watchdog');
+    expect(reason.message).not.toMatch(/private-provider|private-model|abort|cancel/i);
   });
 
   it('does not fire the watchdog (no cleanup, no abort) when it is kicked within the window', async () => {
@@ -349,10 +804,11 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
 //
 // The watchdog fired exactly 180 s after every `result` because idle between
 // turns is silent on the parent stream. The executor now hands the watchdog to
-// the record and takes the initial idle hold for a non-slash prompt; the
-// pump's first yield (`markTurnStarted`) releases it and `markTurnEnded`
-// re-takes it. A slash-command string prompt never goes through the pump, so
-// it takes no idle hold.
+// the record and takes the initial idle hold only when the prompt is EMPTY;
+// the pump's first yield (`markTurnStarted`) releases it and `markTurnEnded`
+// re-takes it. A queued initial prompt is startup work, not between-turn idle,
+// so it takes no hold — and since TASK_2026_472 a slash command is a queued
+// prompt like any other, so it lands on that same branch.
 
 describe('SessionQueryExecutor — idle watchdog hold (TASK_2026_363)', () => {
   it('a non-slash prompt: the record owns the watchdog and it is held until the first turn starts', async () => {
@@ -384,7 +840,7 @@ describe('SessionQueryExecutor — idle watchdog hold (TASK_2026_363)', () => {
     expect(result.activityWatchdog.isHeld).toBe(true);
   });
 
-  it('a slash-command prompt hands the watchdog to the record but takes no idle hold', async () => {
+  it('a slash-command prompt hands the watchdog to the record but takes no idle hold (it is queued content, TASK_2026_472)', async () => {
     const { executor, registry } = makeHarness('ask');
 
     const result = await executor.executeQuery(
@@ -416,15 +872,11 @@ describe('real watchdog query ownership regressions', () => {
   });
 
   it('real pump starts a turn, result protects idle, and pending approval protects long wait', async () => {
-    const { executor, registry } = makeHarness('ask');
+    const { executor, registry, messageFactory } = makeHarness('ask');
     const result = await executor.executeQuery(
       makeConfig('pump', { initialPrompt: { content: 'hello' } }),
     );
-    const pump = new SessionStreamPump(
-      makeLogger(),
-      registry,
-      {} as SdkMessageFactory,
-    );
+    const pump = new SessionStreamPump(makeLogger(), registry, messageFactory);
     result.activityWatchdog.start();
     const stream = pump.createUserMessageStream(
       'pump' as SessionId,
@@ -504,4 +956,1085 @@ describe('real watchdog query ownership regressions', () => {
       expect(b.abortController.signal.aborted).toBe(true);
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// A8 compaction coordinator + context-usage port wiring (TASK_2026_597, 27b)
+// ---------------------------------------------------------------------------
+
+describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 A8)', () => {
+  it('binds native route evidence and releases before stats disposal once across teardown paths', async () => {
+    const bound = jest.fn();
+    const released = jest.fn();
+    const idle: IdleCompactionSignals = {
+      sessionBound: bound,
+      requestStarted: jest.fn(), turnEnded: jest.fn(), turnContext: jest.fn(),
+      input: jest.fn(), promptPrefixChanged: jest.fn(), rateLimit: jest.fn(),
+      compactBoundary: jest.fn(), sessionReleased: released, rekey: jest.fn(),
+    };
+    const native = makeHarness('ask', {} as AuthEnv, { idle });
+    const nativeRun = await native.executor.executeQuery(makeConfig('native-route'));
+    feed(nativeRun, { type: 'system', subtype: 'init', session_id: 'native-sdk' } as SDKMessage);
+    expect(bound).toHaveBeenCalledWith('native-sdk', nativeRun.sessionToken, true);
+    nativeRun.beforeLiveStatsDispose?.();
+    nativeRun.onStreamEnd();
+    nativeRun.abortController.abort();
+    expect(released).toHaveBeenCalledTimes(1);
+
+    const proxy = makeHarness('ask', {} as AuthEnv, { idle });
+    const proxyRun = await proxy.executor.executeQuery(makeConfig('proxy-route', {
+      authEnvOverride: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
+        ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+      },
+    }));
+    feed(proxyRun, { type: 'system', subtype: 'init', session_id: 'proxy-sdk' } as SDKMessage);
+    expect(bound).toHaveBeenCalledWith('proxy-sdk', proxyRun.sessionToken, false);
+    proxyRun.abortController.abort();
+  });
+  const noTimers: CompactionTimers = {
+    setTimeout: () => undefined,
+    clearTimeout: () => undefined,
+  };
+  const REAL = 'sdk-real-uuid';
+
+  function msg(value: Record<string, unknown>): SDKMessage {
+    return value as unknown as SDKMessage;
+  }
+  const init = () => msg({ type: 'system', subtype: 'init', session_id: REAL });
+  const result = () =>
+    msg({
+      type: 'result',
+      subtype: 'success',
+      session_id: REAL,
+      parent_tool_use_id: null,
+    });
+  const compacting = () =>
+    msg({
+      type: 'system',
+      subtype: 'status',
+      status: 'compacting',
+      session_id: REAL,
+    });
+  const boundary = (pre = 170_000, post = 30_000) =>
+    msg({
+      type: 'system',
+      subtype: 'compact_boundary',
+      session_id: REAL,
+      compact_metadata: { trigger: 'auto', pre_tokens: pre, post_tokens: post },
+    });
+
+  function makePort(reading?: ContextUsageReading): {
+    port: IContextUsagePort;
+    readAtTurnEnd: jest.Mock;
+    release: jest.Mock;
+  } {
+    const readAtTurnEnd = jest.fn().mockResolvedValue(reading);
+    const release = jest.fn();
+    return {
+      port: { readAtTurnEnd, release, getLast: jest.fn(), rekey: jest.fn() },
+      readAtTurnEnd,
+      release,
+    };
+  }
+
+  /** A coordinator whose class decision is forced to "may act" for the spec. */
+  function actingCoordinator(): CompactionCoordinator {
+    const coordinator = new CompactionCoordinator(noTimers);
+    const register = coordinator.register.bind(coordinator);
+    jest
+      .spyOn(coordinator, 'register')
+      .mockImplementation((id) =>
+        register(id, { e2Passed: true }),
+      );
+    return coordinator;
+  }
+
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('registers under the real SDK session id from the stream, not the tab id', async () => {
+    const coordinator = new CompactionCoordinator(noTimers);
+    const registerSpy = jest.spyOn(coordinator, 'register');
+    const { executor } = makeHarness('ask', {} as AuthEnv, { coordinator });
+
+    const run = await executor.executeQuery(
+      makeConfig('tab_1', {
+        sessionConfig: { tabId: 'tab_1', model: 'm' } as AISessionConfig,
+      }),
+    );
+    feed(run, init());
+    feed(run, init());
+
+    expect(registerSpy).toHaveBeenCalledTimes(1);
+    expect(registerSpy).toHaveBeenCalledWith(REAL, {
+      e2Passed: null,
+    });
+    // No E2 has passed yet, so the session only observes.
+    expect(coordinator.getState(REAL)).toBe('OBSERVE_ONLY');
+    expect(coordinator.getState('tab_1')).toBeUndefined();
+    run.abortController.abort();
+  });
+
+  it('feeds status:compacting and compact_boundary to the coordinator', async () => {
+    const coordinator = actingCoordinator();
+    const { executor } = makeHarness('ask', {} as AuthEnv, { coordinator });
+    const run = await executor.executeQuery(makeConfig('tab_2'));
+    feed(run, init());
+    coordinator.onPreCompact(REAL, 'auto'); // as the PreCompact hook does
+
+    feed(run, compacting());
+    expect(coordinator.getState(REAL)).toBe('COMPACTING');
+
+    const boundarySpy = jest.spyOn(coordinator, 'onCompactBoundary');
+    feed(run, boundary(170_000, 30_000));
+    expect(boundarySpy).toHaveBeenCalledWith(REAL, {
+      preTokens: 170_000,
+      postTokens: 30_000,
+    });
+    expect(coordinator.getState(REAL)).toBe('COOLDOWN');
+    run.abortController.abort();
+  });
+
+  it('ignores subagent messages', async () => {
+    const coordinator = actingCoordinator();
+    const { executor } = makeHarness('ask', {} as AuthEnv, { coordinator });
+    const run = await executor.executeQuery(makeConfig('tab_3'));
+    feed(run, init());
+    coordinator.onPreCompact(REAL, 'auto');
+
+    feed(
+      run,
+      msg({
+        type: 'system',
+        subtype: 'status',
+        status: 'compacting',
+        session_id: REAL,
+        parent_tool_use_id: 'toolu_child',
+      }),
+    );
+
+    expect(coordinator.getState(REAL)).toBe('TRIGGERED');
+    run.abortController.abort();
+  });
+
+  it('calls the port exactly once per turn end, keyed on the real id, and feeds the reading', async () => {
+    const coordinator = actingCoordinator();
+    const reading: ContextUsageReading = {
+      totalTokens: 170_000,
+      maxTokens: 200_000,
+      source: 'sdk-getContextUsage',
+    };
+    const { port, readAtTurnEnd } = makePort(reading);
+    const { executor, sdkQuery } = makeHarness('ask', {} as AuthEnv, {
+      coordinator,
+      port,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_4'));
+    feed(run, init());
+    feed(
+      run,
+      msg({ type: 'assistant', session_id: REAL, parent_tool_use_id: null }),
+    );
+    expect(readAtTurnEnd).not.toHaveBeenCalled();
+
+    feed(run, result());
+    await flush();
+
+    expect(readAtTurnEnd).toHaveBeenCalledTimes(1);
+    expect(readAtTurnEnd).toHaveBeenCalledWith(
+      REAL,
+      expect.any(String),
+      sdkQuery,
+    );
+    expect(coordinator.getState(REAL)).toBe('ARMED');
+
+    feed(run, result());
+    await flush();
+    expect(readAtTurnEnd).toHaveBeenCalledTimes(2);
+    // Each turn end gets its own turn id.
+    expect(readAtTurnEnd.mock.calls[0][1]).not.toBe(
+      readAtTurnEnd.mock.calls[1][1],
+    );
+    run.abortController.abort();
+  });
+
+  it('releases the coordinator and the port on session end, idempotently', async () => {
+    const coordinator = new CompactionCoordinator(noTimers);
+    const { port, release, readAtTurnEnd } = makePort();
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      coordinator,
+      port,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_5'));
+    feed(run, init());
+    expect(coordinator.getState(REAL)).toBeDefined();
+
+    run.abortController.abort();
+    run.abortController.abort();
+
+    expect(coordinator.getState(REAL)).toBeUndefined();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(REAL);
+
+    // Nothing is fed after release.
+    feed(run, init());
+    feed(run, result());
+    expect(coordinator.getState(REAL)).toBeUndefined();
+    expect(readAtTurnEnd).not.toHaveBeenCalled();
+  });
+
+  it('releases on a normal stream end with no abort, and a resumed run registers afresh (TASK_2026_614 D.2)', async () => {
+    const coordinator = new CompactionCoordinator(noTimers);
+    const registerSpy = jest.spyOn(coordinator, 'register');
+    const { port, release } = makePort();
+    const monitorRelease = jest.fn();
+    const monitor = {
+      observe: jest.fn().mockResolvedValue(undefined),
+      release: monitorRelease,
+      currentSessionId: jest.fn((id: string) => id),
+    } as unknown as SubagentBudgetSink;
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      coordinator,
+      port,
+      subagentMonitor: monitor,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_end'));
+    feed(run, init());
+    feed(
+      run,
+      msg({ type: 'assistant', session_id: REAL, parent_tool_use_id: 'tu_1' }),
+    );
+    expect(coordinator.getState(REAL)).toBeDefined();
+
+    // What StreamTransformer's `finally` does when the stream simply ends; the
+    // real transformer drives it in the "stream callbacks" block below.
+    run.onStreamEnd();
+    run.onStreamEnd();
+
+    expect(run.abortController.signal.aborted).toBe(false);
+    expect(coordinator.getState(REAL)).toBeUndefined();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(REAL);
+    expect(monitorRelease).toHaveBeenCalledTimes(1);
+    expect(monitorRelease).toHaveBeenCalledWith(REAL);
+
+    // A later abort of the ended run releases nothing twice.
+    run.abortController.abort();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(monitorRelease).toHaveBeenCalledTimes(1);
+
+    // The resumed run of the same SDK session finds no stale record.
+    const resumed = await executor.executeQuery(
+      makeConfig(REAL, { resumeSessionId: REAL }),
+    );
+    feed(resumed, init());
+    expect(registerSpy).toHaveBeenCalledTimes(2);
+    expect(coordinator.getState(REAL)).toBe('OBSERVE_ONLY');
+    resumed.abortController.abort();
+  });
+
+  describe('PostCompact rekey and run ownership (TASK_2026_614 G.2 FM-4, FM-5, FM-9)', () => {
+    const NEW = 'sdk-post-compact-uuid';
+
+    function realMonitor(): SubagentBudgetMonitor {
+      const config = {
+        getAgentBudgetSettings: () => ({ warnRatio: 0.85, handoffContextTokens: Number.MAX_SAFE_INTEGER, stopWeightedTokens: Number.MAX_SAFE_INTEGER, maxDurationMin: 90 }),
+        getConfig: () => ({
+          enabled: true,
+          subagentHandoffTokens: Number.MAX_SAFE_INTEGER,
+          subagentStopWeightedTokens: Number.MAX_SAFE_INTEGER,
+        }),
+      } as unknown as CompactionConfigProvider;
+      return new SubagentBudgetMonitor(
+        makeLogger(),
+        config,
+        {
+          pushParentMessage: jest.fn(),
+          postMainThreadNotice: jest.fn(),
+          withdrawMainThreadNotice: jest.fn(),
+          postSubagentNotice: jest.fn(),
+          withdrawSubagentNotice: jest.fn(),
+        },
+        {} as SubagentRegistryService,
+        noHandoffFiles,
+        memoryHandoffRecords,
+        noHandoffIndex,
+        new SubagentBudgetStopCallbackRegistry(makeLogger()),
+        new SubagentStopNotices(),
+      );
+    }
+
+    /** What the PostCompact hook does for coordinator, port and monitor. */
+    function postCompact(
+      coordinator: CompactionCoordinator,
+      monitor: SubagentBudgetMonitor,
+    ): void {
+      coordinator.onPostCompact(REAL, NEW);
+      monitor.rekey(REAL, NEW);
+    }
+
+    it('feeds a turn-end reading taken across a PostCompact to the new id (FM-4)', async () => {
+      const coordinator = actingCoordinator();
+      const monitor = realMonitor();
+      const { port, readAtTurnEnd } = makePort();
+      let deliver: (reading: ContextUsageReading) => void = () => undefined;
+      readAtTurnEnd.mockReturnValueOnce(
+        new Promise<ContextUsageReading>((resolve) => (deliver = resolve)),
+      );
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        coordinator,
+        port,
+        subagentMonitor: monitor,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_fm4'));
+      feed(run, init());
+      feed(run, result());
+      expect(readAtTurnEnd).toHaveBeenCalledTimes(1);
+
+      postCompact(coordinator, monitor);
+      deliver({
+        totalTokens: 170_000,
+        maxTokens: 200_000,
+        source: 'sdk-getContextUsage',
+      });
+      await flush();
+
+      expect(coordinator.getState(REAL)).toBeUndefined();
+      expect(coordinator.getState(NEW)).toBe('ARMED');
+      run.abortController.abort();
+    });
+
+    it('releases the id a PostCompact moved the session to when the stream ends first (FM-5)', async () => {
+      const coordinator = new CompactionCoordinator(noTimers);
+      const monitor = realMonitor();
+      const { port, release } = makePort();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        coordinator,
+        port,
+        subagentMonitor: monitor,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_fm5'));
+      feed(run, init());
+      feed(
+        run,
+        msg({
+          type: 'assistant',
+          session_id: REAL,
+          parent_tool_use_id: 'toolu_fm5',
+          message: {
+            id: 'msg_1',
+            usage: { input_tokens: 10, output_tokens: 1 },
+          },
+        }),
+      );
+      await flush();
+      postCompact(coordinator, monitor);
+      expect(coordinator.getState(NEW)).toBeDefined();
+      expect(monitor.getSnapshot(NEW, 'toolu_fm5')).toBeDefined();
+
+      run.onStreamEnd();
+
+      expect(coordinator.getState(NEW)).toBeUndefined();
+      expect(release).toHaveBeenCalledWith(REAL);
+      expect(release).toHaveBeenCalledWith(NEW);
+      expect(monitor.getSnapshot(NEW, 'toolu_fm5')).toBeUndefined();
+      expect(monitor.currentSessionId(REAL)).toBe(REAL);
+    });
+
+    it('an ended run leaves the id a newer run of the same session has bound (FM-9)', async () => {
+      const coordinator = new CompactionCoordinator(noTimers);
+      const { port, release } = makePort();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        coordinator,
+        port,
+      });
+      const older = await executor.executeQuery(makeConfig('tab_fm9'));
+      feed(older, init());
+      const newer = await executor.executeQuery(
+        makeConfig(REAL, { resumeSessionId: REAL }),
+      );
+      feed(newer, init());
+
+      older.onStreamEnd();
+      expect(coordinator.getState(REAL)).toBeDefined();
+      expect(release).not.toHaveBeenCalled();
+
+      newer.abortController.abort();
+      expect(coordinator.getState(REAL)).toBeUndefined();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith(REAL);
+    });
+
+    it('does not reclaim a rekeyed id that a newer run bound first', async () => {
+      const coordinator = new CompactionCoordinator(noTimers);
+      const { executor } = makeHarness('ask', {} as AuthEnv, { coordinator });
+      const older = await executor.executeQuery(makeConfig('tab_rekey_owner'));
+      feed(older, init());
+      const newer = await executor.executeQuery(makeConfig('tab_newer'));
+      feed(newer, { ...init(), session_id: NEW } as SDKMessage);
+
+      feed(older, { ...init(), session_id: NEW } as SDKMessage);
+      older.onStreamEnd();
+
+      expect(coordinator.getState(NEW)).toBeDefined();
+      newer.abortController.abort();
+    });
+  });
+
+  describe('stream callbacks through a real StreamTransformer (TASK_2026_614 D.11)', () => {
+    function makeStreamTransformer(logger: Logger): StreamTransformer {
+      const messageTransformer = {
+        transform: jest.fn().mockReturnValue([]),
+        createIsolated: jest.fn(),
+        clearBackgroundTaskSession: jest.fn(),
+      };
+      messageTransformer.createIsolated.mockReturnValue(messageTransformer);
+      const pricingProvider: IPricingProvider = {
+        getPricing: jest.fn().mockResolvedValue(null),
+        ensureHydrated: jest.fn().mockResolvedValue(true),
+      };
+      return new StreamTransformer(
+        logger,
+        messageTransformer as unknown as SdkMessageTransformer,
+        {} as AuthEnv,
+        {
+          resolveForPricing: (m: string) => m,
+          isSubscriptionCovered: () => false,
+          resolveForCost: (m: string) => ({
+            modelId: m,
+            pricing: undefined,
+            subscriptionCovered: false,
+          }),
+        } as unknown as IModelResolver,
+        pricingProvider,
+        { notifyAll: jest.fn() } as unknown as SessionMcpStatusCallbackRegistry,
+        new SessionStatsOwnerService(),
+        { notifyAll: jest.fn() } as unknown as SessionPlanLimitCallbackRegistry,
+      );
+    }
+
+    function stream(
+      messages: SDKMessage[],
+      failWith?: Error,
+    ): AsyncIterable<SDKMessage> {
+      return {
+        async *[Symbol.asyncIterator]() {
+          for (const m of messages) yield m;
+          if (failWith) throw failWith;
+        },
+      };
+    }
+
+    /** The transformer reads the init message's tool list. */
+    const streamInit = () =>
+      msg({ type: 'system', subtype: 'init', session_id: REAL, tools: [] });
+    /** ... and the result message's usage. */
+    const streamResult = () =>
+      msg({
+        type: 'result',
+        subtype: 'success',
+        session_id: REAL,
+        parent_tool_use_id: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      });
+
+    /** Drive the run the way the adapter does: watchdog plus both callbacks. */
+    async function drive(
+      run: ExecuteQueryResult,
+      messages: SDKMessage[],
+      options: { failWith?: Error; logger?: Logger } = {},
+    ): Promise<void> {
+      const transformer = makeStreamTransformer(options.logger ?? makeLogger());
+      const events = transformer.transform({
+        sdkQuery: stream(messages, options.failWith),
+        sessionId: 'tab' as SessionId,
+        initialModel: 'test-model',
+        runToken: run.sessionToken,
+        usageCostSource: run.usageCostSource,
+        accountingAuthEnv: run.accountingAuthEnv,
+        statsGeneration: null,
+        activityWatchdog: run.activityWatchdog,
+        onMessage: run.onMessage,
+        onStreamEnd: run.onStreamEnd,
+      });
+      for await (const event of events) {
+        expect(event).toBeDefined();
+      }
+    }
+
+    it('delivers result, status:compacting and compact_boundary to the tap, then releases on a normal end', async () => {
+      const coordinator = actingCoordinator();
+      const statusSpy = jest.spyOn(coordinator, 'onStatusCompacting');
+      const boundarySpy = jest.spyOn(coordinator, 'onCompactBoundary');
+      const turnEndSpy = jest.spyOn(coordinator, 'onTurnEnd');
+      const { port, readAtTurnEnd, release } = makePort();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        coordinator,
+        port,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_stream_ok'));
+      const onStreamEnd = jest.spyOn(run, 'onStreamEnd');
+      // Registration happens on the first id the tap sees.
+      const registerSpy = jest.spyOn(coordinator, 'register');
+
+      await drive(run, [
+        streamInit(),
+        compacting(),
+        boundary(170_000, 30_000),
+        streamResult(),
+      ]);
+      await flush();
+
+      expect(registerSpy).toHaveBeenCalledWith(REAL, {
+        e2Passed: null,
+      });
+      expect(statusSpy).toHaveBeenCalledWith(REAL);
+      expect(boundarySpy).toHaveBeenCalledWith(REAL, {
+        preTokens: 170_000,
+        postTokens: 30_000,
+      });
+      expect(turnEndSpy).toHaveBeenCalledWith(REAL);
+      expect(readAtTurnEnd).toHaveBeenCalledTimes(1);
+      // Normal end: no abort, released exactly once.
+      expect(run.abortController.signal.aborted).toBe(false);
+      expect(onStreamEnd).toHaveBeenCalledTimes(1);
+      expect(coordinator.getState(REAL)).toBeUndefined();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith(REAL);
+      run.abortController.abort();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases once when the stream fails, and the error still reaches the consumer', async () => {
+      const coordinator = new CompactionCoordinator(noTimers);
+      const { port, release } = makePort();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        coordinator,
+        port,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_stream_err'));
+      const onStreamEnd = jest.spyOn(run, 'onStreamEnd');
+
+      await expect(
+        drive(run, [streamInit()], {
+          failWith: new Error('provider exploded'),
+        }),
+      ).rejects.toThrow('provider exploded');
+
+      expect(onStreamEnd).toHaveBeenCalledTimes(1);
+      expect(coordinator.getState(REAL)).toBeUndefined();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith(REAL);
+      run.abortController.abort();
+    });
+
+    it('the plain watchdog no longer feeds the tap: only onMessage does', async () => {
+      const coordinator = new CompactionCoordinator(noTimers);
+      const registerSpy = jest.spyOn(coordinator, 'register');
+      const { executor } = makeHarness('ask', {} as AuthEnv, { coordinator });
+      const run = await executor.executeQuery(makeConfig('tab_plain_wd'));
+
+      run.activityWatchdog.observe(init());
+      expect(registerSpy).not.toHaveBeenCalled();
+
+      run.onMessage(init());
+      expect(registerSpy).toHaveBeenCalledTimes(1);
+      run.abortController.abort();
+    });
+  });
+
+  describe('compaction overdue notices', () => {
+    /** Starts the watchdog under fake timers and opens a root compaction. */
+    async function openCompaction(
+      coordinator: CompactionCoordinator,
+      tabId: string,
+    ) {
+      const { executor, registry } = makeHarness('ask', {} as AuthEnv, {
+        coordinator,
+      });
+      const run = await executor.executeQuery(makeConfig(tabId));
+      startFirstTurn(registry, tabId);
+      jest.useFakeTimers();
+      run.activityWatchdog.start();
+      feed(run, init());
+      feed(run, compacting());
+      return run;
+    }
+
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    });
+
+    it('an OBSERVE_ONLY session survives a 400 s compaction (B8 behaviour)', async () => {
+      const coordinator = new CompactionCoordinator(noTimers);
+      const run = await openCompaction(coordinator, 'tab_dwell_observe');
+      expect(coordinator.getState(REAL)).toBe('OBSERVE_ONLY');
+
+      jest.advanceTimersByTime(400_000);
+      expect(run.abortController.signal.aborted).toBe(false);
+
+      feed(run, boundary());
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      expect(run.abortController.signal.aborted).toBe(false);
+      run.activityWatchdog.stop();
+      run.abortController.abort();
+    });
+
+    it('continues an acting compaction beyond the dwell threshold', async () => {
+      const coordinator = actingCoordinator();
+      const run = await openCompaction(coordinator, 'tab_dwell_acting');
+      expect(coordinator.getState(REAL)).not.toBe('OBSERVE_ONLY');
+
+      jest.advanceTimersByTime(COMPACTION_MAX_DWELL_MS * 3);
+      expect(run.abortController.signal.aborted).toBe(false);
+      expect(run.activityWatchdog.failure).toBeUndefined();
+
+      feed(run, boundary());
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      expect(run.abortController.signal.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(run.activityWatchdog.failure?.endCause).toBe('provider-no-response');
+    });
+
+    it('a controlled session still completes a 216 s compaction (B8 measurement)', async () => {
+      const coordinator = actingCoordinator();
+      const run = await openCompaction(coordinator, 'tab_dwell_b8');
+
+      jest.advanceTimersByTime(216_000);
+      feed(run, boundary());
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+
+      expect(run.abortController.signal.aborted).toBe(false);
+      run.activityWatchdog.stop();
+      run.abortController.abort();
+    });
+  });
+
+  it('is fail-open: a throwing coordinator or a rejecting port never breaks the turn', async () => {
+    const logger = makeLogger();
+    const boom = () => {
+      throw new Error('coordinator boom');
+    };
+    const coordinator: CompactionCoordinatorSink = {
+      register: jest.fn(boom),
+      unregister: jest.fn(boom),
+      getState: jest.fn(() => undefined),
+      onStatusCompacting: jest.fn(boom),
+      onCompactBoundary: jest.fn(boom),
+      onTurnEnd: jest.fn(boom),
+      onContextUsage: jest.fn(boom),
+    };
+    const readAtTurnEnd = jest.fn().mockRejectedValue(new Error('port boom'));
+    const port: IContextUsagePort = {
+      readAtTurnEnd,
+      getLast: jest.fn(),
+      release: jest.fn(),
+      rekey: jest.fn(),
+    };
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      coordinator,
+      port,
+      logger,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_6'));
+
+    expect(() => {
+      feed(run, init());
+      feed(run, compacting());
+      feed(run, boundary());
+      feed(run, result());
+    }).not.toThrow();
+    await flush();
+
+    const warnTexts = (logger.warn as jest.Mock).mock.calls.map(
+      (call) => call[0] as string,
+    );
+    // One line per failed event: register, status, boundary, turn end, port.
+    expect(
+      warnTexts.filter((t) => t.includes('the turn continues')),
+    ).toHaveLength(5);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(readAtTurnEnd).toHaveBeenCalledTimes(1);
+    expect(() => run.abortController.abort()).not.toThrow();
+  });
+
+  it('keeps no compaction bookkeeping without a coordinator or port', async () => {
+    const { executor } = makeHarness('ask');
+    const run = await executor.executeQuery(makeConfig('tab_7'));
+    expect(() => {
+      feed(run, init());
+      feed(run, result());
+    }).not.toThrow();
+    run.abortController.abort();
+  });
+});
+
+describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597 28b)', () => {
+  const REAL = 'sdk-real-uuid';
+  const msg = (value: Record<string, unknown>) =>
+    value as unknown as SDKMessage;
+  const init = () => msg({ type: 'system', subtype: 'init', session_id: REAL });
+  const mainAssistant = () =>
+    msg({ type: 'assistant', session_id: REAL, parent_tool_use_id: null });
+  const subAssistant = () =>
+    msg({ type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1' });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  function makeMonitor(
+    observe = jest.fn().mockResolvedValue(undefined),
+    recordTaskStarted = jest.fn(),
+  ) {
+    const release = jest.fn();
+    const recordTaskTerminal = jest.fn().mockResolvedValue(undefined);
+    const monitor = {
+      observe,
+      recordTaskStarted,
+      recordTaskTerminal,
+      release,
+      currentSessionId: jest.fn((id: string) => id),
+    } as unknown as SubagentBudgetSink;
+    return { monitor, observe, recordTaskStarted, recordTaskTerminal, release };
+  }
+
+  const taskStarted = (extra: Record<string, unknown>) =>
+    msg({
+      type: 'system',
+      subtype: 'task_started',
+      session_id: REAL,
+      task_id: 'task-1',
+      description: 'Map auth',
+      ...extra,
+    });
+
+  it.each([
+    ['stopped', 'stopped'], ['killed', 'stopped'], ['failed', 'failed'], ['completed', 'completed'],
+  ])('routes the SDK task outcome %s to the budget monitor as %s', async (status, expected) => {
+    const { monitor, recordTaskTerminal } = makeMonitor();
+    const { executor } = makeHarness('ask', {} as AuthEnv, { subagentMonitor: monitor });
+    const run = await executor.executeQuery(makeConfig('tab_terminal'));
+    feed(run, init());
+    feed(run, msg({ type: 'system', subtype: 'task_notification', session_id: REAL, task_id: 'task-1', run_id: 'run-1', tool_use_id: 'toolu_1', status }));
+    expect(recordTaskTerminal).toHaveBeenCalledWith(REAL, 'task-1', expected, 'run-1', 'toolu_1', undefined);
+    run.abortController.abort();
+  });
+
+  it('delivers the child report and terminal output path when the record fails final validation', async () => {
+    const logger = makeLogger();
+    const pushParentMessage = jest.fn().mockResolvedValue(undefined);
+    const markScrubbed = jest.fn().mockResolvedValue(false);
+    const lookupTranscript = jest.fn().mockResolvedValue(undefined);
+    const monitor = new SubagentBudgetMonitor(
+      logger,
+      {
+        getAgentBudgetSettings: () => ({
+          warnRatio: 0.85, handoffContextTokens: 150_000, stopWeightedTokens: 3_000_000, maxDurationMin: 90,
+        }),
+      } as unknown as CompactionConfigProvider,
+      {
+        pushParentMessage,
+        postMainThreadNotice: jest.fn(),
+        withdrawMainThreadNotice: jest.fn(),
+        postSubagentNotice: jest.fn(),
+        withdrawSubagentNotice: jest.fn(),
+      },
+      {
+        get: () => ({ agentId: 'a1', agentType: 'Explore', taskId: 'task-1', status: 'running', isBackground: true }),
+        getToolCallIdByAgentId: () => undefined,
+        update: jest.fn(),
+      } as unknown as SubagentRegistryService,
+      noHandoffFiles,
+      { ...memoryHandoffRecords, workspaceOf: () => '/ws', markScrubbed },
+      noHandoffIndex,
+      new SubagentBudgetStopCallbackRegistry(logger),
+      new SubagentStopNotices(),
+      lookupTranscript,
+    );
+    const { executor } = makeHarness('ask', {} as AuthEnv, { subagentMonitor: monitor });
+    const run = await executor.executeQuery(makeConfig('tab_terminal_report'));
+    const send = async (message: SDKMessage) => {
+      run.activityWatchdog.observe(message);
+      await run.onMessage(message);
+    };
+    try {
+      await send(init());
+      await send(taskStarted({ tool_use_id: 'toolu_1', run_id: 'run-1', is_backgrounded: true }));
+      await send(msg({
+        type: 'user', session_id: REAL, parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Async agent launched' }] },
+      }));
+      await send(msg({
+        type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
+        message: {
+          id: 'usage-frame', model: 'claude-sonnet-4-5-20250929', usage: { input_tokens: 310_000, output_tokens: 1 },
+          content: [{ type: 'text', text: 'Still looking for the entry points.' }],
+        },
+      }));
+      expect(monitor.notesGatePhase('a1')).toBe('paused');
+      await send(msg({
+        type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
+        message: { id: 'report-frame', content: [{ type: 'text', text: 'The entry point is src/auth.ts.' }] },
+      }));
+      await send(msg({
+        type: 'system', subtype: 'task_notification', session_id: REAL,
+        task_id: 'task-1', run_id: 'run-1', tool_use_id: 'toolu_1', status: 'completed',
+        output_file: '/tmp/sdk/tasks/task-1.output',
+      }));
+
+      expect(lookupTranscript).toHaveBeenCalledTimes(1);
+      expect(markScrubbed).toHaveBeenCalledTimes(1);
+      expect(monitor.notesGatePhase('a1')).toBeUndefined();
+      expect(pushParentMessage).toHaveBeenCalledTimes(1);
+      const [, handoff] = pushParentMessage.mock.calls[0];
+      expect(handoff).toContain('Ptah could not save the handoff record for a1');
+      expect(handoff).toContain('The entry point is src/auth.ts.');
+      expect(handoff).toContain('Subagent output file: /tmp/sdk/tasks/task-1.output');
+    } finally {
+      run.abortController.abort();
+    }
+  });
+
+  it('applies a resumed run start without a tool_use id to the spawn that owns the task', async () => {
+    const logger = makeLogger();
+    const monitor = new SubagentBudgetMonitor(
+      logger,
+      {
+        getAgentBudgetSettings: () => ({
+          warnRatio: 0.85, handoffContextTokens: 150_000, stopWeightedTokens: 3_000_000, maxDurationMin: 90,
+        }),
+      } as unknown as CompactionConfigProvider,
+      {
+        pushParentMessage: jest.fn().mockResolvedValue(undefined),
+        postMainThreadNotice: jest.fn(),
+        withdrawMainThreadNotice: jest.fn(),
+        postSubagentNotice: jest.fn(),
+        withdrawSubagentNotice: jest.fn(),
+      },
+      {
+        get: () => ({ agentId: 'a1', agentType: 'Explore', taskId: 'task-1', status: 'running', isBackground: true }),
+        getToolCallIdByAgentId: () => undefined,
+        update: jest.fn(),
+      } as unknown as SubagentRegistryService,
+      noHandoffFiles,
+      { ...memoryHandoffRecords, workspaceOf: () => '/ws' },
+      noHandoffIndex,
+      new SubagentBudgetStopCallbackRegistry(logger),
+      new SubagentStopNotices(),
+      jest.fn().mockResolvedValue(undefined),
+    );
+    const { executor } = makeHarness('ask', {} as AuthEnv, { subagentMonitor: monitor });
+    const run = await executor.executeQuery(makeConfig('tab_resume_toolless'));
+    const send = async (message: SDKMessage) => {
+      run.activityWatchdog.observe(message);
+      await run.onMessage(message);
+    };
+    try {
+      await send(init());
+      await send(taskStarted({ tool_use_id: 'toolu_1', run_id: 'run-1', is_backgrounded: true }));
+      await send(msg({
+        type: 'user', session_id: REAL, parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Async agent launched' }] },
+      }));
+      await send(msg({
+        type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
+        message: { id: 'usage-frame', model: 'claude-sonnet-4-5-20250929', usage: { input_tokens: 310_000, output_tokens: 1 }, content: [] },
+      }));
+      expect(monitor.notesGatePhase('a1', REAL)).toBe('paused');
+      // The resumed run 2 starts without a tool_use id: the executor must not drop it.
+      await send(taskStarted({ run_id: 'run-2', is_backgrounded: true }));
+      expect(monitor.notesGatePhase('a1', REAL)).toBeUndefined();
+      // The stale terminal of run 1 is ignored; the terminal of run 2 is accepted.
+      await send(msg({
+        type: 'system', subtype: 'task_notification', session_id: REAL,
+        task_id: 'task-1', run_id: 'run-1', tool_use_id: 'toolu_1', status: 'failed',
+      }));
+      expect(monitor.getAgentBudgetState('a1', REAL)?.sdkOutcome).toBeUndefined();
+    } finally {
+      run.abortController.abort();
+    }
+  });
+
+  describe('task_started (TASK_2026_627 R5)', () => {
+    it('records the task id of an agent task under the real session id', async () => {
+      const { monitor, recordTaskStarted, observe } = makeMonitor();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        subagentMonitor: monitor,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_ts1'));
+      feed(run, init());
+      feed(
+        run,
+        taskStarted({
+          tool_use_id: 'toolu_1',
+          subagent_type: 'Explore',
+          run_id: 'run-1',
+          is_backgrounded: false,
+          task_type: 'local_agent',
+        }),
+      );
+      expect(recordTaskStarted).toHaveBeenCalledTimes(1);
+      expect(recordTaskStarted).toHaveBeenCalledWith(
+        REAL,
+        'toolu_1',
+        'task-1',
+        'Explore',
+        'run-1',
+        false,
+      );
+      expect(observe).not.toHaveBeenCalled();
+      run.abortController.abort();
+    });
+
+    it('passes a non-agent task through (the monitor ignores its id) and forwards one without a tool_use id', async () => {
+      const { monitor, recordTaskStarted } = makeMonitor();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        subagentMonitor: monitor,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_ts2'));
+      feed(run, init());
+      feed(
+        run,
+        taskStarted({ tool_use_id: 'toolu_bash', task_type: 'local_bash' }),
+      );
+      feed(run, taskStarted({ task_type: 'local_workflow' }));
+      expect(recordTaskStarted).toHaveBeenCalledTimes(2);
+      expect(recordTaskStarted).toHaveBeenNthCalledWith(
+        1,
+        REAL,
+        'toolu_bash',
+        'task-1',
+        undefined,
+        undefined,
+        undefined,
+      );
+      // The monitor resolves the missing id from the task id.
+      expect(recordTaskStarted).toHaveBeenNthCalledWith(
+        2,
+        REAL,
+        undefined,
+        'task-1',
+        undefined,
+        undefined,
+        undefined,
+      );
+      run.abortController.abort();
+    });
+
+    it('a throwing monitor becomes one WARN and the turn goes on', async () => {
+      const logger = makeLogger();
+      const { monitor } = makeMonitor(
+        jest.fn().mockResolvedValue(undefined),
+        jest.fn(() => {
+          throw new Error('boom');
+        }),
+      );
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        subagentMonitor: monitor,
+        logger,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_ts3'));
+      feed(run, init());
+      expect(() =>
+        feed(run, taskStarted({ tool_use_id: 'toolu_1' })),
+      ).not.toThrow();
+      const lines = (logger.warn as jest.Mock).mock.calls.filter((c) =>
+        (c[0] as string).includes('failed to record a task start'),
+      );
+      expect(lines).toHaveLength(1);
+      expect(logger.error).not.toHaveBeenCalled();
+      run.abortController.abort();
+    });
+  });
+
+  it('forwards a subagent message to the monitor and ignores a main-session one', async () => {
+    const { monitor, observe } = makeMonitor();
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: monitor,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_m1'));
+    feed(run, init());
+    feed(run, mainAssistant());
+    expect(observe).not.toHaveBeenCalled();
+    const sub = subAssistant();
+    feed(run, sub);
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledWith(REAL, sub, { kind: 'native', providerId: 'anthropic' });
+    run.abortController.abort();
+  });
+
+  it('forwards a main-session message with a tool_use so the monitor can read the task (D.8)', async () => {
+    const { monitor, observe } = makeMonitor();
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: monitor,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_m2'));
+    feed(run, init());
+    const spawning = msg({
+      type: 'assistant',
+      session_id: REAL,
+      parent_tool_use_id: null,
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_1',
+            name: 'Agent',
+            input: { description: 'Map auth', prompt: 'List entry points' },
+          },
+        ],
+      },
+    });
+    feed(run, spawning);
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledWith(REAL, spawning, { kind: 'native', providerId: 'anthropic' });
+    run.abortController.abort();
+  });
+
+  it('releases the monitor once on session end', async () => {
+    const { monitor, release } = makeMonitor();
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: monitor,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_m2'));
+    feed(run, init());
+    feed(run, subAssistant());
+    run.abortController.abort();
+    run.abortController.abort();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(REAL);
+  });
+
+  it('a throwing or rejecting monitor does not break the turn', async () => {
+    const logger = makeLogger();
+    const throwing = makeMonitor(
+      jest.fn(() => {
+        throw new Error('sync boom');
+      }),
+    );
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: throwing.monitor,
+      logger,
+    });
+    const run = await executor.executeQuery(makeConfig('tab_m3'));
+    feed(run, init());
+    expect(() => feed(run, subAssistant())).not.toThrow();
+
+    const rejecting = makeMonitor(jest.fn().mockRejectedValue(new Error('x')));
+    const h2 = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: rejecting.monitor,
+      logger,
+    });
+    const run2 = await h2.executor.executeQuery(makeConfig('tab_m4'));
+    feed(run2, init());
+    feed(run2, subAssistant());
+    await flush();
+    const lines = (logger.warn as jest.Mock).mock.calls.filter((c) =>
+      (c[0] as string).includes('Subagent budget monitor failed'),
+    );
+    expect(lines).toHaveLength(2);
+    expect(logger.error).not.toHaveBeenCalled();
+    run.abortController.abort();
+    run2.abortController.abort();
+  });
 });

@@ -3,8 +3,8 @@
  *
  * Registers (in order):
  *   - Platform-agnostic vscode-core services via registerVsCodeCorePlatformAgnostic
- *     (Phase 1.0b: SENTRY_SERVICE, Phase 1.1: LICENSE_SERVICE, Phase 1.1b:
- *     AUTH_SECRETS_SERVICE, Phase 1.2: RPC_HANDLER, MESSAGE_VALIDATOR,
+ *     (Phase 1.0b: SENTRY_SERVICE, Phase 1.1b: AUTH_SECRETS_SERVICE,
+ *     Phase 1.2: RPC_HANDLER, MESSAGE_VALIDATOR,
  *     AGENT_SESSION_WATCHER_SERVICE, SUBAGENT_REGISTRY_SERVICE)
  *   - Phase 1.3: TOKENS.FILE_SYSTEM_MANAGER shim (delegates to IFileSystemProvider)
  *   - Phase 1.4: TOKENS.CONFIG_MANAGER shim (file-based settings routing)
@@ -39,6 +39,17 @@ import {
   SESSION_METADATA_MIGRATION,
   SESSION_METADATA_WORKER_CACHE_EXCLUSIONS,
 } from '@ptah-extension/agent-sdk';
+import { TURN_CHANGE_SETS_KEY_PREFIX } from '@ptah-extension/rpc-handlers';
+import { registerSessionStoreServices } from '@ptah-extension/persistence-sqlite';
+
+/**
+ * Keys the worker storage reads on demand instead of loading into its startup
+ * cache: per-session values that can each reach several MB.
+ */
+const WORKER_CACHE_EXCLUDE_KEY_PREFIXES: readonly string[] = [
+  ...SESSION_METADATA_WORKER_CACHE_EXCLUSIONS,
+  TURN_CHANGE_SETS_KEY_PREFIX,
+];
 
 function logMigrationReceipt(
   logger: Logger,
@@ -79,6 +90,7 @@ export function registerPhase1Infra(
   logger: Logger,
 ): void {
   logger.info('[Electron DI] Starting service registration...');
+  container.register(PLATFORM_TOKENS.HOST_KIND, { useValue: 'electron' });
   registerVsCodeCorePlatformAgnostic(container, logger);
   try {
     const fileSystemProvider = container.resolve(
@@ -118,7 +130,7 @@ export function registerPhase1Infra(
     });
   }
   // The shim itself — and its own try/catch — belongs to `vscode-core`, which
-  // owns the token and the shape `LicenseService` reads off it. Only the two
+  // owns the token and the shape `AuthSecretsService` reads off it. Only the two
   // paths are this host's.
   registerExtensionContextShim(container, logger, {
     appPath: options.appPath,
@@ -139,7 +151,7 @@ export function registerPhase1Infra(
           ? {
               workerPath: options.stateStorageWorkerPath,
               migrations: [SESSION_METADATA_MIGRATION],
-              cacheExcludeKeyPrefixes: SESSION_METADATA_WORKER_CACHE_EXCLUSIONS,
+              cacheExcludeKeyPrefixes: WORKER_CACHE_EXCLUDE_KEY_PREFIXES,
               onMigrationReceipt: (receipt) =>
                 logMigrationReceipt(logger, receipt),
             }
@@ -149,6 +161,10 @@ export function registerPhase1Infra(
   container.register(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {
     useValue: workspaceAwareStorage,
   });
+  // One session store for every project (PTAH-35). Bound here, before any
+  // service resolves the session metadata store; the legacy copy-forward runs
+  // after workspace restore and opens the store's read gate when done.
+  registerSessionStoreServices(container, logger, { host: 'electron' });
 
   const workspaceContextManager = new WorkspaceContextManager(
     options.userDataPath,

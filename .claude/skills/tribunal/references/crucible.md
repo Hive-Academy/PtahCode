@@ -48,10 +48,10 @@ Pick by **capability, not by brand** — the roster comes from `ptah_agent_list`
 
 Roster sources, in order:
 
-1. **UI role tokens** `(executor)` / `(judge)` — authoritative ([vendor-panel.md §0](vendor-panel.md#0-explicit-panel-from-the-tribunal-ui)).
-2. **UI lanes without tokens** — the first lane executes, the last judges; confirm that reading before spending a call.
-3. **Lanes the user named** — resolve each against `ptah_agent_list` and use exactly those. The judge must still be a different family from the executor; if the named pair is one family, say so and ask for another judge.
-4. **Nothing named** — the heuristic above, selecting for role fit rather than family spread.
+1. **User's plain-text role pins** `(executor)` / `(judge)` — authoritative ([vendor-panel.md §0](vendor-panel.md#0-explicit-panel-from-the-user)). Resolve each pinned lane against `ptah_agent_list`. The judge must be a different family from the executor; if a pinned pair is one family, say so and ask for another judge.
+2. **Roles not pinned** — use the heuristic above to choose the executor and judge from different families. Keep any lanes the user named, and state the role choices in the panel confirmation before spending a call. Never infer roles from lane order.
+
+UI deliverables: check the lane's tool list; lanes that have `ptah_browser_*` render and screenshot their own UI; the `visual-review` phase still gives the independent dark+light evidence.
 
 If discovery turns up fewer than two families, Crucible cannot run — there is no independent judge to be had. Say so, and offer an in-house review, or point the user at settings to configure another provider.
 
@@ -115,7 +115,7 @@ write rubric → announce lanes + round cap + cost → EXECUTE → JUDGE → gat
 
 ### Step 1 — Init & announce
 
-Create `.ptah/specs/TASK_[ID]/` per [task-tracking.md § New task](../../orchestration/references/task-tracking.md#new-task), or use the folder the UI framing names. Write `context.md` with `mode: tribunal-crucible`, the executor lane, the judge lane, and the round cap. Write `rubric.md`. Announce: both lanes, the cap, and the cost — **2 paid calls per round**. Get the go-ahead; this writes code.
+Create `.ptah/specs/TASK_[ID]/` per [task-tracking.md § New task](../../orchestration/references/task-tracking.md#new-task), or use the folder the user named in chat. Write `context.md` with `mode: tribunal-crucible`, the executor lane, the judge lane, and the round cap. Write `rubric.md`. Announce: both lanes, the cap, and the cost — **2 paid calls per round**. Get the go-ahead; this writes code.
 
 ### Step 2 — Execute
 
@@ -146,14 +146,14 @@ Then Read `round-N-judge.md`. Drop any defect with no `file:line` evidence befor
 
 ### Step 4 — Gate, and stop honestly
 
-| Condition                                                                                            | Action                                                                                                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PASS`                                                                                               | Conductor runs the project's typecheck / tests / lint. Green → present diff. Red → that is a defect the judge missed; relay one more round with the real failure output.                                                       |
-| `REVISE`, rounds remaining                                                                           | Resume the executor with defects + mentor note.                                                                                                                                                                                |
-| `REVISE` with the revise cap reached | **Stop by default.** Present the current state, the open defects, and what it would take to close them. You may run one more revise round **only if the user asks for it** — never beyond that, and never on your own initiative. |
-| The defect count did not go down **and** the severity mix did not improve, versus the previous round | **Regression stop.** The executor is not converging. Escalate: swap the executor family, or take it in-house.                                                                                                                  |
-| `REJECT`                                                                                             | Stop the loop. Re-spec with the user, or swap lanes.                                                                                                                                                                           |
-| Judge fails/times out twice                                                                          | Promote a third family to judge, or judge it yourself and say plainly that the round was self-judged.                                                                                                                          |
+| Condition                                                                                            | Action                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PASS`                                                                                               | Conductor runs the project's typecheck / tests / lint, scoped with `-p` to the changed projects. Green → present diff. Red → that is a defect the judge missed; relay one more round with only the failing test names and the first ~40 lines of the failure, never the full log. |
+| `REVISE`, rounds remaining                                                                           | Resume the executor with defects + mentor note.                                                                                                                                                                                                                                   |
+| `REVISE` with the revise cap reached                                                                 | **Stop by default.** Present the current state, the open defects, and what it would take to close them. You may run one more revise round **only if the user asks for it** — never beyond that, and never on your own initiative.                                                 |
+| The defect count did not go down **and** the severity mix did not improve, versus the previous round | **Regression stop.** The executor is not converging. Escalate: swap the executor family, or take it in-house.                                                                                                                                                                     |
+| `REJECT`                                                                                             | Stop the loop. Re-spec with the user, or swap lanes.                                                                                                                                                                                                                              |
+| Judge fails/times out twice                                                                          | Promote a third family to judge, or judge it yourself and say plainly that the round was self-judged.                                                                                                                                                                             |
 
 ### Step 5 — Synthesize
 

@@ -1,12 +1,14 @@
 /**
  * WorkspaceCoordinatorService specs — orchestrates workspace switching across
  * TabManager, SessionLoader, ConfirmationDialog and dynamically-resolved git
- * services (`GitStatusService`, `GitBranchesService` from `@ptah-extension/git-ui`).
+ * services (`GitStatusService`, `GitBranchesService` from `@ptah-extension/git-ui/services`).
  *
  * Coverage:
  *   - switchWorkspace delegates to tabManager + sessionLoader
  *   - removeWorkspaceState delegates to tabManager + sessionLoader
  *   - getStreamingSessionIds filters streaming tabs with claudeSessionId
+ *   - getSessionIds returns every session id of a workspace, de-duplicated,
+ *     and switchWorkspace never closes a tab (TASK_2026_592)
  *   - confirm passes options through to ConfirmationDialogService
  *   - A failed git-service resolution logs loudly (console.error) and lets the
  *     switch resolve anyway — it does NOT swallow to `[]` silently. Before
@@ -17,13 +19,15 @@
  *     workspace switch now surfaces loudly instead of silently dropping.
  *   - switchWorkspace swaps AppStateManager's view slice, so the previous
  *     workspace's view does not survive the switch (TASK_2026_195), and
- *     neither does its Thoth tab or marketplace provider (TASK_2026_228).
+ *     neither does its Thoth tab (TASK_2026_228). The Marketplace page memory
+ *     `marketplaceRoute` is global, so it does survive (TASK_2026_533).
  *   - The captured switchGeneration is re-checked after the awaited git
  *     resolution, so a superseded switch cannot apply last (TASK_2026_195).
  *   - A workspace switch reaches the REAL `GitStatusService` /
- *     `GitBranchesService` singletons resolved through `@ptah-extension/git-ui`
- *     (regression guard for the `Promise.all` bug above — TASK_2026_385
- *     Batch 4.1).
+ *     `GitBranchesService` / `ReviewDiffService` singletons resolved through
+ *     `@ptah-extension/git-ui/services` and `GitReviewService` through
+ *     `@ptah-extension/git-ui` (regression guard for the `Promise.all` bug
+ *     above — TASK_2026_385 Batch 4.1; review canvas — TASK_2026_576).
  */
 
 import { signal } from '@angular/core';
@@ -43,6 +47,12 @@ import {
   VSCodeService,
   WorkspaceScopeService,
 } from '@ptah-extension/core';
+// A DIFFERENT module from the `@ptah-extension/core` mock below, so it is not
+// affected by it.
+import {
+  provideSurfaceRouterTesting,
+  settleSurfaceNavigation as settle,
+} from '@ptah-extension/core/testing';
 import { SessionLoaderService } from './chat-store/session-loader.service';
 import { SessionLivenessReconcilerService } from './chat-store/session-liveness-reconciler.service';
 import { FilePickerService } from './file-picker.service';
@@ -65,6 +75,10 @@ jest.mock('@ptah-extension/core', () => {
     rpcCall: (...args: unknown[]) => mockGitRpcCall(...args),
   };
 });
+// The real git-ui barrel reaches the review canvas's Pierre renderer, which
+// ships ESM only; nothing here renders a diff.
+jest.mock('@pierre/diffs', () => ({}));
+jest.mock('@pierre/diffs/worker', () => ({}));
 
 type AuthStateSlice = Pick<AuthStateService, 'refreshAuthStatus'>;
 type ModelStateSlice = Pick<ModelStateService, 'refreshModels'>;
@@ -124,7 +138,15 @@ interface GitServiceStub {
  * so it is the only place a superseded switch can regain control.
  */
 interface CoordinatorInternals {
-  resolveGitServices(): Promise<GitServiceStub[]>;
+  resolveGitServices(): Promise<GitWorkspaceStub>;
+}
+
+/** Mirrors the private `GitWorkspaceServices` shape (TASK_2026_855). */
+interface GitWorkspaceStub {
+  scope: {
+    setWorkspace: jest.Mock<void, [string]>;
+    removeWorkspace: jest.Mock<void, [string]>;
+  };
 }
 
 describe('WorkspaceCoordinatorService', () => {
@@ -219,6 +241,11 @@ describe('WorkspaceCoordinatorService', () => {
         { provide: AuthStateService, useValue: authState },
         { provide: ModelStateService, useValue: modelState },
         { provide: EffortStateService, useValue: effortState },
+        // `AppStateManager.currentView` reads the Router (TASK_2026_524), and
+        // `switchWorkspace` restores a workspace's surface by navigating to
+        // it. Without the route table every such navigation fails to match and
+        // these specs would pass vacuously on 'chat'.
+        ...provideSurfaceRouterTesting(),
         AppStateManager,
       ],
     });
@@ -357,6 +384,8 @@ describe('WorkspaceCoordinatorService', () => {
       // ...models + effort run after auth resolves, on later microtasks.
       await flushMicrotasks();
       expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
+      // A fresh read: a pre-auth read for the same scope must not be joined.
+      expect(modelState.refreshModels).toHaveBeenCalledWith({ fresh: true });
       expect(effortState.refreshEffort).toHaveBeenCalledTimes(1);
     });
 
@@ -451,75 +480,106 @@ describe('WorkspaceCoordinatorService', () => {
   describe('view state does not survive a workspace switch (TASK_2026_195)', () => {
     it("replaces the previous workspace's view instead of leaving it on screen", async () => {
       await service.switchWorkspace('D:/repo/A');
-      appState.setCurrentView('tribunal');
-      expect(appState.currentView()).toBe('tribunal');
+      appState.setCurrentView('analytics');
+      await settle();
+      expect(appState.currentView()).toBe('analytics');
 
       await service.switchWorkspace('D:/repo/B');
+      await settle();
 
-      // The reported symptom: B used to render A's tribunal surface, backed by
-      // B's (empty) tribunal slice.
+      // The reported symptom: B used to render A's analytics surface, backed by
+      // B's (empty) analytics slice.
       expect(appState.currentView()).toBe('chat');
       expect(appState.openViews()).toEqual(['chat']);
     });
 
     it('restores each workspace view on return (A→B→A)', async () => {
       await service.switchWorkspace('D:/repo/A');
-      appState.setCurrentView('tribunal');
+      appState.setCurrentView('analytics');
+      await settle();
       await service.switchWorkspace('D:/repo/B');
       appState.setCurrentView('tasks');
+      await settle();
       await service.switchWorkspace('D:/repo/A');
+      await settle();
 
-      expect(appState.currentView()).toBe('tribunal');
+      expect(appState.currentView()).toBe('analytics');
 
       await service.switchWorkspace('D:/repo/B');
+      await settle();
       expect(appState.currentView()).toBe('tasks');
     });
 
     it('drops the view slice of a workspace that is closed', async () => {
       await service.switchWorkspace('D:/repo/A');
       appState.setCurrentView('tasks');
+      await settle();
+      // Pinned so the final 'chat' assertion cannot pass vacuously.
+      expect(appState.currentView()).toBe('tasks');
       await service.switchWorkspace('D:/repo/B');
+      await settle();
 
       await service.removeWorkspaceState('D:/repo/A');
       await service.switchWorkspace('D:/repo/A');
+      await settle();
 
       expect(appState.currentView()).toBe('chat');
     });
 
-    it("replaces the previous workspace's Thoth tab and marketplace provider too (TASK_2026_228)", async () => {
+    it("replaces the previous workspace's Thoth tab but keeps the global Marketplace page (TASK_2026_228, TASK_2026_533)", async () => {
       await service.switchWorkspace('D:/repo/A');
       appState.setCurrentView('thoth');
+      await settle();
       appState.setThothActiveTab('gateway');
-      appState.setMarketplaceActiveProvider('skills-sh');
+      appState.rememberMarketplaceRoute({
+        page: 'servers',
+        source: 'smithery',
+      });
 
       await service.switchWorkspace('D:/repo/B');
 
-      // B's Thoth pillars and installed content are its own; A's selections
-      // used to survive the switch and point at the wrong workspace's state.
+      // B's Thoth pillars are its own; A's tab used to survive the switch and
+      // point at the wrong workspace's state.
       expect(appState.thothActiveTab()).toBe('memory');
-      expect(appState.marketplaceActiveProvider()).toBeNull();
+      // The Marketplace page is not workspace state: its memory lives in the
+      // global Marketplace slot, so B reads the page A left.
+      expect(appState.marketplaceRoute()).toEqual({
+        page: 'servers',
+        source: 'smithery',
+      });
     });
 
-    it('restores each workspace Thoth tab and provider on return (TASK_2026_228)', async () => {
+    it('restores each workspace Thoth tab on return while the Marketplace page stays the last one remembered (TASK_2026_228, TASK_2026_533)', async () => {
       await service.switchWorkspace('D:/repo/A');
       appState.setThothActiveTab('skills');
-      appState.setMarketplaceActiveProvider('official-mcp');
+      appState.rememberMarketplaceRoute({ page: 'connectors' });
 
       await service.switchWorkspace('D:/repo/B');
       appState.setThothActiveTab('cron');
+      appState.rememberMarketplaceRoute({
+        page: 'skills',
+        source: 'community',
+      });
 
       await service.switchWorkspace('D:/repo/A');
       expect(appState.thothActiveTab()).toBe('skills');
-      expect(appState.marketplaceActiveProvider()).toBe('official-mcp');
+      expect(appState.marketplaceRoute()).toEqual({
+        page: 'skills',
+        source: 'community',
+      });
 
       await service.switchWorkspace('D:/repo/B');
       expect(appState.thothActiveTab()).toBe('cron');
-      expect(appState.marketplaceActiveProvider()).toBeNull();
+      expect(appState.marketplaceRoute()).toEqual({
+        page: 'skills',
+        source: 'community',
+      });
     });
   });
 
   describe('stale-generation guard on the git fan-out (TASK_2026_195)', () => {
     let gitService: GitServiceStub;
+    let git: GitWorkspaceStub;
     let releaseResolution: Array<() => void>;
 
     beforeEach(() => {
@@ -527,33 +587,36 @@ describe('WorkspaceCoordinatorService', () => {
         switchWorkspace: jest.fn(),
         removeWorkspaceState: jest.fn(),
       };
+      git = {
+        scope: { setWorkspace: jest.fn(), removeWorkspace: jest.fn() },
+      };
       releaseResolution = [];
       const internals = service as unknown as CoordinatorInternals;
       jest.spyOn(internals, 'resolveGitServices').mockImplementation(
         () =>
-          new Promise<GitServiceStub[]>((resolve) => {
-            releaseResolution.push(() => resolve([gitService]));
+          new Promise<GitWorkspaceStub>((resolve) => {
+            releaseResolution.push(() => resolve(git));
           }),
       );
     });
 
-    it('does not apply a superseded switch to the git services when it resolves last', async () => {
+    it('does not apply a superseded switch to the git scope when it resolves last', async () => {
       void service.switchWorkspace('D:/repo/A'); // generation 1
       void service.switchWorkspace('D:/repo/B'); // generation 2 (current)
 
       // B's git chunk resolves first and applies.
       releaseResolution[1]();
       await flushMicrotasks();
-      expect(gitService.switchWorkspace).toHaveBeenCalledTimes(1);
-      expect(gitService.switchWorkspace).toHaveBeenCalledWith('D:/repo/B');
+      expect(git.scope.setWorkspace).toHaveBeenCalledTimes(1);
+      expect(git.scope.setWorkspace).toHaveBeenCalledWith('D:/repo/B');
 
       // A's resolution lands afterwards. Without the generation re-check it
       // would apply LAST and strand the git services on the workspace the
       // user already navigated away from.
       releaseResolution[0]();
       await flushMicrotasks();
-      expect(gitService.switchWorkspace).toHaveBeenCalledTimes(1);
-      expect(gitService.switchWorkspace).not.toHaveBeenCalledWith('D:/repo/A');
+      expect(git.scope.setWorkspace).toHaveBeenCalledTimes(1);
+      expect(git.scope.setWorkspace).not.toHaveBeenCalledWith('D:/repo/A');
     });
 
     it("skips the superseded switch's provider refresh too (the newer switch owns it)", async () => {
@@ -575,8 +638,21 @@ describe('WorkspaceCoordinatorService', () => {
       releaseResolution[0]();
       await pending;
 
-      expect(gitService.switchWorkspace).toHaveBeenCalledTimes(1);
-      expect(gitService.switchWorkspace).toHaveBeenCalledWith('D:/repo/solo');
+      // The scope store owns the five-service fan-out (TASK_2026_855): the
+      // coordinator hands it the workspace once and switches no service itself.
+      expect(git.scope.setWorkspace).toHaveBeenCalledTimes(1);
+      expect(git.scope.setWorkspace).toHaveBeenCalledWith('D:/repo/solo');
+      expect(gitService.switchWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('hands a removed folder to the scope store, which tears the services down', async () => {
+      const pending = service.removeWorkspaceState('D:/repo/gone');
+      releaseResolution[0]();
+      await pending;
+
+      // The store owns the five-service list (review: no second copy here).
+      expect(git.scope.removeWorkspace).toHaveBeenCalledWith('D:/repo/gone');
+      expect(gitService.removeWorkspaceState).not.toHaveBeenCalled();
     });
   });
 
@@ -608,6 +684,56 @@ describe('WorkspaceCoordinatorService', () => {
 
       const ids = service.getStreamingSessionIds('D:/repo/mixed');
       expect(ids).toEqual(['sess-A', 'sess-C']);
+    });
+  });
+
+  describe('getSessionIds (TASK_2026_592)', () => {
+    it('returns [] for an unknown workspace', () => {
+      tabManager.getWorkspaceTabs.mockReturnValue([]);
+      expect(service.getSessionIds('D:/repo/unknown')).toEqual([]);
+      expect(tabManager.getWorkspaceTabs).toHaveBeenCalledWith(
+        'D:/repo/unknown',
+      );
+    });
+
+    it('returns every non-null session id of the workspace, streaming or idle, de-duplicated', () => {
+      tabManager.getWorkspaceTabs.mockReturnValue([
+        makeTab({ id: 't1', status: 'streaming', claudeSessionId: 'sess-A' }),
+        makeTab({ id: 't2', status: 'loaded', claudeSessionId: 'sess-B' }),
+        makeTab({ id: 't3', status: 'fresh', claudeSessionId: null }),
+        makeTab({ id: 't4', status: 'sleeping', claudeSessionId: 'sess-C' }),
+        // A canvas tile and its tab can hold the same session twice.
+        makeTab({ id: 't5', status: 'loaded', claudeSessionId: 'sess-B' }),
+      ]);
+
+      expect(service.getSessionIds('D:/repo/mixed')).toEqual([
+        'sess-A',
+        'sess-B',
+        'sess-C',
+      ]);
+    });
+  });
+
+  describe('switchWorkspace never closes tabs (TASK_2026_592)', () => {
+    it('never calls tabManager.closeTab or forceCloseTab on a switch and back', async () => {
+      const closers = {
+        closeTab: jest.fn(async () => undefined),
+        forceCloseTab: jest.fn(),
+      };
+      Object.assign(tabManager, closers);
+      tabManager.getWorkspaceTabs.mockReturnValue([
+        makeTab({ id: 't1', status: 'loaded', claudeSessionId: 'sess-A' }),
+      ]);
+
+      await service.switchWorkspace('D:/repo/a');
+      await service.switchWorkspace('D:/repo/b');
+      await service.switchWorkspace('D:/repo/a');
+      await flushMicrotasks();
+
+      expect(tabManager.switchWorkspace).toHaveBeenCalledTimes(3);
+      expect(closers.closeTab).not.toHaveBeenCalled();
+      expect(closers.forceCloseTab).not.toHaveBeenCalled();
+      expect(tabManager.removeWorkspaceState).not.toHaveBeenCalled();
     });
   });
 
@@ -738,8 +864,11 @@ describe('WorkspaceCoordinatorService', () => {
       jest
         .spyOn(service as unknown as CoordinatorInternals, 'resolveGitServices')
         .mockReturnValue(
-          new Promise<GitServiceStub[]>((resolve) => {
-            releaseGitChunk = () => resolve([]);
+          new Promise<GitWorkspaceStub>((resolve) => {
+            releaseGitChunk = () =>
+              resolve({
+                scope: { setWorkspace: jest.fn(), removeWorkspace: jest.fn() },
+              });
           }),
         );
 
@@ -816,19 +945,26 @@ describe('WorkspaceCoordinatorService git regression (TASK_2026_385 Batch 4.1)',
   // guard (the same guard `resolveGitServices` itself respects).
   let service: WorkspaceCoordinatorService;
   let gitStatus: InstanceType<
-    typeof import('@ptah-extension/git-ui').GitStatusService
+    typeof import('@ptah-extension/git-ui/services').GitStatusService
   >;
   let gitBranches: InstanceType<
-    typeof import('@ptah-extension/git-ui').GitBranchesService
+    typeof import('@ptah-extension/git-ui/services').GitBranchesService
   >;
   let gitReview: InstanceType<
     typeof import('@ptah-extension/git-ui').GitReviewService
+  >;
+  let reviewDiff: InstanceType<
+    typeof import('@ptah-extension/git-ui/services').ReviewDiffService
+  >;
+  let reviewNavigation: InstanceType<
+    typeof import('@ptah-extension/git-ui/services').ReviewNavigationService
   >;
 
   beforeEach(async () => {
     mockGitRpcCall.mockReset();
     mockGitRpcCall.mockResolvedValue({ success: true, data: {} });
     const gitUi = await import('@ptah-extension/git-ui');
+    const gitUiServices = await import('@ptah-extension/git-ui/services');
 
     TestBed.configureTestingModule({
       providers: [
@@ -881,42 +1017,67 @@ describe('WorkspaceCoordinatorService git regression (TASK_2026_385 Batch 4.1)',
           provide: EffortStateService,
           useValue: { refreshEffort: jest.fn(async () => undefined) },
         },
+        ...provideSurfaceRouterTesting(),
         AppStateManager,
       ],
     });
 
     service = TestBed.inject(WorkspaceCoordinatorService);
-    gitStatus = TestBed.inject(gitUi.GitStatusService);
-    gitBranches = TestBed.inject(gitUi.GitBranchesService);
+    gitStatus = TestBed.inject(gitUiServices.GitStatusService);
+    gitBranches = TestBed.inject(gitUiServices.GitBranchesService);
     gitReview = TestBed.inject(gitUi.GitReviewService);
+    reviewDiff = TestBed.inject(gitUiServices.ReviewDiffService);
+    reviewNavigation = TestBed.inject(gitUiServices.ReviewNavigationService);
   });
 
   afterEach(() => {
+    reviewDiff.dispose();
     gitStatus.stopListening();
     TestBed.resetTestingModule();
   });
 
-  it('notifies the REAL GitStatusService, GitBranchesService, and GitReviewService singletons of a workspace switch', async () => {
+  it('notifies the REAL GitStatusService, GitBranchesService, ReviewDiffService, GitReviewService and ReviewNavigationService singletons of a workspace switch', async () => {
     const gitStatusSwitch = jest.spyOn(gitStatus, 'switchWorkspace');
     const gitBranchesSwitch = jest.spyOn(gitBranches, 'switchWorkspace');
+    const reviewDiffSwitch = jest.spyOn(reviewDiff, 'switchWorkspace');
     const gitReviewSwitch = jest.spyOn(gitReview, 'switchWorkspace');
+    const navigationSwitch = jest.spyOn(reviewNavigation, 'switchWorkspace');
 
     await service.switchWorkspace('/ws/regression');
 
     expect(gitStatusSwitch).toHaveBeenCalledWith('/ws/regression');
     expect(gitBranchesSwitch).toHaveBeenCalledWith('/ws/regression');
+    expect(reviewDiffSwitch).toHaveBeenCalledWith('/ws/regression');
     expect(gitReviewSwitch).toHaveBeenCalledWith('/ws/regression');
+    expect(navigationSwitch).toHaveBeenCalledWith('/ws/regression');
   });
 
   it('notifies the REAL git services of a workspace removal', async () => {
     const gitStatusRemove = jest.spyOn(gitStatus, 'removeWorkspaceState');
     const gitBranchesRemove = jest.spyOn(gitBranches, 'removeWorkspaceState');
+    const reviewDiffRemove = jest.spyOn(reviewDiff, 'removeWorkspaceState');
     const gitReviewRemove = jest.spyOn(gitReview, 'removeWorkspaceState');
+    const navigationRemove = jest.spyOn(
+      reviewNavigation,
+      'removeWorkspaceState',
+    );
 
     await service.removeWorkspaceState('/ws/regression');
 
     expect(gitStatusRemove).toHaveBeenCalledWith('/ws/regression');
     expect(gitBranchesRemove).toHaveBeenCalledWith('/ws/regression');
+    expect(reviewDiffRemove).toHaveBeenCalledWith('/ws/regression');
     expect(gitReviewRemove).toHaveBeenCalledWith('/ws/regression');
+    expect(navigationRemove).toHaveBeenCalledWith('/ws/regression');
+  });
+
+  it('drops a spot-editor file opened in the workspace being left (SER-1)', async () => {
+    await service.switchWorkspace('/ws/a');
+    reviewNavigation.openFile('/ws/a/src/x.ts', 3);
+    expect(reviewNavigation.current().target.kind).toBe('file');
+
+    await service.switchWorkspace('/ws/b');
+
+    expect(reviewNavigation.current().target).toEqual({ kind: 'none' });
   });
 });

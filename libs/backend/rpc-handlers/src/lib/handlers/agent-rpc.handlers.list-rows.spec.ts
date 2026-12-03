@@ -8,20 +8,28 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
     roleDelivery: 'native',
     roleChannel: 'agent-selection',
   },
-  AgentContinueError: class AgentContinueError extends Error {},
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
   SDK_TOKENS: {
     SDK_SESSION_METADATA_STORE: Symbol.for('SessionMetadataStore'),
   },
+  // The real Claude built-in catalog (TASK_2026_853) that agent:getConfig
+  // reads. Its imports are type-only, so the agent-sdk barrel stays unloaded.
+  ...jest.requireActual(
+    '../../../../agent-sdk/src/lib/helpers/claude-builtin-catalog',
+  ),
 }));
 
 jest.mock('@ptah-extension/auth-providers', () => ({
   AUTH_PROVIDERS_TOKENS: { SDK_CODEX_AUTH: Symbol.for('CodexAuthService') },
 }));
 
-import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  Logger,
+  RpcHandler,
+} from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -30,8 +38,9 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import type {
   IWorkspaceProvider,
   IStateStorage,
-  IModelDiscovery,
 } from '@ptah-extension/platform-core';
+import { createMockSecretStorage } from '@ptah-extension/platform-core/testing';
+import { DecisionModelKeys } from '@ptah-extension/lane-routing';
 import {
   PTAH_CLI_ROLE_DELIVERY,
   type CliDetectionService,
@@ -39,7 +48,7 @@ import {
   type PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
-import type { CodexAuthService } from '@ptah-extension/auth-providers';
+import type { CliModelListService } from '../services/cli-model-list.service';
 import type { CliDetectionResult } from '@ptah-extension/shared';
 import type { DependencyContainer } from 'tsyringe';
 
@@ -65,6 +74,7 @@ function makeHarness(): Harness {
     getAdapter: jest.fn().mockReturnValue(undefined),
     invalidateCache: jest.fn(),
     detectAll: jest.fn().mockResolvedValue([CODEX_ROW]),
+    refresh: jest.fn().mockResolvedValue([CODEX_ROW]),
   };
   const workspace = {
     getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws'),
@@ -86,12 +96,33 @@ function makeHarness(): Harness {
     {} as unknown as SessionMetadataStore,
     workspace as unknown as IWorkspaceProvider,
     stateStorage as unknown as IStateStorage,
-    {} as unknown as IModelDiscovery,
-    {} as unknown as CodexAuthService,
+    {} as unknown as CliModelListService,
     {
       isRegistered: jest.fn().mockReturnValue(false),
       resolve: jest.fn(),
     } as unknown as DependencyContainer,
+    {
+      hasProviderKey: jest.fn().mockResolvedValue(false),
+    } as unknown as IAuthSecretsService,
+    { exists: jest.fn().mockResolvedValue(true) } as never,
+    { type: 'electron', extensionPath: '/ptah-app' } as never,
+    {
+      getStatus: () =>
+        Promise.resolve({
+          selection: { kind: 'unset' as const },
+          locality: null,
+          reportsConfidence: false,
+          state: 'unset' as const,
+          detail: null,
+        }),
+      getSelection: () => ({ kind: 'unset' as const }),
+      localityOf: () => null,
+      setSelection: () => Promise.resolve({ kind: 'unset' as const }),
+      keys: new DecisionModelKeys(
+        createMockSecretStorage(),
+        createMockLogger(),
+      ),
+    },
   );
   handlers.register();
 
@@ -124,8 +155,8 @@ describe('AgentRpcHandlers — ptah-cli list rows', () => {
         name: 'Kimi',
         enabled: true,
         hasApiKey: true,
-        providerName: 'Moonshot',
-        providerId: 'moonshot',
+        providerName: 'Kimi Code',
+        providerId: 'requesty',
       },
     ]);
 

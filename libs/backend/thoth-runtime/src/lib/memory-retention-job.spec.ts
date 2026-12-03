@@ -39,7 +39,7 @@ function runReport(
     status: 'completed',
     reason: null,
     processedPurged: 120,
-    stuckQuarantined: 4,
+    stuckKept: 4,
     ledgerPruned: 0,
     freedBytes: 4096,
     pagesReclaimed: 9,
@@ -98,7 +98,7 @@ describe('MEMORY_RETENTION_JOB', () => {
 });
 
 describe('createMemoryRetentionHandler', () => {
-  it('passes the cron signal and live gate readers to service.run', async () => {
+  it('passes the cron signal and live active/idle intervals to service.run', async () => {
     const { container, service, powerMonitor, tracker } = makeDoubles();
     const controller = new AbortController();
     const handler = createMemoryRetentionHandler(container);
@@ -112,6 +112,8 @@ describe('createMemoryRetentionHandler', () => {
     powerMonitor.isOnBattery.mockReturnValue(true);
     expect(options.isOnBattery()).toBe(true);
     expect(options.msSinceForegroundActivity()).toBe(42_000);
+    tracker.msSinceLastActivity.mockReturnValue(20 * 60_000);
+    expect(options.msSinceForegroundActivity()).toBe(20 * 60_000);
     expect(tracker.start).toHaveBeenCalledTimes(1);
   });
 
@@ -121,7 +123,7 @@ describe('createMemoryRetentionHandler', () => {
 
     await expect(handler(makeCtx())).resolves.toEqual({
       summary:
-        'purged 120 processed, quarantined 4 stuck, archived 8 / deleted 3 / evicted 2 memories, reclaimed 9 pages',
+        'purged 120 processed, kept 4 stuck unprocessed, archived 8 / deleted 3 / evicted 2 memories, reclaimed 9 pages',
     });
   });
 
@@ -138,7 +140,7 @@ describe('createMemoryRetentionHandler', () => {
 
     await expect(handler(makeCtx())).resolves.toEqual({
       summary:
-        'purged 120 processed, quarantined 4 stuck, archived 8 / deleted 3 / evicted 2 memories, reclaimed 9 pages (partial: time-budget)',
+        'purged 120 processed, kept 4 stuck unprocessed, archived 8 / deleted 3 / evicted 2 memories, reclaimed 9 pages (partial: time-budget)',
     });
   });
 

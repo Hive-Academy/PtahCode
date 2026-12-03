@@ -6,32 +6,31 @@
  *   - sendOrQueueMessage: guard does NOT block /compact or /review (all providers)
  *   - sendOrQueueMessage: guard does NOT block when authState.isLoading()
  *   - sendOrQueueMessage: guard does NOT block for apiKey provider
- *   - sendOrQueueMessage: streaming auto-denies permissions with deny_with_message
+ *   - sendOrQueueMessage: queuing never answers an open permission prompt
+ *   - sendOrQueueMessage: a TURN_IN_FLIGHT refusal of a normal send is queued
  *   - sendOrQueueMessage: not streaming dispatches via MessageSender.send
  *   - sendOrQueueMessage: explicit-tabId override beats activeTab
- *   - sendQueuedMessage: clears queue + queuedOptions before dispatch
- *   - sendQueuedMessage: forwards stored queuedOptions (files + images) to the dedicated queue-flush method
- *   - sendQueuedMessage: on error, restores content to queue
- *   - sendQueuedMessage: calls continueExistingSessionForQueueFlush (not send / continueConversation)
- *   - sendQueuedMessage: warns and re-queues (no new conversation) when the tab has no claudeSessionId
+ *   - sendOrQueueMessage: a busy tab, a send-lock-held tab or one with
+ *     follow-ups waiting hands the message to FollowUpQueueService.enqueue
+ *     for its own tab (TASK_2026_884), resolving at once with `queued`
  *   - isTabBusyGenerating: the bounded exit — a tree with no currentMessageId
  *     is debris nothing can finalize, so it is NOT busy
  *   - Integration: the REAL StreamingHandler + MessageFinalization pair driven
  *     through finalize → stray post-turn events → send, with no queueing
  */
 
+import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
 import { TestBed } from '@angular/core/testing';
 import { computed, signal } from '@angular/core';
 import { AuthStateService } from '@ptah-extension/core';
 import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
 import { createEmptyStreamingState } from '@ptah-extension/chat-types';
-import {
-  MessageDispatchService,
-  isTabBusyGenerating,
-} from './message-dispatch.service';
+import { MessageDispatchService } from './message-dispatch.service';
+import { isTabBusyGenerating } from './tab-busy';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { MessageSenderService } from '../message-sender.service';
-import { ConversationService } from './conversation.service';
+import { FollowUpQueueService } from './follow-up-queue.service';
+import { ComposerRestoreService } from '../composer-restore.service';
 import {
   AgentMonitorStore,
   MessageFinalizationService,
@@ -69,12 +68,18 @@ describe('MessageDispatchService', () => {
   let persistedAuthMethod: ReturnType<typeof signal<string | null>>;
   let isLoadingAuth: ReturnType<typeof signal<boolean>>;
   let permissionRequests: ReturnType<typeof signal<unknown[]>>;
+  /** Router-resolved target tabs per prompt id (`targetTabsFor`). */
+  let promptTargets: Map<string, string[]>;
   let sendMock: jest.Mock;
+  /** `FollowUpQueueService.enqueue(tabId, content, options)`, as `(content, options)`. */
   let queueOrAppendMock: jest.Mock;
-  let continueConversationMock: jest.Mock;
-  let continueExistingSessionForQueueFlushMock: jest.Mock;
+  let enqueueMock: jest.Mock;
+  let hasPendingMock: jest.Mock;
   let handlePermissionResponseMock: jest.Mock;
   let isTabStreamingMock: jest.Mock;
+  let isStartPendingMock: jest.Mock;
+  /** `TabManagerService.onTabClosed` listeners, to emit a close or reset. */
+  let closeListeners: ((event: { tabId: string; kind: string }) => void)[];
 
   beforeEach(() => {
     tabs = [makeTab()];
@@ -99,26 +104,54 @@ describe('MessageDispatchService', () => {
     permissionRequests = signal<unknown[]>([]);
     sendMock = jest.fn().mockResolvedValue(undefined);
     queueOrAppendMock = jest.fn();
-    continueConversationMock = jest.fn().mockResolvedValue(undefined);
-    continueExistingSessionForQueueFlushMock = jest
-      .fn()
-      .mockResolvedValue(undefined);
+    enqueueMock = jest.fn(
+      (tabId: string, content: string, options?: unknown) => {
+        queueOrAppendMock(content, options);
+        return { clientMessageId: 'cm-1', tabId, sessionId: 'sess-1' };
+      },
+    );
+    hasPendingMock = jest.fn(() => false);
     handlePermissionResponseMock = jest.fn();
     isTabStreamingMock = jest.fn(() => false);
+    isStartPendingMock = jest.fn(() => false);
 
+    closeListeners = [];
     const tabManagerMock = {
+      onTabClosed: (listener: (event: { tabId: string; kind: string }) => void) => {
+        closeListeners.push(listener);
+        return () => undefined;
+      },
       tabs: () => tabs,
       setMessages: setMessagesMock,
       setQueuedContent: setQueuedContentMock,
-      setQueuedContentAndOptions: (id: string, content: string, options: TabState['queuedOptions']) => {
+      setQueuedContentAndOptions: (
+        id: string,
+        content: string,
+        options: TabState['queuedOptions'],
+      ) => {
         setQueuedContentMock(id, content);
-        tabs = tabs.map(t => t.id === id ? { ...t, queuedOptions: options } : t);
+        tabs = tabs.map((t) =>
+          t.id === id ? { ...t, queuedOptions: options } : t,
+        );
       },
       clearQueuedContentAndOptions: clearQueuedContentAndOptionsMock,
       activeTabStatus: () => activeTabStatus(),
       activeTabId: () => activeTabId(),
       activeTab: () => tabs.find((t) => t.id === activeTabId()) ?? null,
       isTabStreaming: isTabStreamingMock,
+      markLoaded: jest.fn((id: string) => {
+        tabs = tabs.map((tab) =>
+          tab.id === id ? { ...tab, status: 'loaded' } : tab,
+        );
+      }),
+      markTabIdle: jest.fn(),
+      setLastTerminalReason: jest.fn(
+        (id: string, reason: TabState['lastTerminalReason']) => {
+          tabs = tabs.map((tab) =>
+            tab.id === id ? { ...tab, lastTerminalReason: reason } : tab,
+          );
+        },
+      ),
       // Mirrors production: the ACTIVE workspace plus every background
       // partition, unlike `tabs()`.
       findTabByIdAcrossWorkspaces: (tabId: string) => {
@@ -136,25 +169,27 @@ describe('MessageDispatchService', () => {
 
     const messageSenderMock = {
       send: sendMock,
-      continueExistingSessionForQueueFlush:
-        continueExistingSessionForQueueFlushMock,
+      isStartPending: isStartPendingMock,
     } as unknown as MessageSenderService;
-    const conversationMock = {
-      queueOrAppendMessage: queueOrAppendMock,
-      continueConversation: continueConversationMock,
-    } as unknown as ConversationService;
+    const followUpsMock = {
+      enqueue: enqueueMock,
+      hasPending: hasPendingMock,
+    } as unknown as FollowUpQueueService;
+    promptTargets = new Map<string, string[]>();
     const permissionHandlerMock = {
       permissionRequests: () => permissionRequests(),
       handlePermissionResponse: handlePermissionResponseMock,
+      targetTabsFor: (id: string) => promptTargets.get(id) ?? [],
     } as unknown as PermissionHandlerService;
 
     TestBed.configureTestingModule({
       providers: [
+        provideSurfaceActiveTesting(),
         MessageDispatchService,
         { provide: TabManagerService, useValue: tabManagerMock },
         { provide: AuthStateService, useValue: authStateMock },
         { provide: MessageSenderService, useValue: messageSenderMock },
-        { provide: ConversationService, useValue: conversationMock },
+        { provide: FollowUpQueueService, useValue: followUpsMock },
         { provide: PermissionHandlerService, useValue: permissionHandlerMock },
       ],
     });
@@ -166,27 +201,77 @@ describe('MessageDispatchService', () => {
   });
 
   it('shows a resolved direct-send failure in transcript state', async () => {
-    sendMock.mockResolvedValue({ success: false, error: 'Your follow-up was not sent.' });
+    sendMock.mockResolvedValue({
+      success: false,
+      error: 'Your follow-up was not sent.',
+    });
     await service.sendOrQueueMessage('stop');
-    expect(JSON.stringify(tabs[0].messages)).toContain('Your follow-up was not sent.');
+    expect(JSON.stringify(tabs[0].messages)).toContain(
+      'Your follow-up was not sent.',
+    );
   });
 
-  it('restores resolved queue failure with attachments without overwriting newer arrivals', async () => {
-    tabs = [makeTab({ queuedContent: 'old', queuedOptions: { files: ['old.ts'], effort: 'high' } })];
-    continueExistingSessionForQueueFlushMock.mockImplementation(async () => {
-      tabs = [makeTab({ queuedContent: 'new', queuedOptions: { files: ['new.ts'] } })];
-      return { success: false, error: 'not sent' };
+  it('shows a full-text failure verbatim, with no delivery prefix (P4)', async () => {
+    const text = "Couldn't check this conversation. Try /compact again.";
+    sendMock.mockResolvedValue({
+      success: false,
+      error: text,
+      errorIsFullText: true,
     });
-    await service.sendQueuedMessage('tab-1', 'old');
-    expect(tabs[0].queuedContent).toBe(`old
-new`);
-    expect(tabs[0].queuedOptions?.files).toEqual(['old.ts', 'new.ts']);
-    expect(tabs[0].queuedOptions?.effort).toBe('high');
-    expect(JSON.stringify(tabs[0].messages)).toContain('not sent');
-    expect(continueExistingSessionForQueueFlushMock).toHaveBeenCalledTimes(1);
+    await service.sendOrQueueMessage('/compact');
+    const raw = tabs[0].messages.map((m) => m.rawContent);
+    expect(raw).toEqual([text]);
+  });
+
+  it('keeps the delivery prefix for any other send failure', async () => {
+    sendMock.mockResolvedValue({
+      success: false,
+      error: 'Your follow-up was not sent.',
+    });
+    await service.sendOrQueueMessage('stop');
+    const raw = tabs[0].messages.map((m) => m.rawContent);
+    expect(raw).toEqual([
+      'Message delivery failed. Your follow-up was not sent.',
+    ]);
   });
 
   describe('sendOrQueueMessage', () => {
+    it('restores a cancelled send quietly without claiming success', async () => {
+      tabs = [makeTab({ claudeSessionId: null, lastTerminalReason: null })];
+      const outcome = { success: false, cancelled: true };
+      const log = jest.spyOn(console, 'error').mockImplementation();
+      sendMock.mockImplementation(async () => {
+        tabs = tabs.map((tab) => ({ ...tab, status: 'streaming', lastTerminalReason: 'api_error' }));
+        return outcome;
+      });
+      try {
+        await expect(service.sendOrQueueMessage('/compact')).resolves.toEqual(outcome);
+        expect(setMessagesMock).not.toHaveBeenCalled();
+        expect(tabs[0].status).toBe('loaded');
+        expect(tabs[0].lastTerminalReason).toBeNull();
+        expect(TestBed.inject(TabManagerService).markTabIdle).toHaveBeenCalledWith('tab-1');
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('preserves the CHAT_ERROR state for an already reported direct failure', async () => {
+      const outcome = { success: false, errorAlreadyShown: true };
+      sendMock.mockImplementation(async () => {
+        tabs = [makeTab({ lastTerminalReason: 'api_error' })];
+        return outcome;
+      });
+
+      await expect(service.sendOrQueueMessage('/compact')).resolves.toEqual(outcome);
+
+      expect(setMessagesMock).not.toHaveBeenCalled();
+      expect(tabs[0].lastTerminalReason).toBe('api_error');
+      expect(TestBed.inject(TabManagerService).markLoaded).not.toHaveBeenCalled();
+      expect(TestBed.inject(TabManagerService).markTabIdle).not.toHaveBeenCalled();
+      expect(TestBed.inject(TabManagerService).setLastTerminalReason).not.toHaveBeenCalled();
+    });
+
     it('blocks /context slash command for non-Anthropic providers', async () => {
       persistedAuthMethod.set('copilot');
       await service.sendOrQueueMessage('/context');
@@ -224,22 +309,188 @@ new`);
       expect(sendMock).toHaveBeenCalledWith('/context', undefined);
     });
 
-    it('when streaming, auto-denies active permissions with deny_with_message', async () => {
+    it('when streaming, queues the message and leaves open permission prompts alone', async () => {
       activeTabStatus.set('streaming');
-      permissionRequests.set([{ id: 'perm-1' }]);
+      permissionRequests.set([{ id: 'perm-1', sessionId: 'sess-1' }]);
       await service.sendOrQueueMessage('hello');
-      expect(handlePermissionResponseMock).toHaveBeenCalledWith({
-        id: 'perm-1',
-        decision: 'deny_with_message',
-        reason: 'hello',
-      });
+      expect(handlePermissionResponseMock).not.toHaveBeenCalled();
       expect(queueOrAppendMock).toHaveBeenCalledWith('hello', undefined);
+      expect(sendMock).not.toHaveBeenCalled();
+    });
+
+    it('queues an idle-looking send the backend refused as TURN_IN_FLIGHT', async () => {
+      activeTabStatus.set('awaiting-background');
+      sendMock.mockResolvedValue({ success: false, turnInFlight: true });
+
+      const outcome = await service.sendOrQueueMessage('late', { tabId: 'tab-1' });
+
+      expect(sendMock).toHaveBeenCalledWith('late', { tabId: 'tab-1', idleOnly: true });
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'late', { tabId: 'tab-1' });
+      expect(outcome).toEqual({
+        success: true,
+        queued: { clientMessageId: 'cm-1', tabId: 'tab-1', sessionId: 'sess-1' },
+      });
+      // No failure bubble: the queued card is the only trace of the message.
+      expect(setMessagesMock).not.toHaveBeenCalled();
+    });
+
+    it('queues a refused earlier send ahead of a message sent while it was in flight', async () => {
+      let refuse!: (outcome: unknown) => void;
+      sendMock.mockImplementationOnce(
+        () => new Promise((resolve) => { refuse = resolve; }),
+      );
+      const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
+      // Sent while the first idle-only send is still in flight.
+      const second = service.sendOrQueueMessage('second', { tabId: 'tab-1' });
+      await Promise.resolve();
+      expect(sendMock).toHaveBeenCalledTimes(1);
+      expect(enqueueMock).not.toHaveBeenCalled();
+
+      refuse({ success: false, turnInFlight: true });
+      await Promise.all([first, second]);
+
+      expect(enqueueMock.mock.calls.map((c) => c[1])).toEqual(['first', 'second']);
+    });
+
+    it('never queues a waiting message into a reset or closed tab', async () => {
+      jest.useFakeTimers();
+      try {
+        const restore = TestBed.inject(ComposerRestoreService);
+        let refuse!: (outcome: unknown) => void;
+        sendMock.mockImplementationOnce(
+          () => new Promise((resolve) => { refuse = resolve; }),
+        );
+        const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
+        const second = service.sendOrQueueMessage('second', {
+          tabId: 'tab-1',
+          files: ['D:\\repo\\notes.md'],
+          images: [{ data: 'AAAA', mediaType: 'image/png' }],
+        });
+        await Promise.resolve();
+        // The tab is reset to a new conversation while the first send runs.
+        tabs = [makeTab({ claudeSessionId: 'sess-2' })];
+        refuse({ success: false, turnInFlight: true });
+
+        await expect(first).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
+        await expect(second).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
+        // Neither is sent into the new conversation; both go back, in order.
+        expect(enqueueMock).not.toHaveBeenCalled();
+        expect(restore.pendingFor('tab-1')).toBeNull();
+        jest.runOnlyPendingTimers();
+        expect(restore.pendingFor('tab-1')).toBe('first\nsecond');
+        // Attachments come back with the text.
+        const attachments = restore.pendingAttachmentsFor('tab-1');
+        expect(attachments?.files.map((f) => [f.path, f.name])).toEqual([
+          ['D:\\repo\\notes.md', 'notes.md'],
+        ]);
+        expect(attachments?.images.map((i) => i.dataUrl)).toEqual([
+          'data:image/png;base64,AAAA',
+        ]);
+
+        sendMock.mockImplementationOnce(
+          () => new Promise((resolve) => { refuse = resolve; }),
+        );
+        enqueueMock.mockClear();
+        const third = service.sendOrQueueMessage('third', { tabId: 'tab-1' });
+        const fourth = service.sendOrQueueMessage('fourth', { tabId: 'tab-1' });
+        await Promise.resolve();
+        tabs = [];
+        refuse({ success: true });
+        await expect(fourth).resolves.toEqual({ success: false, cancelled: true });
+        await third;
+        expect(enqueueMock).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('returns a waiting message to the composer when its session-less tab is reset', async () => {
+      jest.useFakeTimers();
+      try {
+        const restore = TestBed.inject(ComposerRestoreService);
+        tabs = [makeTab({ claudeSessionId: null })];
+        let finish!: (outcome: unknown) => void;
+        sendMock.mockImplementationOnce(
+          () => new Promise((resolve) => { finish = resolve; }),
+        );
+        const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
+        const second = service.sendOrQueueMessage('second', { tabId: 'tab-1' });
+        await Promise.resolve();
+        // /clear resets the tab, and a new conversation binds its session.
+        for (const listener of closeListeners) listener({ tabId: 'tab-1', kind: 'reset' });
+        tabs = [makeTab({ claudeSessionId: 'sess-other' })];
+        finish({ success: true });
+        await first;
+
+        await expect(second).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
+        expect(enqueueMock).not.toHaveBeenCalled();
+        jest.runOnlyPendingTimers();
+        expect(restore.pendingFor('tab-1')).toBe('second');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('sends a slash command without idle-only admission', async () => {
+      await service.sendOrQueueMessage('/compact', { tabId: 'tab-1' });
+      expect(sendMock).toHaveBeenCalledWith('/compact', { tabId: 'tab-1' });
+    });
+
+    it('still queues a waiting message when the first send only bound its session', async () => {
+      tabs = [makeTab({ claudeSessionId: null })];
+      let finish!: (outcome: unknown) => void;
+      sendMock.mockImplementationOnce(
+        () => new Promise((resolve) => { finish = resolve; }),
+      );
+      const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
+      const second = service.sendOrQueueMessage('second', { tabId: 'tab-1' });
+      await Promise.resolve();
+      // chat:start binds the tab's first session: same conversation.
+      tabs = [makeTab({ claudeSessionId: 'sess-new' })];
+      finish({ success: true });
+      await first;
+
+      await expect(second).resolves.toMatchObject({ success: true });
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'second', { tabId: 'tab-1' });
     });
 
     it('when not streaming, dispatches via MessageSender.send', async () => {
       activeTabStatus.set('loaded');
       await service.sendOrQueueMessage('hello');
-      expect(sendMock).toHaveBeenCalledWith('hello', undefined);
+      expect(sendMock).toHaveBeenCalledWith('hello', { idleOnly: true });
+    });
+
+    it('resolves the outcome: send result passed through, queue accepted, blocked command refused', async () => {
+      activeTabStatus.set('loaded');
+      sendMock.mockResolvedValue({ success: false, error: 'AUTH_REQUIRED' });
+      await expect(service.sendOrQueueMessage('hello')).resolves.toEqual({
+        success: false,
+        error: 'AUTH_REQUIRED',
+      });
+
+      activeTabStatus.set('streaming');
+      await expect(service.sendOrQueueMessage('queued')).resolves.toEqual({
+        success: true,
+        queued: { clientMessageId: 'cm-1', tabId: 'tab-1', sessionId: 'sess-1' },
+      });
+
+      activeTabStatus.set('loaded');
+      persistedAuthMethod.set('copilot');
+      const blocked = await service.sendOrQueueMessage('/context');
+      expect(blocked.success).toBe(false);
+      expect(blocked.error).toBeTruthy();
     });
 
     it('queues (never sends/aborts) when the self-heal flag is set despite a non-streaming status', async () => {
@@ -252,6 +503,16 @@ new`);
 
       expect(sendMock).not.toHaveBeenCalled();
       expect(queueOrAppendMock).toHaveBeenCalledWith('follow up', undefined);
+    });
+
+    it('holds a retry in the follow-up queue while chat:start may still run on the host', async () => {
+      tabs = [makeTab({ id: 'tab-1', claudeSessionId: null, status: 'loaded' })];
+      isStartPendingMock.mockReturnValue(true);
+
+      await service.sendOrQueueMessage('retry', { tabId: 'tab-1' });
+
+      expect(sendMock).not.toHaveBeenCalled();
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'retry', { tabId: 'tab-1' });
     });
 
     it('checks the explicit target tab id for the self-heal streaming flag', async () => {
@@ -327,7 +588,7 @@ new`);
       ];
       await service.sendOrQueueMessage('after the error');
 
-      expect(sendMock).toHaveBeenCalledWith('after the error', undefined);
+      expect(sendMock).toHaveBeenCalledWith('after the error', { idleOnly: true });
     });
 
     it.each(['awaiting-background', 'sleeping'] as const)(
@@ -359,7 +620,7 @@ new`);
         await service.sendOrQueueMessage('follow up');
 
         expect(queueOrAppendMock).not.toHaveBeenCalled();
-        expect(sendMock).toHaveBeenCalledWith('follow up', undefined);
+        expect(sendMock).toHaveBeenCalledWith('follow up', { idleOnly: true });
       },
     );
 
@@ -407,7 +668,7 @@ new`);
       await service.sendOrQueueMessage('after the stray event');
 
       expect(queueOrAppendMock).not.toHaveBeenCalled();
-      expect(sendMock).toHaveBeenCalledWith('after the stray event', undefined);
+      expect(sendMock).toHaveBeenCalledWith('after the stray event', { idleOnly: true });
     });
   });
 
@@ -486,75 +747,38 @@ new`);
     });
   });
 
-  describe('sendQueuedMessage', () => {
-    beforeEach(() => {
-      tabs = [
-        makeTab({
-          queuedContent: 'queued',
-          queuedOptions: {
-            files: ['a.ts'],
-            images: [{ data: 'base64', mediaType: 'image/png' }],
-          } as unknown as TabState['queuedOptions'],
-        }),
-      ];
-    });
+  describe('queue routing (TASK_2026_884)', () => {
+    it('hands a busy tab follow-up to the backend queue for its own tab, resolving at once', async () => {
+      tabs = [makeTab({ status: 'streaming' }), makeTab({ id: 'tab-2' })];
+      activeTabId.set('tab-2');
 
-    it('clears queue + queuedOptions before dispatch', async () => {
-      await service.sendQueuedMessage('tab-1', 'queued');
-      expect(clearQueuedContentAndOptionsMock).toHaveBeenCalledWith('tab-1');
-    });
+      const outcome = await service.sendOrQueueMessage('later', {
+        tabId: 'tab-1',
+        files: ['a.ts'],
+      });
 
-    it('forwards stored queuedOptions (files + images) to the dedicated queue-flush method', async () => {
-      await service.sendQueuedMessage('tab-1', 'queued');
-      expect(continueExistingSessionForQueueFlushMock).toHaveBeenCalledWith(
-        'queued',
-        'sess-1',
-        {
-          files: ['a.ts'],
-          images: [{ data: 'base64', mediaType: 'image/png' }],
-          tabId: 'tab-1',
-        },
-      );
-    });
-
-    it('calls the dedicated queue-flush method, NOT messageSender.send or conversation.continueConversation', async () => {
-      await service.sendQueuedMessage('tab-1', 'queued');
-      expect(continueExistingSessionForQueueFlushMock).toHaveBeenCalled();
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'later', {
+        tabId: 'tab-1',
+        files: ['a.ts'],
+      });
+      expect(outcome.queued?.tabId).toBe('tab-1');
       expect(sendMock).not.toHaveBeenCalled();
-      expect(continueConversationMock).not.toHaveBeenCalled();
     });
 
-    it('warns and re-queues (does not start a new conversation) when the tab has no claudeSessionId', async () => {
-      tabs = [
-        makeTab({
-          id: 'tab-1',
-          claudeSessionId: null,
-          queuedContent: 'queued',
-          queuedOptions: {
-            files: ['a.ts'],
-          } as unknown as TabState['queuedOptions'],
-        }),
-      ];
-      const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
-      await service.sendQueuedMessage('tab-1', 'queued');
+    it('queues behind waiting follow-ups even when the tab is idle, so nothing overtakes them', async () => {
+      hasPendingMock.mockReturnValue(true);
+      await service.sendOrQueueMessage('third');
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'third', undefined);
       expect(sendMock).not.toHaveBeenCalled();
-      expect(continueExistingSessionForQueueFlushMock).not.toHaveBeenCalled();
-      expect(setQueuedContentMock).toHaveBeenCalledWith('tab-1', 'queued');
-      expect(warnSpy).toHaveBeenCalled();
-      warnSpy.mockRestore();
     });
 
-    it('on error, restores content to queue', async () => {
-      const err = new Error('boom');
-      continueExistingSessionForQueueFlushMock.mockRejectedValueOnce(err);
-      const errorSpy = jest.spyOn(console, 'error').mockImplementation();
-      await service.sendQueuedMessage('tab-1', 'queued');
-      expect(setQueuedContentMock).toHaveBeenCalledWith('tab-1', 'queued');
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[ChatStore] sendQueuedMessage failed:',
-        err,
-      );
-      errorSpy.mockRestore();
+    it('refuses invalid queued text', async () => {
+      activeTabStatus.set('streaming');
+      enqueueMock.mockReturnValueOnce(null);
+      await expect(service.sendOrQueueMessage('   ')).resolves.toEqual({
+        success: false,
+        error: 'Invalid message content',
+      });
     });
   });
 });
@@ -622,6 +846,7 @@ describe('MessageDispatchService with the real StreamingHandler + MessageFinaliz
     streamingTabIdsSignal = signal<Set<string>>(new Set());
 
     const tabManagerFake = {
+      onTabClosed: () => () => undefined,
       tabs: computed(() => tabsSignal()),
       activeTabId: computed(() => activeTabIdSignal()),
       activeTab: computed(
@@ -676,6 +901,7 @@ describe('MessageDispatchService with the real StreamingHandler + MessageFinaliz
 
     TestBed.configureTestingModule({
       providers: [
+        provideSurfaceActiveTesting(),
         MessageDispatchService,
         { provide: TabManagerService, useValue: tabManagerFake },
         // `turn_state` is never fed here; the applier would drag in the
@@ -694,11 +920,14 @@ describe('MessageDispatchService with the real StreamingHandler + MessageFinaliz
         },
         {
           provide: MessageSenderService,
-          useValue: { send: sendMock, continueExistingSessionForQueueFlush: jest.fn() },
+          useValue: { send: sendMock, isStartPending: () => false },
         },
         {
-          provide: ConversationService,
-          useValue: { queueOrAppendMessage: queueOrAppendMock },
+          provide: FollowUpQueueService,
+          useValue: {
+            enqueue: queueOrAppendMock,
+            hasPending: () => false,
+          },
         },
         {
           provide: AuthStateService,
@@ -805,6 +1034,6 @@ describe('MessageDispatchService with the real StreamingHandler + MessageFinaliz
     await dispatch.sendOrQueueMessage('and now this');
 
     expect(queueOrAppendMock).not.toHaveBeenCalled();
-    expect(sendMock).toHaveBeenCalledWith('and now this', undefined);
+    expect(sendMock).toHaveBeenCalledWith('and now this', { idleOnly: true });
   });
 });

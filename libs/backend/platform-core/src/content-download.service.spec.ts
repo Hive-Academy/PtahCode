@@ -213,7 +213,7 @@ import { ContentDownloadService } from './content-download.service';
 // ---------------------------------------------------------------------------
 
 const MANIFEST_URL =
-  'https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/content-manifest.json';
+  'https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/content-manifest.json';
 
 const PTAH_DIR = path.join(TEST_HOME, '.ptah');
 const PLUGINS_DIR = path.join(PTAH_DIR, 'plugins');
@@ -235,16 +235,16 @@ function buildManifest(
     generatedAt: '2026-04-24T00:00:00Z',
     baseUrl:
       overrides?.baseUrl ??
-      'https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main',
+      'https://raw.githubusercontent.com/Hive-Academy/PtahCode/main',
     plugins: {
-      basePath: 'apps/ptah-extension-vscode/assets/plugins',
+      basePath: 'plugins',
       files: overrides?.pluginFiles ?? [
         'ptah-core/.claude-plugin/plugin.json',
         'ptah-core/agents/architect.md',
       ],
     },
     templates: {
-      basePath: 'apps/ptah-extension-vscode/templates/agents',
+      basePath: 'libs/backend/agent-generation/templates/agents',
       files: overrides?.templateFiles ?? ['frontend.md'],
     },
   });
@@ -659,6 +659,60 @@ describe('ContentDownloadService', () => {
       await new ContentDownloadService().ensureContent();
 
       expect(fs.existsSync(stale)).toBe(false);
+    });
+
+    it('removes the directories a pruned skill leaves empty', async () => {
+      // A skill removed upstream used to stay behind as an empty
+      // `skills/<id>/references/` tree. Skill discovery reads SKILL.md from
+      // every folder under `skills/`, so the workspace analysis failed with
+      // ENOENT until the folder was deleted by hand.
+      const skillDir = path.join(PLUGINS_DIR, 'ptah-core', 'skills', 'gone');
+      seedFile(path.join(skillDir, 'SKILL.md'), '# removed upstream');
+      seedFile(path.join(skillDir, 'references', 'a.md'), '# ref');
+      // Empty folders outside manifest-owned roots are not ours to remove.
+      const foreignEmpty = path.join(PLUGINS_DIR, 'my-own-plugin', 'empty');
+      fs.mkdirSync(foreignEmpty, { recursive: true });
+      // ...and neither are empty folders under the reserved `external` root.
+      const externalEmpty = path.join(PLUGINS_DIR, 'external', 'x', 'empty');
+      fs.mkdirSync(externalEmpty, { recursive: true });
+      routeManifestOwningPtahCore();
+
+      await new ContentDownloadService().ensureContent();
+
+      expect(fs.existsSync(skillDir)).toBe(false);
+      expect(fs.existsSync(foreignEmpty)).toBe(true);
+      expect(fs.existsSync(externalEmpty)).toBe(true);
+      expect(
+        fs.existsSync(
+          path.join(PLUGINS_DIR, 'ptah-core', '.claude-plugin', 'plugin.json'),
+        ),
+      ).toBe(true);
+    });
+
+    it('does NOT sweep from a noncanonical manifest root such as "."', async () => {
+      const externalEmpty = path.join(PLUGINS_DIR, 'external', 'x', 'empty');
+      const foreignEmpty = path.join(PLUGINS_DIR, 'my-own-plugin', 'empty');
+      fs.mkdirSync(externalEmpty, { recursive: true });
+      fs.mkdirSync(foreignEmpty, { recursive: true });
+      addRoute(
+        (url) => url === MANIFEST_URL,
+        () => ({
+          statusCode: 200,
+          body: buildManifest({
+            pluginFiles: ['./ptah-core/skills/example/SKILL.md'],
+            templateFiles: [],
+          }),
+        }),
+      );
+      addRoute(
+        () => true,
+        () => ({ statusCode: 200, body: '# example' }),
+      );
+
+      await new ContentDownloadService().ensureContent();
+
+      expect(fs.existsSync(externalEmpty)).toBe(true);
+      expect(fs.existsSync(foreignEmpty)).toBe(true);
     });
 
     it('announces the prune on STDERR and writes nothing to stdout', async () => {

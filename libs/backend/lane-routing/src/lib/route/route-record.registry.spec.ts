@@ -1,0 +1,137 @@
+import type { ChosenEntry } from '../contracts/route-decide-result.schema';
+import { ROUTE_RECORD_CAP } from '../routing-constants';
+import { RouteRecordRegistry } from './route-record.registry';
+
+const chosen: ChosenEntry = {
+  phaseId: 'implement',
+  status: 'chosen',
+  executor: { kind: 'lane', id: 'codex', cli: 'codex', family: 'openai' },
+  model: 'gpt-5',
+  tier: 'sonnet',
+  effort: 'high',
+  provenance: 'reported',
+  score: 75,
+  source: 'model',
+  taskKind: 'implement',
+  confidence: 0.8,
+  fallbackCause: null,
+  modelProposal: { option: 'codex', confidence: 0.8 },
+  reason: 'Model proposal',
+};
+
+describe('RouteRecordRegistry', () => {
+  it('stores typed phase context and expires it with the session route', () => {
+    const registry = new RouteRecordRegistry();
+    const earlierAuthors = [{ phaseId: 'plan', kind: 'plan' as const, family: 'openai' }];
+    registry.store('route', [{
+      ...chosen,
+      phaseId: 'review',
+      executor: { kind: 'lane', id: 'review-provider', cli: 'ptah-cli', ptahCliId: 'review-provider', family: 'anthropic' },
+    }], null, {
+      sessionId: 'session',
+      calibration: null,
+      phaseContexts: new Map([['review', { phaseKind: 'document-review', earlierAuthors }]]),
+    });
+    earlierAuthors[0].family = 'changed';
+    expect(registry.spawnContext('route', 'review')).toEqual({
+      executor: { kind: 'lane', selector: { ptahCliId: 'review-provider' } },
+      phaseKind: 'document-review',
+      calibration: null,
+      earlierAuthors: [{ phaseId: 'plan', kind: 'plan', family: 'openai' }],
+    });
+    expect(registry.spawnContext('route', 'missing')).toBeNull();
+    registry.clearSession('other');
+    expect(registry.spawnContext('route', 'review')).not.toBeNull();
+    registry.clearSession('session');
+    expect(registry.spawnContext('route', 'review')).toBeNull();
+    expect(registry.spawnFacts('route', 'review')).toBeNull();
+  });
+
+  it('preserves typed non-lane executor selectors', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route', [
+      { ...chosen, executor: { id: 'architecture', kind: 'subagent', role: 'architecture', family: 'openai' } },
+      { ...chosen, phaseId: 'child', executor: { id: 'child-session', kind: 'child-session', family: 'openai' } },
+    ], null, {
+      calibration: null,
+      phaseContexts: new Map(['implement', 'child'].map((id) => [id, { phaseKind: 'implement', earlierAuthors: [] }])),
+    });
+    expect(registry.spawnContext('route', 'implement')?.executor).toEqual({
+      kind: 'subagent', selector: { role: 'architecture' },
+    });
+    expect(registry.spawnContext('route', 'child')?.executor).toEqual({ kind: 'child-session', selector: null });
+  });
+
+  it('looks up chosen entries by route and phase, returning null for unknown ids', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route-1', [chosen, { ...chosen, phaseId: 'review' }], 'ollama:nimble');
+    registry.store('route-2', [{ ...chosen, model: 'gpt-5-mini' }], 'ollama:nimble');
+
+    expect(registry.spawnFacts('route-1', 'implement')).toEqual({
+      routeId: 'route-1',
+      phaseId: 'implement',
+      laneId: 'codex',
+      calibration: null,
+      model: 'gpt-5',
+      effort: 'high',
+      source: 'model',
+      decisionModel: 'ollama:nimble',
+      proposalConfidence: 0.8,
+    });
+    expect(registry.spawnFacts('route-1', 'review')?.phaseId).toBe('review');
+    expect(registry.spawnFacts('route-2', 'implement')?.model).toBe('gpt-5-mini');
+    expect(registry.spawnFacts('route-2', 'review')).toBeNull();
+    expect(registry.spawnFacts('unknown', 'implement')).toBeNull();
+  });
+
+  it('stores supplied calibration including null fields', () => {
+    const registry = new RouteRecordRegistry();
+    const calibration = {
+      taskType: null, depth: 'Partial' as const, proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
+    };
+    registry.store('route', [chosen], null, { calibration });
+    expect(registry.spawnFacts('route', chosen.phaseId)?.calibration).toEqual(calibration);
+  });
+
+  it('records a decision model only for a proposal and truncates the id to 128 characters', () => {
+    const registry = new RouteRecordRegistry();
+    const modelId = `custom:${'x'.repeat(150)}`;
+    registry.store('route', [
+      chosen,
+      { ...chosen, phaseId: 'review', modelProposal: null, source: 'ranking', fallbackCause: 'timeout' },
+    ], modelId);
+
+    expect(registry.spawnFacts('route', 'implement')).toMatchObject({
+      decisionModel: `custom:${'x'.repeat(121)}`,
+      proposalConfidence: 0.8,
+    });
+    expect(registry.spawnFacts('route', 'review')).toMatchObject({
+      source: 'ranking',
+      decisionModel: null,
+      proposalConfidence: null,
+    });
+  });
+
+  it('evicts the oldest inserted route as a unit, even after a lookup', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('pinned', [chosen], null, { sessionId: 'session', calibration: null });
+    registry.store('route-0', [chosen, { ...chosen, phaseId: 'review' }], null, {
+      calibration: null,
+      phaseContexts: new Map([['implement', { phaseKind: 'implement', earlierAuthors: [] }]]),
+    });
+    for (let i = 1; i < ROUTE_RECORD_CAP; i += 1) {
+      registry.store(`route-${i}`, [chosen], null);
+    }
+    expect(registry.spawnFacts('route-0', 'implement')).not.toBeNull();
+    expect(registry.spawnContext('route-0', 'implement')).not.toBeNull();
+
+    registry.store(`route-${ROUTE_RECORD_CAP}`, [chosen], null);
+
+    expect(registry.spawnFacts('pinned', 'implement')).toMatchObject({ calibration: null });
+    expect(registry.spawnFacts('route-0', 'implement')).toBeNull();
+    expect(registry.spawnContext('route-0', 'implement')).toBeNull();
+    expect(registry.spawnFacts('route-0', 'review')).toBeNull();
+    expect(registry.spawnFacts('route-1', 'implement')).not.toBeNull();
+    expect(registry.spawnFacts(`route-${ROUTE_RECORD_CAP}`, 'implement')).not.toBeNull();
+  });
+});

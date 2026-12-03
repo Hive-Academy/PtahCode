@@ -17,10 +17,20 @@ import { FileSystemService } from '../services/file-system.service';
 import { TokenCounterService } from '../services/token-counter.service';
 import { PatternMatcherService } from './pattern-matcher.service';
 import {
+  DEFAULT_IGNORE_FILE_NAMES,
   IgnorePatternResolverService,
   type ParsedIgnoreFile,
 } from './ignore-pattern-resolver.service';
 import { DEFAULT_WORKSPACE_EXCLUDES } from './workspace-default-excludes';
+import { WalkSlice } from './cooperative-yield';
+import {
+  collectDirectories,
+  groupByDepth,
+  holdsGitEntry,
+  isUnderNestedRoot,
+  relativeSegments,
+  unprobedCandidates,
+} from './nested-repo-scan';
 import { FileTypeClassifierService } from '../context-analysis/file-type-classifier.service';
 import { FileIndex, IndexedFile } from '../types/workspace.types';
 
@@ -96,8 +106,7 @@ const UNREADABLE_ENTRY_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether `error` (or anything in its `cause` chain) is a per-entry
- * "cannot read this entry right now" failure.
+ * Whether `error` or a wrapped cause has one of the requested codes.
  *
  * Walks the chain because `FileSystemService.stat()` re-throws every driver
  * failure as a `FileSystemError` whose message is a fixed
@@ -106,17 +115,25 @@ const UNREADABLE_ENTRY_CODES: ReadonlySet<string> = new Set([
  * that message keeps the check working if the wrapper's wording ever changes,
  * and keeps it from matching a genuine error that merely mentions "ENOENT".
  */
-function isUnreadableEntryError(error: unknown): boolean {
+function hasErrorCode(error: unknown, codes: ReadonlySet<string>): boolean {
   let current: unknown = error;
   // Bounded so a self-referential `cause` cannot spin here.
   for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
     const code = (current as { code?: unknown }).code;
-    if (typeof code === 'string' && UNREADABLE_ENTRY_CODES.has(code)) {
+    if (typeof code === 'string' && codes.has(code)) {
       return true;
     }
     current = (current as { cause?: unknown }).cause;
   }
   return false;
+}
+
+const MISSING_IGNORE_FILE_CODES = new Set(['ENOENT']);
+const IGNORE_CACHE_MAX_ROOTS = 16;
+
+interface IndexIgnoreMatcher {
+  signature: string;
+  matches: (relativePath: string) => boolean;
 }
 
 /**
@@ -128,18 +145,6 @@ function isUnreadableEntryError(error: unknown): boolean {
  * 250 ms the event-loop monitor warns at.
  */
 export const DISCOVERY_BATCH_SIZE = 500;
-
-/**
- * Hand the event loop a turn.
- *
- * `setImmediate` rather than `Promise.resolve()`: a resolved promise is a
- * MICROtask, so awaiting it drains back into the same loop turn and starves
- * timers, I/O callbacks and IPC exactly as the uninterrupted loop did. Same
- * reasoning, same idiom as `CodeSymbolIndexer`.
- */
-function yieldToEventLoop(): Promise<void> {
-  return new Promise<void>((resolve) => setImmediate(resolve));
-}
 
 /**
  * Workspace indexing options
@@ -169,6 +174,13 @@ export interface WorkspaceIndexOptions {
    * quietly wrong workspace.
    */
   workspaceFolder?: string;
+  /**
+   * {@link WorkspaceIndexerService.indexWorkspaceStream} only: called with the
+   * absolute path of each discovered entry skipped because it could not be
+   * statted right now (a locked or permission-denied file), so a consumer
+   * that accounts for every file can count it instead of losing it.
+   */
+  onUnreadableEntry?: (filePath: string) => void;
 }
 
 /**
@@ -198,6 +210,8 @@ export interface IndexingProgress {
 @injectable()
 export class WorkspaceIndexerService {
   private readonly defaultMaxFileSize = 1024 * 1024; // 1MB
+  private readonly indexIgnoreCache = new Map<string, IndexIgnoreMatcher>();
+  private readonly warnedIgnoreRoots = new Set<string>();
 
   constructor(
     @inject(TOKENS.FILE_SYSTEM_SERVICE)
@@ -215,6 +229,107 @@ export class WorkspaceIndexerService {
     @inject(TOKENS.LOGGER)
     private readonly logger: Logger,
   ) {}
+
+  /** Tests a file against the current set of workspace-root ignore files. */
+  async isIgnoredForIndex(root: string, file: string): Promise<boolean> {
+    try {
+      const before = await this.statIndexIgnoreFiles(root);
+      const signature = JSON.stringify(before);
+      const cached = this.indexIgnoreCache.get(root);
+      const relativePath = path.relative(root, file);
+      this.indexIgnoreCache.delete(root);
+      if (cached?.signature === signature) {
+        this.indexIgnoreCache.set(root, cached);
+        return cached.matches(relativePath);
+      }
+
+      const ignoreFiles: ParsedIgnoreFile[] = [];
+      for (const [name] of before) {
+        try {
+          ignoreFiles.push(
+            await this.ignoreResolver.parseIgnoreFile(path.join(root, name)),
+          );
+        } catch (error: unknown) {
+          if (!hasErrorCode(error, MISSING_IGNORE_FILE_CODES)) throw error;
+        }
+      }
+      const after = await this.statIndexIgnoreFiles(root);
+      const matches = this.ignoreResolver.compileMatcher(ignoreFiles, root);
+      if (
+        ignoreFiles.length === before.length &&
+        signature === JSON.stringify(after)
+      ) {
+        this.indexIgnoreCache.delete(root);
+        this.indexIgnoreCache.set(root, { signature, matches });
+        if (this.indexIgnoreCache.size > IGNORE_CACHE_MAX_ROOTS) {
+          const oldest = this.indexIgnoreCache.keys().next();
+          if (!oldest.done) this.indexIgnoreCache.delete(oldest.value);
+        }
+      }
+      return matches(relativePath);
+    } catch (error: unknown) {
+      // degradation-audit: reported - warned once per root below; an
+      // unreadable ignore file keeps the path indexed, which is the old behaviour.
+      this.indexIgnoreCache.delete(root);
+      if (!this.warnedIgnoreRoots.has(root)) {
+        this.warnedIgnoreRoots.add(root);
+        this.logger.warn('[WorkspaceIndexer] failed to load index ignore files', {
+          root,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return false;
+    }
+  }
+
+  private async statIndexIgnoreFiles(
+    root: string,
+  ): Promise<
+    (readonly [name: string, mtimeMs: number, ctimeMs: number, size: number])[]
+  > {
+    const entries = await Promise.all(
+      DEFAULT_IGNORE_FILE_NAMES.map(async (name) => {
+        try {
+          const { mtime, ctime, size } = await this.fileSystemService.stat(
+            path.join(root, name),
+          );
+          return [name, mtime, ctime, size] as const;
+        } catch (error: unknown) {
+          if (!hasErrorCode(error, MISSING_IGNORE_FILE_CODES)) throw error;
+          return null;
+        }
+      }),
+    );
+    return entries.filter((entry) => entry !== null);
+  }
+
+  /**
+   * One walk's "skip this path?" predicate, compiled ONCE before the walk.
+   *
+   * Same decision the walks used to make per file with
+   * `ignoreResolver.isIgnored(relativePath, ignoreFiles)` (no workspace root,
+   * so paths are matched as given) and
+   * `patternMatcher.matchFiles([relativePath], excludePatterns)[0].matched`.
+   * Calling those per file rebuilt a cache key per (path, pattern) pair and, on
+   * an ignore set larger than the matcher LRU, recompiled every pattern for
+   * every file: the top frame of both fix-9 max-lag profiles.
+   */
+  private compilePathFilter(
+    ignoreFiles: ParsedIgnoreFile[],
+    excludePatterns: readonly string[] | undefined,
+  ): (relativePath: string) => boolean {
+    const isIgnored =
+      ignoreFiles.length > 0
+        ? this.ignoreResolver.compileMatcher(ignoreFiles)
+        : null;
+    const isExcluded =
+      excludePatterns && excludePatterns.length > 0
+        ? this.patternMatcher.compilePatternSet(excludePatterns)
+        : null;
+    return (relativePath: string): boolean =>
+      (isIgnored !== null && isIgnored(relativePath)) ||
+      (isExcluded !== null && isExcluded(relativePath));
+  }
 
   /**
    * `stat` one discovered entry, yielding `null` instead of throwing when that
@@ -236,7 +351,7 @@ export class WorkspaceIndexerService {
     try {
       return await this.fileSystemService.stat(filePath);
     } catch (error: unknown) {
-      if (isUnreadableEntryError(error)) {
+      if (hasErrorCode(error, UNREADABLE_ENTRY_CODES)) {
         return null;
       }
       throw error;
@@ -305,29 +420,17 @@ export class WorkspaceIndexerService {
     const indexedFiles: IndexedFile[] = [];
     let filesIndexed = 0;
     let skippedEntries = 0;
+    const isSkipped = this.compilePathFilter(
+      respectIgnoreFiles ? parsedIgnoreFiles : [],
+      options.excludePatterns,
+    );
+    const slice = new WalkSlice();
 
     for (const filePath of allFiles) {
+      if (slice.expired()) await slice.yield();
       const relativePath = path.relative(workspaceFolder, filePath);
-      if (respectIgnoreFiles && parsedIgnoreFiles.length > 0) {
-        const ignoreResult = await this.ignoreResolver.isIgnored(
-          relativePath,
-          parsedIgnoreFiles,
-        );
-        if (ignoreResult.ignored) {
-          continue; // Skip ignored files
-        }
-      }
-      if (options.excludePatterns && options.excludePatterns.length > 0) {
-        const excluded = this.patternMatcher.matchFiles(
-          [relativePath],
-          options.excludePatterns,
-        );
-        // `matchFiles` returns one result per INPUT path, so its length is 1
-        // for this single-path call whether or not the path matched. Read the
-        // per-file `matched` flag; the length says only that we asked.
-        if (excluded && excluded[0]?.matched) {
-          continue; // Skip excluded files
-        }
+      if (isSkipped(relativePath)) {
+        continue;
       }
       const stat = await this.statOrNull(filePath);
       if (!stat) {
@@ -422,31 +525,22 @@ export class WorkspaceIndexerService {
     // the workspace root changes mid-stream, which closes the generator without
     // running the loop to completion. The summary must still be emitted for the
     // work that did happen.
+    const isSkipped = this.compilePathFilter(
+      respectIgnoreFiles ? parsedIgnoreFiles : [],
+      options.excludePatterns,
+    );
+    const slice = new WalkSlice();
     try {
       for (const filePath of allFiles) {
+        if (slice.expired()) await slice.yield();
         const relativePath = path.relative(workspaceFolder, filePath);
-        if (respectIgnoreFiles && parsedIgnoreFiles.length > 0) {
-          const ignoreResult = await this.ignoreResolver.isIgnored(
-            relativePath,
-            parsedIgnoreFiles,
-          );
-          if (ignoreResult.ignored) {
-            continue;
-          }
-        }
-        if (options.excludePatterns && options.excludePatterns.length > 0) {
-          const excluded = this.patternMatcher.matchFiles(
-            [relativePath],
-            options.excludePatterns,
-          );
-          // One result per INPUT path — see `indexWorkspace` above.
-          if (excluded && excluded[0]?.matched) {
-            continue;
-          }
+        if (isSkipped(relativePath)) {
+          continue;
         }
         const stat = await this.statOrNull(filePath);
         if (!stat) {
           skippedEntries++;
+          options.onUnreadableEntry?.(filePath);
           continue;
         }
         if (stat.size > maxFileSize) {
@@ -501,8 +595,9 @@ export class WorkspaceIndexerService {
    *    monopolise the loop the way one uninterrupted `for` over 15k paths does.
    *    Same idiom as `CodeSymbolIndexer`'s `yieldToEventLoop`.
    *
-   * {@link indexWorkspaceStream} is deliberately left alone: its other consumers
-   * want the stat + classification it pays for.
+   * {@link indexWorkspaceStream} keeps the stat + classification its other
+   * consumers want; since fix-10 it shares the compiled predicate
+   * (`compilePathFilter`) and yields by time budget (`WalkSlice`).
    *
    * Pass `ignoreFiles` when the caller has already parsed them (the file index
    * has — it keeps them for its watcher re-checks) to avoid a second read of
@@ -545,7 +640,11 @@ export class WorkspaceIndexerService {
     options.onNestedRepoRoots?.(nestedRepoRoots);
 
     let batch: string[] = [];
+    // Per item, not per batch: a long run of ignored paths fills no batch, so
+    // the batch yield below alone never fires for it (review-10 finding 3).
+    const walk = new WalkSlice();
     for (const filePath of allFiles) {
+      if (walk.expired()) await walk.yield();
       const relativePath = path.relative(workspaceFolder, filePath);
       if (isIgnored(relativePath)) {
         continue;
@@ -556,8 +655,8 @@ export class WorkspaceIndexerService {
         batch = [];
         // AFTER the yield, so the consumer has already absorbed the batch: the
         // pause is what keeps the walk off the critical path, not a delay in
-        // delivering it.
-        await yieldToEventLoop();
+        // delivering it. Also starts a fresh slice.
+        await walk.yield();
       }
     }
     if (batch.length > 0) {
@@ -642,18 +741,23 @@ export class WorkspaceIndexerService {
       workspaceFolder,
     );
 
-    const nestedRoots = await this.findNestedRepoRoots(workspaceFolder, files);
+    const walk = new WalkSlice();
+    const nestedRoots = await this.findNestedRepoRoots(
+      workspaceFolder,
+      files,
+      walk,
+    );
     if (nestedRoots.size === 0) {
       return { files, nestedRepoRoots: [] };
     }
+    const outside: string[] = [];
+    for (const file of files) {
+      if (walk.expired()) await walk.yield();
+      const segments = relativeSegments(workspaceFolder, file).slice(0, -1);
+      if (!isUnderNestedRoot(segments, nestedRoots)) outside.push(file);
+    }
     return {
-      files: files.filter(
-        (file) =>
-          !isUnderNestedRoot(
-            relativeSegments(workspaceFolder, file).slice(0, -1),
-            nestedRoots,
-          ),
-      ),
+      files: outside,
       nestedRepoRoots: [...nestedRoots].map((root) =>
         path.join(workspaceFolder, root),
       ),
@@ -663,55 +767,39 @@ export class WorkspaceIndexerService {
   /**
    * Root-relative (`/`-joined) directories below `workspaceFolder` that hold a
    * `.git` entry, outermost only.
+   *
+   * Every synchronous pass here (directory collection, depth grouping, the
+   * per-level candidate filter) checks `walk` per item, so a large flat tree
+   * cannot hold the main loop beyond one slice budget.
    */
   private async findNestedRepoRoots(
     workspaceFolder: string,
     files: readonly string[],
+    walk: WalkSlice,
   ): Promise<Set<string>> {
-    // Every directory holding a discovered file, and each of its ancestors,
-    // once. Walking up stops at the first directory already seen, so a file
-    // costs one lookup beyond its first new ancestor.
-    const directories = new Set<string>();
-    for (const file of files) {
-      const relative = path.relative(workspaceFolder, file);
-      if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
-      const segments = relative.split(/[\\/]/).filter((s) => s.length > 0);
-      let key = segments.slice(0, -1).join('/');
-      while (key.length > 0 && !directories.has(key)) {
-        directories.add(key);
-        const slash = key.lastIndexOf('/');
-        key = slash < 0 ? '' : key.slice(0, slash);
-      }
-    }
-
+    const directories = await collectDirectories(workspaceFolder, files, walk);
     // One depth level at a time, so a level's probes all run after every root
     // above it is known and nothing below a root is ever probed.
-    const levels: string[][] = [];
-    for (const dir of directories) {
-      const depth = dir.split('/').length - 1;
-      (levels[depth] ??= []).push(dir);
-    }
+    const levels = await groupByDepth(directories, walk);
     const roots = new Set<string>();
     for (const level of levels) {
       if (!level) continue;
-      const candidates = level.filter(
-        (dir) => !isUnderNestedRoot(dir.split('/'), roots),
-      );
+      const candidates = await unprobedCandidates(level, roots, walk);
       for (
         let start = 0;
         start < candidates.length;
         start += NESTED_REPO_CHECK_CONCURRENCY
       ) {
-        const slice = candidates.slice(
+        const probes = candidates.slice(
           start,
           start + NESTED_REPO_CHECK_CONCURRENCY,
         );
         const holdsGit = await Promise.all(
-          slice.map((dir) =>
+          probes.map((dir) =>
             this.holdsGitEntry(path.join(workspaceFolder, dir)),
           ),
         );
-        slice.forEach((dir, index) => {
+        probes.forEach((dir, index) => {
           if (holdsGit[index]) roots.add(dir);
         });
       }
@@ -727,20 +815,19 @@ export class WorkspaceIndexerService {
 
   /** True when `directory/.git` exists (a repository's directory or a worktree's file). */
   private async holdsGitEntry(directory: string): Promise<boolean> {
-    try {
-      return (
-        (await this.fsProvider.exists(path.join(directory, '.git'))) === true
-      );
-    } catch (error: unknown) {
-      // degradation-audit: optional-capability - a directory whose `.git`
-      // cannot be probed is indexed like any other; the cost is that a nested
-      // repository behind an unreadable probe stays in the `@` picker.
-      this.logger.debug('[WorkspaceIndexer] nested repository probe failed', {
-        directory,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }
+    return holdsGitEntry(
+      directory,
+      (filePath) => this.fsProvider.exists(filePath),
+      (error) => {
+        // A directory whose `.git` cannot be probed is indexed like any other;
+        // the cost is that a nested repository behind an unreadable probe stays
+        // in the `@` picker.
+        this.logger.debug('[WorkspaceIndexer] nested repository probe failed', {
+          directory,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
   }
 }
 
@@ -750,25 +837,3 @@ export class WorkspaceIndexerService {
  * large tree does not queue thousands of probes on the thread pool at once.
  */
 const NESTED_REPO_CHECK_CONCURRENCY = 64;
-
-/** `file` relative to `root`, split on either separator, empty segments dropped. */
-function relativeSegments(root: string, file: string): string[] {
-  return path
-    .relative(root, file)
-    .split(/[\\/]/)
-    .filter((segment) => segment.length > 0);
-}
-
-/** True when some prefix of `segments` (including all of it) is a root in `roots`. */
-function isUnderNestedRoot(
-  segments: readonly string[],
-  roots: ReadonlySet<string>,
-): boolean {
-  if (roots.size === 0) return false;
-  let prefix = '';
-  for (const segment of segments) {
-    prefix = prefix.length === 0 ? segment : `${prefix}/${segment}`;
-    if (roots.has(prefix)) return true;
-  }
-  return false;
-}

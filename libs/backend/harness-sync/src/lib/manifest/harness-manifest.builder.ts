@@ -39,45 +39,107 @@
  * with no derivable migration. The collision is surfaced instead.
  */
 
-import { readdirSync, lstatSync, accessSync, constants } from 'fs';
-import { basename, join, resolve } from 'path';
-import type {
-  HarnessCollision,
-  HarnessSourcesStatus,
-  HarnessTargetId,
+import {
+  readdirSync,
+  lstatSync,
+  accessSync,
+  constants,
+  readFileSync,
+} from 'fs';
+import { basename, dirname, join, resolve } from 'path';
+import {
+  AGENT_MODEL_PROVIDERS,
+  isAgentModelEmittable,
+  ORIGIN_SIDECAR_FILENAME,
+  parseOriginSidecar,
+  resolveAgentModel,
+  SKILLS_SH_PLUGIN_ID_PREFIX,
+  SKILLS_SH_SOURCE_REF_PREFIX,
+  workspacePluginsDir,
+  type AgentModelLayers,
+  type AgentModelProvider,
+  type HarnessCollision,
+  type HarnessSourcesStatus,
+  type HarnessTargetId,
 } from '@ptah-extension/shared';
 import { throwIfPassAborted } from '../abort/pass-abort';
 import {
+  hashContent,
   hashDir,
   hashFile,
   isIgnoredEntry,
   type ContentHashOptions,
 } from '../hash/content-hash';
 import type { HarnessSourceState } from '../sources/harness-source.port';
+import {
+  userAgentFiles,
+  type UserAgentLog,
+} from '../sources/user-agent-source';
 import type { SkillSyncSelection } from '../state/skill-sync-gate';
-import { hashMcpConfig } from '../targets/mcp/mcp-json-format';
 import type {
   HarnessDesiredAgent,
   HarnessDesiredCommand,
-  HarnessDesiredMcpServer,
   HarnessDesiredSkill,
   HarnessDesiredState,
 } from './desired-state.types';
 import { createPluginOriginGate } from './plugin-origin-gate';
 import { canonicalSlug, isReservedSlug } from './slug-rules';
 
-/** Ids the reconciler knows how to route an MCP intent to. */
-const HARNESS_TARGET_IDS: ReadonlySet<string> = new Set<HarnessTargetId>([
-  'claude',
-  'codex',
-  'copilot',
-  'cursor',
-  'antigravity',
-  'vscode',
-]);
+/**
+ * Providers whose agent copies harness-sync writes. Claude is excluded: the
+ * Claude target writes no agents, and the Claude model is applied where the
+ * Claude agent file is generated.
+ */
+const EMITTED_MODEL_PROVIDERS: readonly AgentModelProvider[] =
+  AGENT_MODEL_PROVIDERS.filter((provider) => provider !== 'claude');
 
-function isHarnessTargetId(value: string): value is HarnessTargetId {
-  return HARNESS_TARGET_IDS.has(value);
+function isAgentModelProvider(value: string): value is AgentModelProvider {
+  return (AGENT_MODEL_PROVIDERS as readonly string[]).includes(value);
+}
+
+/**
+ * Warn about a directory listing that failed for a reason other than "the
+ * directory is not there". A missing directory is a normal state for a plugin
+ * or a layout that has no skills or commands, so it stays silent.
+ */
+function warnUnlessMissing(
+  warn: (message: string, detail?: unknown) => void,
+  message: string,
+  error: unknown,
+): void {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return;
+  warn(message, {
+    code,
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+/** The model `target` should write for `agent`, or `undefined` for none. */
+export function desiredAgentModel(
+  agent: HarnessDesiredAgent,
+  target: HarnessTargetId,
+): string | undefined {
+  if (agent.models === undefined || !isAgentModelProvider(target)) {
+    return undefined;
+  }
+  return agent.models[target];
+}
+
+/**
+ * The source hash `target` records for `agent`: the file hash, with the
+ * target's own model folded in only when it has one. Without a model this is
+ * `contentHash` itself, byte-identical to the hash recorded before models
+ * existed (AC8), so no existing copy is rewritten. Per target, so changing the
+ * Codex model rewrites only the Codex copy.
+ */
+export function desiredAgentSourceHash(
+  agent: HarnessDesiredAgent,
+  target: HarnessTargetId,
+): string {
+  const model = desiredAgentModel(agent, target);
+  if (model === undefined) return agent.contentHash;
+  return hashContent(`${agent.contentHash}\nmodel:${model}`);
 }
 
 /** Options that only tests and the preflight path need to vary. */
@@ -115,6 +177,21 @@ export interface HarnessManifestBuildOptions {
    */
   skillSync?: SkillSyncSelection;
   /**
+   * The ALREADY-NORMALIZED workspace root this desired state is for — the
+   * value `resolveHarnessWorkspaceRoot` returned, the same one the source
+   * resolver was called with.
+   *
+   * It identifies this workspace's own skills.sh roots
+   * (`{workspaceRoot}/.ptah/plugins/ptah-skillssh-*`), which bypass the
+   * {@link skillSync} selection (D-D4): installing into a workspace IS the
+   * selection, so a second write to the allowlist would only be uninstall
+   * bookkeeping to keep in sync. Every other gate still applies to them.
+   *
+   * Absent means no root is exempt and every overlay stays subject to the
+   * selection — the pre-D behaviour, never a broader one.
+   */
+  workspaceRoot?: string;
+  /**
    * Cancels the source walk between whole files (TASK_2026_323 / B8).
    *
    * Hashing `~/.ptah/user` is the single most expensive thing a preflight does,
@@ -125,7 +202,130 @@ export interface HarnessManifestBuildOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * The retired skills.sh roots of one pass (D-2), indexed two ways: by root id
+ * (the directory basename a clone's `skills-sh:<rootId>` sourceRef names) and
+ * by resolved directory (an overlay path that IS a retired root).
+ *
+ * Built from `HarnessSourceState.retired`, which the resolver fills from the
+ * registry on every pass; absent means nothing retired (decision #56). The
+ * resolver hands down directories rather than the registry, so the shared
+ * `isRetiredSourceRef(ref, registry)` cannot be called as-is; the sourceRef
+ * test below applies the same rule (prefix, then an exact root-id match) to
+ * the ids derived from those directories. A Set lookup also never matches
+ * through a prototype chain, the property the shared helper guards for.
+ */
+interface RetiredSkillSources {
+  readonly rootIds: ReadonlySet<string>;
+  readonly rootDirs: ReadonlySet<string>;
+}
+
+function indexRetiredSkillSources(
+  sources: HarnessSourceState,
+): RetiredSkillSources {
+  const rootIds = new Set<string>();
+  const rootDirs = new Set<string>();
+  for (const root of sources.retired?.skillSourceRoots ?? []) {
+    // `resolve('')` is the process cwd, never a retired root.
+    if (root.trim().length === 0) continue;
+    const dir = resolve(root);
+    rootDirs.add(dir);
+    rootIds.add(basename(dir));
+  }
+  return { rootIds, rootDirs };
+}
+
+/** True when `sourceRef` is `skills-sh:<rootId>` for a retired root id. */
+function isRetiredSkillsShSourceRef(
+  sourceRef: string | undefined,
+  rootIds: ReadonlySet<string>,
+): boolean {
+  if (!sourceRef?.startsWith(SKILLS_SH_SOURCE_REF_PREFIX)) return false;
+  const rootId = sourceRef.slice(SKILLS_SH_SOURCE_REF_PREFIX.length);
+  return rootId.length > 0 && rootIds.has(rootId);
+}
+
+/**
+ * The `sourceRef` a user-layer clone's sidecar records, or `undefined`.
+ *
+ * Every failure (no sidecar, unreadable, not JSON, not a sidecar, written
+ * before `sourceRef` existed) answers `undefined`, which retires nothing: the
+ * same fail-open direction as `readUserLayerOrigin`, because dropping a slug
+ * here reaps its workspace copies.
+ */
+function readCloneSourceRef(cloneDir: string): string | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(join(cloneDir, ORIGIN_SIDECAR_FILENAME), 'utf-8');
+  } catch {
+    // degradation-audit: optional-capability - ENOENT (user-authored) or an
+    // IO error: neither proves retirement, so the clone stays active.
+    return undefined;
+  }
+  try {
+    return parseOriginSidecar(JSON.parse(raw))?.sourceRef;
+  } catch {
+    // degradation-audit: optional-capability - malformed JSON reads as "no
+    // sidecar", as everywhere else; it retires nothing.
+    return undefined;
+  }
+}
+
+/**
+ * Resolved `{workspaceRoot}/.ptah/plugins`, the only directory whose
+ * `ptah-skillssh-*` roots are exempt from the selection, or `null` when the
+ * caller named no workspace (then nothing is exempt).
+ */
+function workspaceSkillsShParent(
+  workspaceRoot: string | undefined,
+): string | null {
+  const dir = workspacePluginsDir(workspaceRoot);
+  return dir === null ? null : resolve(dir);
+}
+
+/** What `buildSkills` gates on, beyond the source state itself. */
+interface SkillGateOptions {
+  readonly skillSync: SkillSyncSelection | undefined;
+  readonly retired: RetiredSkillSources;
+  readonly workspaceSkillsShParent: string | null;
+}
+
+/**
+ * Shared agent selection for the manifest and generation preview. An absent
+ * consent flag preserves the builder's enabled default; migration belongs to
+ * AgentSyncGate. Disabled ids match raw slugs, without canonicalisation.
+ */
+export function isAgentSelectedForSync(
+  {
+    agentSyncEnabled,
+    disabledAgentIds,
+  }: {
+    readonly agentSyncEnabled?: boolean;
+    readonly disabledAgentIds?: readonly string[];
+  },
+  slug: string,
+): boolean {
+  return agentSyncEnabled !== false && !(disabledAgentIds ?? []).includes(slug);
+}
+
 export class HarnessManifestBuilder {
+  /**
+   * @param warn Receives a skipped agent model, which only a hand-edited
+   *   settings file can produce. Defaults to silent, like the manifest store.
+   */
+  constructor(
+    private readonly warn: (message: string, detail?: unknown) => void = () =>
+      undefined,
+    private readonly agentLog: UserAgentLog = {
+      warn: (message, detail) => {
+        throw new Error(`${message}: ${String(detail)}`);
+      },
+      error: (_message, error) => {
+        throw error;
+      },
+    },
+  ) {}
+
   async build(
     sources: HarnessSourceState,
     options: HarnessManifestBuildOptions = {},
@@ -135,17 +335,28 @@ export class HarnessManifestBuilder {
     throwIfPassAborted(options.signal);
     const collisions: HarnessCollision[] = [];
     const hashOptions = { signal: options.signal };
-    const skills = await this.buildSkills(
+    const retired = indexRetiredSkillSources(sources);
+    const { skills, excludedBySelection } = await this.buildSkills(
       sources,
       collisions,
-      options.skillSync,
+      {
+        skillSync: options.skillSync,
+        retired,
+        workspaceSkillsShParent: workspaceSkillsShParent(options.workspaceRoot),
+      },
       hashOptions,
     );
-    const commands = await this.buildCommands(sources, collisions, hashOptions);
-    const agents = await this.buildAgents(
+    const commands = await this.buildCommands(
       sources,
       collisions,
-      options.agentSyncEnabled !== false,
+      retired,
+      hashOptions,
+    );
+    const agents = await this.buildUserAgents(
+      options.workspaceRoot,
+      sources,
+      options,
+      collisions,
       hashOptions,
     );
 
@@ -153,14 +364,11 @@ export class HarnessManifestBuilder {
       skills,
       commands,
       agents,
-      mcp: this.buildMcp(sources),
       collisions,
-      // MCP is deliberately NOT counted. `sources` answers "did the user layer
-      // have anything to offer", and MCP intents come from a different file
-      // that is present on a cold offline first run when the user layer is not.
       sources: this.classifySources(
         skills.length + commands.length + agents.length,
         options.downloadPending === true,
+        excludedBySelection,
       ),
       sourceRoots: this.deriveSourceRoots(sources),
     };
@@ -189,45 +397,24 @@ export class HarnessManifestBuilder {
     return [...roots].sort();
   }
 
-  // ------------------------------------------------------------------- mcp
-
   /**
-   * MCP servers the user asked Ptah to install, from the intent store.
-   *
-   * The install target ids and the harness target ids are the same strings by
-   * construction, so an intent maps to a target without a lookup table; an
-   * unrecognised id is dropped rather than guessed at, which is what keeps a
-   * hand-edited intent file from making a target write a server nobody asked
-   * for.
+   * `excludedBySelection`: the user layer offered at least one skill that this
+   * workspace's selection left out. Sources are installed then, so an empty
+   * desired state is the user's choice, not "not installed yet".
    */
-  private buildMcp(sources: HarnessSourceState): HarnessDesiredMcpServer[] {
-    const servers: HarnessDesiredMcpServer[] = [];
-    for (const intent of sources.mcpIntents ?? []) {
-      const targets = intent.targets.filter(isHarnessTargetId);
-      if (targets.length === 0) continue;
-      servers.push({
-        serverKey: intent.serverKey,
-        registryName: intent.registryName,
-        config: intent.config,
-        targets,
-        contentHash: hashMcpConfig(intent.config),
-      });
-    }
-    return servers.sort((a, b) => a.serverKey.localeCompare(b.serverKey));
-  }
-
   private classifySources(
     artifactCount: number,
     downloadPending: boolean,
+    excludedBySelection: boolean,
   ): HarnessSourcesStatus {
-    if (artifactCount > 0) return 'ok';
+    if (artifactCount > 0 || excludedBySelection) return 'ok';
     return downloadPending ? 'pending-download' : 'sources-missing';
   }
 
   // ---------------------------------------------------------------- skills
 
   /**
-   * Skills, gated three times over. Evaluated OUTERMOST FIRST:
+   * Skills, gated three times over. Listed OUTERMOST FIRST:
    *
    * 1. The per-workspace SELECTION (`skillSync`, TASK_2026_316). Under
    *    `'selected'` only the recorded slugs are propagated here at all. It is
@@ -249,9 +436,26 @@ export class HarnessManifestBuilder {
    *    slug that is both allowlisted and disabled is not propagated, because
    *    every level has to say yes.
    *
-   * The two cheap set tests run before the sidecar read that level 2 needs.
-   * That is a cost ordering and not a semantic one — all three levels are a
-   * conjunction, so no ordering of them changes the answer.
+   * Two Phase D rules (TASK_2026_853) sit beside these levels:
+   *
+   * - RETIREMENT (D-2) is not a level of the selection but a precondition of
+   *   existing at all. A user-layer clone whose sidecar `sourceRef` names a
+   *   retired skills.sh root, and an overlay path that IS a retired root, are
+   *   inactive in every mode — `'all'` included, an explicit allowlist entry
+   *   included. The clone stays on disk; only its workspace copies go, and
+   *   only through the reconciler's retirement proof policy.
+   * - The WORKSPACE EXEMPTION (D-D4): an overlay root
+   *   `{workspaceRoot}/.ptah/plugins/ptah-skillssh-*` of THE workspace being
+   *   built bypasses level 1 only. Level 3 and `disabledPluginIds` still apply
+   *   to it, and a skills.sh root of any OTHER workspace, a user-global
+   *   skills.sh root, a harness plugin and a bundled plugin stay subject to the
+   *   selection exactly as before.
+   *
+   * The selection test runs LAST, after the disabled, retirement and plugin
+   * gates: the skill set is a conjunction, so the order does not change which
+   * skills are built, but `excludedBySelection` must only count a skill that
+   * every other gate admitted. Otherwise a retired or disabled leftover would
+   * make a workspace with no usable sources read as healthy.
    *
    * A slug any gate rejects is NOT recorded in `userLayerSlugs`, deliberately.
    * That set exists to stop an overlay plugin's own mirrored copy being reported
@@ -269,10 +473,15 @@ export class HarnessManifestBuilder {
   private async buildSkills(
     sources: HarnessSourceState,
     collisions: HarnessCollision[],
-    skillSync: SkillSyncSelection | undefined,
+    { skillSync, retired, workspaceSkillsShParent }: SkillGateOptions,
     hashOptions: ContentHashOptions,
-  ): Promise<HarnessDesiredSkill[]> {
+  ): Promise<{
+    skills: HarnessDesiredSkill[];
+    /** At least one offered skill was left out only by the selection. */
+    excludedBySelection: boolean;
+  }> {
     const disabled = new Set(sources.disabledSkillIds);
+    const checkRetiredRefs = retired.rootIds.size > 0;
     const pluginGate = createPluginOriginGate(sources);
     // `null` is "no selection gate at all", which is what an absent option and
     // an explicit `'all'` both mean. An empty Set is a real, empty allowlist.
@@ -280,12 +489,29 @@ export class HarnessManifestBuilder {
       skillSync?.mode === 'selected' ? new Set(skillSync.slugs) : null;
     const claimed = new Map<string, HarnessDesiredSkill>();
     const userLayerSlugs = new Set<string>();
+    let excludedBySelection = false;
 
     for (const slug of this.listSkillSlugs(sources.layout.skillsRoot)) {
-      if (selected !== null && !selected.has(slug)) continue;
+      // The selection is checked LAST: `excludedBySelection` must mean an
+      // active, enabled, non-retired, gate-passing skill that only the
+      // selection left out, or a retired/disabled leftover would make missing
+      // sources read as healthy.
       if (disabled.has(slug)) continue;
       const cloneDir = join(sources.layout.skillsRoot, slug);
+      if (
+        checkRetiredRefs &&
+        isRetiredSkillsShSourceRef(
+          readCloneSourceRef(cloneDir),
+          retired.rootIds,
+        )
+      ) {
+        continue;
+      }
       if (!pluginGate(cloneDir)) continue;
+      if (selected !== null && !selected.has(slug)) {
+        excludedBySelection = true;
+        continue;
+      }
       userLayerSlugs.add(canonicalSlug(slug));
       await this.claimSkill(
         claimed,
@@ -301,13 +527,25 @@ export class HarnessManifestBuilder {
     for (const pluginPath of sources.overlayPluginPaths) {
       const pluginId = basename(pluginPath);
       if (disabledPlugins.has(pluginId)) continue;
+      const pluginDir = resolve(pluginPath);
+      if (retired.rootDirs.has(pluginDir)) continue;
+      const exemptFromSelection =
+        workspaceSkillsShParent !== null &&
+        pluginId.startsWith(SKILLS_SH_PLUGIN_ID_PREFIX) &&
+        dirname(pluginDir) === workspaceSkillsShParent;
       const pluginSkillsDir = join(pluginPath, 'skills');
       for (const slug of this.listSkillSlugs(pluginSkillsDir)) {
         // The selection gates the OVERLAY too. An opt-out harness plugin
         // reaches a workspace only through this loop, and it is exactly the
         // kind of skill a per-project selection exists to be able to exclude.
-        if (selected !== null && !selected.has(slug)) continue;
+        // This workspace's own skills.sh roots are the one exception (D-D4).
+        // Disabled skills are dropped first so only an enabled skill counts
+        // as excluded by the selection.
         if (disabled.has(slug)) continue;
+        if (!exemptFromSelection && selected !== null && !selected.has(slug)) {
+          excludedBySelection = true;
+          continue;
+        }
         // Expected, not a conflict: the mirror already published this plugin's
         // skill into the user layer. Reporting it would drown the real cases.
         if (userLayerSlugs.has(canonicalSlug(slug))) continue;
@@ -322,7 +560,12 @@ export class HarnessManifestBuilder {
       }
     }
 
-    return [...claimed.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+    return {
+      skills: [...claimed.values()].sort((a, b) =>
+        a.slug.localeCompare(b.slug),
+      ),
+      excludedBySelection,
+    };
   }
 
   private async claimSkill(
@@ -387,7 +630,15 @@ export class HarnessManifestBuilder {
     let entries: string[];
     try {
       entries = readdirSync(root);
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing skills directory
+      // (a plugin without skills) contributes no skills; other read failures
+      // are logged at warn and also return an empty list.
+      warnUnlessMissing(
+        this.warn,
+        '[harness-sync] skills directory unreadable',
+        error,
+      );
       return [];
     }
     const slugs: string[] = [];
@@ -411,6 +662,7 @@ export class HarnessManifestBuilder {
   private async buildCommands(
     sources: HarnessSourceState,
     collisions: HarnessCollision[],
+    retired: RetiredSkillSources,
     hashOptions: ContentHashOptions,
   ): Promise<HarnessDesiredCommand[]> {
     const claimed = new Map<string, HarnessDesiredCommand>();
@@ -433,6 +685,8 @@ export class HarnessManifestBuilder {
     for (const pluginPath of sources.overlayPluginPaths) {
       const pluginId = basename(pluginPath);
       if (disabledPlugins.has(pluginId)) continue;
+      // A retired skills.sh root contributes nothing, commands included (D-2).
+      if (retired.rootDirs.has(resolve(pluginPath))) continue;
       const pluginCommandsDir = join(pluginPath, 'commands');
       for (const file of this.listMarkdownFiles(pluginCommandsDir)) {
         const slug = file.replace(/\.md$/i, '');
@@ -472,62 +726,101 @@ export class HarnessManifestBuilder {
 
   // ---------------------------------------------------------------- agents
 
-  /**
-   * Agents, gated twice over — and both gates were missing until TASK_2026_286.
-   *
-   * 1. `agentSyncEnabled === false` makes the whole facet empty. That is the
-   *    WORKSPACE-level consent: until the setup wizard has run (or the
-   *    migration found evidence of a previous propagation), Ptah does not
-   *    scatter subagents into `.codex/agents`, `.github/agents` and
-   *    `.cursor/agents` for a project the user never asked it to.
-   * 2. `disabledAgentIds` drops individual slugs, exactly as
-   *    `disabledSkillIds` does in {@link buildSkills} — same key shape (the
-   *    filename minus `.md`), same raw membership test, so one saved config can
-   *    key both without a second canonicalisation rule to keep in step.
-   *
-   * Returning `[]` is a REAP, not a skip: agents are manifest-owned, so the
-   * removal sweep deletes whatever this pass stopped asking for. That is the
-   * behaviour we want when the user turns an agent off, and it is precisely why
-   * the absent-flag case must never resolve to a bare `false` — see
-   * `state/agent-sync-gate.ts`.
-   */
-  private async buildAgents(
+  /** User files selected for provider copies. Missing workspace roots yield none. */
+  private async buildUserAgents(
+    workspaceRoot: string | undefined,
     sources: HarnessSourceState,
+    options: HarnessManifestBuildOptions,
     collisions: HarnessCollision[],
-    syncEnabled: boolean,
     hashOptions: ContentHashOptions,
   ): Promise<HarnessDesiredAgent[]> {
-    if (!syncEnabled) return [];
-
-    const disabled = new Set(sources.disabledAgentIds ?? []);
+    if (workspaceRoot === undefined) return [];
+    // Sync off: read no agent file, so a read error cannot abort the build.
+    if (options.agentSyncEnabled === false) return [];
+    const agentsDir = join(workspaceRoot, '.claude', 'agents');
     const claimed = new Map<string, HarnessDesiredAgent>();
-    for (const file of this.listMarkdownFiles(sources.layout.agentsRoot)) {
+    for (const file of await userAgentFiles(workspaceRoot, this.agentLog)) {
       const slug = file.replace(/\.md$/i, '');
-      if (disabled.has(slug)) continue;
+      if (
+        !isAgentSelectedForSync(
+          {
+            agentSyncEnabled: options.agentSyncEnabled,
+            disabledAgentIds: sources.disabledAgentIds,
+          },
+          slug,
+        )
+      )
+        continue;
       const collision = this.rejectSlug(
         claimed,
         slug,
-        join(sources.layout.agentsRoot, file),
+        join(agentsDir, file),
         undefined,
       );
       if (collision !== null) {
         collisions.push(collision);
         continue;
       }
-      const sourceFile = join(sources.layout.agentsRoot, file);
+      const sourceFile = join(agentsDir, file);
       throwIfPassAborted(hashOptions.signal);
       const contentHash = await hashFile(sourceFile);
       if (contentHash === null) continue;
-      claimed.set(canonicalSlug(slug), { slug, sourceFile, contentHash });
+      const models = this.resolveAgentModels(sources.agentModels, slug);
+      claimed.set(canonicalSlug(slug), {
+        slug,
+        sourceFile,
+        contentHash,
+        ...(models === undefined ? {} : { models }),
+      });
     }
     return [...claimed.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+  }
+
+  /**
+   * The effective model per rival provider for one agent, or `undefined` when
+   * none applies. Emission writes any value `isAgentModelEmittable` accepts and
+   * never classifies against a CLI model list; the save handler does that. A
+   * value it rejects can only come from a hand-edited settings file, and is
+   * skipped with a warning rather than written into a copy.
+   */
+  private resolveAgentModels(
+    layers: AgentModelLayers | undefined,
+    slug: string,
+  ): Partial<Record<AgentModelProvider, string>> | undefined {
+    if (layers === undefined) return undefined;
+    const models: Partial<Record<AgentModelProvider, string>> = {};
+    let found = false;
+    for (const provider of EMITTED_MODEL_PROVIDERS) {
+      const resolved = resolveAgentModel(layers, slug, provider);
+      if (resolved === undefined) continue;
+      if (!isAgentModelEmittable(provider, resolved.value)) {
+        this.warn('[harness-sync] agent model not written: not emittable', {
+          slug,
+          provider,
+          scope: resolved.scope,
+          wildcard: resolved.wildcard,
+        });
+        continue;
+      }
+      models[provider] = resolved.value;
+      found = true;
+    }
+    return found ? models : undefined;
   }
 
   private listMarkdownFiles(root: string): string[] {
     let entries: string[];
     try {
       entries = readdirSync(root);
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing commands directory
+      // (a plugin without commands) contributes no commands; other read
+      // failures are logged at warn and also return an empty list.
+      warnUnlessMissing(
+        this.warn,
+        '[harness-sync] commands directory unreadable',
+        error,
+      );
       return [];
     }
     const files: string[] = [];

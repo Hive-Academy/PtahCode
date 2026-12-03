@@ -85,6 +85,7 @@ function makeActiveProviderResolver(
 ): ActiveProviderResolver {
   const scope = {
     read: <T>(key: string): T | undefined => values[key] as T | undefined,
+    isStored: (key: string): boolean => values[key] !== undefined,
   } as unknown as WorkspaceScopeResolver;
   return new ActiveProviderResolver(scope);
 }
@@ -208,7 +209,6 @@ async function call<TResult>(
 const ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'OPENROUTER_API_KEY',
-  'MOONSHOT_API_KEY',
   'Z_AI_API_KEY',
 ];
 
@@ -261,7 +261,7 @@ describe('LlmRpcHandlers', () => {
   describe('llm:getProviderStatus', () => {
     it('reports hasApiKey + isDefault for each status provider', async () => {
       const h = makeHarness({
-        configSeed: { 'llm.defaultProvider': 'openrouter' },
+        configSeed: { 'llm.defaultProvider': 'openrouter', authMethod: 'apiKey' },
         secretSeed: { 'ptah.apiKey.anthropic': 'sk-ant-abc' },
       });
       h.handlers.register();
@@ -292,6 +292,7 @@ describe('LlmRpcHandlers', () => {
 
     it('reports hasApiKey=true for anthropic when only the SDK slot is populated', async () => {
       const h = makeHarness({
+        configSeed: { authMethod: 'apiKey' },
         authCredentials: { apiKey: `sk-ant-${'a'.repeat(25)}` },
       });
       h.handlers.register();
@@ -302,6 +303,20 @@ describe('LlmRpcHandlers', () => {
 
       const anthropic = result.providers.find((p) => p.name === 'anthropic');
       expect(anthropic?.hasApiKey).toBe(true);
+    });
+
+    it('reports anthropic as authType=cli under the default (unset) auth method', async () => {
+      const h = makeHarness({
+        authCredentials: { apiKey: `sk-ant-${'a'.repeat(25)}` },
+      });
+      h.handlers.register();
+
+      const result = await call<{
+        providers: Array<{ name: string; authType: string }>;
+      }>(h, 'llm:getProviderStatus');
+
+      const anthropic = result.providers.find((p) => p.name === 'anthropic');
+      expect(anthropic?.authType).toBe('cli');
     });
 
     it('reports hasApiKey=true for a third-party provider via the SDK provider slot', async () => {
@@ -316,6 +331,28 @@ describe('LlmRpcHandlers', () => {
 
       const openrouter = result.providers.find((p) => p.name === 'openrouter');
       expect(openrouter?.hasApiKey).toBe(true);
+    });
+
+    it('reports a stored key for key-optional Ollama Cloud, which stays authType none', async () => {
+      const h = makeHarness({
+        authProviderKeys: { 'ollama-cloud': 'ollama-key' },
+      });
+      h.handlers.register();
+
+      const result = await call<{
+        providers: Array<{
+          name: string;
+          hasApiKey: boolean;
+          authType: string;
+        }>;
+      }>(h, 'llm:getProviderStatus');
+
+      const cloud = result.providers.find((p) => p.name === 'ollama-cloud');
+      expect(cloud?.authType).toBe('none');
+      expect(cloud?.hasApiKey).toBe(true);
+      expect(result.providers.find((p) => p.name === 'ollama')?.hasApiKey).toBe(
+        false,
+      );
     });
 
     it('defaults to anthropic when config has no defaultProvider set', async () => {
@@ -539,7 +576,7 @@ describe('LlmRpcHandlers', () => {
   describe('llm:getDefaultProvider', () => {
     it('returns the configured default provider', async () => {
       const h = makeHarness({
-        configSeed: { 'llm.defaultProvider': 'moonshot' },
+        configSeed: { 'llm.defaultProvider': 'z-ai' },
       });
       h.handlers.register();
 
@@ -547,7 +584,7 @@ describe('LlmRpcHandlers', () => {
         h,
         'llm:getDefaultProvider',
       );
-      expect(result.provider).toBe('moonshot');
+      expect(result.provider).toBe('z-ai');
     });
 
     it('falls back to "anthropic" when unset', async () => {
@@ -589,6 +626,40 @@ describe('LlmRpcHandlers', () => {
         'llm.defaultProvider',
         'anthropic',
       );
+    });
+  });
+
+  describe('provider-session entries (Antigravity)', () => {
+    it('are not listed by llm:getProviderStatus', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const result = await call<{ providers: Array<{ name: string }> }>(
+        h,
+        'llm:getProviderStatus',
+      );
+      expect(result.providers.map((p) => p.name)).not.toContain('antigravity-cli');
+    });
+
+    it('refuse a key, a base URL and the internal default provider', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const refused = expect.objectContaining({
+        success: false,
+        error: expect.stringContaining("cannot serve Ptah's internal model calls"),
+      });
+      await expect(
+        call(h, 'llm:setApiKey', { provider: 'antigravity-cli', apiKey: 'k'.repeat(30) }),
+      ).resolves.toEqual(refused);
+      await expect(
+        call(h, 'llm:setDefaultProvider', { provider: 'antigravity-cli' }),
+      ).resolves.toEqual(refused);
+      await expect(
+        call(h, 'llm:setProviderBaseUrl', {
+          provider: 'antigravity-cli',
+          baseUrl: 'https://example.com',
+        }),
+      ).resolves.toEqual(refused);
+      expect(h.configManager.set).not.toHaveBeenCalled();
     });
   });
 

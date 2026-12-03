@@ -42,6 +42,41 @@ function buildService(): {
 }
 
 describe('HarnessWorkflowPromptService', () => {
+  it.each([false, true])(
+    'composes a context-only preamble for empty workspace = %s',
+    async (isEmpty) => {
+      const { service, workspaceContext } = buildService();
+      workspaceContext.isWorkspaceEffectivelyEmpty.mockResolvedValue(isEmpty);
+
+      const { prompt } = await service.composePrompt({
+        mode: 'configure-harness',
+        contextOnly: true,
+      });
+
+      expect(prompt).toContain('acme-app');
+      expect(prompt).toContain('proposeConfig');
+      expect(prompt).toContain('What Apply Writes');
+      expect(prompt.includes('## Empty Workspace')).toBe(isEmpty);
+      expect(prompt).not.toContain("## User's Intent");
+      expect(prompt).not.toContain('undefined');
+    },
+  );
+
+  it('says MCP servers are served by Ptah, never written to .mcp.json or .vscode/mcp.json (TASK_2026_979 B18)', async () => {
+    const { service } = buildService();
+
+    const { prompt } = await service.composePrompt({
+      mode: 'configure-harness',
+      contextOnly: true,
+    });
+
+    expect(prompt).not.toContain('.mcp.json');
+    expect(prompt).not.toContain('.vscode/mcp.json');
+    expect(prompt).toContain(
+      'Ptah serves it to every session and CLI lane through its own `ptah` MCP server',
+    );
+  });
+
   it('composes a prompt containing workspace context, the proposeConfig instruction, and the user intent', async () => {
     const { service, workspaceContext } = buildService();
 
@@ -72,26 +107,40 @@ describe('HarnessWorkflowPromptService', () => {
     expect(prompt).toContain('(none discovered)');
   });
 
-  it('leads with project planning instructions for an empty workspace', async () => {
+  it('frames the session as a team Ptah runs, not a product build', async () => {
+    const { service } = buildService();
+
+    const { prompt } = await service.composePrompt({
+      mode: 'configure-harness',
+      intent: 'a social media team',
+    });
+
+    expect(prompt).toContain('a team that Ptah itself runs');
+    expect(prompt).toMatch(/not an application/i);
+    expect(prompt).toContain('Setup > New project');
+    expect(prompt).not.toMatch(/coding assistant configuration/i);
+    expect(prompt).toContain('drive the configuration to completion');
+  });
+
+  it('interviews about the work in an empty workspace and plans no project', async () => {
     const { service, workspaceContext } = buildService();
     workspaceContext.isWorkspaceEffectivelyEmpty.mockResolvedValue(true);
 
     const { prompt } = await service.composePrompt({
       mode: 'configure-harness',
-      intent: 'build something new',
+      intent: 'a social media team',
     });
 
-    expect(prompt).toContain('Project Planning');
-    expect(prompt).toContain('README');
-    expect(prompt).toMatch(/interview the user/i);
-    expect(prompt).toMatch(/propose an architecture/i);
-    const planningIndex = prompt.indexOf('Project Planning');
-    const teamIndex = prompt.indexOf('design the AI team');
-    expect(planningIndex).toBeGreaterThan(-1);
-    expect(planningIndex).toBeLessThan(teamIndex);
+    expect(prompt).toContain('## Empty Workspace');
+    expect(prompt).toMatch(/interview the user about the work/i);
+    expect(prompt).not.toContain('Project Planning');
+    expect(prompt).not.toMatch(/propose an architecture/i);
+    expect(prompt.indexOf('## Empty Workspace')).toBeLessThan(
+      prompt.indexOf('## Available Agents'),
+    );
   });
 
-  it('keeps the existing-workspace flow when the workspace is not empty', async () => {
+  it('leaves the empty workspace block out when the workspace has files', async () => {
     const { service } = buildService();
 
     const { prompt } = await service.composePrompt({
@@ -99,8 +148,26 @@ describe('HarnessWorkflowPromptService', () => {
       intent: 'anything',
     });
 
-    expect(prompt).not.toContain('Project Planning');
-    expect(prompt).toContain('drive the configuration to completion');
+    expect(prompt).not.toContain('## Empty Workspace');
+  });
+
+  it('names no Claude-only tool in either variant', async () => {
+    const { service, workspaceContext } = buildService();
+    const forbidden =
+      /AskUserQuestion|TodoWrite|WebFetch|\bGlob\b|\bGrep\b|\bSkill tool\b|`Skill`/;
+
+    const nonEmpty = await service.composePrompt({
+      mode: 'configure-harness',
+      intent: 'anything',
+    });
+    expect(nonEmpty.prompt).not.toMatch(forbidden);
+
+    workspaceContext.isWorkspaceEffectivelyEmpty.mockResolvedValue(true);
+    const empty = await service.composePrompt({
+      mode: 'configure-harness',
+      intent: 'anything',
+    });
+    expect(empty.prompt).not.toMatch(forbidden);
   });
 
   it('tells the user what Apply writes in both variants', async () => {

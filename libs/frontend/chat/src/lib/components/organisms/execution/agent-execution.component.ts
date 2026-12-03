@@ -20,7 +20,6 @@ import {
   TypingCursorComponent,
 } from '@ptah-extension/chat-ui';
 import { ExecutionNodeComponent } from './execution-node.component';
-import { AutoAnimateDirective } from '../../../directives/auto-animate.directive';
 import type {
   ExecutionNode,
   AgentInfo,
@@ -59,17 +58,16 @@ import type {
     AgentSummaryComponent,
     ExecutionNodeComponent,
     TypingCursorComponent,
-    AutoAnimateDirective,
   ],
   template: `
     <div class="flex flex-col gap-2">
       <!-- Summary Section -->
       @if (agentInfo().hasSummary || agentInfo().summaryContent) {
-        <div class="border border-base-300/50 rounded-lg overflow-hidden">
+        <div class="surface-1 rounded-lg overflow-hidden">
           <!-- Summary Header (collapsible) -->
           <button
             type="button"
-            class="w-full flex items-center gap-2 px-2.5 py-1.5 bg-base-300/30 hover:bg-base-300/50 transition-colors text-left"
+            class="w-full flex items-center gap-2 px-2.5 py-1.5 bg-surface-2 hover:bg-surface-3 transition-colors text-left"
             (click)="toggleSummary()"
             [attr.aria-expanded]="!summaryCollapsed()"
           >
@@ -130,11 +128,11 @@ import type {
 
       <!-- Execution Section -->
       @if (agentInfo().hasExecution || hasExecutionNodes()) {
-        <div class="border border-base-300/50 rounded-lg overflow-hidden">
+        <div class="surface-1 rounded-lg overflow-hidden">
           <!-- Execution Header (collapsible) -->
           <button
             type="button"
-            class="w-full flex items-center gap-2 px-2.5 py-1.5 bg-base-300/30 hover:bg-base-300/50 transition-colors text-left"
+            class="w-full flex items-center gap-2 px-2.5 py-1.5 bg-surface-2 hover:bg-surface-3 transition-colors text-left"
             (click)="toggleExecution()"
             [attr.aria-expanded]="!executionCollapsed()"
           >
@@ -171,7 +169,8 @@ import type {
             [class.ae-collapsed]="executionCollapsed()"
           >
             <div class="ae-collapse-inner">
-              <div class="px-2.5 py-2 max-h-96 overflow-y-auto" [auto-animate]>
+              <!-- Each execution node carries its own exec-fade-in enter. -->
+              <div class="px-2.5 py-2 max-h-96 overflow-y-auto">
                 @if (hasExecutionNodes()) {
                   @for (
                     child of executionTree()?.children || [];

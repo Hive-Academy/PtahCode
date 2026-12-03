@@ -7,12 +7,14 @@
  */
 
 import { Injectable, signal, inject } from '@angular/core';
+import { EffortSettingsChangeService } from './effort-settings-change.service';
 import { ClaudeRpcService } from './claude-rpc.service';
 import type { EffortLevel, SessionId } from '@ptah-extension/shared';
 
 @Injectable({ providedIn: 'root' })
 export class EffortStateService {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly changes = inject(EffortSettingsChangeService);
 
   /** Current effort level. undefined = SDK default. */
   private readonly _currentEffort = signal<EffortLevel | undefined>(undefined);
@@ -20,6 +22,13 @@ export class EffortStateService {
 
   private readonly _isLoaded = signal(false);
   readonly isLoaded = this._isLoaded.asReadonly();
+
+  /** Bumped by every read: only the newest read may apply. */
+  private readGeneration = 0;
+  /** Bumped at the start and the end of every write: a read that overlaps a write is dropped. */
+  private writeEvents = 0;
+  /** A read was dropped by a write that is still pending: read again once the writes finish. */
+  private rereadAfterWrites = false;
 
   constructor() {
     this.loadEffort();
@@ -30,11 +39,15 @@ export class EffortStateService {
    *
    * @param effort - Effort level, or undefined for SDK default
    * @param sessionId - Active session ID for live SDK sync (optional)
+   * @returns Whether this write landed: `false` when it failed and the effort was rolled back. A caller must use this,
+   *   not a read-back of the effort, which cannot tell a failed write from one whose old value was the same.
    */
   async setEffort(
     effort: EffortLevel | undefined,
     sessionId?: SessionId | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const finishWrite = this.changes.beginWrite();
+    this.writeEvents++;
     const previous = this._currentEffort();
     this._currentEffort.set(effort);
 
@@ -49,10 +62,20 @@ export class EffortStateService {
           result.error,
         );
         this._currentEffort.set(previous);
+        return false;
       }
-    } catch (error) {
+      return true;
+    } catch (error: unknown) {
       console.error('[EffortStateService] Error saving effort:', error);
       this._currentEffort.set(previous);
+      return false;
+    } finally {
+      this.writeEvents++;
+      finishWrite();
+      if (this.rereadAfterWrites && this.changes.pending() === 0) {
+        this.rereadAfterWrites = false;
+        void this.loadEffort();
+      }
     }
   }
 
@@ -67,14 +90,27 @@ export class EffortStateService {
   }
 
   private async loadEffort(): Promise<void> {
+    const generation = ++this.readGeneration;
+    const writeEventsAtStart = this.writeEvents;
     try {
       const result = await this.rpc.call('config:effort-get', {});
+      if (generation !== this.readGeneration) return;
+      if (
+        this.writeEvents !== writeEventsAtStart ||
+        this.changes.pending() > 0
+      ) {
+        // The write's value can target the slot of the provider this read was meant to replace,
+        // so do not keep it blindly: read again once no write is pending.
+        if (this.changes.pending() > 0) this.rereadAfterWrites = true;
+        else void this.loadEffort();
+        return;
+      }
       if (result.isSuccess() && result.data) {
         this._currentEffort.set(result.data.effort);
       }
-      this._isLoaded.set(true);
-    } catch (error) {
+    } catch (error: unknown) {
       console.error('[EffortStateService] Error loading effort:', error);
+    } finally {
       this._isLoaded.set(true);
     }
   }

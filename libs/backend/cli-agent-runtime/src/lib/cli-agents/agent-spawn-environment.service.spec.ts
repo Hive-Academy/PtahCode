@@ -6,8 +6,8 @@ import type {
   IMcpServerStatus,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import type { CliDetectionResult, CliType } from '@ptah-extension/shared';
-import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
+import type { CliAdapterManifest, CliDetectionResult, CliType } from '@ptah-extension/shared';
+import { normalizeWorkspaceRoot, PTAH_CLI_PERMISSION_CAPABILITIES } from '@ptah-extension/shared';
 import {
   AgentSpawnEnvironment,
   DEFAULT_CONCURRENT_AGENTS,
@@ -54,6 +54,22 @@ interface EnvironmentHarness {
   };
 }
 
+describe('memory admission settings', () => {
+  afterEach(() => { delete process.env['PTAH_VERIFY_FAKE_FREE_GB']; });
+
+  it('clamps memory and queue timeout settings', () => {
+    expect(makeEnvironment({ config: { minFreeMemoryGb: -1, spawnQueueTimeoutMs: 1 } }).environment.minFreeMemoryGb()).toBe(0);
+    expect(makeEnvironment({ config: { minFreeMemoryGb: 200, spawnQueueTimeoutMs: 900_000 } }).environment.minFreeMemoryGb()).toBe(100);
+    expect(makeEnvironment({ config: { spawnQueueTimeoutMs: 1 } }).environment.spawnQueueTimeoutMs()).toBe(60_000);
+    expect(makeEnvironment({ config: { spawnQueueTimeoutMs: 900_000 } }).environment.spawnQueueTimeoutMs()).toBe(600_000);
+  });
+
+  it('reads the verification free memory override', () => {
+    process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '2.5';
+    expect(makeEnvironment().environment.freeMemory()).toBe(2.5 * 1024 ** 3);
+  });
+});
+
 function makeEnvironment(
   options: {
     providerRoot?: string | undefined;
@@ -63,6 +79,7 @@ function makeEnvironment(
     harnessPreflight?: { ensure: jest.Mock } | null;
     mcpServerStatus?: IMcpServerStatus | null;
     resolver?: ICallerWorkspaceResolver | null;
+    trustedRoots?: readonly string[];
   } = {},
 ): EnvironmentHarness {
   const config = options.config ?? {};
@@ -114,121 +131,332 @@ function makeEnvironment(
     (options.harnessPreflight ?? null) as unknown as EnvironmentArgs[5],
     options.mcpServerStatus ?? null,
     options.resolver ?? null,
+    options.trustedRoots ? { roots: () => options.trustedRoots ?? [] } : null,
   );
   return { environment, logger, sentryService, cliDetection };
 }
 
 describe('AgentSpawnEnvironment', () => {
+  it('spawns with yolo permission and network allowed when no lane policy row or permission was requested', () => {
+    const { environment } = makeEnvironment();
+    const manifest = PTAH_CLI_PERMISSION_CAPABILITIES as CliAdapterManifest;
+    const adapter = { name: 'ptah-cli' as const, capabilities: () => manifest } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
+
+    expect(environment.resolveLanePolicy(adapter, {})).toMatchObject({
+      requested: { permission: 'yolo', network: 'allow', permissionSource: 'built-in', networkSource: 'built-in' },
+      permissionMode: 'bypassPermissions',
+    });
+  });
+
+  it('caps a ptah-cli lane to plan under a plan parent despite the yolo built-in default', () => {
+    const { environment } = makeEnvironment();
+    const manifest = PTAH_CLI_PERMISSION_CAPABILITIES as CliAdapterManifest;
+    const adapter = { name: 'ptah-cli' as const, capabilities: () => manifest } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
+
+    expect(environment.resolveLanePolicy(adapter, { parentLevel: 'plan' })).toMatchObject({
+      requested: { permission: 'plan', permissionSource: 'parent-plan' },
+      permissionMode: 'plan',
+    });
+  });
+
+  it('retains valid budget limits when another key is invalid', () => {
+    const { environment, logger } = makeEnvironment({ config: {
+      warnRatio: 2,
+      stopWeightedTokens: 2_000,
+      maxDurationMin: 30,
+    } });
+    expect(environment.resolveAgentBudgetSettings()).toMatchObject({
+      warnRatio: 0.85, stopWeightedTokens: 2_000, maxDurationMin: 30,
+    });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
   beforeEach(() => {
     mockedRealpath.mockImplementation(async (p) => String(p));
   });
 
+  describe('resolveLaneGuardThresholds()', () => {
+    it('defaults to a repeat stop at 20 when nothing is set, with no call budget', () => {
+      expect(
+        makeEnvironment().environment.resolveLaneGuardThresholds(),
+      ).toEqual({ repeatAt: 20 });
+    });
+
+    it('uses a valid file value', () => {
+      const { environment } = makeEnvironment({
+        config: { laneRepeatCallStopAt: 5 },
+      });
+      expect(environment.resolveLaneGuardThresholds()).toEqual({
+        repeatAt: 5,
+      });
+    });
+
+    it('ignores the removed steer/stop keys', () => {
+      const { environment, logger } = makeEnvironment({
+        config: { laneToolCallSteerAt: 1, laneToolCallStopAt: 2 },
+      });
+      expect(environment.resolveLaneGuardThresholds()).toEqual({
+        repeatAt: 20,
+      });
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('logs the provided value (numbers as-is, others as typeof) next to the default', () => {
+      const { environment, logger } = makeEnvironment({
+        config: { laneRepeatCallStopAt: '60' },
+      });
+      environment.resolveLaneGuardThresholds();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Invalid lane repeat-call guard value'),
+        expect.objectContaining({
+          provided: { repeat: 'string' },
+          defaults: { repeatAt: 20 },
+        }),
+      );
+    });
+
+    it('warns once for repeated spawns with the same invalid values', () => {
+      const { environment, logger } = makeEnvironment({
+        config: { laneRepeatCallStopAt: 1 },
+      });
+      environment.resolveLaneGuardThresholds();
+      environment.resolveLaneGuardThresholds();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to the repeat default when it is below 2 or not an integer', () => {
+      for (const bad of [1, 0, 2.5, 'x']) {
+        expect(
+          makeEnvironment({
+            config: { laneRepeatCallStopAt: bad },
+          }).environment.resolveLaneGuardThresholds().repeatAt,
+        ).toBe(20);
+      }
+    });
+  });
+
   describe('resolveReasoningEffort()', () => {
-    it('lets the UI effort selection drive codex and copilot', () => {
+    it('checks configured effort against the native list before applying fallback precedence', () => {
+      const { environment } = makeEnvironment({
+        config: { codexReasoningEffort: 'max' },
+        effort: 'high',
+      });
+      expect(environment.resolveReasoningEffort('codex', {
+        nativeEfforts: { provenance: 'native', supported: ['max'], default: null },
+      })).toMatchObject({ effort: 'max', step: 2, disposition: 'native-match' });
+    });
+
+    it('uses the Copilot CLI default unless a Copilot effort is selected', () => {
+      const { environment } = makeEnvironment({ effort: 'high' });
+      expect(environment.resolveReasoningEffort('codex').effort).toBe('high');
+      expect(environment.resolveReasoningEffort('copilot').effort).toBeUndefined();
+    });
+
+    it('lets a concrete per-CLI setting win over the UI selection', () => {
       const { environment } = makeEnvironment({
         effort: 'high',
         config: { codexReasoningEffort: 'low' },
       });
-      expect(environment.resolveReasoningEffort('codex')).toBe('high');
-      expect(environment.resolveReasoningEffort('copilot')).toBe('high');
+      expect(environment.resolveReasoningEffort('codex')).toEqual({
+        effort: 'low',
+        step: 2,
+        ignored: [],
+        requested: 'low',
+        provenance: 'ptah-fallback',
+        disposition: 'fallback-allowlist',
+      });
+    });
+
+    it('lets the spawn effort win, and applies the reviewer default', () => {
+      const { environment } = makeEnvironment({
+        effort: 'high',
+        config: { codexReasoningEffort: 'low' },
+      });
+      expect(
+        environment.resolveReasoningEffort('codex', { effort: 'xhigh' }).effort,
+      ).toBe('xhigh');
+      expect(
+        makeEnvironment({ effort: 'high' }).environment.resolveReasoningEffort(
+          'codex',
+          { roleName: 'code-logic-reviewer' },
+        ),
+      ).toEqual({
+        effort: 'medium',
+        step: 4,
+        ignored: [],
+        requested: 'medium',
+        provenance: 'ptah-fallback',
+        disposition: 'fallback-allowlist',
+      });
     });
 
     it("maps UI 'max' to 'xhigh' for codex", () => {
       const { environment } = makeEnvironment({ effort: 'max' });
-      expect(environment.resolveReasoningEffort('codex')).toBe('xhigh');
+      expect(environment.resolveReasoningEffort('codex').effort).toBe('xhigh');
     });
 
-    it('falls back to the per-CLI config and drops an unknown value', () => {
+    it('reads the per-CLI config and drops an unknown value', () => {
       expect(
         makeEnvironment({
           config: { copilotReasoningEffort: 'medium' },
-        }).environment.resolveReasoningEffort('copilot'),
+        }).environment.resolveReasoningEffort('copilot').effort,
       ).toBe('medium');
       expect(
         makeEnvironment({
           config: { codexReasoningEffort: 'turbo' },
         }).environment.resolveReasoningEffort('codex'),
-      ).toBeUndefined();
+      ).toEqual({
+        effort: undefined,
+        step: 6,
+        ignored: [{ step: 2, value: 'turbo', reason: 'fallback-refused' }],
+        requested: 'turbo',
+        provenance: 'ptah-fallback',
+        disposition: 'fallback-refused',
+      });
     });
 
     it.each([
-      ['minimal', 'low'],
+      ['minimal', undefined],
       ['medium', 'medium'],
-      ['xhigh', 'high'],
-      ['max', 'high'],
+      ['xhigh', 'xhigh'],
+      ['max', 'max'],
       ['', undefined],
-    ])("clamps antigravity effort '%s' to %s", (effort, expected) => {
+    ])("maps accepted antigravity effort '%s' to %s", (effort, expected) => {
       const { environment } = makeEnvironment({ effort });
-      expect(environment.resolveReasoningEffort('antigravity')).toBe(expected);
+      expect(environment.resolveReasoningEffort('antigravity').effort).toBe(
+        expected,
+      );
     });
 
-    it('passes pi effort through raw and ignores the UI selection', () => {
+    it('passes a pi setting through raw over the UI selection', () => {
       const { environment } = makeEnvironment({
         effort: 'low',
         config: { piReasoningEffort: 'max' },
       });
-      expect(environment.resolveReasoningEffort('pi')).toBe('max');
+      expect(environment.resolveReasoningEffort('pi').effort).toBe('max');
+    });
+
+    it('gives pi the UI effort when its setting is empty (R2.3 step 5)', () => {
+      const { environment } = makeEnvironment({ effort: 'low' });
+      expect(environment.resolveReasoningEffort('pi')).toEqual({
+        effort: 'low',
+        step: 5,
+        ignored: [],
+        requested: 'low',
+        provenance: 'ptah-fallback',
+        disposition: 'fallback-allowlist',
+      });
     });
 
     it('is undefined for a CLI with no effort channel', () => {
       const { environment } = makeEnvironment({ effort: 'high' });
-      expect(environment.resolveReasoningEffort('cursor')).toBeUndefined();
-    });
-  });
-
-  describe('resolveAutoApprove()', () => {
-    it('reads the copilot setting with a true default', () => {
-      expect(makeEnvironment().environment.resolveAutoApprove('copilot')).toBe(
-        true,
-      );
-      expect(
-        makeEnvironment({
-          config: { copilotAutoApprove: false },
-        }).environment.resolveAutoApprove('copilot'),
-      ).toBe(false);
-    });
-
-    it('is undefined for every other CLI', () => {
-      const { environment } = makeEnvironment();
-      expect(environment.resolveAutoApprove('codex')).toBeUndefined();
-      expect(environment.resolveAutoApprove('pi')).toBeUndefined();
+      expect(environment.resolveReasoningEffort('cursor')).toEqual({
+        effort: undefined,
+        step: 6,
+        ignored: [],
+        requested: undefined,
+        provenance: 'unknown',
+        disposition: 'none-requested',
+      });
     });
   });
 
   describe('resolveModel()', () => {
+    it('uses a Claude tier as a model alias only without an explicit model', () => {
+      const { environment } = makeEnvironment({
+        config: { claudeModel: 'sonnet' },
+      });
+      expect(environment.resolveModel('claude', undefined, 'haiku')).toEqual({
+        model: 'haiku',
+        source: 'request',
+      });
+      expect(environment.resolveModel('claude', 'opus', 'haiku')).toEqual({
+        model: 'opus',
+        source: 'request',
+      });
+      expect(environment.resolveModel('codex', undefined, 'haiku')).toEqual({
+        model: undefined,
+        source: 'cli-default',
+      });
+    });
+
     it('prefers the requested model over the configured one', () => {
       const { environment } = makeEnvironment({
         config: { codexModel: 'gpt-configured' },
       });
-      expect(environment.resolveModel('codex', 'gpt-requested')).toBe(
-        'gpt-requested',
-      );
+      expect(environment.resolveModel('codex', 'gpt-requested')).toEqual({
+        model: 'gpt-requested',
+        source: 'request',
+      });
     });
 
     it('reads the per-CLI model key when no model is requested', () => {
       const { environment } = makeEnvironment({
         config: { opencodeModel: 'gpt-5-codex' },
       });
-      expect(environment.resolveModel('opencode', undefined)).toBe(
-        'gpt-5-codex',
-      );
+      expect(environment.resolveModel('opencode', undefined)).toEqual({
+        model: 'gpt-5-codex',
+        source: 'setting',
+      });
+    });
+
+    it('defaults an unset Codex model to the Ptah lane default', () => {
+      const { environment } = makeEnvironment();
+      expect(environment.resolveModel('codex', undefined)).toEqual({
+        model: undefined,
+        source: 'cli-default',
+      });
+    });
+
+    it('treats a whitespace-only grok setting as the CLI default and trims a real one', () => {
+      expect(
+        makeEnvironment({
+          config: { grokModel: '   ' },
+        }).environment.resolveModel('grok', undefined),
+      ).toEqual({ model: undefined, source: 'cli-default' });
+      expect(
+        makeEnvironment({
+          config: { grokModel: ' grok-4.7 ' },
+        }).environment.resolveModel('grok', undefined),
+      ).toEqual({ model: 'grok-4.7', source: 'setting' });
+    });
+
+    it('ignores a whitespace-only requested model and falls back to the setting', () => {
+      const { environment } = makeEnvironment({
+        config: { grokModel: 'grok-4.7' },
+      });
+      expect(environment.resolveModel('grok', '  ')).toEqual({
+        model: 'grok-4.7',
+        source: 'setting',
+      });
     });
 
     it('is undefined for a CLI without a model key', () => {
       const { environment } = makeEnvironment({
         config: { codexModel: 'unused' },
       });
-      expect(environment.resolveModel('ptah-cli', undefined)).toBeUndefined();
+      expect(environment.resolveModel('ptah-cli', undefined)).toEqual({
+        model: undefined,
+        source: 'cli-default',
+      });
     });
   });
 
   describe('maxConcurrentAgents()', () => {
-    it('clamps a configured value above the maximum down to 20', () => {
+    it('clamps a configured value above the maximum down to 100', () => {
       const { environment } = makeEnvironment({
         config: { maxConcurrentAgents: 200 },
       });
 
-      expect(environment.maxConcurrentAgents()).toBe(20);
+      expect(environment.maxConcurrentAgents()).toBe(100);
+    });
+
+    it('preserves a configured value up to the maximum (previous cap of 20 no longer applies)', () => {
+      const { environment } = makeEnvironment({
+        config: { maxConcurrentAgents: 60 },
+      });
+
+      expect(environment.maxConcurrentAgents()).toBe(60);
     });
 
     it.each([0, -5])(
@@ -263,7 +491,7 @@ describe('AgentSpawnEnvironment', () => {
         MIN_CONCURRENT_AGENTS,
         DEFAULT_CONCURRENT_AGENTS,
         MAX_CONCURRENT_AGENTS,
-      ]).toEqual([1, 5, 20]);
+      ]).toEqual([1, 5, 100]);
     });
   });
 
@@ -367,6 +595,31 @@ describe('AgentSpawnEnvironment', () => {
   });
 
   describe('validateWorkingDirectory() — no resolver registered', () => {
+    it('accepts the workspace and an injected trusted root, but rejects other directories', async () => {
+      const { environment } = makeEnvironment({ trustedRoots: [ROOT_B] });
+      await expect(environment.validateWorkingDirectory(`${ROOT_A}\\src`)).resolves.toBeUndefined();
+      await expect(environment.validateWorkingDirectory(`${ROOT_B}\\attempt-1`)).resolves.toBeUndefined();
+      await expect(environment.validateWorkingDirectory('D:\\outside\\attempt-1')).rejects.toThrow(/within workspace root/);
+    });
+
+    it('skips an absent trusted root while keeping workspace validation', async () => {
+      const { environment, logger } = makeEnvironment({ trustedRoots: [ROOT_B] });
+      mockedRealpath.mockImplementation(async (input) => {
+        if (String(input) === ROOT_B) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return String(input);
+      });
+      await expect(environment.validateWorkingDirectory(`${ROOT_A}\\src`)).resolves.toBeUndefined();
+      await expect(environment.validateWorkingDirectory('D:\\outside\\src')).rejects.toThrow(/within workspace root/);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Skipping unresolved trusted root'), expect.any(Object));
+    });
+
+    it('rejects a symlink from a trusted root to a directory outside it', async () => {
+      const { environment } = makeEnvironment({ trustedRoots: [ROOT_B] });
+      mockedRealpath.mockImplementation(async (input) =>
+        String(input) === `${ROOT_B}\\linked` ? 'D:\\outside\\payload' : String(input));
+      await expect(environment.validateWorkingDirectory(`${ROOT_B}\\linked`)).rejects.toThrow(/within workspace root/);
+    });
+
     it('validates the working directory against the platform provider root, as before', async () => {
       const { environment } = makeEnvironment({ providerRoot: ROOT_A });
       await expect(

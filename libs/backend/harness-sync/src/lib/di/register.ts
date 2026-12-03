@@ -37,6 +37,7 @@ import {
 } from '../sources/user-layer-refresher.port';
 import { HarnessPropagationService } from '../propagation/harness-propagation.service';
 import { HarnessBlockedRepairService } from '../repair/blocked-repair.service';
+import { HarnessDestinationScanner } from '../health/harness-destination-scanner';
 import {
   HarnessPreflightService,
   type HarnessPreflightDeps,
@@ -55,7 +56,7 @@ import {
   createCodexTarget,
   createCopilotTarget,
   createCursorTarget,
-  createVscodeMcpTarget,
+  createOpencodeTarget,
   type RivalTargetDeps,
 } from '../targets/rival-targets';
 import { HARNESS_SYNC_TOKENS } from './tokens';
@@ -80,7 +81,8 @@ export interface HarnessSyncRegistrationOptions {
    * Mirror + `reconcileAll` over the user layer. Host-supplied because it needs
    * the plugin loader, the content download service and the workspace provider
    * (see `IUserLayerRefresher`). Omitting it degrades propagation to
-   * "reconcile the layer as it stands", never to a failure.
+   * "reconcile the layer as it stands", never to a failure: the default
+   * `NO_USER_LAYER_REFRESH` reports every refresh as `'skipped'`.
    */
   userLayerRefresher?: IUserLayerRefresher;
   /** Session-start preflight tuning; every field has a working default. */
@@ -103,7 +105,7 @@ export {
   createCodexTarget as codexTargetFactory,
   createCopilotTarget as copilotTargetFactory,
   createCursorTarget as cursorTargetFactory,
-  createVscodeMcpTarget as vscodeMcpTargetFactory,
+  createOpencodeTarget as opencodeTargetFactory,
 };
 
 /**
@@ -117,7 +119,7 @@ export const ALL_HARNESS_TARGET_FACTORIES: HarnessTargetFactory[] = [
   createCopilotTarget,
   createCursorTarget,
   createAntigravityTarget,
-  createVscodeMcpTarget,
+  createOpencodeTarget,
 ];
 
 export function registerHarnessSyncServices(
@@ -128,10 +130,16 @@ export function registerHarnessSyncServices(
   const manifestStore = new ManagedManifestStore((message, detail) =>
     logger.warn(message, toDetail(detail)),
   );
-  const builder = new HarnessManifestBuilder();
+  const builder = new HarnessManifestBuilder(
+    (message, detail) => logger.warn(message, toDetail(detail)),
+    {
+      warn: (message, detail) => logger.warn(message, toDetail(detail)),
+      error: (message, error) => logger.error(message, error),
+    },
+  );
   const detector = options.cliDetector ?? NO_CLI_DETECTOR;
   const targets = (options.targets ?? ALL_HARNESS_TARGET_FACTORIES).map(
-    (factory) => factory({ manifestStore, detector }),
+    (factory) => factory({ manifestStore, detector, logger }),
   );
 
   container.register(HARNESS_SYNC_TOKENS.MANIFEST_STORE, {
@@ -206,6 +214,16 @@ export function registerHarnessSyncServices(
       reconcilerLogger,
       reconciler,
       propagation,
+      manifestStore,
+    ),
+  });
+  // Read-only and lock-free: it reports what sits at each destination and
+  // writes nothing, so like the repair it is reachable from no pass.
+  container.register(HARNESS_SYNC_TOKENS.DESTINATION_SCANNER, {
+    useValue: new HarnessDestinationScanner(
+      reconcilerLogger,
+      targets,
+      manifestStore,
     ),
   });
   container.register(HARNESS_SYNC_TOKENS.PREFLIGHT, {

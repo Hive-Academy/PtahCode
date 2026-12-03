@@ -22,6 +22,7 @@ import type {
 import {
   MemoryRetentionService,
   sanitizeRetentionError,
+  resetRetentionHealthWarnings,
 } from './memory-retention.service';
 import {
   MEMORY_RETENTION_DEFAULTS,
@@ -49,6 +50,8 @@ import {
   type RetentionRunRecord,
   type RetentionState,
 } from './observation-retention.store';
+
+beforeEach(() => resetRetentionHealthWarnings());
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -88,13 +91,15 @@ class FakeStore {
   purgeLimits: number[] = [];
   runs: RetentionRunRecord[] = [];
   skips: Array<{ at: number; reason: string }> = [];
-  totalRows = 100;
   pendingRows: number | null = 40;
   /** Advance the clock by this much inside each row batch. */
   batchCostMs = 0;
   onPurge: ((call: number) => void) | null = null;
-  onQuarantine: (() => void) | null = null;
+  /** Runs on every live-storage read; the first is the run's stuck count. */
+  onLiveRead: (() => void) | null = null;
   purgeCalls = 0;
+  /** Stuck cutoff of every live-storage read, in call order. */
+  liveCutoffs: number[] = [];
 
   constructor(
     private readonly clock: Clock,
@@ -113,33 +118,24 @@ class FakeStore {
     return { deleted, nextCursor: 's', exhausted: this.processed === 0 };
   }
 
-  quarantineStuckBatch(_cutoff: number, limit: number, _now: number) {
-    this.calls.push('quarantine');
-    this.onQuarantine?.();
-    this.clock.t += this.batchCostMs;
-    const quarantined = Math.min(limit, this.stuck);
-    this.stuck -= quarantined;
-    return { quarantined, payloadBytes: quarantined * 10 };
-  }
-
   pruneLedger(_olderThan: number, _maxRows: number) {
     this.calls.push('prune');
     return { pruned: 2 };
   }
 
-  readLiveStorage(_cutoff: number): LiveStorageReading {
+  readLiveStorage(cutoff: number): LiveStorageReading {
+    this.liveCutoffs.push(cutoff);
+    this.onLiveRead?.();
     return {
       pendingRows: this.pendingRows,
       pendingBytes: 1000,
       oldestPendingAt: 5,
       stuckEligibleRows: this.stuck,
       quarantineLedgerRows: 4,
+      bootScanFailuresPending: 0,
+      bootScanFailuresGivenUp: 0,
       readErrors: [],
     };
-  }
-
-  countTotalRows(): number {
-    return this.totalRows;
   }
 
   readState(): RetentionState | null {
@@ -151,6 +147,8 @@ class FakeStore {
     this.calls.push('writeRun');
     this.runs.push(record);
     this.state = state({
+      attemptCount: (this.state?.attemptCount ?? 0) + 1,
+      firstAttemptAt: this.state?.firstAttemptAt ?? record.startedAt,
       lastStartedAt: record.startedAt,
       lastFinishedAt: record.finishedAt,
       lastOutcome: record.outcome,
@@ -163,7 +161,8 @@ class FakeStore {
       freedBytes: record.freedBytes,
       pagesReclaimed: record.pagesReclaimed,
       backlogRemaining: record.backlogRemaining,
-      lastCompletedAt: record.completedAt,
+      lastCompletedAt:
+        record.completedAt ?? this.state?.lastCompletedAt ?? null,
       processedRowsAfter: record.processedRowsAfter,
       avgProcessedRowBytes: record.avgProcessedRowBytes,
       memoriesArchived: record.memoriesArchived,
@@ -189,9 +188,22 @@ class FakeStore {
     });
   }
 
-  writeSkip(at: number, reason: string): void {
+  writeSkip(at: number, reason: string, countsAsAttempt: boolean): void {
     this.calls.push('writeSkip');
     this.skips.push({ at, reason });
+    this.state = state({
+      ...this.state,
+      attemptCount:
+        reason === 'disabled'
+          ? 0
+          : (this.state?.attemptCount ?? 0) + (countsAsAttempt ? 1 : 0),
+      firstAttemptAt:
+        reason === 'disabled'
+          ? null
+          : (this.state?.firstAttemptAt ?? (countsAsAttempt ? at : null)),
+      lastSkippedAt: at,
+      lastSkipReason: reason,
+    });
   }
 }
 
@@ -266,6 +278,8 @@ class FakeLifecycle {
 
 function state(overrides: Partial<RetentionState> = {}): RetentionState {
   return {
+    attemptCount: 0,
+    firstAttemptAt: null,
     lastStartedAt: null,
     lastFinishedAt: null,
     lastOutcome: null,
@@ -478,7 +492,206 @@ describe('memory retention settings', () => {
   });
 });
 
+describe('MemoryRetentionService — health warnings', () => {
+  const warning = '[memory-curator] retention health warning';
+
+  it('does not warn for healthy or disabled, or count ticks that write nothing', async () => {
+    const healthy = harness();
+    await healthy.service.run(healthy.options);
+    expect(healthy.store.state?.attemptCount).toBe(1);
+    expect(healthy.logger.warn).not.toHaveBeenCalledWith(
+      warning,
+      expect.anything(),
+    );
+    const before = healthy.store.state;
+    await expect(healthy.service.run(healthy.options)).resolves.toEqual({
+      status: 'skipped',
+      reason: 'not-due',
+    });
+    expect(healthy.store.state).toBe(before);
+    const unavailable = harness({ dbThrows: true });
+    await expect(unavailable.service.run(unavailable.options)).resolves.toEqual(
+      { status: 'skipped', reason: 'persistence-unavailable' },
+    );
+    expect(unavailable.store.state).toBeNull();
+    expect(unavailable.store.runs).toHaveLength(0);
+    expect(unavailable.store.skips).toHaveLength(0);
+    const disabled = harness({
+      settings: { 'memory.retention.enabled': false },
+    });
+    disabled.store.state = state({ attemptCount: 100, firstAttemptAt: 0 });
+    await disabled.service.run(disabled.options);
+    expect(disabled.store.state?.attemptCount).toBe(0);
+    expect(disabled.store.state?.firstAttemptAt).toBeNull();
+    expect(disabled.service.storageHealth().retention.healthVerdict).toBe(
+      'disabled',
+    );
+    expect(disabled.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('counts foreground starvation and suppresses repeated warnings across instances', async () => {
+    const h = harness({ limits: { maxRowsPerRun: 1 } });
+    const firstAttemptAt = h.clock.t - 4 * DAY;
+    h.store.state = state({ attemptCount: 71, firstAttemptAt });
+    h.setForegroundMs(0);
+    await h.service.run(h.options);
+    expect(h.logger.warn).toHaveBeenCalledWith(warning, {
+      verdict: 'never-completed',
+      attemptCount: 72,
+      firstAttemptAt,
+    });
+    await h.service.run(h.options);
+    h.setForegroundMs(Infinity);
+    h.store.processed = 10;
+    await expect(h.service.run(h.options)).resolves.toMatchObject({
+      status: 'partial',
+    });
+    expect(h.logger.warn).toHaveBeenCalledTimes(1);
+    expect(h.service.storageHealth().retention.healthVerdict).toBe(
+      'never-completed',
+    );
+    expect(h.logger.warn).toHaveBeenCalledTimes(1);
+    const replacement = harness();
+    replacement.store.state = state({ attemptCount: 100, firstAttemptAt });
+    replacement.setForegroundMs(0);
+    await replacement.service.run(replacement.options);
+    expect(replacement.logger.warn).not.toHaveBeenCalledWith(
+      warning,
+      expect.anything(),
+    );
+  });
+
+  it('warns again for the same stalled verdict after recovery', async () => {
+    const h = harness();
+    h.store.state = state({
+      lastCompletedAt: h.clock.t - 8 * DAY,
+      backlogRemaining: true,
+    });
+    h.setBattery(true);
+    await h.service.run(h.options);
+    await h.service.run(h.options);
+    expect(h.logger.warn).toHaveBeenCalledTimes(1);
+    h.setBattery(false);
+    await expect(h.service.run(h.options)).resolves.toMatchObject({
+      status: 'completed',
+    });
+    h.clock.t += 8 * DAY;
+    h.store.pendingRows = 10_001;
+    h.setBattery(true);
+    await h.service.run(h.options);
+    await h.service.run(h.options);
+    expect(h.logger.warn).toHaveBeenCalledTimes(2);
+    expect(h.logger.warn).toHaveBeenLastCalledWith(
+      warning,
+      expect.objectContaining({ verdict: 'stalled' }),
+    );
+  });
+
+  it('detects live pending backlog after one completed run and only deferrals', async () => {
+    const h = harness();
+    await h.service.run(h.options);
+    h.clock.t += 8 * DAY;
+    h.store.pendingRows = 10_001;
+    h.setBattery(true);
+    await h.service.run(h.options);
+    expect(h.store.state?.backlogRemaining).toBe(false);
+    expect(h.store.state?.attemptCount).toBe(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      warning,
+      expect.objectContaining({ verdict: 'stalled' }),
+    );
+    // Diagnostics uses its real clock, so make the stored completion old there too.
+    h.store.state = state({
+      ...h.store.state,
+      lastCompletedAt: Date.now() - 8 * DAY,
+    });
+    expect(h.service.storageHealth().retention.healthVerdict).toBe('stalled');
+    h.store.pendingRows = null;
+    expect(h.service.storageHealth().retention.healthVerdict).toBe('healthy');
+  });
+
+  it('does not accrue attempts during three days on battery or while disabled', async () => {
+    const settings = { 'memory.retention.enabled': true };
+    const h = harness({ settings });
+    h.setBattery(true);
+    for (let i = 0; i < 80; i++) {
+      await h.service.run(h.options);
+      h.clock.t += HOUR;
+    }
+    expect(h.store.state).toMatchObject({
+      attemptCount: 0,
+      firstAttemptAt: null,
+    });
+    expect(h.service.storageHealth().retention.healthVerdict).toBe('healthy');
+    h.store.state = state({
+      attemptCount: 80,
+      firstAttemptAt: h.clock.t - 4 * DAY,
+    });
+    settings['memory.retention.enabled'] = false;
+    for (let i = 0; i < 80; i++) {
+      await h.service.run(h.options);
+      h.clock.t += HOUR;
+    }
+    settings['memory.retention.enabled'] = true;
+    expect(h.service.storageHealth().retention.healthVerdict).toBe('healthy');
+    expect(h.store.state).toMatchObject({
+      attemptCount: 0,
+      firstAttemptAt: null,
+    });
+    h.setBattery(false);
+    h.setForegroundMs(0);
+    await h.service.run(h.options);
+    expect(h.store.state).toMatchObject({
+      attemptCount: 1,
+      firstAttemptAt: h.clock.t,
+    });
+    expect(h.logger.warn).not.toHaveBeenCalledWith(warning, expect.anything());
+  });
+
+  it('preserves lifecycle settings warnings without logging the health verdict on reads', () => {
+    const workspace = makeWorkspace();
+    (workspace.getConfiguration as jest.Mock).mockImplementation(
+      (_section: string, key: string, fallback: unknown) => {
+        if (key.startsWith('memory.lifecycle.')) throw new Error('unreadable');
+        return fallback;
+      },
+    );
+    const h = harness({ workspace });
+    h.store.state = state({ attemptCount: 100, firstAttemptAt: 0 });
+    expect(h.service.storageHealth().readErrors).toContain(
+      'lifecycleSettings: unreadable',
+    );
+    expect(h.service.storageHealth().retention.healthVerdict).toBe(
+      'never-completed',
+    );
+    expect(h.logger.warn).toHaveBeenCalledTimes(2);
+    expect(h.logger.warn).toHaveBeenNthCalledWith(
+      1,
+      '[memory-curator] lifecycle settings unreadable',
+      { error: 'unreadable' },
+    );
+    expect(h.logger.warn).toHaveBeenNthCalledWith(
+      2,
+      '[memory-curator] lifecycle settings unreadable',
+      { error: 'unreadable' },
+    );
+    expect(h.logger.warn).not.toHaveBeenCalledWith(warning, expect.anything());
+  });
+});
+
 describe('MemoryRetentionService — gates', () => {
+  it('memory paused → skipped/memory-paused before retention work', async () => {
+    const { service, options, store } = harness({
+      settings: { 'memory.enabled': false },
+    });
+
+    await expect(service.run(options)).resolves.toMatchObject({
+      status: 'skipped',
+      reason: 'memory-paused',
+    });
+    expect(store.calls).toEqual(['writeSkip', 'readState']);
+  });
+
   it('disabled → skipped/disabled, recorded, no row work', async () => {
     const h = harness({ settings: { 'memory.retention.enabled': false } });
     h.store.processed = 10;
@@ -486,7 +699,7 @@ describe('MemoryRetentionService — gates', () => {
       status: 'skipped',
       reason: 'disabled',
     });
-    expect(h.log).toEqual(['writeSkip']);
+    expect(h.log).toEqual(['writeSkip', 'readState']);
     expect(h.store.skips[0].reason).toBe('disabled');
     expect(h.lifecycle.calls).toHaveLength(0);
   });
@@ -498,7 +711,7 @@ describe('MemoryRetentionService — gates', () => {
       status: 'skipped',
       reason: 'boot-deferred',
     });
-    expect(h.log).toEqual(['writeSkip']);
+    expect(h.log).toEqual(['writeSkip', 'readState']);
     expect(h.lifecycle.calls).toHaveLength(0);
   });
 
@@ -509,7 +722,7 @@ describe('MemoryRetentionService — gates', () => {
       status: 'skipped',
       reason: 'on-battery',
     });
-    expect(h.log).toEqual(['writeSkip']);
+    expect(h.log).toEqual(['writeSkip', 'readState']);
     expect(h.lifecycle.calls).toHaveLength(0);
   });
 
@@ -520,8 +733,43 @@ describe('MemoryRetentionService — gates', () => {
       status: 'skipped',
       reason: 'foreground-active',
     });
-    expect(h.log).toEqual(['writeSkip']);
+    expect(h.log).toEqual(['writeSkip', 'readState']);
     expect(h.lifecycle.calls).toHaveLength(0);
+  });
+
+  it('forces bounded progress after consecutive foreground-active skips', async () => {
+    const h = harness({
+      limits: { foregroundMaxConsecutiveSkips: 2 },
+      settings: { 'memory.retention.batchSize': 50 },
+    });
+    h.setForegroundMs(0);
+    h.store.processed = 100;
+
+    await expect(h.service.run(h.options)).resolves.toEqual({
+      status: 'skipped',
+      reason: 'foreground-active',
+    });
+    await expect(h.service.run(h.options)).resolves.toEqual({
+      status: 'skipped',
+      reason: 'foreground-active',
+    });
+
+    const report = await h.service.run(h.options);
+
+    expect(report).toMatchObject({
+      status: 'completed',
+      processedPurged: 100,
+      backlogRemaining: false,
+    });
+    expect(h.store.purgeCalls).toBe(2);
+    expect(h.store.skips.map((skip) => skip.reason)).toEqual([
+      'foreground-active',
+      'foreground-active',
+    ]);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      '[memory-curator] forcing retention after sustained foreground activity',
+      { skippedAttempts: 2 },
+    );
   });
 
   it('aborted', async () => {
@@ -583,7 +831,7 @@ describe('MemoryRetentionService — gates', () => {
 });
 
 describe('MemoryRetentionService — run', () => {
-  it('runs purge → quarantine → prune → reclaim → checkpoint → record, and completes', async () => {
+  it('runs purge → stuck count → prune → reclaim → checkpoint → record, and completes', async () => {
     const h = harness();
     h.store.processed = 1200;
     h.store.stuck = 300;
@@ -593,7 +841,7 @@ describe('MemoryRetentionService — run', () => {
       status: 'completed',
       reason: null,
       processedPurged: 1200,
-      stuckQuarantined: 300,
+      stuckKept: 300,
       ledgerPruned: 2,
       freedBytes: 1200 * 4096,
       pagesReclaimed: 1200,
@@ -609,12 +857,12 @@ describe('MemoryRetentionService — run', () => {
     expect(order).toEqual([
       'readState',
       'purge',
-      'quarantine',
       'lifecycle',
       'prune',
       'reclaim',
       'checkpoint',
       'writeRun',
+      'readState',
     ]);
     expect(h.store.purgeLimits).toEqual([500, 500, 500]);
     const record = h.store.runs[0];
@@ -622,9 +870,43 @@ describe('MemoryRetentionService — run', () => {
       outcome: 'completed',
       completedAt: h.clock.t,
       backlogRemaining: false,
-      processedRowsAfter: 60,
+      processedRowsAfter: null,
       avgProcessedRowBytes: 4096,
+      stuckQuarantined: 0,
     });
+    expect(h.logger.debug).toHaveBeenCalledWith(
+      '[memory-curator] processed row count not measured on main thread',
+    );
+  });
+
+  // TASK_2026_621: unprocessed rows older than stuckDays are kept and counted.
+  it('keeps stuck unprocessed rows, counts them against the stuckDays cutoff, and warns once', async () => {
+    const h = harness({ settings: { 'memory.retention.stuckDays': 10 } });
+    h.store.stuck = 59_614;
+    const startedAt = h.clock.t;
+    const report = (await h.service.run(h.options)) as MemoryRetentionRunReport;
+
+    expect(report.status).toBe('completed');
+    expect(report.stuckKept).toBe(59_614);
+    // The fake only deletes on purge; nothing else touched the stuck rows.
+    expect(h.store.stuck).toBe(59_614);
+    expect(h.store.liveCutoffs[0]).toBe(startedAt - 10 * 86_400_000);
+    expect(h.store.runs[0].stuckQuarantined).toBe(0);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] retention kept unprocessed observations older than stuckDays',
+      { stuckKept: 59_614, stuckDays: 10 },
+    );
+  });
+
+  it('does not warn when no unprocessed row is older than stuckDays', async () => {
+    const h = harness();
+    h.store.stuck = 0;
+    const report = (await h.service.run(h.options)) as MemoryRetentionRunReport;
+    expect(report.stuckKept).toBe(0);
+    expect(h.logger.warn).not.toHaveBeenCalledWith(
+      '[memory-curator] retention kept unprocessed observations older than stuckDays',
+      expect.anything(),
+    );
   });
 
   it('passes the run budget by identity to lifecycle and persists its counters, note and preview', async () => {
@@ -796,11 +1078,11 @@ describe('MemoryRetentionService — run', () => {
       status: 'partial',
       reason: 'row-budget',
       processedPurged: 250,
-      stuckQuarantined: 0,
+      // A row budget does not prevent this independent, index-bounded warning.
+      stuckKept: 50,
       backlogRemaining: true,
       pagesReclaimed: 250,
     });
-    expect(h.log).not.toContain('quarantine');
     expect(h.lifecycle.calls).toHaveLength(1);
     expect(h.store.runs[0]).toMatchObject({
       outcome: 'partial',
@@ -831,11 +1113,13 @@ describe('MemoryRetentionService — run', () => {
   it('the wall budget stops the run partial', async () => {
     const h = harness({ limits: { maxRunMs: 1000 } });
     h.store.processed = 5000;
+    h.store.stuck = 50;
     h.store.batchCostMs = 400;
     const report = (await h.service.run(h.options)) as MemoryRetentionRunReport;
     expect(report.status).toBe('partial');
     expect(report.reason).toBe('time-budget');
     expect(report.processedPurged).toBeGreaterThan(0);
+    expect(report.stuckKept).toBeNull();
     expect(h.log).not.toContain('prune');
     expect(h.log).not.toContain('reclaim');
     expect(h.lifecycle.calls).toHaveLength(0);
@@ -1112,8 +1396,11 @@ describe('MemoryRetentionService — storageHealth', () => {
         processedBytesEstimate: 6000,
         measuredAt: 2000,
         quarantineLedgerRows: 4,
+        bootScanFailuresPending: 0,
+        bootScanFailuresGivenUp: 0,
       },
       retention: {
+        healthVerdict: 'healthy',
         enabled: true,
         processedDays: 7,
         stuckDays: 14,
@@ -1176,6 +1463,7 @@ describe('MemoryRetentionService — storageHealth', () => {
       throw new Error('no such table: memory_retention_state');
     };
     const health = h.service.storageHealth();
+    expect(health.retention.healthVerdict).toBe('unknown');
     expect(health.dbBytes).toBeNull();
     expect(health.reclaimableBytes).toBeNull();
     expect(health.autoVacuumIncremental).toBeNull();
@@ -1194,6 +1482,8 @@ describe('MemoryRetentionService — storageHealth', () => {
       oldestPendingAt: null,
       stuckEligibleRows: null,
       quarantineLedgerRows: null,
+      bootScanFailuresPending: null,
+      bootScanFailuresGivenUp: null,
       readErrors: [
         'connection: failed to open C:\\Users\\alice\\.ptah\\state\\db.sqlite - busy',
         'pending: query failed on /home/bob/.ptah/state/db.sqlite',
@@ -1233,6 +1523,8 @@ describe('MemoryRetentionService — storageHealth', () => {
       oldestPendingAt: 5,
       stuckEligibleRows: 0,
       quarantineLedgerRows: 0,
+      bootScanFailuresPending: 0,
+      bootScanFailuresGivenUp: 0,
       readErrors: [
         'pending: query failed on /var/lib/ptah/state.sqlite',
         'quarantineLedger: table missing in /tmp/ptah-x/db.sqlite',
@@ -1302,7 +1594,7 @@ describe('MemoryRetentionService — background-work governor', () => {
     const governor = new FakeGovernor();
     const h = harness({ governor });
     let lifecycleBatchDispatched = false;
-    h.store.onQuarantine = () => {
+    h.store.onLiveRead = () => {
       governor.clear = false;
     };
     h.lifecycle.implementation = async (budget) => {
@@ -1329,7 +1621,7 @@ describe('MemoryRetentionService — background-work governor', () => {
     const governor = new FakeGovernor();
     const h = harness({ governor });
     let lifecycleBatchDispatched = false;
-    h.store.onQuarantine = () => {
+    h.store.onLiveRead = () => {
       governor.clear = false;
     };
     h.lifecycle.implementation = async (budget) => {
@@ -1383,7 +1675,7 @@ describe('MemoryRetentionService — background-work governor', () => {
     expect(h.store.purgeCalls).toBe(1);
   });
 
-  it('ends as partial with time-budget and backlog remaining when wait consumes the wall budget', async () => {
+  it('a governor timeout leaves budget for a batch instead of consuming the run', async () => {
     const governor = new FakeGovernor();
     governor.clear = false;
     const h = harness({ governor });
@@ -1394,25 +1686,19 @@ describe('MemoryRetentionService — background-work governor', () => {
 
     expect(governor.waiters).toHaveLength(1);
     const waitOpts = governor.waiters[0].options;
-    expect(waitOpts?.maxDeferMs).toBeDefined();
-    expect(waitOpts?.maxDeferMs).toBeLessThanOrEqual(
-      MEMORY_RETENTION_LIMITS.maxRunMs,
+    expect(waitOpts?.maxDeferMs).toBe(
+      MEMORY_RETENTION_LIMITS.governorMaxDeferMs,
     );
-    expect(waitOpts?.maxDeferMs).toBeGreaterThan(0);
-    expect(waitOpts?.maxDeferMs).not.toBe(600_000);
 
-    h.clock.t += waitOpts?.maxDeferMs ?? MEMORY_RETENTION_LIMITS.maxRunMs;
+    h.clock.t += waitOpts?.maxDeferMs ?? 0;
     governor.release('timeout');
+    governor.clear = true;
 
     const report = (await runPromise) as MemoryRetentionRunReport;
 
-    expect(report.status).toBe('partial');
-    expect(report.reason).toBe('time-budget');
-    expect(report.backlogRemaining).toBe(true);
-    expect(h.store.purgeCalls).toBe(0);
-
-    const health = h.service.storageHealth();
-    expect(health.retention.nextDueAt).toBe(h.clock.t);
+    expect(report.status).toBe('completed');
+    expect(report.processedPurged).toBe(100);
+    expect(h.store.purgeCalls).toBe(1);
   });
 
   it('cleanly stops with aborted outcome when governor aborts; earlier committed batches are preserved', async () => {
@@ -1502,14 +1788,13 @@ describe('MemoryRetentionService — background-work governor', () => {
     expect(h.store.purgeCalls).toBe(1);
   });
 
-  it('preserves governor busy state across timeouts so subsequent batches wait again', async () => {
+  it('under sustained contention runs one minimum slow batch then stops well before the wall budget', async () => {
     const governor = new FakeGovernor();
     governor.clear = false;
-    const h = harness({
-      governor,
-      settings: { 'memory.retention.batchSize': 50 },
-    });
-    h.store.processed = 100;
+    const h = harness({ governor });
+    h.store.processed = 500;
+    // The measured host reached 1,672.7 ms for one SQLite statement.
+    h.store.batchCostMs = 1_673;
 
     const runPromise = h.service.run(h.options);
     await governor.waitForWaiter();
@@ -1517,22 +1802,24 @@ describe('MemoryRetentionService — background-work governor', () => {
     expect(governor.whenClearCalls).toBe(1);
     expect(h.store.purgeCalls).toBe(0);
 
-    // Timeout first wait; budget is not exhausted, so batch 1 runs
+    h.clock.t += MEMORY_RETENTION_LIMITS.governorMaxDeferMs;
     governor.release('timeout');
-
-    // Wait for batch 2's whenClear call to register before batch 2 runs
-    await governor.waitForWaiter();
-
-    expect(governor.whenClearCalls).toBe(2);
-    expect(h.store.purgeCalls).toBe(1);
-
-    // Second wait clears; batch 2 runs and the run completes
-    governor.release('clear');
     const report = (await runPromise) as MemoryRetentionRunReport;
 
-    expect(report.status).toBe('completed');
-    expect(h.store.purgeCalls).toBe(2);
-    expect(report.processedPurged).toBe(100);
+    expect(report).toMatchObject({
+      status: 'partial',
+      reason: 'governor-busy',
+      processedPurged: MEMORY_RETENTION_LIMITS.minBatchSize,
+      backlogRemaining: true,
+    });
+    expect(governor.clear).toBe(false);
+    expect(governor.whenClearCalls).toBe(1);
+    expect(h.store.purgeCalls).toBe(1);
+    expect(h.store.processed).toBe(500 - MEMORY_RETENTION_LIMITS.minBatchSize);
+    expect(report.durationMs).toBe(
+      MEMORY_RETENTION_LIMITS.governorMaxDeferMs + 1_673,
+    );
+    expect(report.durationMs).toBeLessThan(MEMORY_RETENTION_LIMITS.maxRunMs);
   });
 
   it('skips governor whenClear call when deadline has already passed', async () => {

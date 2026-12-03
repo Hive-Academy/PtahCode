@@ -1,111 +1,234 @@
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 import {
+  inject,
   Component,
   input,
   signal,
   computed,
+  viewChild,
+  ElementRef,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MarkdownModule } from 'ngx-markdown';
-import { ExpandableContentComponent } from '../../atoms/expandable-content.component';
-import { type ExecutionNode, isWriteToolInput } from '@ptah-extension/shared';
+import { SurfaceMarkdownPipe } from '@ptah-extension/markdown';
+import { fenceCodeBlock } from './code-fence';
+import { CopyTextButtonComponent } from '../../atoms/copy-text-button.component';
+import {
+  getLanguageFromPath,
+  getLanguageLabel,
+} from '../../utils/tool-language.utils';
+import {
+  countLines,
+  describeToolChips,
+  describeToolTarget,
+} from '../../utils/tool-target.utils';
+import {
+  exceedsWrappedRows,
+  stripSystemReminders,
+  toolRetentionMessage,
+} from '../../utils/tool-text.utils';
+import { TOOL_OUTPUT_MARKDOWN_STYLES } from './tool-output-markdown.styles';
+import {
+  type ExecutionNode,
+  isBashToolInput,
+  isWriteToolInput,
+  isFileChangeToolInput,
+} from '@ptah-extension/shared';
+import { PtahButtonDirective } from '@ptah-extension/ui';
 
-/**
- * ToolInputDisplayComponent - Display tool input parameters
- *
- * Complexity Level: 2 (Molecule with conditional expansion)
- * Patterns: Parameter list display with expand/collapse for large content
- *
- * Features:
- * - Hide input section for trivial inputs (e.g., Read tool with only file_path)
- * - Display all parameters as key-value pairs
- * - Large content (> 200 chars) gets expand/collapse functionality
- * - Expanded content shows syntax-highlighted markdown
- * - For Write tool, detect language from file_path parameter
- */
+/** Argument values longer than this are cut, with "more" to show the rest. */
+const ARG_PREVIEW_CHARS = 120;
+/** Line height of the preview text, in em (rows * this = collapsed height). */
+const LINE_HEIGHT_EM = 1.4;
 
-interface InputParam {
-  key: string;
-  value: string;
-  fullValue: unknown;
+let nextInputId = 0;
+
+/** The one long input of a call, shown as its own labelled block. */
+interface InputPreview {
+  /** The input key this block presents. */
+  readonly key: string;
+  readonly kind: 'command' | 'content' | 'prompt';
+  /** Section label naming the content. */
+  readonly label: 'Command' | 'Content' | 'Prompt';
+  readonly text: string;
+  /** Rows visible while height-limited. */
+  readonly rows: number;
 }
 
+/** A remaining input parameter, shown as a `key  value` row. */
+interface InputArg {
+  readonly key: string;
+  /** Full display text of the value. */
+  readonly value: string;
+  /** True when the value is longer than the row shows by default. */
+  readonly long: boolean;
+}
+
+/**
+ * ToolInputDisplayComponent - The input facts the header does not show
+ *
+ * Complexity Level: 2 (Molecule with conditional expansion)
+ * Patterns: derived sections, expand/collapse for long content
+ *
+ * Features:
+ * - No generic "Input" heading: each section is labelled by its content
+ * - "Command": a shell command as `$ command`, mono, wrapping, with "Copy
+ *   command" (the header shows the description, or the first line)
+ * - "Content": the Write content, highlighted with its language label and
+ *   "Copy content"; the markdown code block's own header is suppressed
+ * - "Prompt": an Agent or WebFetch prompt as a muted paragraph
+ * - These blocks are height-limited (6 rows for a prompt, 11 otherwise) with
+ *   "Show all N lines" / "Show less"; Escape while expanded collapses the
+ *   block and refocuses its toggle
+ * - "Arguments": every parameter the header does not already show, neither
+ *   as the target (`describeToolTarget().keys`) nor as a chip
+ *   (`describeToolChips().keys`), as `key  value` rows; values wrap, and one
+ *   over 120 characters is cut with "more"
+ * - Nothing left to show: no section at all
+ */
 @Component({
   selector: 'ptah-tool-input-display',
   standalone: true,
-  imports: [MarkdownModule, ExpandableContentComponent],
+  imports: [SurfaceMarkdownPipe, MarkdownModule, CopyTextButtonComponent, PtahButtonDirective],
   template: `
-    @if (hasNonTrivialInput()) {
-      <div class="mb-1.5 mt-1.5">
-        <!-- Collapsible Input header -->
-        <button
-          type="button"
-          class="flex items-center gap-1 text-[10px] font-semibold text-base-content-muted mb-0.5 hover:text-base-content transition-colors"
-          (click)="toggleInputCollapsed()"
-        >
-          <span
-            class="inline-block transition-transform duration-200"
-            [class.rotate-90]="!isInputCollapsed()"
-            >&#9654;</span
-          >
-          Input
-        </button>
-
-        @if (!isInputCollapsed()) {
+    @if (hasInput()) {
+      <div class="space-y-1.5">
+        @if (rawInput(); as raw) {
+          <div class="text-[11px] font-medium text-base-content-muted">
+            Input
+          </div>
+          <pre
+            class="m-0 rounded bg-base-300/50 p-2 font-mono text-[11px] whitespace-pre-wrap break-words"
+            >{{ raw }}</pre>
+        }
+        @if (preview(); as preview) {
           <div
-            class="bg-base-300/50 rounded text-[10px] font-mono overflow-x-auto"
+            data-testid="input-preview"
+            [attr.data-kind]="preview.kind"
+            (keydown.escape)="collapsePreviewOnEscape($event)"
           >
-            @for (param of getInputParams(); track param.key) {
-              <div>
-                @if (shouldExpandParam(param)) {
-                  <!-- Large content with expand/collapse -->
-                  <div class="px-2 py-1">
-                    <div class="flex gap-2 items-center mb-1">
-                      <span class="text-primary/70">{{ param.key }}:</span>
-                      <ptah-expandable-content
-                        [content]="getParamValueAsString(param)"
-                        [isExpanded]="isContentExpanded()"
-                        (toggleClicked)="toggleContentExpanded($event)"
-                      />
-                    </div>
-                    @if (isContentExpanded()) {
-                      <div
-                        class="bg-base-300/50 rounded max-h-96 overflow-y-auto overflow-x-auto"
-                      >
-                        <markdown
-                          [data]="getFormattedParamContent(param)"
-                          class="tool-output-markdown prose prose-xs prose-invert max-w-none [&_pre]:my-0 [&_pre]:rounded-none [&_code]:text-[10px] [&_pre]:bg-transparent [&_p]:my-1 [&_p]:text-[10px]"
-                        />
-                      </div>
-                    } @else {
-                      <div class="text-base-content-muted italic">
-                        {{ param.value }}
-                      </div>
-                    }
-                  </div>
-                } @else {
-                  <!-- Normal param display -->
-                  <div class="flex gap-2 px-2 py-1">
-                    <span class="text-primary/70">{{ param.key }}:</span>
-                    <span class="text-base-content-muted break-all">{{
-                      param.value
-                    }}</span>
-                  </div>
+            <div
+              class="flex items-center gap-2 min-h-7 text-[11px] text-base-content-muted"
+            >
+              <span class="font-medium" data-testid="input-preview-label">{{
+                preview.label
+              }}</span>
+              @if (preview.kind === 'content') {
+                <span data-testid="input-preview-language">{{
+                  writeLanguageLabel()
+                }}</span>
+              }
+              <span class="flex-1"></span>
+              @if (previewCollapsible()) {
+                <button
+                  #previewToggle
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
+                  [attr.aria-expanded]="isPreviewExpanded()"
+                  [attr.aria-controls]="previewId"
+                  (click)="togglePreviewExpanded()"
+                >
+                  {{
+                    isPreviewExpanded()
+                      ? 'Show less'
+                      : 'Show all ' + previewLineCount() + ' lines'
+                  }}
+                </button>
+              }
+              <ptah-copy-text-button
+                [text]="preview.text"
+                [label]="'Copy ' + preview.label.toLowerCase()"
+              />
+            </div>
+            <div
+              [id]="previewId"
+              tabindex="0"
+              role="region"
+              [attr.aria-label]="previewRegionLabel()"
+              class="input-preview-block rounded text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+              [class.bg-base-300/50]="preview.kind !== 'prompt'"
+              [class.max-h-96]="!previewClipped()"
+              [class.overflow-y-auto]="!previewClipped()"
+              [class.is-clipped]="previewClipped()"
+              [style.max-height.em]="
+                previewClipped() ? previewMaxHeightEm() : null
+              "
+            >
+              @switch (preview.kind) {
+                @case ('command') {
+                  <pre
+                    class="m-0 p-2 bg-transparent font-mono text-[11px] leading-[1.4] text-base-content whitespace-pre-wrap break-words"
+                    data-testid="input-command"
+                  ><span class="text-base-content-muted select-none" aria-hidden="true">$ </span>{{ preview.text }}</pre>
                 }
-              </div>
-            }
+                @case ('content') {
+                  <markdown
+                    [data]="writeMarkdown() | surfaceMarkdown: surfaceActive()"
+                    class="tool-output-markdown prose prose-xs prose-invert max-w-none"
+                  />
+                }
+                @default {
+                  <!-- prettier-ignore -->
+                  <p
+                    class="m-0 leading-[1.4] text-base-content-muted whitespace-pre-wrap break-words"
+                    data-testid="input-prompt"
+                  >{{ preview.text }}</p>
+                }
+              }
+            </div>
+          </div>
+        }
+
+        @if (args().length > 0) {
+          <div>
+            <div
+              class="flex items-center min-h-7 text-[11px] font-medium text-base-content-muted"
+              [id]="argsLabelId"
+            >
+              Arguments
+            </div>
+            <dl
+              class="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[11px] leading-[1.4]"
+              [attr.aria-labelledby]="argsLabelId"
+              data-testid="tool-input-args"
+            >
+              @for (arg of args(); track arg.key) {
+                <dt
+                  class="text-base-content-muted"
+                  data-testid="tool-input-arg-key"
+                >
+                  {{ arg.key }}
+                </dt>
+                <!-- prettier-ignore -->
+                <dd
+                  class="m-0 min-w-0 text-base-content whitespace-pre-wrap break-words"
+                  data-testid="tool-input-arg-value"
+                >{{ argText(arg) }}@if (arg.long) {<button
+                      type="button"
+                      class="ml-1 underline text-base-content-muted hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-base-content"
+                      [attr.aria-expanded]="expandedArgs().has(arg.key)"
+                      [attr.aria-label]="
+                        (expandedArgs().has(arg.key) ? 'Show less of ' : 'Show all of ') + arg.key
+                      "
+                      (click)="toggleArg(arg.key)"
+                    >{{ expandedArgs().has(arg.key) ? 'less' : 'more' }}</button>}</dd>
+              }
+            </dl>
           </div>
         }
       </div>
     }
     <!--
-      Deliberately OUTSIDE the hasNonTrivialInput() guard: a fold that preserved
-      nothing leaves no parameters to show, and that is exactly the case the
-      marker exists for. Real text in the document flow, readable in place by a
+      Deliberately OUTSIDE the hasInput() guard: a fold that preserved nothing
+      leaves no parameters to show, and that is exactly the case the marker
+      exists for. Real text in the document flow, readable in place by a
       screen reader.
     -->
     @if (inputRetentionMessage(); as retentionMessage) {
       <div
-        class="mb-1.5 mt-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] leading-snug text-base-content-muted"
+        class="mt-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] leading-snug text-base-content-muted"
       >
         {{ retentionMessage }}
       </div>
@@ -113,221 +236,259 @@ interface InputParam {
   `,
   styles: [
     `
-      :host ::ng-deep .tool-output-markdown {
-        pre {
-          margin: 0;
-          padding: 0.5rem;
-          background: transparent !important;
-        }
-        code {
-          font-size: 10px;
-          line-height: 1.4;
-        }
-        p {
-          margin: 0.25rem 0;
-          font-size: 10px;
-        }
+      .input-preview-block {
+        overflow-x: hidden;
+      }
+      .input-preview-block.is-clipped {
+        overflow-y: hidden;
+        -webkit-mask-image: linear-gradient(
+          to bottom,
+          #000 calc(100% - 2.4em),
+          transparent
+        );
+        mask-image: linear-gradient(
+          to bottom,
+          #000 calc(100% - 2.4em),
+          transparent
+        );
       }
     `,
+    TOOL_OUTPUT_MARKDOWN_STYLES,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ToolInputDisplayComponent {
+  protected readonly surfaceActive = inject(SURFACE_ACTIVE);
+
   readonly node = input.required<ExecutionNode>();
-  readonly isInputCollapsed = signal(true);
-  readonly isContentExpanded = signal(false);
+  /** "Show all N lines" state of the preview; it starts height-limited. */
+  readonly isPreviewExpanded = signal(false);
+  /** Keys of the long argument values shown in full. */
+  protected readonly expandedArgs = signal<ReadonlySet<string>>(new Set());
+
+  private readonly idNumber = nextInputId++;
+  protected readonly previewId = `ptah-tool-input-preview-${this.idNumber}`;
+  protected readonly argsLabelId = `ptah-tool-input-args-${this.idNumber}`;
+
+  private readonly previewToggle =
+    viewChild<ElementRef<HTMLButtonElement>>('previewToggle');
 
   /**
-   * Computed: the truncation notice for this node's INPUT, or null.
-   *
-   * Reads `ExecutionNode.retention`, written by `capFinalizedTree` in
-   * `@ptah-extension/chat-streaming`. The typed field is the only legal route
-   * across that boundary — chat-ui is `type:ui` and cannot import a predicate
-   * from a `type:feature` lib.
-   *
-   * The copy names the recovery honestly: the bytes are in the session's SDK
-   * transcript and come back when the session is reopened, and that reload is
-   * itself partial. There is no per-message re-fetch to promise.
+   * Computed: the truncation notice for this node's INPUT, or null. Reads
+   * `ExecutionNode.retention` (written by `capFinalizedTree` in
+   * `@ptah-extension/chat-streaming`; the typed field in
+   * `@ptah-extension/shared` is the contract). Copy: `toolRetentionMessage`.
    */
-  readonly inputRetentionMessage = computed((): string | null => {
-    const retention = this.node().retention;
-    if (!retention?.capped.includes('toolInput')) return null;
+  readonly inputRetentionMessage = computed((): string | null =>
+    toolRetentionMessage(this.node().retention, 'toolInput'),
+  );
 
-    const recovery =
-      "The full text is in this session's transcript on disk — reopen the " +
-      'session to reload it (a reload drops anything before the last compaction).';
-
-    if (retention.foldFailed) {
-      const reason = retention.reason ?? 'it could not be converted to text';
-      return `Input could not be preserved (${reason}). ${recovery}`;
+  /**
+   * The call's one long input: a shell command, the Write content, or an
+   * Agent / WebFetch prompt. TodoWrite and Edit render their input as the
+   * output, so they have none.
+   */
+  protected readonly preview = computed((): InputPreview | null => {
+    const toolInput = this.node().toolInput;
+    if (!toolInput || this.rendersInputAsOutput()) return null;
+    if (isBashToolInput(toolInput)) {
+      return {
+        key: 'command',
+        kind: 'command',
+        label: 'Command',
+        text: toolInput.command,
+        rows: 11,
+      };
     }
-    return (
-      `Input truncated — ${retention.droppedChars.toLocaleString()} ` +
-      `characters were dropped from this tool call to bound the transcript. ${recovery}`
-    );
+    const content = this.writeContent();
+    if (content) {
+      return {
+        key: 'content',
+        kind: 'content',
+        label: 'Content',
+        text: content,
+        rows: 11,
+      };
+    }
+    const prompt = toolInput['prompt'];
+    if (typeof prompt === 'string' && prompt) {
+      return {
+        key: 'prompt',
+        kind: 'prompt',
+        label: 'Prompt',
+        text: prompt,
+        rows: 6,
+      };
+    }
+    return null;
+  });
+
+  /** The Write tool's `content` string, or '' for any other call. */
+  private readonly writeContent = computed((): string => {
+    const node = this.node();
+    const content = node.toolInput?.['content'];
+    return node.toolName === 'Write' && typeof content === 'string'
+      ? content
+      : '';
   });
 
   /**
-   * Toggle Input section collapsed state
+   * Parameters shown nowhere else: not the header target, not a chip and not
+   * the preview block.
    */
-  protected toggleInputCollapsed(): void {
-    this.isInputCollapsed.update((val) => !val);
-  }
-
-  /**
-   * Get parameter value as string for expandable content
-   */
-  protected getParamValueAsString(param: InputParam): string {
-    return typeof param.fullValue === 'string'
-      ? param.fullValue
-      : String(param.fullValue);
-  }
-  private readonly languageMap: Record<string, string> = {
-    '.ts': 'typescript',
-    '.tsx': 'tsx',
-    '.js': 'javascript',
-    '.jsx': 'jsx',
-    '.json': 'json',
-    '.html': 'html',
-    '.css': 'css',
-    '.scss': 'scss',
-    '.py': 'python',
-    '.java': 'java',
-    '.go': 'go',
-    '.rs': 'rust',
-    '.md': 'markdown',
-    '.yaml': 'yaml',
-    '.yml': 'yaml',
-    '.xml': 'xml',
-    '.sql': 'sql',
-    '.sh': 'bash',
-    '.bash': 'bash',
-    '.zsh': 'bash',
-  };
-
-  /**
-   * Check if tool has non-trivial input to display
-   */
-  protected hasNonTrivialInput(): boolean {
+  protected readonly args = computed((): InputArg[] => {
     const node = this.node();
-    if (!node) return false;
-
     const toolInput = node.toolInput;
-    if (!toolInput) return false;
+    if (!toolInput || this.rendersInputAsOutput()) return [];
 
-    const toolName = node.toolName;
-    if (toolName === 'TodoWrite') {
-      return false;
+    const toolName = node.toolName || '';
+    const shown = new Set([
+      ...describeToolTarget(toolName, toolInput).keys,
+      ...describeToolChips(toolName, toolInput).keys,
+    ]);
+    const previewKey = this.preview()?.key;
+    if (previewKey) shown.add(previewKey);
+
+    return Object.entries(toolInput)
+      .filter(
+        ([key, value]) =>
+          !shown.has(key) && !key.startsWith('__') && value !== undefined,
+      )
+      .map(([key, value]) => {
+        const text = formatToolValue(value);
+        return { key, value: text, long: text.length > ARG_PREVIEW_CHARS };
+      });
+  });
+
+  protected readonly rawInput = computed(() => {
+    const raw = this.node().toolInput?.['__raw'];
+    return typeof raw === 'string' ? raw : null;
+  });
+
+  protected readonly hasInput = computed(
+    () =>
+      this.preview() !== null ||
+      this.args().length > 0 ||
+      this.rawInput() !== null,
+  );
+
+  /** Lines in the preview (CRLF, CR or LF; a trailing one adds none). */
+  protected readonly previewLineCount = computed(() =>
+    countLines(this.preview()?.text ?? ''),
+  );
+
+  /**
+   * Whether the preview is taller than its collapsed limit
+   * (`exceedsWrappedRows`, the same estimate as code-output). A preview that
+   * is not collapsible is never clipped: it keeps the `max-h-96` scroll.
+   */
+  protected readonly previewCollapsible = computed(() => {
+    const preview = this.preview();
+    return preview !== null && exceedsWrappedRows(preview.text, preview.rows);
+  });
+
+  protected readonly previewClipped = computed(
+    () => this.previewCollapsible() && !this.isPreviewExpanded(),
+  );
+
+  /** Collapsed height in em, rounded so `11 * 1.4` reads `15.4`, not `15.399…`. */
+  protected readonly previewMaxHeightEm = computed(
+    () => Math.round((this.preview()?.rows ?? 0) * LINE_HEIGHT_EM * 10) / 10,
+  );
+
+  protected readonly writeLanguageLabel = computed(() => {
+    const toolInput = this.node().toolInput;
+    return getLanguageLabel(
+      isWriteToolInput(toolInput)
+        ? getLanguageFromPath(toolInput.file_path)
+        : 'text',
+    );
+  });
+
+  /** Accessible name of the preview region ("Command", "Content: app.ts"). */
+  protected readonly previewRegionLabel = computed(() => {
+    const preview = this.preview();
+    if (!preview) return '';
+    const toolInput = this.node().toolInput;
+    if (preview.kind !== 'content' || !isWriteToolInput(toolInput)) {
+      return preview.label;
     }
-    if (toolName === 'Edit') {
-      return false;
-    }
-    if (['Read'].includes(toolName || '')) {
-      const keys = Object.keys(toolInput).filter((k) => k !== 'file_path');
-      return keys.length > 0;
-    }
-    return Object.keys(toolInput).length > 0;
+    const name = toolInput.file_path.replaceAll('\\', '/').split('/').pop();
+    return name ? `Content: ${name}` : preview.label;
+  });
+
+  /**
+   * The Write content as markdown: a markdown file renders as itself, any
+   * other file as a fenced block in its language; system reminders are
+   * stripped.
+   */
+  protected readonly writeMarkdown = computed(() => {
+    const content = stripSystemReminders(this.writeContent());
+    if (!content) return '';
+    const filePath = this.node().toolInput?.['file_path'];
+    const language =
+      typeof filePath === 'string' ? getLanguageFromPath(filePath) : 'text';
+    return language === 'markdown'
+      ? content
+      : fenceCodeBlock(content, language);
+  });
+
+  /** An argument's text, cut to 120 characters unless shown in full. */
+  protected argText(arg: InputArg): string {
+    if (!arg.long || this.expandedArgs().has(arg.key)) return arg.value;
+    return arg.value.slice(0, ARG_PREVIEW_CHARS) + '…';
+  }
+
+  protected toggleArg(key: string): void {
+    this.expandedArgs.update((keys) => {
+      const next = new Set(keys);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }
+
+  protected togglePreviewExpanded(): void {
+    this.isPreviewExpanded.update((val) => !val);
   }
 
   /**
-   * Get all input parameters as key-value pairs
+   * Escape inside the expanded preview (decision #120(a)): collapse it,
+   * return focus to its toggle and stop the event so an enclosing expandable
+   * does not also collapse. While collapsed the event is left alone.
    */
-  protected getInputParams(): InputParam[] {
-    const node = this.node();
-    if (!node) return [];
-
-    const toolInput = node.toolInput;
-    if (!toolInput) return [];
-
-    return Object.entries(toolInput).map(([key, value]) => ({
-      key,
-      value: this.formatValue(value),
-      fullValue: value,
-    }));
+  protected collapsePreviewOnEscape(event: Event): void {
+    const toggle = this.previewToggle();
+    if (!this.isPreviewExpanded() || toggle === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.isPreviewExpanded.set(false);
+    toggle.nativeElement.focus();
   }
 
-  /**
-   * Check if a parameter should have expand/collapse functionality
-   * Currently applies to Write tool's content parameter
-   */
-  protected shouldExpandParam(param: InputParam): boolean {
-    const node = this.node();
-    if (!node) return false;
-
-    const toolName = node.toolName;
-    const isWriteTool = toolName === 'Write';
-    const isContentParam = param.key === 'content';
-    const isLargeContent =
-      typeof param.fullValue === 'string' && param.fullValue.length > 200;
-
-    return isWriteTool && isContentParam && isLargeContent;
+  /** TodoWrite and Edit render their input as the output. */
+  private rendersInputAsOutput(): boolean {
+    const toolName = this.node().toolName;
+    return (
+      toolName === 'TodoWrite' ||
+      toolName === 'Edit' ||
+      (toolName === 'FileChange' &&
+        isFileChangeToolInput(this.node().toolInput))
+    );
   }
+}
 
-  /**
-   * Format parameter content for markdown rendering
-   * Detects language from file_path if available (for Write tool)
-   */
-  protected getFormattedParamContent(param: InputParam): string {
-    let content =
-      typeof param.fullValue === 'string'
-        ? param.fullValue
-        : JSON.stringify(param.fullValue, null, 2);
-    content = this.stripSystemReminders(content);
-    const node = this.node();
-    if (param.key === 'content' && isWriteToolInput(node?.toolInput)) {
-      const language = this.getLanguageFromPath(node.toolInput.file_path);
-      if (language === 'markdown') {
-        return content;
+/** Readable generic value for tools without a dedicated input preview. */
+function formatToolValue(value: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        /* Ordinary text. */
       }
-      return '```' + language + '\n' + content + '\n```';
     }
-    return '```\n' + content + '\n```';
+    return value;
   }
-
-  /**
-   * Toggle content expanded state
-   */
-  protected toggleContentExpanded(event: Event): void {
-    event.stopPropagation(); // Prevent collapse toggle
-    this.isContentExpanded.update((val) => !val);
-  }
-
-  /**
-   * Strip system-reminder tags from content
-   */
-  private stripSystemReminders(content: string): string {
-    return content
-      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-      .trim();
-  }
-
-  /**
-   * Get language from file extension
-   */
-  private getLanguageFromPath(filePath: string): string {
-    const normalized = filePath.replace(/\\/g, '/');
-    const ext = '.' + normalized.split('.').pop()?.toLowerCase();
-    return this.languageMap[ext] || 'text';
-  }
-
-  /**
-   * Format parameter value for display
-   */
-  private formatValue(value: unknown): string {
-    if (typeof value === 'string') {
-      return this.truncate(value, 60);
-    }
-    if (typeof value === 'boolean' || typeof value === 'number') {
-      return String(value);
-    }
-    return JSON.stringify(value);
-  }
-
-  /**
-   * Truncate string to max length
-   */
-  private truncate(str: string | undefined, maxLen: number): string {
-    if (!str) return '';
-    return str.length > maxLen ? str.substring(0, maxLen) + '...' : str;
-  }
+  return JSON.stringify(value, null, 2) ?? String(value);
 }

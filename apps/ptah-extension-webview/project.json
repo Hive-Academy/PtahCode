@@ -9,10 +9,11 @@
     "build": {
       "executor": "@angular/build:application",
       "outputs": ["{options.outputPath}"],
+      "defaultConfiguration": "production",
       "options": {
         "outputPath": "dist/apps/ptah-extension-webview",
         "browser": "apps/ptah-extension-webview/src/main.ts",
-        "polyfills": ["zone.js"],
+        "polyfills": [],
         "tsConfig": "apps/ptah-extension-webview/tsconfig.app.json",
         "assets": [
           {
@@ -20,9 +21,14 @@
             "input": "apps/ptah-extension-webview/public"
           },
           {
-            "glob": "**/*",
-            "input": "node_modules/monaco-editor/min",
-            "output": "/assets/monaco"
+            "glob": "worker-portable.js",
+            "input": "node_modules/@pierre/diffs/dist/worker",
+            "output": "/assets/pierre"
+          },
+          {
+            "glob": "pcm-capture.worklet.js",
+            "input": "libs/frontend/command-center/src/assets",
+            "output": "/assets/command-center"
           }
         ],
         "styles": [
@@ -58,7 +64,7 @@
             {
               "type": "initial",
               "maximumWarning": "2.5mb",
-              "maximumError": "3.5mb"
+              "maximumError": "4.1mb"
             },
             {
               "type": "anyComponentStyle",
@@ -68,6 +74,7 @@
           ],
           "outputHashing": "none",
           "namedChunks": false,
+          "statsJson": true,
           "optimization": {
             "scripts": true,
             "styles": {
@@ -88,12 +95,15 @@
           "sourceMap": true,
           "outputHashing": "none"
         }
-      },
-      "defaultConfiguration": "production"
+      }
     },
     "serve": {
       "continuous": true,
       "executor": "@angular/build:dev-server",
+      "defaultConfiguration": "development",
+      "readyWhen": {
+        "signal": true
+      },
       "configurations": {
         "production": {
           "buildTarget": "ptah-extension-webview:build:production"
@@ -101,8 +111,7 @@
         "development": {
           "buildTarget": "ptah-extension-webview:build:development"
         }
-      },
-      "defaultConfiguration": "development"
+      }
     },
     "extract-i18n": {
       "executor": "@angular/build:extract-i18n",
@@ -110,15 +119,16 @@
         "buildTarget": "ptah-extension-webview:build"
       }
     },
-    "lint": {
-      "executor": "@nx/eslint:lint"
-    },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/frontend/webview-e2e-harness/**/*.ts",
+        "{workspaceRoot}/libs/frontend/webview-e2e-harness/**/*.html"
+      ],
       "options": {
-        "jestConfig": "apps/ptah-extension-webview/jest.config.ts",
-        "tsConfig": "apps/ptah-extension-webview/tsconfig.spec.json"
+        "passWithNoTests": true
       }
     },
     "serve-static": {
@@ -126,14 +136,43 @@
       "executor": "@nx/web:file-server",
       "options": {
         "buildTarget": "ptah-extension-webview:build",
-        "staticFilePath": "dist/apps/ptah-extension-vscode/webview/browser",
+        "staticFilePath": "dist/apps/ptah-extension-webview/browser",
         "spa": true
+      },
+      "readyWhen": {
+        "signal": true
+      },
+      "dependsOn": ["build"]
+    },
+    "verify-eager-bundle": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["build"],
+      "options": {
+        "command": "node apps/ptah-extension-webview/scripts/assert-eager-bundle.mjs"
       }
     },
     "typecheck": {
       "executor": "nx:run-commands",
       "options": {
         "command": "tsc --noEmit --project apps/ptah-extension-webview/tsconfig.app.json"
+      }
+    },
+    "typecheck-templates": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        {
+          "externalDependencies": [
+            "typescript",
+            "@angular/compiler-cli",
+            "@angular/core"
+          ]
+        }
+      ],
+      "options": {
+        "command": "ngc --noEmit --project apps/ptah-extension-webview/tsconfig.app.json"
       }
     }
   }

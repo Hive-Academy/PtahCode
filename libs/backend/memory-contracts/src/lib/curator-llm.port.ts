@@ -45,10 +45,14 @@ export interface ResolvedMemoryDraft extends ExtractedMemoryDraft {
  *   429) after the subprocess's own retries (TASK_2026_437 C14 f). The model
  *   read nothing, so the input is kept exactly as for a quota stall, and the
  *   caller backs its background passes off.
+ * - `provider-unsupported` — the deliberate Codex native-runtime refusal.
+ *   No query is sent. Any other auth failure, including a Codex id with a
+ *   different message, is not this reason.
  */
 export type CuratorStallReason =
   | 'provider-cooling-down'
-  | 'provider-unreachable';
+  | 'provider-unreachable'
+  | 'provider-unsupported';
 
 /**
  * The outcome of one extraction pass — TASK_2026_306 Batch 10, finding F1.
@@ -121,6 +125,13 @@ export type CuratorExtraction =
  */
 export interface CuratorCallOptions {
   readonly userInitiated?: boolean;
+  /**
+   * The curated session's workspace. The adapter resolves the provider, model
+   * and cwd for THIS root — a queued pass can run long after another
+   * workspace became active. Absent/`null`: a rootless session, which runs on
+   * the app/global provider in the home directory.
+   */
+  readonly workspaceRoot?: string | null;
 }
 
 export interface ICuratorLLM {

@@ -5,7 +5,9 @@
 export { CodexAuthService } from './codex-auth.service';
 export { CodexHomeResolver } from './codex-home-resolver';
 export { CodexAccountUsageService } from './codex-account-usage.service';
-export { CodexTranslationProxy } from './codex-translation-proxy';
+export { CodexLoginService } from './codex-login.service';
+export { CodexReadinessReader } from './codex-readiness.reader';
+export { isCodexHomeExplicitlyEmpty } from './codex-home-auth.service';
 export {
   CODEX_PROVIDER_ENTRY,
   CODEX_DEFAULT_TIERS,
@@ -16,7 +18,8 @@ export {
 } from './codex-provider.types';
 export type {
   ICodexAuthService,
-  CodexAuthFile,
+  ICodexLoginService,
+  ICodexReadinessReader,
   ICodexAccountUsageService,
   CodexAccountUsageResult,
   CodexAccountUsageStatus,

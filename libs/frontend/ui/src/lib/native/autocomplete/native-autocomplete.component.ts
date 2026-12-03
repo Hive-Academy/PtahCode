@@ -39,6 +39,9 @@ import {
   viewChild,
   viewChildren,
   effect,
+  computed,
+  signal,
+  untracked,
   OnDestroy,
   TemplateRef,
   ElementRef,
@@ -51,6 +54,20 @@ import {
   FloatingUIService,
   KeyboardNavigationService,
 } from '../shared';
+
+/**
+ * Monotonic counter backing the per-instance generated defaults of
+ * {@link NativeAutocompleteComponent.optionIdPrefix} and
+ * {@link NativeAutocompleteComponent.listboxId}. Each default advances it,
+ * so it climbs by two per instance; the suffix is not an instance count.
+ */
+let nextAutocompleteInstanceId = 0;
+
+/** A field-matched panel may grow past its field up to this width for longer rows (28rem). */
+const MATCHED_PANEL_MAX_PX = 448;
+
+/** Bound the initial placement so suggestions cannot remain invisible. */
+export const AUTOCOMPLETE_POSITION_TIMEOUT_MS = 1000;
 
 /**
  * Native autocomplete component using Floating UI and signal-based navigation.
@@ -77,16 +94,18 @@ import {
     </div>
 
     @if (isOpen()) {
+      <div #layerRef popover="manual" class="ptah-autocomplete-layer">
       <div
         #floatingPanel
-        class="suggestions-panel bg-base-200 border border-base-300 rounded-lg shadow-lg max-h-80 flex flex-col z-50"
+        class="suggestions-panel surface-3 z-50 max-h-80 flex flex-col rounded-xl p-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
         style="visibility: hidden;"
         role="listbox"
+        [attr.id]="listboxId()"
         [attr.aria-label]="ariaLabel()"
       >
         <!-- Header -->
         @if (headerTitle()) {
-          <div class="px-3 py-2 border-b border-base-300">
+          <div class="px-3 py-2 border-b border-surface-border">
             <span
               class="text-xs font-semibold text-base-content-muted uppercase tracking-wide"
             >
@@ -114,14 +133,16 @@ import {
 
         <!-- Suggestions List -->
         @else {
-          <div class="flex flex-col overflow-y-auto overflow-x-hidden p-1">
+          <div class="flex flex-col overflow-y-auto overflow-x-hidden">
             @for (
               suggestion of suggestions();
               track trackBy()($index, suggestion);
               let i = $index
             ) {
               <ptah-native-option
-                [optionId]="'suggestion-' + i"
+                [class.!px-2]="compact()"
+                [class.!py-1]="compact()"
+                [optionId]="optionIdPrefix() + '-' + i"
                 [value]="suggestion"
                 [isActive]="i === activeIndex()"
                 (selected)="handleSelection($event)"
@@ -138,8 +159,37 @@ import {
           </div>
         }
       </div>
+      </div>
     }
   `,
+  styles: [`
+    .ptah-autocomplete-layer {
+      position: fixed;
+      inset: 0;
+      /* In-page fallback (no Popover API): keep the shell above sibling panes. */
+      z-index: 50;
+      box-sizing: border-box;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      border: 0;
+      padding: 0;
+      overflow: visible;
+      background: transparent;
+      color: inherit;
+      box-shadow: none;
+      pointer-events: none;
+    }
+    .ptah-autocomplete-layer::backdrop {
+      background: transparent !important;
+      pointer-events: none !important;
+    }
+    .ptah-autocomplete-layer > .suggestions-panel {
+      pointer-events: auto;
+    }
+  `],
 })
 export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
   private readonly floatingUI = inject(FloatingUIService);
@@ -182,6 +232,37 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
   readonly emptyMessage = input<string>('No matches found');
 
   /**
+   * Prefix for the option element ids inside the listbox.
+   * Each rendered option gets `{prefix}-{index}` as its DOM id, and
+   * getActiveDescendantId() reports the same value for aria-activedescendant.
+   * Defaults to a per-instance generated value so two autocompletes on one
+   * page never produce colliding ids.
+   */
+  readonly optionIdPrefix = input<string>(
+    `ptah-native-autocomplete-option-${nextAutocompleteInstanceId++}`,
+  );
+
+  /**
+   * DOM id of the listbox panel element.
+   * Consumers bind their input's aria-controls to this value so it points at
+   * the listbox itself. Defaults to a per-instance generated value.
+   */
+  readonly listboxId = input<string>(
+    `ptah-native-autocomplete-listbox-${nextAutocompleteInstanceId++}`,
+  );
+
+  /**
+   * List index to mark active when the panel opens: the index of the selected
+   * suggestion, `-1` for no active row, or `null` to reset to the first row.
+   * Without this, the keyboard-active row survives a close/reopen cycle and
+   * Enter picks a row the user never navigated to. The requested state holds
+   * only until the suggestion list changes (the user types): a changed list
+   * makes its first row active, including after a `-1` open.
+   * @default null
+   */
+  readonly openActiveIndex = input<number | null>(null);
+
+  /**
    * Track function for @for loop optimization.
    * @default (index) => index
    */
@@ -194,6 +275,16 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
    * Receives suggestion as $implicit context.
    */
   readonly suggestionTemplate = input.required<TemplateRef<{ $implicit: T }>>();
+
+  /**
+   * Opt-in: the panel is at least as wide as the projected input, so it reads as that field's own list (TASK_2026_555
+   * Batch 30; Batch 53.3 made it a minimum). Longer content may widen it up to `MATCHED_PANEL_MAX_PX` (or the field,
+   * if wider). Off by default: the panel sizes to its content, as before.
+   */
+  readonly matchInputWidth = input<boolean>(false);
+
+  /** Opt-in: denser rows (`px-2 py-1` instead of `px-3 py-2`) for a compact list. Off by default. */
+  readonly compact = input<boolean>(false);
 
   /**
    * Emitted when a suggestion is selected (click or Enter key).
@@ -215,6 +306,33 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
     viewChild<ElementRef<HTMLElement>>('inputOrigin');
 
   /**
+   * Whether the panel was open on the previous effect run.
+   * Gates the reopen reset to the false→true transition only.
+   */
+  private panelWasOpen = false;
+  private readonly layerRef = viewChild<ElementRef<HTMLElement>>('layerRef');
+  private layerElement: HTMLElement | null = null;
+  private layerShowing = false;
+  private destroyed = false;
+  private openGeneration = 0;
+  private positionTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * True while the panel intentionally shows no active row
+   * (openActiveIndex `-1` on open). Keyboard navigation, hover, or a changed
+   * suggestion list (the user typed) clears it.
+   */
+  private readonly _noActiveItem = signal<boolean>(false);
+
+  /**
+   * Current active index from keyboard navigation service.
+   * Used to determine which option should be highlighted.
+   */
+  readonly activeIndex = computed<number>(() =>
+    this._noActiveItem() ? -1 : this.keyboardNav.activeIndex(),
+  );
+
+  /**
    * Reference to the floating suggestions panel.
    * Positioned relative to inputOrigin using Floating UI.
    */
@@ -227,23 +345,35 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
    */
   private readonly optionComponents = viewChildren(NativeOptionComponent);
 
-  /**
-   * Current active index from keyboard navigation service.
-   * Used to determine which option should be highlighted.
-   */
-  readonly activeIndex = this.keyboardNav.activeIndex;
-
   constructor() {
     effect(() => {
       const count = this.suggestions().length;
+      // A changed suggestion list while the panel is open means the user
+      // typed (or the parent re-filtered): the first match becomes the
+      // active row, so Enter never stays inert after a suppressed reopen.
+      // applyOpenActiveIndex() re-applies the open contract after this
+      // effect when the change lands on the same tick as the open.
+      this._noActiveItem.set(false);
       this.keyboardNav.configure({ itemCount: count, wrap: true });
     });
     effect(() => {
-      if (this.isOpen()) {
-        queueMicrotask(() => this.positionPanel());
+      const open = this.isOpen();
+      const generation = ++this.openGeneration;
+      if (open) {
+        if (!this.panelWasOpen) {
+          untracked(() => this.applyOpenActiveIndex());
+        }
+        queueMicrotask(() => {
+          if (!this.destroyed && this.isOpen() && generation === this.openGeneration) {
+            void this.positionPanel(generation);
+          }
+        });
       } else {
+        this.clearPositionTimer();
+        this.hideLayer();
         this.floatingUI.cleanup();
       }
+      this.panelWasOpen = open;
     });
     effect(() => {
       const index = this.activeIndex();
@@ -258,18 +388,126 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
    * Position the floating panel relative to the input.
    * Uses Floating UI for viewport-aware positioning with flip/shift.
    */
-  private async positionPanel(): Promise<void> {
+  private async positionPanel(generation: number): Promise<void> {
     const origin = this.inputOrigin()?.nativeElement;
     const panel = this.floatingPanel()?.nativeElement;
+    if (!origin || !panel) return;
 
-    if (origin && panel) {
-      await this.floatingUI.position(origin, panel, {
-        placement: 'bottom-start',
-        offset: AUTOCOMPLETE_OVERLAY_OFFSET,
-        flip: true,
-        shift: true,
+    this.showLayer();
+    if (this.matchInputWidth()) {
+      const width = origin.getBoundingClientRect().width;
+      panel.style.minWidth = `${width}px`;
+      panel.style.maxWidth = `${Math.max(width, MATCHED_PANEL_MAX_PX)}px`;
+    }
+    this.clearPositionTimer();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), AUTOCOMPLETE_POSITION_TIMEOUT_MS);
+      this.positionTimer = timer;
+    });
+    let positioned = false;
+    try {
+      positioned = await Promise.race([
+        this.floatingUI.position(origin, panel, {
+          placement: 'bottom-start',
+          offset: AUTOCOMPLETE_OVERLAY_OFFSET,
+          flip: true,
+          shift: true,
+        }).then(() => true),
+        timedOut,
+      ]);
+    } catch {
+      // degradation-audit: optional-capability - smart placement failed; reveal below the input.
+    } finally {
+      if (this.positionTimer === timer) this.clearPositionTimer();
+    }
+    if (this.destroyed || !this.isOpen() || generation !== this.openGeneration) return;
+    if (!positioned) {
+      const rect = origin.getBoundingClientRect();
+      Object.assign(panel.style, {
+        position: 'fixed',
+        left: `${rect.left}px`,
+        top: `${rect.bottom + AUTOCOMPLETE_OVERLAY_OFFSET}px`,
+        visibility: 'visible',
       });
     }
+  }
+
+  private clearPositionTimer(): void {
+    if (this.positionTimer !== undefined) {
+      clearTimeout(this.positionTimer);
+      this.positionTimer = undefined;
+    }
+  }
+
+  private showLayer(): void {
+    const layer = this.layerRef()?.nativeElement;
+    if (!layer || this.destroyed) return;
+    this.layerElement = layer;
+    if (this.layerShowing) return;
+    if (typeof layer.showPopover === 'function') {
+      try {
+        layer.showPopover();
+        this.layerShowing = true;
+        layer.style.display = '';
+        return;
+      } catch {
+        // degradation-audit: optional-capability - promotion refused; keep suggestions visible in-page.
+      }
+    }
+    layer.style.display = 'block';
+  }
+
+  private hideLayer(): void {
+    const layer = this.layerElement;
+    const showing = this.layerShowing;
+    this.layerElement = null;
+    this.layerShowing = false;
+    if (!layer) return;
+    layer.style.display = '';
+    if (!showing || typeof layer.hidePopover !== 'function') return;
+    try {
+      layer.hidePopover();
+    } catch {
+      // degradation-audit: optional-capability - a detached or already hidden shell needs no dismissal.
+    }
+  }
+
+  /**
+   * Apply the reopen contract to a freshly opened panel: point the keyboard
+   * active row at openActiveIndex, or reset it when none was requested.
+   * `-1` (or an out-of-range index) leaves the panel with no active row.
+   */
+  private applyOpenActiveIndex(): void {
+    const requested = this.openActiveIndex();
+    const count = this.suggestions().length;
+    const valid = requested !== null && requested >= 0 && requested < count;
+    this._noActiveItem.set(requested !== null && !valid);
+    if (valid) {
+      this.keyboardNav.setActiveIndex(requested);
+    } else {
+      this.keyboardNav.reset();
+    }
+  }
+
+  /**
+   * Handle arrow/Home/End navigation.
+   * From the no-active-row state, ArrowDown enters at the first row and
+   * ArrowUp at the last row, mirroring the listbox keyboard pattern.
+   */
+  private navigateActiveRow(event: KeyboardEvent): boolean {
+    if (this._noActiveItem()) {
+      this._noActiveItem.set(false);
+      if (event.key === 'ArrowDown') {
+        this.keyboardNav.setFirstItemActive();
+        return true;
+      }
+      if (event.key === 'ArrowUp') {
+        this.keyboardNav.setLastItemActive();
+        return true;
+      }
+    }
+    return this.keyboardNav.handleKeyDown(event);
   }
 
   /**
@@ -315,7 +553,7 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
       case 'ArrowUp':
       case 'Home':
       case 'End':
-        return this.keyboardNav.handleKeyDown(event);
+        return this.navigateActiveRow(event);
 
       default:
         return false;
@@ -342,6 +580,7 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
    * @param index - Index of the hovered option
    */
   handleHover(index: number): void {
+    this._noActiveItem.set(false);
     this.keyboardNav.setActiveIndex(index);
   }
 
@@ -370,7 +609,7 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
    */
   getActiveDescendantId(): string | null {
     const index = this.activeIndex();
-    return index >= 0 ? `suggestion-${index}` : null;
+    return index >= 0 ? `${this.optionIdPrefix()}-${index}` : null;
   }
 
   /**
@@ -403,6 +642,10 @@ export class NativeAutocompleteComponent<T = unknown> implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    this.openGeneration++;
+    this.clearPositionTimer();
+    this.hideLayer();
     this.floatingUI.cleanup();
   }
 }

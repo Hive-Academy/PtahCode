@@ -24,12 +24,15 @@
  * Id lists reach the DELETE as a bound JSON string through `json_each`, so the
  * delete is rowid lookups and the SQL text never changes shape.
  *
- * ## `processed_at` is never written here
+ * ## `processed_at` is never written here, and unprocessed rows are never deleted
  *
  * Only the curator's `markProcessed` may set it: a row marked processed without
- * being curated is a silently lost observation. Stuck rows are summarised into
- * the ledger and deleted instead. A spec asserts no statement in this file sets
- * the column.
+ * being curated is a silently lost observation. Every DELETE of
+ * `observation_queue` is keyed on `processed_at IS NOT NULL`, so a row that
+ * extraction never handled survives retention however old it is
+ * (TASK_2026_621); stuck rows are only counted (`STUCK_ELIGIBLE_COUNT_SQL`).
+ * The `observation_quarantine` ledger keeps the summaries written before that
+ * change and is still pruned. Specs assert both invariants.
  */
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -47,44 +50,10 @@ const PROCESSED_IDS_FOR_SESSION_SQL = `SELECT id FROM observation_queue INDEXED 
  WHERE session_id = @sid AND processed_at IS NOT NULL AND processed_at < @cutoff
  LIMIT @remaining`;
 
+// Re-checks `processed_at IS NOT NULL`, so the never-delete-an-unprocessed-row
+// invariant is local to the statement rather than to the id query before it.
 const DELETE_IDS_SQL = `DELETE FROM observation_queue
- WHERE id IN (SELECT value FROM json_each(@ids))`;
-
-const STUCK_IDS_SQL = `SELECT id FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL AND captured_at < @cutoff
- ORDER BY captured_at LIMIT @limit`;
-
-const STUCK_PAYLOAD_BYTES_SQL = `SELECT COALESCE(SUM(
-   COALESCE(octet_length(q.tool_response_text),0) + COALESCE(octet_length(q.tool_input_json),0)
- + COALESCE(octet_length(q.assistant_message),0) + COALESCE(octet_length(q.user_prompt),0)
- + COALESCE(octet_length(q.file_path),0)), 0) AS bytes
- FROM observation_queue q
- WHERE q.id IN (SELECT value FROM json_each(@ids))`;
-
-// The WHERE clause before ON CONFLICT is required: SQLite's upsert grammar
-// needs the SELECT to carry one, or `ON` parses as a join constraint.
-const QUARANTINE_UPSERT_SQL = `INSERT INTO observation_quarantine
-  (session_id, kind, reason, row_count, payload_bytes,
-   oldest_captured_at, newest_captured_at, first_quarantined_at, last_quarantined_at)
-SELECT q.session_id, q.kind, 'stuck-unprocessed', COUNT(*),
-       SUM(COALESCE(octet_length(q.tool_response_text),0) + COALESCE(octet_length(q.tool_input_json),0)
-         + COALESCE(octet_length(q.assistant_message),0) + COALESCE(octet_length(q.user_prompt),0)
-         + COALESCE(octet_length(q.file_path),0)),
-       MIN(q.captured_at), MAX(q.captured_at), @now, @now
-  FROM observation_queue q
- WHERE q.id IN (SELECT value FROM json_each(@ids))
- GROUP BY q.session_id, q.kind
-ON CONFLICT(session_id, kind, reason) DO UPDATE SET
-  row_count           = row_count + excluded.row_count,
-  payload_bytes       = payload_bytes + excluded.payload_bytes,
-  oldest_captured_at  = MIN(oldest_captured_at, excluded.oldest_captured_at),
-  newest_captured_at  = MAX(newest_captured_at, excluded.newest_captured_at),
-  last_quarantined_at = excluded.last_quarantined_at`;
-
-// Re-checks `processed_at IS NULL`, so the never-delete-a-processed-row-as-stuck
-// invariant is local to the statement rather than to the transaction around it.
-const DELETE_STUCK_SQL = `DELETE FROM observation_queue
- WHERE id IN (SELECT value FROM json_each(@ids)) AND processed_at IS NULL`;
+ WHERE id IN (SELECT value FROM json_each(@ids)) AND processed_at IS NOT NULL`;
 
 const PRUNE_LEDGER_BY_AGE_SQL = `DELETE FROM observation_quarantine WHERE last_quarantined_at < @olderThan`;
 
@@ -116,9 +85,12 @@ const STUCK_ELIGIBLE_COUNT_SQL = `SELECT COUNT(*) AS n
 
 const LEDGER_COUNT_SQL = `SELECT COUNT(*) AS n FROM observation_quarantine`;
 
-// Deliberately unfiltered and therefore only called at the END of a run, never
-// on a diagnostics poll (measured 72 ms warm, 1.4 s cold on the live file).
-const TOTAL_ROWS_SQL = `SELECT COUNT(*) AS n FROM observation_queue`;
+// The memory boot-scan failure ledger (migration 0052, TASK_2026_621): small,
+// one row per failed session, read through its status index.
+const BOOT_SCAN_FAILURE_COUNTS_SQL = `SELECT
+   COALESCE(SUM(status = 'pending'), 0) AS pending,
+   COALESCE(SUM(status = 'given_up'), 0) AS given_up
+ FROM memory_boot_scan_failures`;
 
 const READ_STATE_SQL = `SELECT * FROM memory_retention_state WHERE id = 1`;
 
@@ -129,7 +101,7 @@ const WRITE_RUN_SQL = `INSERT INTO memory_retention_state
    processed_rows_after, avg_processed_row_bytes, memories_archived,
    memories_deleted, memories_evicted, lifecycle_note, preview_measured_at,
    preview_for_run_at, preview_archive_eligible, preview_delete_eligible,
-   preview_over_cap)
+   preview_over_cap, attempt_count, first_attempt_at)
 VALUES
   (1, @startedAt, @finishedAt, @outcome, @reason, @error,
    @durationMs, @processedPurged, @stuckQuarantined, @ledgerPruned,
@@ -137,8 +109,10 @@ VALUES
    @processedRowsAfter, @avgProcessedRowBytes, @memoriesArchived,
    @memoriesDeleted, @memoriesEvicted, @lifecycleNote, @previewMeasuredAt,
    @previewForRunAt, @previewArchiveEligible, @previewDeleteEligible,
-   @previewOverCap)
+   @previewOverCap, 1, @startedAt)
 ON CONFLICT(id) DO UPDATE SET
+  attempt_count           = attempt_count + 1,
+  first_attempt_at        = COALESCE(first_attempt_at, excluded.first_attempt_at),
   last_started_at         = excluded.last_started_at,
   last_finished_at        = excluded.last_finished_at,
   last_outcome            = excluded.last_outcome,
@@ -164,9 +138,13 @@ ON CONFLICT(id) DO UPDATE SET
   preview_delete_eligible  = COALESCE(excluded.preview_delete_eligible, preview_delete_eligible),
   preview_over_cap         = COALESCE(excluded.preview_over_cap, preview_over_cap)`;
 
-const WRITE_SKIP_SQL = `INSERT INTO memory_retention_state (id, last_skipped_at, last_skip_reason)
-VALUES (1, @at, @reason)
+const WRITE_SKIP_SQL = `INSERT INTO memory_retention_state
+  (id, last_skipped_at, last_skip_reason, attempt_count, first_attempt_at)
+VALUES (1, @at, @reason, @counts, CASE WHEN @counts = 1 THEN @at ELSE NULL END)
 ON CONFLICT(id) DO UPDATE SET
+  attempt_count   = CASE WHEN @reason = 'disabled' THEN 0 ELSE attempt_count + @counts END,
+  first_attempt_at = CASE WHEN @reason = 'disabled' THEN NULL
+                         ELSE COALESCE(first_attempt_at, excluded.first_attempt_at) END,
   last_skipped_at  = excluded.last_skipped_at,
   last_skip_reason = excluded.last_skip_reason`;
 
@@ -179,17 +157,13 @@ export const OBSERVATION_RETENTION_SQL = {
   NEXT_SESSION_SQL,
   PROCESSED_IDS_FOR_SESSION_SQL,
   DELETE_IDS_SQL,
-  STUCK_IDS_SQL,
-  STUCK_PAYLOAD_BYTES_SQL,
-  QUARANTINE_UPSERT_SQL,
-  DELETE_STUCK_SQL,
   PRUNE_LEDGER_BY_AGE_SQL,
   PRUNE_LEDGER_BY_COUNT_SQL,
   PENDING_SUMMARY_SQL,
   PENDING_BYTES_SQL,
   STUCK_ELIGIBLE_COUNT_SQL,
   LEDGER_COUNT_SQL,
-  TOTAL_ROWS_SQL,
+  BOOT_SCAN_FAILURE_COUNTS_SQL,
   READ_STATE_SQL,
   WRITE_RUN_SQL,
   WRITE_SKIP_SQL,
@@ -224,23 +198,24 @@ export interface PurgeProcessedBatchResult {
   readonly exhausted: boolean;
 }
 
-export interface QuarantineStuckBatchResult {
-  readonly quarantined: number;
-  readonly payloadBytes: number;
-}
-
 export interface LiveStorageReading {
   readonly pendingRows: number | null;
   readonly pendingBytes: number | null;
   readonly oldestPendingAt: number | null;
   readonly stuckEligibleRows: number | null;
   readonly quarantineLedgerRows: number | null;
+  /** Boot-scan sessions whose failed pass is still being retried. */
+  readonly bootScanFailuresPending: number | null;
+  /** Boot-scan sessions whose failed pass was given up on. */
+  readonly bootScanFailuresGivenUp: number | null;
   /** `"<read>: <message>"` per failed read; empty when every read succeeded. */
   readonly readErrors: readonly string[];
 }
 
 /** The `memory_retention_state` row, camel-cased. */
 export interface RetentionState {
+  readonly attemptCount: number;
+  readonly firstAttemptAt: number | null;
   readonly lastStartedAt: number | null;
   readonly lastFinishedAt: number | null;
   readonly lastOutcome: string | null;
@@ -278,6 +253,11 @@ export interface RetentionRunRecord {
   readonly error: string | null;
   readonly durationMs: number;
   readonly processedPurged: number;
+  /**
+   * Stuck rows deleted into the ledger. Retention no longer deletes unprocessed
+   * rows (TASK_2026_621), so the service records 0; the column stays because
+   * the shared diagnostics DTO still carries it.
+   */
   readonly stuckQuarantined: number;
   readonly ledgerPruned: number;
   readonly freedBytes: number;
@@ -302,6 +282,8 @@ export interface RetentionRunRecord {
 }
 
 interface StateDbRow {
+  attempt_count: number;
+  first_attempt_at: number | null;
   last_started_at: number | null;
   last_finished_at: number | null;
   last_outcome: string | null;
@@ -385,8 +367,7 @@ export class ObservationRetentionStore {
       let sessionsVisited = 0;
       while (ids.length < limit && sessionsVisited < limit) {
         const next = this.statement(db, NEXT_SESSION_SQL).get({ after }) as
-          | { session_id: string }
-          | undefined;
+          { session_id: string } | undefined;
         if (next === undefined) {
           exhausted = true;
           break;
@@ -415,34 +396,6 @@ export class ObservationRetentionStore {
               }).changes,
             );
       return { deleted, nextCursor: after, exhausted };
-    });
-  }
-
-  /**
-   * Summarise at most `limit` of the oldest unprocessed rows captured before
-   * `cutoffMs` into `observation_quarantine`, then delete them. Never marks a
-   * row processed.
-   */
-  quarantineStuckBatch(
-    cutoffMs: number,
-    limit: number,
-    nowMs: number,
-  ): QuarantineStuckBatchResult {
-    return this.inTransaction('quarantine-stuck', (db) => {
-      const rows = this.statement(db, STUCK_IDS_SQL).all({
-        cutoff: cutoffMs,
-        limit,
-      }) as Array<{ id: number }>;
-      if (rows.length === 0) return { quarantined: 0, payloadBytes: 0 };
-      const ids = JSON.stringify(rows.map((r) => Number(r.id)));
-      const bytesRow = this.statement(db, STUCK_PAYLOAD_BYTES_SQL).get({
-        ids,
-      }) as { bytes: number } | undefined;
-      this.statement(db, QUARANTINE_UPSERT_SQL).run({ ids, now: nowMs });
-      const quarantined = Number(
-        this.statement(db, DELETE_STUCK_SQL).run({ ids }).changes,
-      );
-      return { quarantined, payloadBytes: Number(bytesRow?.bytes ?? 0) };
     });
   }
 
@@ -477,6 +430,8 @@ export class ObservationRetentionStore {
         oldestPendingAt: null,
         stuckEligibleRows: null,
         quarantineLedgerRows: null,
+        bootScanFailuresPending: null,
+        bootScanFailuresGivenUp: null,
         readErrors: [`connection: ${errorText(error)}`],
       };
     }
@@ -498,8 +453,7 @@ export class ObservationRetentionStore {
 
     const pending = read('pending', () => {
       const row = this.statement(db, PENDING_SUMMARY_SQL).get() as
-        | { n: number; oldest: number | null }
-        | undefined;
+        { n: number; oldest: number | null } | undefined;
       return {
         rows: Number(row?.n ?? 0),
         oldest: toNumberOrNull(row?.oldest),
@@ -510,8 +464,7 @@ export class ObservationRetentionStore {
       if (pending.rows <= PENDING_BYTES_MAX_ROWS) {
         pendingBytes = read('pendingBytes', () => {
           const row = this.statement(db, PENDING_BYTES_SQL).get() as
-            | { bytes: number }
-            | undefined;
+            { bytes: number } | undefined;
           return Number(row?.bytes ?? 0);
         });
       } else {
@@ -528,9 +481,16 @@ export class ObservationRetentionStore {
     });
     const quarantineLedgerRows = read('quarantineLedger', () => {
       const row = this.statement(db, LEDGER_COUNT_SQL).get() as
-        | { n: number }
-        | undefined;
+        { n: number } | undefined;
       return Number(row?.n ?? 0);
+    });
+    const bootScanFailures = read('bootScanFailures', () => {
+      const row = this.statement(db, BOOT_SCAN_FAILURE_COUNTS_SQL).get() as
+        { pending: number; given_up: number } | undefined;
+      return {
+        pending: Number(row?.pending ?? 0),
+        givenUp: Number(row?.given_up ?? 0),
+      };
     });
 
     return {
@@ -539,27 +499,21 @@ export class ObservationRetentionStore {
       oldestPendingAt: pending?.oldest ?? null,
       stuckEligibleRows,
       quarantineLedgerRows,
+      bootScanFailuresPending: bootScanFailures?.pending ?? null,
+      bootScanFailuresGivenUp: bootScanFailures?.givenUp ?? null,
       readErrors,
     };
-  }
-
-  /** Unfiltered row count. End of a run only — never on a diagnostics poll. */
-  countTotalRows(): number {
-    const db = this.connection.db;
-    const row = this.statement(db, TOTAL_ROWS_SQL).get() as
-      | { n: number }
-      | undefined;
-    return Number(row?.n ?? 0);
   }
 
   /** The run record, or `null` when retention never ran or skipped. */
   readState(): RetentionState | null {
     const db = this.connection.db;
     const row = this.statement(db, READ_STATE_SQL).get() as
-      | StateDbRow
-      | undefined;
+      StateDbRow | undefined;
     if (row === undefined) return null;
     return {
+      attemptCount: Number(row.attempt_count),
+      firstAttemptAt: toNumberOrNull(row.first_attempt_at),
       lastStartedAt: toNumberOrNull(row.last_started_at),
       lastFinishedAt: toNumberOrNull(row.last_finished_at),
       lastOutcome: row.last_outcome,
@@ -620,10 +574,14 @@ export class ObservationRetentionStore {
     });
   }
 
-  /** Record a closed gate. Touches ONLY `last_skipped_at` and `last_skip_reason`. */
-  writeSkip(atMs: number, reason: string): void {
+  /** Count only eligible starvation; disabled resets history. Run fields stay intact. */
+  writeSkip(atMs: number, reason: string, countsAsAttempt: boolean): void {
     const db = this.connection.db;
-    this.statement(db, WRITE_SKIP_SQL).run({ at: atMs, reason });
+    this.statement(db, WRITE_SKIP_SQL).run({
+      at: atMs,
+      reason,
+      counts: countsAsAttempt && reason !== 'disabled' ? 1 : 0,
+    });
   }
 
   /**

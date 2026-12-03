@@ -1,5 +1,5 @@
 /**
- * ConversationService specs — queue/abort for chat conversations.
+ * ConversationService specs — abort for chat conversations.
  *
  * Full integration of abortCurrentMessage (preserving partial messages) and
  * abortWithConfirmation (agent-count dialog) is exercised by the chat flow
@@ -7,19 +7,21 @@
  * covered by pointed unit tests without wiring in the entire streaming handler
  * + session loader chain:
  *
- *   - queueOrAppendMessage: first write vs append with existing queue, options
- *     stored only on first write, invalid content is warned + skipped
- *   - clearQueuedContent: resets queue fields on active or explicit tab
- *   - clearQueueRestoreSignal: resets queue-restore signal
- *   - abortCurrentMessage: re-entry guard, chat:abort RPC, queue restore signal,
+ *   - abortCurrentMessage: re-entry guard, chat:abort RPC, follow-up restore
+ *     (held items taken before the RPC, withdrawn ones returned after it),
  *     no finalize / markTabIdle on success (TASK_2026_360 review F3)
  */
 
 import { TestBed } from '@angular/core/testing';
 import { signal, computed } from '@angular/core';
 import { ConversationService } from './conversation.service';
-import { TabManagerService } from '@ptah-extension/chat-state';
-import { MessageValidationService } from '../message-validation.service';
+import {
+  ConfirmationDialogService,
+  TabManagerService,
+  type ClosedTabEvent,
+  type WorkspaceRemovalEvent,
+} from '@ptah-extension/chat-state';
+import { FollowUpQueueService } from './follow-up-queue.service';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import { MessageFinalizationService } from '@ptah-extension/chat-streaming';
 import { SessionLoaderService } from './session-loader.service';
@@ -70,16 +72,27 @@ describe('ConversationService', () => {
     markResuming: jest.Mock;
     setMessages: jest.Mock;
     setLastTerminalReason: jest.Mock;
+    onTabClosed: jest.Mock;
+    removedWorkspace$: ReturnType<typeof signal<WorkspaceRemovalEvent | null>>;
+    findTabByIdAcrossWorkspaces: jest.Mock;
   };
-  let validator: jest.Mocked<
-    Pick<MessageValidationService, 'validate' | 'sanitize'>
-  >;
+  let closedTabListeners: Set<(event: ClosedTabEvent) => void>;
+  let followUps: {
+    takeHeldForStop: jest.Mock;
+    restoreAfterStop: jest.Mock;
+    beginStop: jest.Mock;
+    endStop: jest.Mock;
+  };
   let messageFinalization: {
     finalizeCurrentMessage: jest.Mock;
+    clearPendingPrompts: jest.Mock;
+    clearPendingPromptsForSession: jest.Mock;
     markAgentsAsInterruptedByToolCallIds: jest.Mock;
   };
   let rpcCall: jest.Mock;
   let claudeRpcService: { call: jest.Mock };
+  let confirm: jest.Mock;
+  let setResumableSubagents: jest.Mock;
   let consoleWarn: jest.SpyInstance;
   let consoleError: jest.SpyInstance;
   let consoleLog: jest.SpyInstance;
@@ -151,20 +164,35 @@ describe('ConversationService', () => {
         applyPatch(tabId, { messages }),
       ),
       setLastTerminalReason: jest.fn(),
+      onTabClosed: jest.fn((listener: (event: ClosedTabEvent) => void) => {
+        closedTabListeners.add(listener);
+        return () => closedTabListeners.delete(listener);
+      }),
+      removedWorkspace$: signal<WorkspaceRemovalEvent | null>(null),
+      // Only the active workspace's tabs are modelled here.
+      findTabByIdAcrossWorkspaces: jest.fn((tabId: string) => {
+        const tab = tabsSignal().find((t) => t.id === tabId);
+        return tab ? { tab, workspacePath: '/ws' } : null;
+      }),
     };
+    closedTabListeners = new Set();
 
-    validator = {
-      validate: jest.fn(() => ({ valid: true })),
-      sanitize: jest.fn((s: string) => s.trim()),
-    } as unknown as jest.Mocked<
-      Pick<MessageValidationService, 'validate' | 'sanitize'>
-    >;
+    followUps = {
+      takeHeldForStop: jest.fn(() => []),
+      restoreAfterStop: jest.fn(),
+      beginStop: jest.fn(),
+      endStop: jest.fn(() => []),
+    };
 
     rpcCall = jest.fn();
     claudeRpcService = { call: rpcCall };
+    confirm = jest.fn();
+    setResumableSubagents = jest.fn();
 
     messageFinalization = {
       finalizeCurrentMessage: jest.fn(),
+      clearPendingPrompts: jest.fn(),
+      clearPendingPromptsForSession: jest.fn(),
       markAgentsAsInterruptedByToolCallIds: jest.fn(),
     };
 
@@ -176,12 +204,13 @@ describe('ConversationService', () => {
       providers: [
         ConversationService,
         { provide: TabManagerService, useValue: tabManager },
-        { provide: MessageValidationService, useValue: validator },
+        { provide: FollowUpQueueService, useValue: followUps },
         { provide: ClaudeRpcService, useValue: claudeRpcService },
+        { provide: ConfirmationDialogService, useValue: { confirm } },
         { provide: MessageFinalizationService, useValue: messageFinalization },
         {
           provide: SessionLoaderService,
-          useValue: { setResumableSubagents: jest.fn() },
+          useValue: { setResumableSubagents },
         },
       ],
     });
@@ -193,78 +222,6 @@ describe('ConversationService', () => {
     consoleError.mockRestore();
     consoleLog.mockRestore();
     TestBed.resetTestingModule();
-  });
-
-  describe('queueOrAppendMessage', () => {
-    it('writes first queue entry and preserves options', () => {
-      service.queueOrAppendMessage('  hello  ', {
-        tabId: 'tab-1',
-        files: ['a.ts'],
-      });
-
-      expect(validator.validate).toHaveBeenCalledWith('  hello  ');
-      expect(validator.sanitize).toHaveBeenCalledWith('  hello  ');
-      expect(tabManager.setQueuedContentAndOptions).toHaveBeenCalledWith(
-        'tab-1',
-        'hello',
-        { tabId: 'tab-1', files: ['a.ts'] },
-      );
-    });
-
-    it('appends new content with a newline when queue already has content', () => {
-      tabsSignal.set([makeTab({ id: 'tab-1', queuedContent: 'first' })]);
-      service.queueOrAppendMessage('second');
-      expect(tabManager.setQueuedContent).toHaveBeenCalledWith(
-        'tab-1',
-        'first\nsecond',
-      );
-    });
-
-    it('silently returns when no active tab', () => {
-      activeTabIdSignal.set(null);
-      service.queueOrAppendMessage('hello');
-      expect(tabManager.setQueuedContent).not.toHaveBeenCalled();
-      expect(tabManager.setQueuedContentAndOptions).not.toHaveBeenCalled();
-    });
-
-    it('warns and returns when content fails validation', () => {
-      validator.validate.mockReturnValue({ valid: false, reason: 'empty' });
-      service.queueOrAppendMessage('');
-      expect(consoleWarn).toHaveBeenCalledWith(
-        expect.stringContaining('Invalid queue content'),
-      );
-      expect(tabManager.setQueuedContent).not.toHaveBeenCalled();
-      expect(tabManager.setQueuedContentAndOptions).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('clearQueuedContent', () => {
-    it('resets queuedContent and queuedOptions for the active tab', () => {
-      service.clearQueuedContent();
-      expect(tabManager.resetQueuedContentAndOptions).toHaveBeenCalledWith(
-        'tab-1',
-      );
-    });
-
-    it('accepts an explicit tabId', () => {
-      service.clearQueuedContent('other-tab');
-      expect(tabManager.resetQueuedContentAndOptions).toHaveBeenCalledWith(
-        'other-tab',
-      );
-    });
-
-    it('no-ops when there is no tab to target', () => {
-      activeTabIdSignal.set(null);
-      service.clearQueuedContent();
-      expect(tabManager.resetQueuedContentAndOptions).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('clearQueueRestoreSignal', () => {
-    it('resets the queue restore signal to null', () => {
-      service.clearQueueRestoreSignal();
-      expect(service.queueRestoreSignal()).toBeNull();
-    });
   });
 
   describe('abortCurrentMessage', () => {
@@ -297,29 +254,159 @@ describe('ConversationService', () => {
       await service.abortCurrentMessage();
       expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
         sessionId: 'sess-1',
+        source: 'stop-button',
       });
+      expect(
+        messageFinalization.clearPendingPromptsForSession,
+      ).toHaveBeenCalledWith('tab-1', 'sess-1');
     });
 
-    it('preserves a queued message into the restore signal and clears the queue', async () => {
+    it('keeps a replacement session pending record when an older abort RPC succeeds', async () => {
       tabsSignal.set([
         makeTab({
           id: 'tab-1',
           claudeSessionId: 'sess-1',
           status: 'streaming',
-          queuedContent: 'queued-text',
         }),
       ]);
-      rpcCall.mockResolvedValue({ success: true });
+      let resolveAbort: ((value: { success: boolean }) => void) | undefined;
+      rpcCall.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveAbort = resolve;
+          }),
+      );
+      const abort = service.abortCurrentMessage();
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-2',
+          status: 'streaming',
+        }),
+      ]);
+      resolveAbort?.({ success: true });
+      await abort;
+
+      expect(
+        messageFinalization.clearPendingPromptsForSession,
+      ).toHaveBeenCalledWith('tab-1', 'sess-1');
+    });
+
+    it.each(['returned failure', 'transport failure'])(
+      'clears only after a confirmed end following %s',
+      async (failure) => {
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-1',
+            status: 'streaming',
+          }),
+        ]);
+        if (failure === 'returned failure')
+          rpcCall.mockResolvedValue({ success: false });
+        else rpcCall.mockRejectedValue(new Error('transport down'));
+        await service.abortCurrentMessage();
+        expect(
+          messageFinalization.clearPendingPromptsForSession,
+        ).not.toHaveBeenCalled();
+        service.retireEndedSessionPrompts('tab-1', 'sess-1');
+        expect(
+          messageFinalization.clearPendingPromptsForSession,
+        ).toHaveBeenCalledWith('tab-1', 'sess-1');
+      },
+    );
+
+    it('takes held follow-ups before the RPC and restores the withdrawn ones after it (TASK_2026_884)', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-1',
+          status: 'streaming',
+        }),
+      ]);
+      followUps.takeHeldForStop.mockReturnValue(['/compact', 'later']);
+      const withdrawn = [{ clientMessageId: 'w-1', content: 'queued-text' }];
+      rpcCall.mockImplementation(async () => {
+        // Taken synchronously, before the interrupt can end the turn.
+        expect(followUps.takeHeldForStop).toHaveBeenCalledWith(
+          'tab-1',
+          'sess-1',
+        );
+        return { success: true, data: { withdrawn } };
+      });
 
       await service.abortCurrentMessage();
 
-      expect(service.queueRestoreSignal()).toEqual({
-        tabId: 'tab-1',
-        content: 'queued-text',
-      });
-      // Queue cleared after restoration via the dedicated reset intent.
-      expect(tabManager.resetQueuedContentAndOptions).toHaveBeenCalledWith(
+      expect(followUps.restoreAfterStop).toHaveBeenCalledWith(
         'tab-1',
+        withdrawn,
+        ['/compact', 'later'],
+      );
+    });
+
+    it('still restores the held follow-ups when chat:abort throws', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-1',
+          status: 'streaming',
+        }),
+      ]);
+      followUps.takeHeldForStop.mockReturnValue(['later']);
+      rpcCall.mockRejectedValue(new Error('transport down'));
+
+      await service.abortCurrentMessage();
+
+      expect(followUps.restoreAfterStop).toHaveBeenCalledWith(
+        'tab-1',
+        [],
+        ['later'],
+      );
+    });
+
+    it('recovers withdrawals observed before an abort transport failure', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-1',
+          status: 'streaming',
+        }),
+      ]);
+      const withdrawn = [
+        { clientMessageId: 'w-1', content: 'queued', tabId: 'tab-1' },
+      ];
+      followUps.endStop.mockReturnValueOnce(withdrawn);
+      rpcCall.mockRejectedValueOnce(new Error('timeout'));
+
+      await service.abortCurrentMessage();
+
+      expect(followUps.restoreAfterStop).toHaveBeenCalledWith(
+        'tab-1',
+        withdrawn,
+        [],
+      );
+    });
+
+    it('recovers withdrawals when abort returns failure without data', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-1',
+          status: 'streaming',
+        }),
+      ]);
+      const withdrawn = [
+        { clientMessageId: 'w-2', content: 'queued', tabId: 'tab-1' },
+      ];
+      followUps.endStop.mockReturnValueOnce(withdrawn);
+      rpcCall.mockResolvedValueOnce({ success: false, error: 'interrupted' });
+
+      await service.abortCurrentMessage();
+
+      expect(followUps.restoreAfterStop).toHaveBeenCalledWith(
+        'tab-1',
+        withdrawn,
+        [],
       );
     });
 
@@ -369,6 +456,7 @@ describe('ConversationService', () => {
       expect(rpcCall).toHaveBeenCalledTimes(1);
       expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
         sessionId: 'sess-1',
+        source: 'stop-button',
       });
       expect(tabManager.markTabIdle).not.toHaveBeenCalled();
 
@@ -399,6 +487,7 @@ describe('ConversationService', () => {
       expect(rpcCall).toHaveBeenCalledTimes(2);
       expect(rpcCall).toHaveBeenLastCalledWith('chat:abort', {
         sessionId: 'sess-2',
+        source: 'stop-button',
       });
     });
 
@@ -438,6 +527,7 @@ describe('ConversationService', () => {
       expect(rpcCall).toHaveBeenCalledTimes(2);
       expect(rpcCall).toHaveBeenLastCalledWith('chat:abort', {
         sessionId: 'sess-1',
+        source: 'stop-button',
       });
     });
 
@@ -459,12 +549,14 @@ describe('ConversationService', () => {
       expect(rpcCall).toHaveBeenCalledTimes(1);
       // Transport failure idles the tab locally, because no turn_state comes.
       expect(tabManager.markTabIdle).toHaveBeenCalledWith('tab-1');
+      expect(messageFinalization.clearPendingPrompts).not.toHaveBeenCalled();
 
       await service.abortCurrentMessage();
 
       expect(rpcCall).toHaveBeenCalledTimes(2);
       expect(rpcCall).toHaveBeenLastCalledWith('chat:abort', {
         sessionId: 'sess-1',
+        source: 'stop-button',
       });
     });
 
@@ -485,12 +577,14 @@ describe('ConversationService', () => {
 
       expect(rpcCall).toHaveBeenCalledTimes(1);
       expect(tabManager.markTabIdle).toHaveBeenCalledWith('tab-1');
+      expect(messageFinalization.clearPendingPrompts).not.toHaveBeenCalled();
 
       await service.abortCurrentMessage();
 
       expect(rpcCall).toHaveBeenCalledTimes(2);
       expect(rpcCall).toHaveBeenLastCalledWith('chat:abort', {
         sessionId: 'sess-1',
+        source: 'stop-button',
       });
     });
 
@@ -515,6 +609,272 @@ describe('ConversationService', () => {
         'tab-1',
         true,
       );
+    });
+  });
+
+  describe('targeted inspector Stop', () => {
+    beforeEach(() => {
+      tabsSignal.set([
+        makeTab({
+          id: 'inspector',
+          claudeSessionId: 'session-inspector',
+          status: 'streaming',
+          queuedContent: 'keep this draft',
+        }),
+        makeTab({
+          id: 'active',
+          claudeSessionId: 'session-active',
+          status: 'streaming',
+          queuedContent: 'other draft',
+        }),
+      ]);
+      activeTabIdSignal.set('inspector');
+    });
+
+    it('keeps the captured target through agent query, confirmation and abort after an active-tab change', async () => {
+      let resolveAgents:
+        | ((value: { data: { agents: { agentType: string }[] } }) => void)
+        | undefined;
+      let resolveConfirm: ((value: boolean) => void) | undefined;
+      rpcCall.mockImplementation((method: string) =>
+        method === 'chat:running-agents'
+          ? new Promise((resolve) => {
+              resolveAgents = resolve;
+            })
+          : Promise.resolve({
+              success: true,
+              data: { resumableSubagents: [{ toolCallId: 'tool-1' }] },
+            }),
+      );
+      confirm.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveConfirm = resolve;
+          }),
+      );
+
+      const stop = service.abortWithConfirmationFor(
+        'inspector',
+        'session-inspector',
+      );
+      activeTabIdSignal.set('active');
+      resolveAgents?.({ data: { agents: [{ agentType: 'worker' }] } });
+      await Promise.resolve();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      resolveConfirm?.(true);
+      expect(await stop).toBe(true);
+
+      expect(rpcCall).toHaveBeenCalledWith('chat:running-agents', {
+        sessionId: 'session-inspector',
+      });
+      expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+        sessionId: 'session-inspector',
+        source: 'stop-button',
+      });
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:abort'),
+      ).toHaveLength(1);
+      expect(tabManager.setLastTerminalReason).toHaveBeenCalledWith(
+        'inspector',
+        'aborted_streaming',
+      );
+      expect(followUps.takeHeldForStop).toHaveBeenCalledWith(
+        'inspector',
+        'session-inspector',
+      );
+      expect(followUps.takeHeldForStop).not.toHaveBeenCalledWith(
+        'active',
+        expect.anything(),
+      );
+      expect(followUps.restoreAfterStop).toHaveBeenCalledWith(
+        'inspector',
+        undefined,
+        [],
+      );
+      expect(
+        messageFinalization.markAgentsAsInterruptedByToolCallIds,
+      ).toHaveBeenCalledWith('inspector', new Set(['tool-1']));
+      expect(setResumableSubagents).toHaveBeenCalledWith(
+        [{ toolCallId: 'tool-1' }],
+        'session-inspector',
+      );
+    });
+
+    it('sends no abort when the user cancels after switching tabs', async () => {
+      rpcCall.mockResolvedValue({
+        data: { agents: [{ agentType: 'worker' }] },
+      });
+      confirm.mockImplementation(async () => {
+        activeTabIdSignal.set('active');
+        return false;
+      });
+      expect(
+        await service.abortWithConfirmationFor(
+          'inspector',
+          'session-inspector',
+        ),
+      ).toBe(false);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:abort'),
+      ).toHaveLength(0);
+      expect(tabManager.setLastTerminalReason).not.toHaveBeenCalled();
+    });
+
+    it('uses the captured tab for the rejected query and abort-failure fallback', async () => {
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'chat:running-agents') {
+          activeTabIdSignal.set('active');
+          return Promise.reject(new Error('query failed'));
+        }
+        activeTabIdSignal.set('active');
+        return Promise.reject(new Error('abort failed'));
+      });
+      expect(
+        await service.abortWithConfirmationFor(
+          'inspector',
+          'session-inspector',
+        ),
+      ).toBe(false);
+      expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+        sessionId: 'session-inspector',
+        source: 'stop-button',
+      });
+      expect(tabManager.markTabIdle).toHaveBeenCalledWith('inspector');
+      expect(tabManager.markTabIdle).not.toHaveBeenCalledWith('active');
+      expect(followUps.restoreAfterStop).not.toHaveBeenCalledWith(
+        'active',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(
+        messageFinalization.clearPendingPromptsForSession,
+      ).not.toHaveBeenCalledWith('active', 'session-active');
+    });
+
+    it('does not reset a tab rebound to another session during the abort RPC', async () => {
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'chat:running-agents')
+          return Promise.reject(new Error('query failed'));
+        tabsSignal.update((tabs) =>
+          tabs.map((tab) =>
+            tab.id === 'inspector'
+              ? { ...tab, claudeSessionId: 'replacement' }
+              : tab,
+          ),
+        );
+        return Promise.reject(new Error('abort failed'));
+      });
+      await service.abortWithConfirmationFor('inspector', 'session-inspector');
+      expect(tabManager.markTabIdle).not.toHaveBeenCalled();
+      expect(messageFinalization.finalizeCurrentMessage).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      'joins overlapping Stop requests for one target with abort success %s',
+      async (success) => {
+        let resolveAgents:
+          ((value: { data: { agents: [] } }) => void) | undefined;
+        let resolveAbort: ((value: { success: boolean }) => void) | undefined;
+        rpcCall.mockImplementation((method: string) =>
+          method === 'chat:running-agents'
+            ? new Promise((resolve) => {
+                resolveAgents = resolve;
+              })
+            : new Promise((resolve) => {
+                resolveAbort = resolve;
+              }),
+        );
+
+        const first = service.abortWithConfirmationFor(
+          'inspector',
+          'session-inspector',
+        );
+        const second = service.abortWithConfirmationFor(
+          'inspector',
+          'session-inspector',
+        );
+        expect(service.isStopping()).toBe(true);
+        await Promise.resolve();
+        expect(
+          rpcCall.mock.calls.filter(
+            ([method]) => method === 'chat:running-agents',
+          ),
+        ).toHaveLength(1);
+
+        resolveAgents?.({ data: { agents: [] } });
+        await Promise.resolve();
+        expect(
+          rpcCall.mock.calls.filter(([method]) => method === 'chat:abort'),
+        ).toHaveLength(1);
+        expect(service.isStopping()).toBe(true);
+
+        resolveAbort?.({ success });
+        expect(await Promise.all([first, second])).toEqual([success, success]);
+        expect(service.isStopping()).toBe(false);
+      },
+    );
+
+    it('allows different targets to abort independently and keeps the flag until both finish', async () => {
+      const resolveAbort = new Map<
+        string,
+        (value: { success: boolean }) => void
+      >();
+      rpcCall.mockImplementation(
+        (method: string, args: { sessionId: string }) =>
+          method === 'chat:running-agents'
+            ? Promise.resolve({ data: { agents: [] } })
+            : new Promise((resolve) => {
+                resolveAbort.set(args.sessionId, resolve);
+              }),
+      );
+
+      const first = service.abortWithConfirmationFor(
+        'inspector',
+        'session-inspector',
+      );
+      const second = service.abortWithConfirmationFor(
+        'active',
+        'session-active',
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:abort'),
+      ).toHaveLength(2);
+
+      resolveAbort.get('session-inspector')?.({ success: true });
+      expect(await first).toBe(true);
+      expect(service.isStopping()).toBe(true);
+      resolveAbort.get('session-active')?.({ success: true });
+      expect(await second).toBe(true);
+      expect(service.isStopping()).toBe(false);
+    });
+  });
+
+  describe('tab close', () => {
+    const closeTab = (kind: ClosedTabEvent['kind'], tabId = 'tab-1') => {
+      for (const listener of Array.from(closedTabListeners)) {
+        listener({ tabId, sessionId: null, kind });
+      }
+    };
+
+    it('clears pending identities when the tab closes or resets', () => {
+      closeTab('close');
+      closeTab('reset', 'tab-2');
+      expect(messageFinalization.clearPendingPrompts).toHaveBeenCalledWith(
+        'tab-1',
+      );
+      expect(messageFinalization.clearPendingPrompts).toHaveBeenCalledWith(
+        'tab-2',
+      );
+    });
+
+    it('stops listening for tab closes when the service is destroyed', () => {
+      expect(closedTabListeners.size).toBe(1);
+
+      TestBed.resetTestingModule();
+
+      expect(closedTabListeners.size).toBe(0);
     });
   });
 });

@@ -1,13 +1,30 @@
 import { createHash } from 'crypto';
 import * as path from 'path';
 import type { IDisposable } from '@ptah-extension/platform-core';
-import type { ISettingsStore } from '../ports/settings-store.interface';
+import type { ModelPair } from '@ptah-extension/shared';
+import {
+  isGlobalBatchSettingsStore,
+  type ISettingsStore,
+} from '../ports/settings-store.interface';
 import type { IActiveWorkspaceSource } from './active-workspace-source';
 
 const WORKSPACE_KEY_PREFIX = 'workspace';
 const APP_KEY_PREFIX = 'app';
+const SETUP_PROVIDER_KEY = 'setup.provider';
+const SETUP_MODEL_KEY = 'setup.model';
 
 export type WorkspaceWriteTarget = 'global' | 'app' | 'workspace';
+
+export interface StoredSetupPair {
+  readonly provider: string | null;
+  readonly model: string | null;
+}
+
+function normalizeSetupKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 export function appScopePrefixFor(type: string): string {
   return `${APP_KEY_PREFIX}.${type}`;
@@ -27,6 +44,9 @@ function normalizeActivePath(activePath: string): string | undefined {
     }
     return norm;
   } catch {
+    // degradation-audit: optional-capability - a path that cannot be
+    // resolved is treated like an empty one (undefined), so reads fall back
+    // to the app and global keys; this is a hot settings-read helper.
     return undefined;
   }
 }
@@ -102,6 +122,16 @@ export class WorkspaceScopeResolver {
     return candidates;
   }
 
+  /**
+   * Every physical key `read(globalKey)` may resolve from for the active
+   * workspace, most specific first. A watcher that must notice a write at ANY
+   * scope (a workspace write lands on a hashed key, never the bare one)
+   * subscribes to all of them.
+   */
+  scopedKeys(globalKey: string, appScopable = false): string[] {
+    return this.candidateKeys(globalKey, appScopable);
+  }
+
   getActivePath(): string | undefined {
     return this.activeNormalizedPath();
   }
@@ -113,6 +143,48 @@ export class WorkspaceScopeResolver {
       if (value !== undefined) return value;
     }
     return undefined;
+  }
+
+  /** Defined candidates in resolution order, without changing stored settings. */
+  inspect<T = unknown>(
+    globalKey: string,
+    appScopable = false,
+  ): readonly { key: string; value: T }[] {
+    const defined: { key: string; value: T }[] = [];
+    for (const key of this.candidateKeys(globalKey, appScopable)) {
+      const value = this.store.readGlobal<T>(key);
+      if (value !== undefined) defined.push({ key, value });
+    }
+    return defined;
+  }
+
+  /**
+   * Whether any scope {@link read} resolves from has a stored value — the
+   * registered default does not count. A caller that applies its own default
+   * for an unset setting uses this to tell that case from an explicit choice.
+   */
+  isStored(globalKey: string, appScopable = false): boolean {
+    return this.candidateKeys(globalKey, appScopable).some((key) =>
+      this.storedAt(key),
+    );
+  }
+
+  /** Path-scoped counterpart of {@link isStored}. */
+  isStoredForPath(
+    globalKey: string,
+    workspacePath: string,
+    appScopable = false,
+  ): boolean {
+    const norm = normalizeActivePath(workspacePath);
+    return this.candidateKeysForNorm(globalKey, appScopable, norm).some((key) =>
+      this.storedAt(key),
+    );
+  }
+
+  private storedAt(key: string): boolean {
+    return this.store.hasGlobal
+      ? this.store.hasGlobal(key)
+      : this.store.readGlobal(key) !== undefined;
   }
 
   hasOverride(globalKey: string, appScopable = false): boolean {
@@ -163,6 +235,53 @@ export class WorkspaceScopeResolver {
       if (this.store.readGlobal(candidates[i]) !== undefined) return true;
     }
     return false;
+  }
+
+  /**
+   * The physical workspace key for `globalKey` under an EXPLICIT workspace
+   * path, and the raw value stored there — no app, global or default fallback.
+   * Read-modify-write callers need exactly this: the bytes they are about to
+   * replace, not a merged view.
+   *
+   * @throws {Error} when `workspacePath` is empty or cannot be normalized.
+   */
+  inspectForPath<T = unknown>(
+    globalKey: string,
+    workspacePath: string,
+  ): { key: string; value: T | undefined } {
+    const key = this.requireWorkspaceKey(globalKey, workspacePath);
+    return { key, value: this.store.readGlobal<T>(key) };
+  }
+
+  /**
+   * Write `value` to the workspace key of an EXPLICIT workspace path. Writing
+   * `undefined` drops the key. Unlike `write(…, 'workspace')`, a missing or
+   * unresolvable path is an error: falling back to the global key would turn
+   * a one-workspace change into a machine-wide one.
+   *
+   * @throws {Error} when `workspacePath` is empty or cannot be normalized; the
+   *   store is not touched.
+   */
+  async writeForPath<T>(
+    globalKey: string,
+    workspacePath: string,
+    value: T,
+  ): Promise<void> {
+    const key = this.requireWorkspaceKey(globalKey, workspacePath);
+    await this.store.writeGlobal(key, value);
+  }
+
+  private requireWorkspaceKey(
+    globalKey: string,
+    workspacePath: string,
+  ): string {
+    const norm = normalizeActivePath(workspacePath);
+    if (!norm) {
+      throw new Error(
+        `A workspace path is required for the workspace value of '${globalKey}'.`,
+      );
+    }
+    return workspaceKeyFor(globalKey, norm);
   }
 
   async write<T>(
@@ -262,6 +381,96 @@ export class WorkspaceScopeResolver {
       }
     }
     return globalKey;
+  }
+
+  /**
+   * Read the global-only Setup provider/model pair, bypassing app and workspace
+   * scopes completely. Preserves partial stored values: `model` present while
+   * `provider` is null means "follow the active provider with this model"
+   * (#1559); `provider` present while `model` is null is a manual/legacy
+   * partial edit, left for the caller to surface as invalid rather than
+   * silently falling back.
+   */
+  readSetupPair(): StoredSetupPair {
+    if (isGlobalBatchSettingsStore(this.store)) {
+      const slice = this.store.readGlobalMany([
+        SETUP_PROVIDER_KEY,
+        SETUP_MODEL_KEY,
+      ]);
+      return {
+        provider: normalizeSetupKey(slice[SETUP_PROVIDER_KEY]),
+        model: normalizeSetupKey(slice[SETUP_MODEL_KEY]),
+      };
+    }
+    return {
+      provider: normalizeSetupKey(this.store.readGlobal(SETUP_PROVIDER_KEY)),
+      model: normalizeSetupKey(this.store.readGlobal(SETUP_MODEL_KEY)),
+    };
+  }
+
+  /**
+   * Atomically persist the global-only Setup provider/model pair through
+   * `writeGlobalBatch`. Three shapes are valid: both empty strings clears
+   * Setup entirely (follow the workspace's own model too); an empty provider
+   * with a model follows the workspace's active provider but with that model
+   * preference (#1559); both set pins a concrete provider and model. A
+   * provider without a model is rejected: there is nothing to pin it to.
+   *
+   * Constructs the returned receipt strictly from the committed slice returned
+   * by `writeGlobalBatch` — never from a trailing `readSetupPair()` — so
+   * overlapping concurrent saves each receive their own transaction receipt.
+   */
+  async commitSetupPair(input: {
+    provider: string;
+    model: string;
+  }): Promise<ModelPair | null> {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      typeof input.provider !== 'string' ||
+      typeof input.model !== 'string'
+    ) {
+      throw new Error(
+        'Setup pair must supply string provider and model values.',
+      );
+    }
+    const provider = input.provider.trim();
+    const model = input.model.trim();
+    const hasProvider = provider.length > 0;
+    const hasModel = model.length > 0;
+    if (hasProvider && !hasModel) {
+      throw new Error(
+        'Setup pair must specify a model when a provider is given, or clear both.',
+      );
+    }
+    if (!isGlobalBatchSettingsStore(this.store)) {
+      throw new Error(
+        'Settings store does not support atomic batch writes (writeGlobalBatch).',
+      );
+    }
+
+    const committed = await this.store.writeGlobalBatch({
+      [SETUP_PROVIDER_KEY]: provider,
+      [SETUP_MODEL_KEY]: model,
+    });
+    const committedProvider = normalizeSetupKey(committed[SETUP_PROVIDER_KEY]);
+    const committedModel = normalizeSetupKey(committed[SETUP_MODEL_KEY]);
+    // The committed slice must match what was actually requested — not merely
+    // one of the shapes this method accepts as input — so a store that loses
+    // or stales part of the batch surfaces as an error instead of being
+    // silently reinterpreted as a different (also valid-looking) pair state.
+    if (
+      (committedProvider !== null) !== hasProvider ||
+      (committedModel !== null) !== hasModel
+    ) {
+      throw new Error(
+        'Atomic Setup pair commit returned an incomplete committed slice.',
+      );
+    }
+    if (!hasModel || committedModel === null) {
+      return null;
+    }
+    return { provider: committedProvider ?? '', model: committedModel };
   }
 
   onActiveChange(cb: () => void): IDisposable {

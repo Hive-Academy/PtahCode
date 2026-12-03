@@ -217,8 +217,8 @@ export function openRetentionTestDb(
     loadVec(raw);
   }
   const versions = options.memorySchema
-    ? [2, 7, 10, 15, 16, 17, 18, 19, 43, 44]
-    : [16, 43];
+    ? [2, 7, 10, 15, 16, 17, 18, 19, 43, 44, 47, 48, 52, 53]
+    : [14, 16, 43, 47, 52, 53];
   for (const version of versions) {
     const migration = MIGRATIONS.find((item) => item.version === version);
     if (migration?.sql) raw.exec(migrationSql(version));
@@ -248,6 +248,9 @@ export function openRetentionTestDb(
       if (closed) throw new Error('database closed');
       return db;
     },
+    get isOpen(): boolean {
+      return !closed;
+    },
   } as unknown as SqliteConnectionService;
   return {
     openerName: opener.name,
@@ -273,7 +276,9 @@ export function openRetentionTestDb(
       loadVec(raw);
       raw.exec('PRAGMA foreign_keys = OFF');
       if (pragmaNumber(raw, 'foreign_keys') !== 0) {
-        throw new Error('failed to reopen retention test database with foreign_keys = OFF');
+        throw new Error(
+          'failed to reopen retention test database with foreign_keys = OFF',
+        );
       }
       db = adaptSqliteDatabase(raw, issued);
     },

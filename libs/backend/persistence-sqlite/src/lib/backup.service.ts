@@ -64,12 +64,14 @@ import type { IIntegrityWorkerProcessFactory } from './integrity/worker-process.
 import {
   BACKUP_DESTINATION_EXISTS,
   BACKUP_STAGING_EXISTS,
-  removeBackupArtifact,
 } from './integrity/integrity-worker-protocol';
 import type {
+  BackupPacing,
   BackupRequest,
   BackupResponse,
 } from './integrity/integrity-worker-protocol';
+import { selectBackupsToDelete, selectOwnStagingRoots } from './backup-retention';
+import { DailyBackupPendingMarker } from './daily-backup-pending-marker';
 
 /** Discriminated kind for backup filenames and rotation policy. */
 export type BackupKind = 'pre-migration' | 'daily' | 'reset';
@@ -87,6 +89,36 @@ const GOVERNED_KINDS: ReadonlySet<BackupKind> = new Set<BackupKind>(['daily']);
 
 /** `whenClear` lane name; it only labels the governor's ceiling log line. */
 const GOVERNOR_LANE = 'sqlite-daily-backup';
+
+/**
+ * How long a daily backup may wait for a quiet host, counted from its DUE
+ * time (main-loop-sync-blocks fix-12). The governor's own 10-minute default
+ * ceiling is shorter than one long streaming session, so the backup used to
+ * start in the middle of four streaming chats anyway. Two hours covers a
+ * working session; past it the backup runs regardless, so it is never starved.
+ */
+export const DAILY_BACKUP_MAX_DEFER_MS = 2 * 60 * 60 * 1000;
+/**
+ * The shortest wait an overdue daily backup still gets. A marker resumed at
+ * startup is usually past its two hours; without this floor it would copy
+ * during the busiest minutes of the run. Kept short so a backup owed across
+ * many short runs still lands.
+ */
+export const DAILY_BACKUP_MIN_DEFER_MS = 15 * 60 * 1000;
+/** Wait until the live WAL has seen no writes for this long. */
+export const DAILY_BACKUP_WRITE_QUIET_MS = 10_000;
+const DAILY_BACKUP_WRITE_POLL_MS = 2_000;
+
+/**
+ * Pacing for the daily copy. 32 MiB/s moves a 1.4 GB database in ~45 s, and a
+ * flush every 64 MiB keeps the OS from holding more than that much of the copy
+ * as dirty cache. Pre-migration and reset backups are not paced: a migration
+ * or a user is waiting on them, and nothing else is writing.
+ */
+export const DAILY_BACKUP_PACING: BackupPacing = {
+  maxBytesPerSecond: 32 * 1024 * 1024,
+  flushEveryBytes: 64 * 1024 * 1024,
+};
 
 /**
  * How long the worker may spend on one backup before it is killed.
@@ -115,7 +147,6 @@ export const BACKUP_WORKER_BUDGET_MS = 20 * 60 * 1000;
  */
 const DEGRADE_NO_WORKER = 'database.backup.no-worker-factory';
 const DEGRADE_NOT_TAKEN = 'database.backup.not-taken';
-const STAGING_SUFFIX = /\.[0-9a-f]{8}\.tmp(?:-wal|-shm)?$/;
 
 /** Collision-resistant compact timestamp safe as a filename on Windows/macOS. */
 function compactIso(): string {
@@ -129,7 +160,7 @@ function compactIso(): string {
  *
  * - `pre-migration: 1` — each copy is a full image of the database (1.28 GB on
  *   a real install), and only the newest one is a useful rollback point.
- * - `daily: 7` — one week of daily copies.
+ * - `daily: 3` — three days of daily copies.
  * - `reset: 2` — bounded since TASK_2026_440; it used to be unbounded, so every
  *   user-initiated reset left one more full copy behind forever.
  *
@@ -137,7 +168,7 @@ function compactIso(): string {
  */
 const KEEP_BY_KIND: Readonly<Record<BackupKind, number>> = {
   'pre-migration': 1,
-  daily: 7,
+  daily: 3,
   reset: 2,
 };
 
@@ -190,18 +221,36 @@ export interface IBackupService {
   backup(kind: BackupKind): Promise<string | null>;
 
   /**
+   * Worker-reported duration (ms) of the most recent completed backup, or
+   * `null`/absent when none completed. Diagnostic only.
+   */
+  readonly lastWorkerDurationMs?: number | null;
+
+  /**
+   * Run the daily backup an earlier process started but never finished (it
+   * quit while the backup was deferred, or died mid-copy), then rotate daily
+   * backups. A no-op returning `null` when none is owed. Hosts call it once at
+   * start-up, beside the cron job; it waits for a quiet host like any daily
+   * backup. Never throws.
+   */
+  resumeInterruptedDaily?(): Promise<string | null>;
+
+  /**
    * Deletes old backup files of the given kind, keeping only the `keep` newest.
    * A `keep` of `0` means unlimited — no files are deleted.
-   * Filenames sort newest-first by compact ISO timestamp. Across mixed formats,
-   * an old-format file sorts newer than a new-format file from the same second.
+   * Filenames sort newest-first by compact ISO timestamp. Both stamp formats
+   * are normalized to one comparable form; the filename breaks a tie.
    * New code publishes only validated finals. An old-version daily partial on
    * the upgrade day is the documented compatibility exception.
    */
-  rotate(kind: BackupKind, keep: number): void;
+  rotate(kind: BackupKind, keep: number): Promise<void>;
 }
 
 @injectable()
 export class SqliteBackupService implements IBackupService {
+  /** Worker-reported duration of the last completed backup (diagnostics). */
+  lastWorkerDurationMs: number | null = null;
+
   constructor(
     @inject(PERSISTENCE_TOKENS.SQLITE_DB_PATH) private readonly dbPath: string,
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -229,7 +278,12 @@ export class SqliteBackupService implements IBackupService {
      */
     @inject(TOKENS.BACKGROUND_WORK_GOVERNOR, { isOptional: true })
     private readonly governor: BackgroundWorkAdmission | null = null,
-  ) {}
+  ) {
+    this.pendingDaily = new DailyBackupPendingMarker(dbPath, logger);
+  }
+
+  /** Records an owed daily backup so a quit or a crash cannot lose it. */
+  private readonly pendingDaily: DailyBackupPendingMarker;
 
   /**
    * The tail of the serialization chain — every `backup()` call links onto it.
@@ -288,14 +342,100 @@ export class SqliteBackupService implements IBackupService {
    * links onto the queue (see `waitForBackgroundClear`); its place in the queue
    * is therefore the moment the wait ended, which is the only order a scheduled
    * backup needs.
+   *
+   * A `daily` backup also records itself as owed before it waits, and clears
+   * that record once it has run (`DailyBackupPendingMarker`), so a quit while
+   * it is deferred is resumed by `resumeInterruptedDaily` at the next start.
    */
   async backup(kind: BackupKind): Promise<string | null> {
-    if (
-      GOVERNED_KINDS.has(kind) &&
-      !(await this.waitForBackgroundClear(kind))
-    ) {
+    if (!GOVERNED_KINDS.has(kind)) return this.enqueue(kind);
+    const dueAt = await this.pendingDaily.markDue(Date.now());
+    return this.runGovernedDaily(dueAt);
+  }
+
+  async resumeInterruptedDaily(): Promise<string | null> {
+    try {
+      const dueAt = await this.pendingDaily.read(Date.now());
+      if (dueAt === null) return null;
+      this.logger.info(
+        '[persistence-sqlite] resuming a daily backup the previous run did not finish',
+        { dueAt: new Date(dueAt).toISOString() },
+      );
+      const dest = await this.runGovernedDaily(dueAt);
+      await this.rotate('daily', KEEP_BY_KIND.daily);
+      return dest;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the failure is logged at warn; a missed
+      // resume is retried by the next scheduled daily backup.
+      this.logger.warn('[persistence-sqlite] daily backup resume failed (non-fatal)', {
+        error: error instanceof Error ? error.message : String(error),
+      });
       return null;
     }
+  }
+
+  /**
+   * Wait for a quiet host (at most until `dueAt + DAILY_BACKUP_MAX_DEFER_MS`), take the daily backup,
+   * then clear the owed marker. A shutdown during the wait returns `null` and
+   * KEEPS the marker.
+   */
+  private async runGovernedDaily(dueAt: number): Promise<string | null> {
+    // An overdue backup (a marker resumed at the next start, or re-used by a
+    // later cron tick) still waits DAILY_BACKUP_MIN_DEFER_MS for a quiet host
+    // instead of copying at once during startup.
+    const deadline = Math.max(
+      dueAt + DAILY_BACKUP_MAX_DEFER_MS,
+      Date.now() + DAILY_BACKUP_MIN_DEFER_MS,
+    );
+    while (Date.now() < deadline) {
+      const admission = await this.waitForBackgroundClear('daily', deadline - Date.now());
+      if (admission === null) return null;
+      if (admission === 'timeout') break;
+      if (Date.now() >= deadline) break;
+      if (await this.walHasRecentWrites()) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await this.pauseBeforeWriteCheck(Math.min(DAILY_BACKUP_WRITE_POLL_MS, remaining));
+        continue;
+      }
+      if (this.governor?.isClear() === false) continue;
+      break;
+    }
+    return this.finishDueDaily();
+  }
+
+  private async walHasRecentWrites(): Promise<boolean> {
+    try {
+      const stat = await fs.promises.stat(`${this.dbPath}-wal`);
+      return Date.now() - stat.mtimeMs < DAILY_BACKUP_WRITE_QUIET_MS;
+    } catch (error: unknown) {
+      // degradation-audit: reported - a missing WAL means no recent writes; any
+      // other stat failure is logged at warn and the backup proceeds.
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+      this.logger.warn('[persistence-sqlite] WAL write recency check failed; proceeding with daily backup', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  private pauseBeforeWriteCheck(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+    });
+  }
+
+  private async finishDueDaily(): Promise<string | null> {
+    const dest = await this.enqueue('daily');
+    // A failed, corrupt or timed-out copy returns null: keep the marker so the
+    // owed backup is retried at the next start instead of lost for the day.
+    if (dest !== null) await this.pendingDaily.clear();
+    return dest;
+  }
+
+  /** Link one backup onto the serialization chain. */
+  private enqueue(kind: BackupKind): Promise<string | null> {
     const run = this.queue.then(() => this.takeBackup(kind));
     this.queue = run.then(
       () => undefined,
@@ -314,33 +454,45 @@ export class SqliteBackupService implements IBackupService {
    * spawns a process and reads the whole database file from disk while the
    * user is mid-turn or the main loop already lags — so the START is deferred.
    *
-   * `'clear'` and `'timeout'` (the governor's starvation ceiling) both return
-   * true: the backup runs. An `AbortError` means the governor was disposed —
-   * the host is shutting down — so the backup is skipped (false) and logged at
+   * A timeout starts the backup even if the host remains busy. An AbortError
+   * means the governor was disposed, so the backup is skipped and logged at
    * info; starting a worker during quit is the one thing that must not happen.
    * Any other rejection fails open: the backup runs.
    */
-  private async waitForBackgroundClear(kind: BackupKind): Promise<boolean> {
+  private async waitForBackgroundClear(
+    kind: BackupKind,
+    maxDeferMs: number,
+  ): Promise<'clear' | 'timeout' | null> {
     const governor = this.governor;
-    if (governor === null || governor.isClear()) return true;
+    if (governor === null || governor.isClear()) return 'clear';
+    const startedAt = Date.now();
+    this.logger.info(
+      '[persistence-sqlite] daily backup deferred — the host is busy',
+      { kind, maxDeferMs },
+    );
     try {
-      await governor.whenClear({ lane: GOVERNOR_LANE });
-      return true;
+      const outcome = await governor.whenClear({ lane: GOVERNOR_LANE, maxDeferMs });
+      this.logger.debug('[persistence-sqlite] daily backup deferral ended', {
+        kind,
+        outcome,
+        waitedMs: Date.now() - startedAt,
+      });
+      return outcome;
     } catch (error: unknown) {
-      // degradation-audit: optional-capability - a scheduled backup held at shutdown is skipped on purpose; the next scheduled run takes it
+      // degradation-audit: optional-capability - a scheduled backup held at shutdown is skipped on purpose; its owed marker makes the next start resume it
       const reason = error instanceof Error ? error.message : String(error);
       if (error instanceof Error && error.name === 'AbortError') {
         this.logger.info(
           '[persistence-sqlite] scheduled backup skipped — the host is shutting down',
           { kind, reason },
         );
-        return false;
+        return null;
       }
       this.logger.warn(
         '[persistence-sqlite] background-work wait failed — taking the backup anyway',
         { kind, reason },
       );
-      return true;
+      return 'timeout';
     }
   }
 
@@ -402,6 +554,7 @@ export class SqliteBackupService implements IBackupService {
         dbPath: this.dbPath,
         destPath: dest,
         stagingPath: `${dest}.${crypto.randomBytes(4).toString('hex')}.tmp`,
+        ...(kind === 'daily' ? { pacing: DAILY_BACKUP_PACING } : {}),
       };
       staging = request.stagingPath;
       const outcome = await this.runner.run<BackupResponse>(factory, {
@@ -415,7 +568,7 @@ export class SqliteBackupService implements IBackupService {
       if (response === null) {
         // The worker may have died mid-copy. Only its randomized staging path
         // belongs to this attempt; the final path may belong to another host.
-        this.discardArtifact(staging, kind);
+        await this.discardArtifact(staging, kind);
         this.reportNotTaken(
           kind,
           'the backup worker produced no result (no reply, early exit, or budget expiry)',
@@ -428,7 +581,7 @@ export class SqliteBackupService implements IBackupService {
           '[persistence-sqlite] backup discarded — integrity check failed',
           { kind, dest, staging, quickCheck: response.quickCheck },
         );
-        this.discardArtifact(staging, kind);
+        await this.discardArtifact(staging, kind);
         return null;
       }
 
@@ -448,7 +601,7 @@ export class SqliteBackupService implements IBackupService {
           this.reportNotTaken(kind, response.detail);
           return null;
         }
-        this.discardArtifact(staging, kind);
+        await this.discardArtifact(staging, kind);
         this.reportNotTaken(
           kind,
           response.detail ?? 'the backup could not be completed or validated',
@@ -456,6 +609,7 @@ export class SqliteBackupService implements IBackupService {
         return null;
       }
 
+      this.lastWorkerDurationMs = response.durationMs;
       this.logger.info('[persistence-sqlite] backup completed', {
         kind,
         dest,
@@ -464,11 +618,13 @@ export class SqliteBackupService implements IBackupService {
       });
       return dest;
     } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the caller gets
+      // null (no backup path) and the staging artifact is discarded.
       this.logger.warn('[persistence-sqlite] backup failed (non-fatal)', {
         kind,
         error: error instanceof Error ? error.message : String(error),
       });
-      if (staging !== null) this.discardArtifact(staging, kind);
+      if (staging !== null) await this.discardArtifact(staging, kind);
       return null;
     }
   }
@@ -504,10 +660,7 @@ export class SqliteBackupService implements IBackupService {
    * older than two worker budgets. Host cleanup remains necessary for prompt
    * recovery after an early exit or budget kill.
    *
-   * `removeBackupArtifact` is REUSED from the protocol module rather than
-   * reimplemented here. That module is where the suffix list lives, and two
-   * copies of "which files belong to a backup" is exactly how one of them ends
-   * up out of date. This is a pure filesystem helper, not the backup mechanism
+   * This is a pure filesystem helper, not the backup mechanism
    * — the rule that this service talks to the worker over the protocol rather
    * than by calling its internals is about `performBackup`, and still holds.
    *
@@ -515,31 +668,64 @@ export class SqliteBackupService implements IBackupService {
    * cleanup must not turn into a thrown error at a call site that only
    * expects `null`.
    */
-  private discardArtifact(staging: string, kind: BackupKind): void {
-    try {
-      const existed = fs.existsSync(staging);
-      removeBackupArtifact(fs, staging);
-      if (fs.existsSync(staging)) {
-        // `removeBackupArtifact` swallows its own failures, so this is the only
-        // place the one that matters for rotation can still be reported.
+  private async discardArtifact(staging: string, kind: BackupKind): Promise<void> {
+    for (const target of [staging, `${staging}-wal`, `${staging}-shm`]) {
+      try {
+        const { size } = await fs.promises.lstat(target);
+        await fs.promises.unlink(target);
+        this.logger.info('[persistence-sqlite] backup artifact discarded', {
+          kind,
+          file: path.basename(target),
+          sizeBytes: size,
+        });
+      } catch (error: unknown) {
+        if (this.isMissingFile(error)) continue;
         this.logger.warn(
           '[persistence-sqlite] backup artifact cleanup failed (non-fatal) — a stale file may take a rotation slot',
-          { kind, staging },
+          { kind, file: path.basename(target), errorClass: error instanceof Error ? 'Error' : 'UnknownError' },
         );
-        return;
       }
-      if (!existed) return;
-      this.logger.debug('[persistence-sqlite] backup artifact discarded', {
+    }
+  }
+
+  /** A bounded code for logs. An fs error message can hold an absolute path. */
+  private errorCodeOf(error: unknown): string {
+    if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
+      return error.code;
+    }
+    return error instanceof Error ? 'Error' : 'UnknownError';
+  }
+
+  private isMissingFile(error: unknown): boolean {
+    return (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') ||
+      (error instanceof Error && /^ENOENT[: ]/.test(error.message));
+  }
+
+  /**
+   * Delete one rotated backup. Logs base name and size only. A failed stat or
+   * unlink logs a warning and lets rotation continue.
+   */
+  private async deleteRotatedBackup(
+    dir: string,
+    file: string,
+    kind: BackupKind,
+  ): Promise<void> {
+    const target = path.join(dir, file);
+    try {
+      const { size } = await fs.promises.stat(target);
+      await fs.promises.unlink(target);
+      this.logger.info('[persistence-sqlite] backup rotated (deleted)', {
+        file,
+        sizeBytes: size,
         kind,
-        staging,
       });
     } catch (error: unknown) {
       this.logger.warn(
-        '[persistence-sqlite] backup artifact cleanup failed (non-fatal) — a stale file may take a rotation slot',
+        '[persistence-sqlite] backup rotation delete failed (non-fatal)',
         {
+          file,
           kind,
-          staging,
-          error: error instanceof Error ? error.message : String(error),
+          errorCode: this.errorCodeOf(error),
         },
       );
     }
@@ -559,66 +745,62 @@ export class SqliteBackupService implements IBackupService {
    * sidecar is `<file>.sqlite-wal` / `-shm`, which fails `endsWith('.sqlite')`
    * and so can never take a rotation slot from a real backup, whoever left it
    * behind. Mixed old and new names remain chronological across different
-   * seconds. For the same second only, the old `...SSZ.sqlite` form sorts newer
-   * than the new `...SSmmmZ-<hex>.sqlite` form; this compatibility quirk is
-   * documented and intentionally does not add parsing to rotation.
+   * seconds and inside the same second: `selectBackupsToDelete` normalizes
+   * the old `...SSZ.sqlite` stamp and the new `...SSmmmZ-<hex>.sqlite` stamp
+   * to one comparable form before it sorts.
    *
    * The daily-backup callers invoke `rotate()` unconditionally, so the stale
    * staging sweep also runs after a failed attempt.
    */
-  rotate(kind: BackupKind, keep: number): void {
+  async rotate(kind: BackupKind, keep: number): Promise<void> {
     try {
       const dir = this.dirFor(kind);
-      if (!fs.existsSync(dir)) return;
       const prefix = this.prefixFor(kind);
-      const entries = fs.readdirSync(dir);
-      const stagingRoots = new Set(
-        entries
-          .filter((file) => file.startsWith(prefix) && STAGING_SUFFIX.test(file))
-          .map((file) =>
-            path.join(dir, file.replace(/(?:-wal|-shm)$/, '')),
-          ),
-      );
+      let entries: string[];
+      try {
+        entries = await fs.promises.readdir(dir);
+      } catch (error: unknown) {
+        if (this.isMissingFile(error)) return;
+        throw error;
+      }
+      const stagingRoots = selectOwnStagingRoots({
+        entries, dir, prefix, kind, liveDbPath: this.dbPath,
+      }).map((file) => path.join(dir, file));
+      const entryNames = new Set(entries);
       const staleBefore = Date.now() - 2 * BACKUP_WORKER_BUDGET_MS;
       for (const staging of stagingRoots) {
-        const group = [staging, `${staging}-wal`, `${staging}-shm`].filter(
-          (target) => fs.existsSync(target),
+        const group = await Promise.all(
+          [staging, `${staging}-wal`, `${staging}-shm`]
+            .filter((target) => entryNames.has(path.basename(target)))
+            .map(async (target) => {
+            try {
+              return { target, stat: await fs.promises.stat(target) };
+            } catch (error: unknown) {
+              if (this.isMissingFile(error)) return null;
+              throw error;
+            }
+            }),
         );
-        if (
-          group.length > 0 &&
-          group.every((target) => fs.statSync(target).mtimeMs < staleBefore)
-        ) {
-          removeBackupArtifact(fs, staging);
+        const existing = group.filter((entry) => entry !== null);
+        if (existing.length > 0 && existing.every((entry) => entry.stat.mtimeMs < staleBefore)) {
+          await this.discardArtifact(staging, kind);
           this.logger.debug('[persistence-sqlite] stale staging swept', {
             kind,
-            staging,
+            file: path.basename(staging),
           });
         }
       }
 
-      if (keep <= 0) return;
-      const files = entries
-        .filter((f) => f.startsWith(prefix) && f.endsWith('.sqlite'))
-        .sort() // lexicographic = ISO timestamp order, ascending
-        .reverse(); // newest first
-      const toDelete = files.slice(keep);
+      const toDelete = selectBackupsToDelete({
+        entries,
+        dir,
+        prefix,
+        kind,
+        keep,
+        liveDbPath: this.dbPath,
+      });
       for (const file of toDelete) {
-        try {
-          fs.unlinkSync(path.join(dir, file));
-          this.logger.debug('[persistence-sqlite] backup rotated (deleted)', {
-            file,
-            kind,
-          });
-        } catch (error: unknown) {
-          this.logger.warn(
-            '[persistence-sqlite] backup rotation delete failed (non-fatal)',
-            {
-              file,
-              kind,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
+        await this.deleteRotatedBackup(dir, file, kind);
       }
     } catch (error: unknown) {
       this.logger.warn(

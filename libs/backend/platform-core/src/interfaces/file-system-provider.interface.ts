@@ -34,6 +34,25 @@ export interface IFileSystemProvider {
   writeFile(path: string, content: string): Promise<void>;
 
   /**
+   * Create a NEW file with UTF-8 or binary content, rejecting if the path already
+   * exists. The no-clobber counterpart of {@link writeFile}, for writers that
+   * must never replace a file someone else created after they looked.
+   *
+   * Contract:
+   *  - The parent directory must already exist; this call never creates it.
+   *  - If `path` already exists the returned promise REJECTS with an error
+   *    whose `code` is `'EEXIST'`, and the existing file is left untouched.
+   *  - The existence check and the creation are a single filesystem
+   *    operation (`open` with `wx`). Implementations MUST NOT stat-then-write.
+   *
+   * A supplied mode is applied exactly after writing (subject to host support),
+   * even when the process umask masks the creation mode.
+   *
+   * @throws An `Error & { code: 'EEXIST' }` when `path` already exists.
+   */
+  writeFileExclusive(path: string, content: string | Uint8Array, options?: { mode?: number }): Promise<void>;
+
+  /**
    * Write binary content to a file.
    * Replaces: vscode.workspace.fs.writeFile()
    */
@@ -50,12 +69,23 @@ export interface IFileSystemProvider {
    * Replaces: vscode.workspace.fs.stat()
    */
   stat(path: string): Promise<FileStat>;
+  /** Metadata without following the final link. */
+  lstat(path: string): Promise<FileStat>;
+  /** Canonical path, including resolved junctions. */
+  realpath(path: string): Promise<string>;
+  /** Read no more than maxBytes + 1 from a link-safe handle. */
+  readFileBoundedNoFollow(path: string, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }>;
+  /** Read at most 256 KiB from a byte offset without following the final link. */
+  readFileRangeNoFollow?(path: string, offset: number, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }>;
 
   /**
    * Check if a file or directory exists.
    * Replaces: try { await vscode.workspace.fs.stat(uri) } catch { false }
    */
   exists(path: string): Promise<boolean>;
+
+  /** Atomically replace destination with source on the same filesystem; never delete first. */
+  rename(source: string, destination: string): Promise<void>;
 
   /**
    * Delete a file or directory.
@@ -109,6 +139,10 @@ export interface IFileSystemProvider {
    * @param exclude - Optional array of exclusion glob patterns
    * @param maxResults - Maximum number of results
    * @returns Array of absolute file paths
+   * @throws When part of the tree could not be read, never an incomplete list
+   *   presented as complete. The Electron and CLI adapters reject a bounded
+   *   call with `IncompleteFileSearchError` (what was found, and how many
+   *   paths failed by error code); ENOENT races are not failures.
    */
   findFiles(
     pattern: string,

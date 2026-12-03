@@ -23,6 +23,7 @@ import { signal } from '@angular/core';
 import {
   ConversationRegistry,
   SurfaceId,
+  TabId,
   TabManagerService,
   TabSessionBinding,
   type ClaudeSessionId,
@@ -40,6 +41,7 @@ import {
   type AccumulatorContext,
 } from '@ptah-extension/chat-streaming';
 import {
+  AccumulatorKeys,
   createEmptyStreamingState,
   type StreamingState,
 } from '@ptah-extension/chat-types';
@@ -58,7 +60,10 @@ import type {
 import { StreamRouter } from '../stream-router.service';
 import { StreamingSurfaceRegistry } from '../streaming-surface-registry.service';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
-import { createMockRpcService } from '@ptah-extension/core/testing';
+import {
+  createMockRpcService,
+  provideSurfaceActiveTesting,
+} from '@ptah-extension/core/testing';
 
 // ---------- Helpers --------------------------------------------------------
 
@@ -215,11 +220,16 @@ function makeTabManagerMock() {
     [],
   );
   const closedTabSignal = signal<ClosedTabEvent | null>(null);
+  const closedTabListeners = new Set<(event: ClosedTabEvent) => void>();
   const activeTabIdSignal = signal<string | null>(null);
   const visibleTabIdsSignal = signal<ReadonlySet<string>>(new Set());
   return {
     tabs: tabsSignal.asReadonly(),
     closedTab: closedTabSignal.asReadonly(),
+    onTabClosed: (listener: (event: ClosedTabEvent) => void) => {
+      closedTabListeners.add(listener);
+      return () => closedTabListeners.delete(listener);
+    },
     activeTabId: activeTabIdSignal.asReadonly(),
     visibleTabIds: visibleTabIdsSignal.asReadonly(),
     setStreamingState: jest.fn(),
@@ -314,6 +324,14 @@ describe('Surface-vs-Tab parity (TASK_2026_107 Phase 5)', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
+        // `BatchedUpdateService` sits on the router's injection path
+        // (StreamRouter -> StreamingAccumulatorCore -> BatchedUpdateService)
+        // and injects SURFACE_ACTIVE non-optionally, so the token has to be
+        // bound here. `true` is the right value for a parity spec: it asserts
+        // that both paths accumulate the SAME state, which is only observable
+        // once the flush actually reaches TabManager. Binding `false` would
+        // defer every flush and the parity assertions would read empty state.
+        provideSurfaceActiveTesting(),
         { provide: TabManagerService, useValue: tabManager },
         { provide: PermissionHandlerService, useValue: permissionHandler },
         { provide: StreamingHandlerService, useValue: streamingHandler },
@@ -630,5 +648,31 @@ describe('Surface-vs-Tab parity (TASK_2026_107 Phase 5)', () => {
     // agentMonitorStore is a real instance — sanity that the test wired
     // it up (the parity sequence does not exercise its public APIs).
     expect(agentMonitorStore).toBeDefined();
+  });
+
+  it('binds a workflow-tagged harness chat tab directly through onTabCreated + routeStreamEvent with zero surfaces registered', () => {
+    const harnessTab = TabId.create();
+    router.onTabCreated(harnessTab);
+
+    const state = createEmptyStreamingState();
+    const ctx = makeCtx();
+    for (const evt of [
+      msgStart(SESSION_TAB),
+      textDelta(SESSION_TAB),
+      toolStart(SESSION_TAB),
+      toolResult(SESSION_TAB),
+      messageComplete(SESSION_TAB),
+    ]) {
+      router.routeStreamEvent(evt, harnessTab);
+      core.process(state, evt, ctx);
+    }
+
+    expect(router.tabsForSession(SESSION_TAB)).toEqual([harnessTab]);
+    expect(router.surfacesForSession(SESSION_TAB)).toEqual([]);
+    expect(surfaceRegistry.getAdapter(harnessTab as unknown as SurfaceId)).toBeNull();
+    expect(state.messageEventIds).toEqual([MSG_ID]);
+    expect(
+      state.textAccumulators.get(AccumulatorKeys.textBlock(MSG_ID, 0)),
+    ).toBe('hello');
   });
 });

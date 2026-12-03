@@ -1,28 +1,63 @@
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { Component, output, signal } from '@angular/core';
 
 import { AppStateManager, VSCodeService } from '@ptah-extension/core';
 import {
   WorkspaceIndexingService,
+  type IndexingActionMessage,
   type IndexingUiState,
 } from '@ptah-extension/workspace-indexing';
 
-import { MemoryStateService } from '../services/memory-state.service';
+import {
+  MemoryStateService,
+  type MemoryPurgeStatus,
+} from '../services/memory-state.service';
+import { MemoryGraphStateService } from '../services/memory-graph-state.service';
 import { MemoryRpcService } from '../services/memory-rpc.service';
 import { MemoryDiagnosticsStateService } from '../services/memory-diagnostics-state.service';
 
 import { MemoryCuratorTabComponent } from './memory-curator-tab.component';
+import { MemoryGraphViewComponent } from './graph/memory-graph-view.component';
+
+@Component({
+  selector: 'ptah-memory-graph-view',
+  standalone: true,
+  template: '<div data-testid="graph-stub"></div>',
+})
+class StubMemoryGraphViewComponent {
+  public readonly openHealth = output<void>();
+}
+
+function stubGraphView(): void {
+  TestBed.overrideComponent(MemoryCuratorTabComponent, {
+    remove: { imports: [MemoryGraphViewComponent] },
+    add: { imports: [StubMemoryGraphViewComponent] },
+  });
+}
+
+import { MemoryPauseSwitchComponent } from './memory-pause-switch.component';
+import { By } from '@angular/platform-browser';
 
 function diagnosticsStateStub(): Partial<MemoryDiagnosticsStateService> {
   return {
+    memoryEnabled: signal<boolean | null>(true).asReadonly(),
+    memoryEnabledCommitted: signal<boolean | null>(true).asReadonly(),
+    memoryPaused: signal(false).asReadonly(),
+    memorySwitchSaving: signal(false).asReadonly(),
+    memorySwitchError: signal<string | null>(null).asReadonly(),
+    pausedNotice: signal<string | null>(null).asReadonly(),
+    loadMemoryEnabled: jest.fn(() => Promise.resolve()),
+    setMemoryEnabled: jest.fn(() => Promise.resolve()),
     triggers: signal(null).asReadonly(),
     lastRun: signal(null).asReadonly(),
+    lastManualRun: signal(null).asReadonly(),
     recentEvents: signal([]).asReadonly(),
     dbHealth: signal(null).asReadonly(),
     storage: signal(null).asReadonly(),
     loading: signal(false).asReadonly(),
     error: signal(null).asReadonly(),
     hasActiveSession: signal(false).asReadonly(),
+    curatorRunning: signal(false).asReadonly(),
     startPolling: jest.fn(),
     stopPolling: jest.fn(),
     refresh: jest.fn(() => Promise.resolve()),
@@ -33,6 +68,7 @@ function diagnosticsStateStub(): Partial<MemoryDiagnosticsStateService> {
 
 function indexingServiceStub(
   uiState: IndexingUiState,
+  actionMessage: IndexingActionMessage | null = null,
 ): Partial<WorkspaceIndexingService> {
   return {
     uiState: signal(
@@ -55,6 +91,11 @@ function indexingServiceStub(
     setPipelineEnabled: jest.fn(() => Promise.resolve()),
     dismissStale: jest.fn(() => Promise.resolve()),
     acknowledgeDisclosure: jest.fn(() => Promise.resolve()),
+    isBusy: signal(false).asReadonly(),
+    starting: signal(false).asReadonly(),
+    runningOrigin: signal(null).asReadonly(),
+    lastRun: signal(null).asReadonly(),
+    actionMessage: signal(actionMessage).asReadonly(),
   } as unknown as Partial<WorkspaceIndexingService>;
 }
 
@@ -69,6 +110,19 @@ function vscodeServiceStub(isElectron: boolean): Partial<VSCodeService> {
  * Smoke tests for {@link MemoryCuratorTabComponent}. Stubs the entire
  * {@link MemoryStateService} surface so no real RPC traffic is generated.
  */
+/** Signal-backed purge status, like the real MemoryStateService. */
+function purgeStub(): Pick<MemoryStateService, 'purge' | 'patchPurge'> {
+  const purge = signal<MemoryPurgeStatus>({
+    running: false,
+    error: null,
+    info: null,
+  });
+  return {
+    purge,
+    patchPurge: (patch) => purge.update((status) => ({ ...status, ...patch })),
+  };
+}
+
 describe('MemoryCuratorTabComponent', () => {
   let stateMock: jest.Mocked<MemoryStateService>;
 
@@ -77,11 +131,16 @@ describe('MemoryCuratorTabComponent', () => {
       entries: jest.fn(() => []),
       query: jest.fn(() => ''),
       tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
       scopeFilter: jest.fn(() => 'workspace'),
       stats: jest.fn(() => null),
       loading: jest.fn(() => false),
       error: jest.fn(() => null),
       filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
       totalsByTier: jest.fn(() => ({
         core: 0,
         recall: 0,
@@ -98,6 +157,9 @@ describe('MemoryCuratorTabComponent', () => {
       unpin: jest.fn(() => Promise.resolve()),
       forget: jest.fn(() => Promise.resolve()),
       rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: jest.fn(() => false),
+      rebuildResult: jest.fn(() => null),
+      rebuildError: jest.fn(() => null),
       loadStats: jest.fn(() => Promise.resolve()),
       symbolQuery: jest.fn(() => ''),
       symbolItems: jest.fn(() => []),
@@ -113,11 +175,16 @@ describe('MemoryCuratorTabComponent', () => {
 
     stateMock = baseState;
 
+    stubGraphView();
     await TestBed.configureTestingModule({
       imports: [MemoryCuratorTabComponent],
       providers: [
         { provide: MemoryStateService, useValue: stateMock },
         { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
         {
           provide: MemoryRpcService,
           useValue: {
@@ -140,6 +207,8 @@ describe('MemoryCuratorTabComponent', () => {
     expect(stateMock.loadStats).toHaveBeenCalled();
 
     const root = fixture.nativeElement as HTMLElement;
+    (root.querySelector('[data-tab-id="list"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
     const input = root.querySelector(
       'input[type="search"]',
     ) as HTMLInputElement | null;
@@ -155,7 +224,52 @@ describe('MemoryCuratorTabComponent', () => {
     expect(codeTab).toBeDefined();
     codeTab.click();
     fixture.detectChanges();
-    expect(root.textContent ?? '').toContain('Rebuild index');
+    expect(root.textContent ?? '').toContain('Rebuild memory search index');
+  });
+  it('removes a List forgotten node from graph state only after success', async () => {
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    const graph = TestBed.inject(MemoryGraphStateService);
+    const remove = jest.spyOn(graph, 'removeNodes');
+    stateMock.forget.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await fixture.componentInstance['onForget']('a');
+    expect(remove).not.toHaveBeenCalled();
+    await fixture.componentInstance['onForget']('a');
+    expect(remove).toHaveBeenCalledWith(['a']);
+  });
+
+  it('opens Health from the graph view', () => {
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    const graph = fixture.debugElement.query(
+      By.directive(StubMemoryGraphViewComponent),
+    );
+    (graph.componentInstance as StubMemoryGraphViewComponent).openHealth.emit();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.view()).toBe('health');
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector(
+        'ptah-memory-health-pane',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('puts the Memory switch at the top of the tab and re-emits its pausedChange', () => {
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const switchEl = root.querySelector('ptah-memory-pause-switch');
+    expect(switchEl).not.toBeNull();
+    expect(switchEl?.closest('ptah-page-header')).not.toBeNull();
+
+    const emitted: boolean[] = [];
+    fixture.componentInstance.pausedChange.subscribe((p) => emitted.push(p));
+    const child = fixture.debugElement.query(
+      By.directive(MemoryPauseSwitchComponent),
+    ).componentInstance as MemoryPauseSwitchComponent;
+    child.pausedChange.emit(true);
+
+    expect(emitted).toEqual([true]);
   });
 
   it('schedules a debounced search when the input changes', () => {
@@ -164,6 +278,12 @@ describe('MemoryCuratorTabComponent', () => {
       const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
       fixture.detectChanges();
 
+      (
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-tab-id="list"]',
+        ) as HTMLButtonElement
+      ).click();
+      fixture.detectChanges();
       const input = (fixture.nativeElement as HTMLElement).querySelector(
         'input[type="search"]',
       ) as HTMLInputElement;
@@ -180,11 +300,18 @@ describe('MemoryCuratorTabComponent', () => {
     }
   });
 
-  it('defaults to the list view and switches to timeline / corpus on tab click', () => {
+  it('defaults to graph and switches to list, timeline, and boards on tab click', () => {
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
     fixture.detectChanges();
 
     const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="graph-stub"]')).not.toBeNull();
+    expect(fixture.componentInstance.view()).toBe('graph');
+    const listTab = root.querySelector(
+      '[data-tab-id="list"]',
+    ) as HTMLButtonElement;
+    listTab.click();
+    fixture.detectChanges();
     expect(
       root.querySelector('input[aria-label="Search memory entries"]'),
     ).not.toBeNull();
@@ -205,7 +332,7 @@ describe('MemoryCuratorTabComponent', () => {
     ).toBeNull();
 
     const corpusTab = tabButtons.find(
-      (b) => (b.textContent ?? '').trim() === 'Corpus',
+      (b) => (b.textContent ?? '').trim() === 'Knowledge boards',
     ) as HTMLButtonElement;
     corpusTab.click();
     fixture.detectChanges();
@@ -220,11 +347,16 @@ describe('MemoryCuratorTabComponent', () => {
       entries: jest.fn(() => []),
       query: jest.fn(() => ''),
       tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
       scopeFilter: jest.fn(() => 'workspace'),
       stats: jest.fn(() => null),
       loading: jest.fn(() => false),
       error: jest.fn(() => null),
       filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
       totalsByTier: jest.fn(() => ({
         core: 0,
         recall: 0,
@@ -241,6 +373,9 @@ describe('MemoryCuratorTabComponent', () => {
       unpin: jest.fn(() => Promise.resolve()),
       forget: jest.fn(() => Promise.resolve()),
       rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: jest.fn(() => false),
+      rebuildResult: jest.fn(() => null),
+      rebuildError: jest.fn(() => null),
       loadStats: jest.fn(() => Promise.resolve()),
       symbolQuery: jest.fn(() => ''),
       symbolItems: jest.fn(() => []),
@@ -254,11 +389,16 @@ describe('MemoryCuratorTabComponent', () => {
       loadSymbols: jest.fn(() => Promise.resolve()),
     } as unknown as jest.Mocked<MemoryStateService>;
 
+    stubGraphView();
     await TestBed.configureTestingModule({
       imports: [MemoryCuratorTabComponent],
       providers: [
         { provide: MemoryStateService, useValue: stateMockNonElectron },
         { provide: VSCodeService, useValue: vscodeServiceStub(false) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
       ],
     }).compileComponents();
 
@@ -266,7 +406,7 @@ describe('MemoryCuratorTabComponent', () => {
     fixture.detectChanges();
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('Ptah desktop');
+    expect(text).toContain('PtahCode desktop');
 
     // Verify no RPC traffic was issued in the non-Electron branch.
     expect(stateMockNonElectron.refresh).not.toHaveBeenCalled();
@@ -292,11 +432,16 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       entries: jest.fn(() => []),
       query: jest.fn(() => ''),
       tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
       scopeFilter: jest.fn(() => 'workspace'),
       stats: jest.fn(() => null),
       loading: jest.fn(() => false),
       error: jest.fn(() => null),
       filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
       totalsByTier: jest.fn(() => ({
         core: 0,
         recall: 0,
@@ -313,6 +458,9 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       unpin: jest.fn(() => Promise.resolve()),
       forget: jest.fn(() => Promise.resolve()),
       rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: jest.fn(() => false),
+      rebuildResult: jest.fn(() => null),
+      rebuildError: jest.fn(() => null),
       loadStats: jest.fn(() => Promise.resolve()),
       symbolQuery: jest.fn(() => ''),
       symbolItems: jest.fn(() => []),
@@ -330,6 +478,7 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       purgeBySubjectPattern: jest.fn(),
     };
 
+    stubGraphView();
     TestBed.configureTestingModule({
       imports: [MemoryCuratorTabComponent],
       providers: [
@@ -361,10 +510,10 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     const maintenanceTab = Array.from(root.querySelectorAll('button')).find(
       (b) =>
         b.getAttribute('role') === 'tab' &&
-        (b.textContent ?? '').trim() === 'Maintenance',
+        (b.textContent ?? '').trim() === 'Health',
     ) as HTMLButtonElement | undefined;
     if (!maintenanceTab) {
-      throw new Error('Maintenance tab not found in rendered template');
+      throw new Error('Health tab not found in rendered template');
     }
     maintenanceTab.click();
   }
@@ -510,7 +659,10 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       fixture.detectChanges();
 
       const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-      expect(text).toContain('store unavailable');
+      expect(text).toContain(
+        'Could not delete the matching memories. See the logs for details.',
+      );
+      expect(text).not.toContain('store unavailable');
     } finally {
       confirmSpy.mockRestore();
     }
@@ -610,11 +762,16 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
       entries: jest.fn(() => []),
       query: jest.fn(() => ''),
       tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
       scopeFilter: jest.fn(() => scope),
       stats: jest.fn(() => null),
       loading: jest.fn(() => false),
       error: jest.fn(() => null),
       filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
       totalsByTier: jest.fn(() => ({
         core: 0,
         recall: 0,
@@ -631,6 +788,9 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
       unpin: jest.fn(() => Promise.resolve()),
       forget: jest.fn(() => Promise.resolve()),
       rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: jest.fn(() => false),
+      rebuildResult: jest.fn(() => null),
+      rebuildError: jest.fn(() => null),
       loadStats: jest.fn(() => Promise.resolve()),
       symbolQuery: jest.fn(() => ''),
       symbolItems: jest.fn(() => []),
@@ -647,6 +807,7 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
 
   function render(state: jest.Mocked<MemoryStateService>) {
     TestBed.resetTestingModule();
+    stubGraphView();
     TestBed.configureTestingModule({
       imports: [MemoryCuratorTabComponent],
       providers: [
@@ -656,6 +817,10 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
           useValue: { purgeBySubjectPattern: jest.fn() },
         },
         { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
         {
           provide: AppStateManager,
           useValue: { workspaceInfo: workspaceInfoSignal },
@@ -749,11 +914,16 @@ describe('MemoryCuratorTabComponent — indexing banner three-state predicate', 
       entries: jest.fn(() => []),
       query: jest.fn(() => ''),
       tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
       scopeFilter: jest.fn(() => 'workspace'),
       stats: jest.fn(() => null),
       loading: jest.fn(() => false),
       error: jest.fn(() => null),
       filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
       totalsByTier: jest.fn(() => ({
         core: 0,
         recall: 0,
@@ -770,6 +940,9 @@ describe('MemoryCuratorTabComponent — indexing banner three-state predicate', 
       unpin: jest.fn(() => Promise.resolve()),
       forget: jest.fn(() => Promise.resolve()),
       rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: jest.fn(() => false),
+      rebuildResult: jest.fn(() => null),
+      rebuildError: jest.fn(() => null),
       loadStats: jest.fn(() => Promise.resolve()),
       symbolQuery: jest.fn(() => ''),
       symbolItems: jest.fn(() => []),
@@ -792,6 +965,7 @@ describe('MemoryCuratorTabComponent — indexing banner three-state predicate', 
       type: string;
     } | null>({ name: 'w', path: '/ws', type: 'workspace' });
 
+    stubGraphView();
     TestBed.configureTestingModule({
       imports: [MemoryCuratorTabComponent],
       providers: [
@@ -801,6 +975,10 @@ describe('MemoryCuratorTabComponent — indexing banner three-state predicate', 
           useValue: { purgeBySubjectPattern: jest.fn() },
         },
         { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
         {
           provide: AppStateManager,
           useValue: { workspaceInfo: workspaceInfoSignal },
@@ -865,5 +1043,233 @@ describe('MemoryCuratorTabComponent — indexing banner three-state predicate', 
     expect(
       root.querySelector('[data-testid="memory-banner-code-only"]'),
     ).toBeNull();
+  });
+});
+
+describe('MemoryCuratorTabComponent — rebuild state and banner action message', () => {
+  const rebuilding = signal(false);
+  const rebuildResult = signal<{
+    at: number;
+    rebuiltFts: boolean;
+    rebuiltVec: boolean;
+  } | null>(null);
+  const error = signal<string | null>(null);
+  const rebuildError = signal<string | null>(null);
+
+  function buildStateMock(): jest.Mocked<MemoryStateService> {
+    return {
+      entries: jest.fn(() => []),
+      query: jest.fn(() => ''),
+      tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
+      scopeFilter: jest.fn(() => 'workspace'),
+      stats: jest.fn(() => null),
+      loading: jest.fn(() => false),
+      error: error.asReadonly(),
+      filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
+      totalsByTier: jest.fn(() => ({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        total: 0,
+      })),
+      setQuery: jest.fn(),
+      setTierFilter: jest.fn(),
+      setScopeFilter: jest.fn(),
+      refresh: jest.fn(() => Promise.resolve()),
+      search: jest.fn(() => Promise.resolve()),
+      pin: jest.fn(() => Promise.resolve()),
+      unpin: jest.fn(() => Promise.resolve()),
+      forget: jest.fn(() => Promise.resolve()),
+      rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: rebuilding.asReadonly(),
+      rebuildResult: rebuildResult.asReadonly(),
+      rebuildError: rebuildError.asReadonly(),
+      loadStats: jest.fn(() => Promise.resolve()),
+      symbolQuery: jest.fn(() => ''),
+      symbolItems: jest.fn(() => []),
+      symbolTotal: jest.fn(() => 0),
+      symbolLoading: jest.fn(() => false),
+      symbolError: jest.fn(() => null),
+      symbolOffset: jest.fn(() => 0),
+      symbolLimit: jest.fn(() => 50),
+      setSymbolQuery: jest.fn(),
+      setSymbolPage: jest.fn(),
+      loadSymbols: jest.fn(() => Promise.resolve()),
+    } as unknown as jest.Mocked<MemoryStateService>;
+  }
+
+  function render(
+    uiState: IndexingUiState = {
+      kind: 'indexed',
+      lastIndexedAt: 1,
+      isNonGit: false,
+    },
+    actionMessage: IndexingActionMessage | null = null,
+  ) {
+    TestBed.resetTestingModule();
+    const state = buildStateMock();
+    const indexing = indexingServiceStub(uiState, actionMessage);
+    stubGraphView();
+    TestBed.configureTestingModule({
+      imports: [MemoryCuratorTabComponent],
+      providers: [
+        { provide: MemoryStateService, useValue: state },
+        {
+          provide: MemoryRpcService,
+          useValue: {
+            listCorpora: jest.fn().mockResolvedValue({ corpora: [] }),
+            searchIndex: jest
+              .fn()
+              .mockResolvedValue({ rows: [], bm25Only: false }),
+            timeline: jest.fn().mockResolvedValue({ rows: [], anchorIndex: 0 }),
+          },
+        },
+        { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
+        {
+          provide: AppStateManager,
+          useValue: {
+            workspaceInfo: signal({
+              name: 'w',
+              path: '/ws',
+              type: 'workspace',
+            }),
+          },
+        },
+        { provide: WorkspaceIndexingService, useValue: indexing },
+      ],
+    });
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    return { fixture, state, indexing };
+  }
+
+  function openCodeView(root: HTMLElement): void {
+    const codeTab = Array.from(root.querySelectorAll('button')).find(
+      (b) =>
+        b.getAttribute('role') === 'tab' &&
+        (b.textContent ?? '').trim() === 'Code index',
+    ) as HTMLButtonElement;
+    codeTab.click();
+  }
+
+  beforeEach(() => {
+    rebuilding.set(false);
+    rebuildResult.set(null);
+    error.set(null);
+    rebuildError.set(null);
+  });
+
+  it('labels the rebuild button and binds busy to rebuilding()', () => {
+    const { fixture, state } = render();
+    const root = fixture.nativeElement as HTMLElement;
+    openCodeView(root);
+    fixture.detectChanges();
+    const button = root.querySelector(
+      '[data-testid="memory-rebuild-index"]',
+    ) as HTMLButtonElement;
+    expect(button.getAttribute('aria-label')).toBe(
+      'Rebuild memory search index',
+    );
+    expect(button.textContent?.trim()).toBe('Rebuild memory search index');
+    expect(button.disabled).toBe(false);
+    button.click();
+    expect(state.rebuildIndex).toHaveBeenCalled();
+
+    rebuilding.set(true);
+    fixture.detectChanges();
+    expect(button.disabled).toBe(true);
+    expect(button.querySelector('.loading-spinner')).not.toBeNull();
+  });
+
+  it.each([
+    [true, true, 'Memory search index rebuilt (full-text: yes, vectors: yes)'],
+    [
+      true,
+      false,
+      'Memory search index rebuilt (full-text: yes, vectors: unavailable)',
+    ],
+  ])('renders the rebuild result (fts %s, vec %s)', (fts, vec, text) => {
+    const { fixture } = render();
+    const root = fixture.nativeElement as HTMLElement;
+    openCodeView(root);
+    rebuildResult.set({ at: 1, rebuiltFts: fts, rebuiltVec: vec });
+    fixture.detectChanges();
+    const line = root.querySelector('[data-testid="memory-rebuild-result"]');
+    expect(line?.getAttribute('role')).toBe('status');
+    expect(line?.textContent?.trim()).toBe(text);
+  });
+
+  it('does not show the shared list/stats error() in the code view', () => {
+    const { fixture } = render();
+    const root = fixture.nativeElement as HTMLElement;
+    openCodeView(root);
+    error.set('Could not load memories. Try again.');
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="memory-code-error"]')).toBeNull();
+  });
+
+  it('shows a rebuild failure from rebuildError() as an alert in the code view', () => {
+    const { fixture } = render();
+    const root = fixture.nativeElement as HTMLElement;
+    openCodeView(root);
+    rebuildError.set(
+      'Could not rebuild the memory search index. See the logs for details.',
+    );
+    fixture.detectChanges();
+    const alert = root.querySelector('[data-testid="memory-code-error"]');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent?.trim()).toBe(
+      'Could not rebuild the memory search index. See the logs for details.',
+    );
+  });
+
+  it('passes the indexing action message to the banner as role="alert"', () => {
+    const { fixture } = render(
+      { kind: 'never-indexed' },
+      {
+        tone: 'error',
+        text: 'The code indexer is not ready yet. Open a workspace folder and try again.',
+      },
+    );
+    const message = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="memory-banner-action-message"]',
+    );
+    expect(message?.getAttribute('role')).toBe('alert');
+    expect(message?.textContent?.trim()).toBe(
+      'The code indexer is not ready yet. Open a workspace folder and try again.',
+    );
+  });
+
+  it('renders the banner error with a fixed sentence, not the raw message', () => {
+    const { fixture } = render({
+      kind: 'error',
+      message: 'SQLITE_BUSY at /home/secret/db',
+    });
+    const banner = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="memory-banner-error"]',
+    );
+    expect(banner?.textContent).toContain(
+      'Indexing failed. See the logs for details.',
+    );
+    expect(banner?.textContent).not.toContain('SQLITE_BUSY');
+  });
+
+  it('banner Index now calls the indexing service start directly', () => {
+    const { fixture, indexing } = render({ kind: 'never-indexed' });
+    const button = (fixture.nativeElement as HTMLElement).querySelector(
+      '[aria-label="Index workspace now"]',
+    ) as HTMLButtonElement;
+    button.click();
+    expect(indexing.start).toHaveBeenCalledWith('/ws', false);
   });
 });

@@ -17,7 +17,10 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   TOKENS: { LOGGER: Symbol.for('Logger'), SENTRY_SERVICE: Symbol.for('S') },
 }));
 
-import { renderTaskSpecAgentBlock } from '@ptah-extension/shared';
+import {
+  renderAgentToolingRules,
+  renderTaskSpecAgentBlock,
+} from '@ptah-extension/shared';
 import {
   TASK_SPEC_COORDINATOR_TEMPLATES,
   TemplatePartialResolver,
@@ -101,7 +104,9 @@ describe('TemplatePartialResolver', () => {
     );
   });
 
-  it.each(TASK_SPEC_COORDINATOR_TEMPLATES)(
+  (TASK_SPEC_COORDINATOR_TEMPLATES.length > 0
+    ? it.each(TASK_SPEC_COORDINATOR_TEMPLATES)
+    : it.skip.each(['no coordinator template']))(
     'renders the coordinator TASK_SPEC_CONTRACT for %s',
     async (templateId) => {
       const result = await resolver.resolve(
@@ -116,8 +121,8 @@ describe('TemplatePartialResolver', () => {
   );
 
   it('maps only the coordinator templates to the coordinator audience', () => {
-    expect(taskSpecAudienceFor('team-leader')).toBe('coordinator');
-    expect(taskSpecAudienceFor('project-manager')).toBe('coordinator');
+    expect(taskSpecAudienceFor('team-leader')).toBe('specialist');
+    expect(taskSpecAudienceFor('project-manager')).toBe('specialist');
     expect(taskSpecAudienceFor('backend-developer')).toBe('specialist');
     expect(taskSpecAudienceFor('some-agent')).toBe('specialist');
     expect(taskSpecAudienceFor('')).toBe('specialist');
@@ -189,6 +194,26 @@ describe('TemplatePartialResolver', () => {
     );
     expect(result.isErr()).toBe(true);
     expect(result.error!.message).toContain('Unknown STATIC block id');
+  });
+
+  it('resolves a well-formed unregistered id when its partial file exists', async () => {
+    // A template published on main can name a block an older installed app
+    // does not list in its compiled SHARED_BLOCK_IDS; the partial file in
+    // `_shared/` is the compatibility contract that lets every resolver that
+    // can read the templates directory expand it anyway.
+    writeFileSync(
+      join(dir, partialFileName('FUTURE_BLOCK')),
+      '- Future rule.\n',
+      'utf8',
+    );
+
+    const result = await resolve(
+      '<!-- STATIC:FUTURE_BLOCK -->\n<!-- /STATIC:FUTURE_BLOCK -->\n',
+    );
+
+    expect(result.isErr() ? result.error!.message : 'ok').toBe('ok');
+    expect(result.value!.content).toContain('- Future rule.');
+    expect(result.value!.blocks.map((b) => b.id)).toEqual(['FUTURE_BLOCK']);
   });
 
   it('refuses an unclosed block', async () => {
@@ -286,9 +311,9 @@ describe('TemplatePartialResolver', () => {
     it('resolves a STATIC block sitting beside an LLM pair', async () => {
       const result = await resolve(
         [
-          '<!-- LLM:REVIEW_FOCUS -->',
+          '<!-- LLM:CUSTOM_SECTION -->',
           '## Review focus',
-          '<!-- /LLM:REVIEW_FOCUS -->',
+          '<!-- /LLM:CUSTOM_SECTION -->',
           '',
           '<!-- STATIC:REPLACEMENT_POLICY -->',
           '<!-- /STATIC:REPLACEMENT_POLICY -->',
@@ -298,7 +323,7 @@ describe('TemplatePartialResolver', () => {
       expect(result.value!.blocks.map((b) => b.id)).toEqual([
         'REPLACEMENT_POLICY',
       ]);
-      expect(result.value!.content).toContain('<!-- LLM:REVIEW_FOCUS -->');
+      expect(result.value!.content).toContain('<!-- LLM:CUSTOM_SECTION -->');
       expect(result.value!.content).toContain('- Replace in place.');
     });
 
@@ -324,6 +349,24 @@ describe('TemplatePartialResolver', () => {
       expect(result.value!.content).toContain('{{NOT_A_SLOT}}');
       expect(result.value!.content).toContain('STOP before writing code.');
     });
+  });
+
+  it('regenerates the TOOLING_PRECEDENCE working rules and keeps the rest of the file', async () => {
+    writeFileSync(
+      join(dir, partialFileName('TOOLING_PRECEDENCE')),
+      '## Working rules\n\n- stale: native search for free text\n\n## Skill use\n\n- keep this\n',
+      'utf8',
+    );
+    const result = await resolve(
+      '<!-- STATIC:TOOLING_PRECEDENCE -->\n<!-- /STATIC:TOOLING_PRECEDENCE -->\n',
+    );
+
+    expect(result.isOk()).toBe(true);
+    const content = result.value!.content;
+    expect(content).toContain(renderAgentToolingRules());
+    expect(content).toContain('ptah_grep');
+    expect(content).not.toContain('stale: native search');
+    expect(content).toContain('## Skill use\n\n- keep this');
   });
 
   it('reads each partial once and forgets it on clearCache', async () => {

@@ -7,8 +7,8 @@
  *   - db:health  → inspect connection state, pragma stats, WAL size
  *   - db:reset   → backup → close → rename old file → reopen (5-step workflow)
  *
- * Both methods are license-exempt (maintenance / recovery surfaces) and
- * Electron-only (better-sqlite3 does not run in the VS Code extension host).
+ * Both methods are maintenance / recovery surfaces and Electron-only
+ * (better-sqlite3 does not run in the VS Code extension host).
  *
  * Per architecture §7 the `db:health` handler MUST NOT throw — it always
  * returns a structured result even when the connection is unavailable.
@@ -32,10 +32,15 @@ import {
   KEEP_BY_KIND,
   PERSISTENCE_TOKENS,
   SqliteConnectionService,
+  SqliteIntegrityService,
+  INTEGRITY_WORKER_BUDGET_MS,
+  IntegrityCheckStateStore,
   VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
 import type {
   IBackupService,
+  ISqliteExclusiveAccess,
+  SqliteExclusiveAccessLease,
   VecLoadDiagnostic,
 } from '@ptah-extension/persistence-sqlite';
 import type {
@@ -154,6 +159,16 @@ export class PersistenceRpcHandlers {
     private readonly vecStatus: VecStatusService,
     @inject(PLATFORM_TOKENS.USER_INTERACTION)
     private readonly userInteraction: IUserInteraction,
+    /**
+     * Pauses the WAL checkpoint worker around close + rename. Optional: a
+     * host without it has no other process holding the file open.
+     */
+    @inject(PERSISTENCE_TOKENS.SQLITE_EXCLUSIVE_ACCESS, { isOptional: true })
+    private readonly exclusiveAccess: ISqliteExclusiveAccess | null = null,
+    @inject(IntegrityCheckStateStore)
+    private readonly integrityState: IntegrityCheckStateStore | null = null,
+    @inject(PERSISTENCE_TOKENS.SQLITE_INTEGRITY_SERVICE, { isOptional: true })
+    private readonly integrityService: SqliteIntegrityService | null = null,
   ) {}
 
   /** Register all `db:*` methods with the shared RpcHandler. */
@@ -295,33 +310,19 @@ export class PersistenceRpcHandlers {
       vecExtensionLoaded: vecSnapshot.available,
       vecDiagnostic: toVecDiagnosticWire(vecSnapshot.diagnostic),
       lastMigrationVersion: this.connection.lastMigrationVersion,
-      fullCheckRun: fullCheck,
+      fullCheckRun: false,
       integrityCheckPassed: null,
     };
 
     try {
       const db = this.connection.db;
-      try {
-        const qc = db.pragma('quick_check', { simple: true }) as string;
-        result.quickCheckPassed = qc === 'ok';
-      } catch (err: unknown) {
-        this.logger.warn('[persistence] db:health quick_check failed', {
-          error: err instanceof Error ? err.message : String(err),
-        });
+      const stored = this.integrityState?.read();
+      if (stored) {
+        result.quickCheckPassed = stored.quickCheckOk;
+        result.foreignKeyViolations = stored.foreignKeyViolations;
       }
-      try {
-        const rows = db.pragma('foreign_key_check') as Array<{
-          table: string;
-          rowid: number;
-          parent: string;
-          fkid: number;
-        }>;
-        result.foreignKeyViolations = rows.length;
-        result.foreignKeyViolationSample = rows.slice(0, 3);
-      } catch (err: unknown) {
-        this.logger.warn('[persistence] db:health foreign_key_check failed', {
-          error: err instanceof Error ? err.message : String(err),
-        });
+      if (!fullCheck && this.integrityService?.isDue()) {
+        void this.integrityService.dispatchIfDue({ healthPoll: true });
       }
       try {
         const pageCount = db.pragma('page_count', { simple: true }) as number;
@@ -347,17 +348,6 @@ export class PersistenceRpcHandlers {
       } catch {
         result.walSizeKb = null;
       }
-      if (fullCheck) {
-        try {
-          const ic = db.pragma('integrity_check', { simple: true }) as string;
-          result.integrityCheckPassed = ic === 'ok';
-        } catch (err: unknown) {
-          this.logger.warn('[persistence] db:health integrity_check failed', {
-            error: err instanceof Error ? err.message : String(err),
-          });
-          result.integrityCheckPassed = false;
-        }
-      }
     } catch (err: unknown) {
       this.logger.warn('[persistence] db:health lost connection during check', {
         error: err instanceof Error ? err.message : String(err),
@@ -378,13 +368,35 @@ export class PersistenceRpcHandlers {
       };
     }
 
+    if (fullCheck && this.integrityService) {
+      const checked = await this.integrityService.runFullCheck();
+      if (checked) {
+        // `fullCheckRun` answers "did integrity_check run to a verdict". Only
+        // a boolean outcome counts: `null` means the pragma itself could not
+        // run, so the full check produced no answer and must not read as done.
+        result.fullCheckRun = typeof checked.integrityCheckPassed === 'boolean';
+        result.quickCheckPassed = checked.verdict === 'ok';
+        result.foreignKeyViolations = checked.foreignKeyViolations;
+        result.foreignKeyViolationSample = checked.foreignKeyViolationSample ?? [];
+        result.integrityCheckPassed = checked.integrityCheckPassed ?? null;
+      }
+    } else if (fullCheck) {
+      this.logger.warn('[persistence] db:health full check unavailable', {
+        reason: 'integrity service unavailable',
+        durationMs: 0,
+        budgetMs: INTEGRITY_WORKER_BUDGET_MS,
+      });
+    }
+
     return result;
   }
 
   /**
    * 5-step reset workflow:
    *  1. backup('reset'), then rotate('reset', KEEP_BY_KIND.reset) when it wrote one
-   *  2. connection.close()
+   *  2. pause the WAL checkpoint worker (exclusive access), then
+   *     connection.close(). The pause is released only after step 4, or on
+   *     any early exit, so no checkpoint reopens the file mid-rename.
    *  3. fs.renameSync (EPERM async retry after 200 ms on Windows)
    *     Also renames -wal and -shm sidecar files.
    *  4. connection.openAndMigrate()
@@ -427,6 +439,7 @@ export class PersistenceRpcHandlers {
 
     const dbPath = this.connection.dbPath;
     let rawBackupPath: string | null = null;
+    let exclusive: SqliteExclusiveAccessLease | null = null;
 
     try {
       if (this.connection.isOpen) {
@@ -436,7 +449,7 @@ export class PersistenceRpcHandlers {
           // runner's rule. Rotating on `null` would delete an older reset copy
           // without leaving a newer one in its place.
           if (rawBackupPath !== null) {
-            this.backup.rotate('reset', KEEP_BY_KIND.reset);
+            await this.backup.rotate('reset', KEEP_BY_KIND.reset);
           }
         } catch (err: unknown) {
           this.logger.warn('[persistence] db:reset backup error (non-fatal)', {
@@ -444,6 +457,7 @@ export class PersistenceRpcHandlers {
           });
         }
       }
+      exclusive = await this.pauseOtherDatabaseUsers();
       this.connection.close();
       const randomSuffix = crypto.randomBytes(4).toString('hex');
       const deletedPath = `${dbPath}.deleted-${Date.now()}-${randomSuffix}`;
@@ -478,7 +492,15 @@ export class PersistenceRpcHandlers {
         success: false,
         message: `Reset failed: ${sanitised}`,
       };
+    } finally {
+      exclusive?.release();
     }
+  }
+
+  /** `null` on a host with nothing to pause. */
+  private async pauseOtherDatabaseUsers(): Promise<SqliteExclusiveAccessLease | null> {
+    if (this.exclusiveAccess === null) return null;
+    return this.exclusiveAccess.pauseForExclusiveAccess();
   }
 
   /**

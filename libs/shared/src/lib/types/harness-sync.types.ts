@@ -23,6 +23,7 @@ export const HARNESS_TARGET_IDS = [
   'copilot',
   'cursor',
   'antigravity',
+  'opencode',
   'vscode',
 ] as const;
 
@@ -48,9 +49,7 @@ export type HarnessFacet = 'skills' | 'commands' | 'agents' | 'mcp';
  * doing so would feed derived output back into the source layer.
  */
 export type HarnessFacetSupport =
-  | 'supported'
-  | 'unsupported'
-  | 'source-managed';
+  'supported' | 'unsupported' | 'source-managed';
 
 /** Per-facet capability of one target. */
 export type HarnessFacetMatrix = Readonly<
@@ -65,11 +64,16 @@ export type HarnessFacetMatrix = Readonly<
  *   run; the next online activation heals it. Never an error.
  * - `pending-download` — sources are empty AND a content download is known to
  *   be in flight, so the emptiness is expected to be temporary.
+ * - `policy-unknown` — the capability policy (per-workspace skill and plugin
+ *   toggles) could not be read, so the reconciler froze: it planned no skill,
+ *   plugin or agent writes or removals this pass. Treating an unreadable policy
+ *   as "nothing is disabled" would re-add what the user turned off, so the
+ *   harness keeps whatever is on disk until the policy reads again
+ *   (TASK_2026_560, fail-closed). {@link summarizeHarnessHealth} reduces it to
+ *   `degraded`, like every other non-`ok` sources status.
  */
 export type HarnessSourcesStatus =
-  | 'ok'
-  | 'sources-missing'
-  | 'pending-download';
+  'ok' | 'sources-missing' | 'pending-download' | 'policy-unknown';
 
 /** Why a desired entry could not be written. */
 export interface HarnessWriteFailure {
@@ -77,6 +81,96 @@ export interface HarnessWriteFailure {
   relPath: string;
   /** Narrowed error message; never a raw stack. */
   reason: string;
+  /**
+   * Set only when the failed write was the removal of a RETIRED item's copy,
+   * so the migration ledger can file the path under `failedPaths` of the right
+   * item. The entry stays owned and the next pass retries it.
+   */
+  itemId?: HarnessRetiredItemId;
+}
+
+// ---------------------------------------------------------------------------
+// Retired-source removal results (TASK_2026_853 D-2)
+//
+// The reconciler removes a copy of a retired source only on proof: unchanged
+// content, provably untracked by git, and an owned workspace file or an
+// unchanged home-config entry. Anything else is DISOWNED — dropped from the
+// manifest, left on disk — and reported as kept with a reason. The target, the
+// reconciler, health and the migration ledger all name these paths through the
+// types below, and key them through {@link harnessPathIdentity}.
+// ---------------------------------------------------------------------------
+
+/**
+ * Why a retired item's copy was kept on disk (and disowned):
+ *
+ * - `edited` — its content (or home-config entry) no longer matches the
+ *   manifest hash.
+ * - `git-tracked` — `git ls-files --error-unmatch` exited 0.
+ * - `unverifiable` — git missing, timed out, exit 128 (not a repository), or
+ *   any other result than exit 1 with the no-match message.
+ */
+export const HARNESS_RETIRED_KEPT_REASONS = [
+  'edited',
+  'git-tracked',
+  'unverifiable',
+] as const;
+
+export type HarnessRetiredKeptReason =
+  (typeof HARNESS_RETIRED_KEPT_REASONS)[number];
+
+/**
+ * The retired item a path belongs to: `skills-sh:<rootId>` (equal to the
+ * clone sidecar's `sourceRef`) or `mcp:<serverKey>`. One item counts once in
+ * the migration ledger however many workspaces it reached.
+ */
+export type HarnessRetiredItemId = `skills-sh:${string}` | `mcp:${string}`;
+
+/** Item id of a retired skills.sh root, keyed by its directory basename. */
+export function skillsShRetiredItemId(rootId: string): HarnessRetiredItemId {
+  return `skills-sh:${rootId}`;
+}
+
+/** Item id of a retired MCP server intent. */
+export function mcpRetiredItemId(serverKey: string): HarnessRetiredItemId {
+  return `mcp:${serverKey}`;
+}
+
+/** A retired item's copy the pass deleted. */
+export interface HarnessRetiredPath {
+  /**
+   * The target's own path for the entry, exactly as `HarnessPlanRemove.relPath`
+   * spells it: a workspace-relative POSIX path, an MCP fragment key
+   * `<configRelPath>#<serverKey>`, or a `~/`-prefixed home-config fragment.
+   */
+  relPath: string;
+  itemId: HarnessRetiredItemId;
+}
+
+/** A retired item's copy the pass kept on disk and dropped from the manifest. */
+export interface HarnessKeptRetiredPath extends HarnessRetiredPath {
+  reason: HarnessRetiredKeptReason;
+}
+
+/**
+ * The one cross-workspace identity of a target path — the ledger's
+ * `removedPaths`/`keptPaths`/`failedPaths` key and the path a notice shows.
+ *
+ * - A `~/` home-config path is returned unchanged: it is the same entry from
+ *   every workspace, so it must count once.
+ * - Anything else is joined onto the workspace root, with backslashes turned
+ *   into `/` and trailing separators dropped, so two spellings of one root
+ *   give one key. Pass the root `resolveHarnessWorkspaceRoot` returned.
+ *
+ * Plain string work, no `path` import, so it stays usable on both sides.
+ */
+export function harnessPathIdentity(
+  workspaceRoot: string,
+  relPath: string,
+): string {
+  if (relPath.startsWith('~/')) return relPath;
+  const root = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+  const rel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return `${root}/${rel}`;
 }
 
 /**
@@ -134,10 +228,44 @@ export interface HarnessTargetHealth {
   /** Paths that exist but are not manifest-owned — never touched. */
   foreign: string[];
   writeFailed: HarnessWriteFailure[];
-  /** Manifest-owned paths whose local edits were overwritten (source wins). */
-  overwrittenLocalEdit: string[];
+  /**
+   * Manifest-owned paths that were hand-edited and are KEPT as they are: no
+   * sync pass writes over them, and their ownership record keeps the hash Ptah
+   * wrote, so every later pass keeps them again until the user chooses to
+   * replace them (D8). Counted in neither {@link found} nor {@link missing}.
+   *
+   * A read-only report names the same paths a reconcile would keep. A `full`
+   * report also names a copy saved between that pass's plan and its write,
+   * which the write found edited and put back untouched.
+   */
+  keptLocalEdit: string[];
   /** Manifest-owned paths deleted because the source disappeared. */
   removed: string[];
+  /**
+   * Manifest-owned paths that had been hand-edited, so the copy was saved to
+   * `{ws}/.ptah/harness/.history/<slug>/<ts>/<relPath>` before it was removed.
+   * Every path here ALSO appears in {@link removed}.
+   *
+   * Optional for the same reason as {@link adopted}: a report produced without
+   * an apply (a plan-only verify, an undetected target) has nothing to say here,
+   * and every existing producer of this type must keep compiling.
+   */
+  removedLocalEdit?: string[];
+  /**
+   * Copies of RETIRED items deleted on proof (unchanged, untracked, owned).
+   * Every `relPath` here ALSO appears in {@link removed}.
+   *
+   * Optional for the same reason as {@link removedLocalEdit}.
+   */
+  removedRetired?: HarnessRetiredPath[];
+  /**
+   * Copies of RETIRED items kept on disk and disowned (their manifest entry is
+   * dropped, so no later pass touches them again). NOT in {@link removed}:
+   * nothing was deleted. Never snapshotted, unlike {@link removedLocalEdit}.
+   *
+   * Optional for the same reason as {@link removedLocalEdit}.
+   */
+  keptRetired?: HarnessKeptRetiredPath[];
   /**
    * Unowned paths claimed on proof that Ptah wrote them — a legacy
    * `.ptah-managed.json` listed them, or they carry the writer signature of a
@@ -151,6 +279,25 @@ export interface HarnessTargetHealth {
    * of this type must keep compiling.
    */
   adopted?: string[];
+  /**
+   * Manifest-owned paths, of any facet, whose on-disk copy no longer matches
+   * what Ptah wrote — a hand edit — as the pass's plan found them. Every one is
+   * kept, never overwritten (see {@link keptLocalEdit}), on a read-only report
+   * and a `full` one alike, so the two name the same paths over one tree.
+   *
+   * Optional for the same reason as {@link adopted}.
+   */
+  localEdit?: string[];
+  /**
+   * Agent copies (workspace-relative paths, as {@link harnessAgentRelPath}
+   * builds them) that are on disk with exactly the content Ptah would write:
+   * unchanged this pass, or written successfully by it. A disabled agent is
+   * never listed, because it is not desired. This is the only evidence a UI may
+   * read as "in sync" for one agent on one target.
+   *
+   * Optional for the same reason as {@link adopted}.
+   */
+  agentsInSync?: string[];
   durationMs: number;
 }
 
@@ -166,6 +313,14 @@ export interface HarnessHealth {
   targets: HarnessTargetHealth[];
   /** Source-level, not per-target: a shadowed skill is shadowed everywhere. */
   collisions: HarnessCollision[];
+  /**
+   * `harnessPolicyFingerprint` of the capability policy this pass planned
+   * against (TASK_2026_560). A caller that asked for a pass under policy X
+   * treats it as applied only when this equals X — see
+   * `isHarnessPassAcknowledged`. Optional: reports produced before the field
+   * existed, and passes run with no policy input, carry none.
+   */
+  policyFingerprint?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +449,8 @@ function harnessHealthLabel(
         return 'Content download in progress';
       if (counts.sources === 'sources-missing')
         return 'Harness sources not installed yet';
+      if (counts.sources === 'policy-unknown')
+        return 'Skill and plugin sync paused';
       return `${counts.missing} missing across ${targets}`;
     case 'ok':
       return `Harness in sync across ${targets}`;
@@ -322,9 +479,9 @@ function harnessHealthLabel(
  * cannot drift from it:
  *
  *   - every planner pushes a blocked path into BOTH lists in one step
- *     (`harness-sync/.../claude-target.ts:277`, `workspace-target.ts:164-166`,
- *     `mcp/mcp-facet-planner.ts:107-108`), so `blocked ⊆ foreign` holds by
- *     construction rather than by two lists being kept in step;
+ *     (`harness-sync/.../claude-target.ts`, `workspace-target.ts`), so
+ *     `blocked ⊆ foreign` holds by construction rather than by two lists
+ *     being kept in step;
  *   - `missing` is the planned (or failed) writes PLUS `plan.blocked`, and a
  *     desired path is either written or blocked and never both — so the only
  *     members of `missing` that can also be `foreign` are the blocked ones.
@@ -347,6 +504,59 @@ export function blockedTargetPaths(target: HarnessTargetHealth): string[] {
     blocked.push(relPath);
   }
   return blocked;
+}
+
+// ---------------------------------------------------------------------------
+// Per-agent copy paths (TASK_2026_609)
+// ---------------------------------------------------------------------------
+
+/**
+ * Targets an agent card shows a sync chip for, in display order.
+ *
+ * Every CLI surface, including the ones that cannot carry agents: Claude reads
+ * its agents from the source directory itself (`source-managed`) and
+ * Antigravity documents no subagent format (`unsupported`), and a chip that
+ * says so answers "why is it not there" without a second surface. `vscode` is
+ * left out because it has no agent concept at all.
+ */
+export const HARNESS_AGENT_CHIP_TARGETS = [
+  'claude',
+  'codex',
+  'copilot',
+  'cursor',
+  'opencode',
+  'antigravity',
+] as const satisfies readonly HarnessTargetId[];
+
+/**
+ * Workspace-relative POSIX path of the copy one target writes for one agent, or
+ * `null` when the target writes no agent copy (Claude, whose agents directory
+ * is the source; Antigravity and VS Code, which carry none).
+ *
+ * The backend transformers (`harness-sync/.../transformers/*-agent-transformer.ts`,
+ * `relPathFor`) are the producers; this is the same rule restated where the
+ * webview can read it, and `agent-rel-path.guard.spec.ts` fails the moment the
+ * two disagree. Matching {@link HarnessTargetHealth.agentsInSync} against it is
+ * how a card decides whether one agent is in sync on one target.
+ */
+export function harnessAgentRelPath(
+  target: HarnessTargetId,
+  slug: string,
+): string | null {
+  switch (target) {
+    case 'codex':
+      return `.codex/agents/${slug}.toml`;
+    case 'copilot':
+      return `.github/agents/${slug}.agent.md`;
+    case 'cursor':
+      return `.cursor/agents/${slug}.md`;
+    case 'opencode':
+      return `.opencode/agent/${slug}.md`;
+    case 'claude':
+    case 'antigravity':
+    case 'vscode':
+      return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -413,8 +623,26 @@ export interface HarnessRemoveResult {
 /** One path the user has explicitly consented to repair. */
 export interface HarnessRepairBlockedPath {
   target: HarnessTargetId;
-  /** Workspace-relative POSIX path, exactly as it appears in `blocked`. */
+  /**
+   * Workspace-relative POSIX path, exactly as it appears in `blocked` or in
+   * {@link HarnessTargetHealth.keptLocalEdit}.
+   */
   relPath: string;
+  /**
+   * The strict approval fingerprint (content plus filesystem identity, from
+   * harness-sync's `approval-fingerprint.ts`) of what the user approved
+   * replacing — taken at approval time, never the synchronization hash
+   * (`hashFile`/`hashDir`) nor the manifest ownership hash. **Internal only**: recorded server-side
+   * when the item is offered and never accepted from a client
+   * (`harness:repairBlocked` strips it at its schema).
+   *
+   * Required for a `keptLocalEdit` path; optional for a blocked one. When it
+   * is present the repair re-digests the path under the workspace lock
+   * immediately before moving it, and any difference — edited again, deleted,
+   * recreated, now unreadable — leaves the path as it is with outcome
+   * `changed-since-approval`.
+   */
+  expectedDigest?: string;
 }
 
 /**
@@ -443,12 +671,13 @@ export interface HarnessRepairBlockedParams {
  *   and it could not be put back. The user's directory exists at
  *   {@link HarnessRepairPathResult.quarantinePath} and nowhere else, so that
  *   field is always populated for this outcome.
- * - `not-blocked` — the path is not in the reconciler's current blocked set.
- *   Refused, untouched. This is what stops the RPC being a general-purpose
- *   "move this directory" primitive.
- * - `not-a-path` — a blocked MCP fragment key (`.mcp.json#github`). It is a key
- *   inside a config file the user also writes, not a file, so there is nothing
- *   to move aside and this repair does not apply to it.
+ * - `not-blocked` — the path is not in the reconciler's current blocked set
+ *   (nor a kept local edit carrying an approval digest). Refused, untouched.
+ *   This is what stops the RPC being a general-purpose "move this directory"
+ *   primitive.
+ * - `changed-since-approval` — the path carried an approval digest and its
+ *   content no longer matches it (edited again, deleted, recreated or now
+ *   unreadable). Kept exactly as it is; nothing was moved or written.
  */
 export type HarnessRepairOutcome =
   | 'repaired'
@@ -456,7 +685,7 @@ export type HarnessRepairOutcome =
   | 'move-failed'
   | 'restore-failed'
   | 'not-blocked'
-  | 'not-a-path';
+  | 'changed-since-approval';
 
 /** Per-path outcome, one entry per requested path, in request order. */
 export interface HarnessRepairPathResult {

@@ -4,7 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { effectiveMachineCapabilities, PhaseDefinitionError, resolvePhaseDefinition } from '@ptah-extension/lane-routing';
 import {
+  ENHANCE_TIMEOUT_DEFAULT_MS,
+  ENHANCE_TIMEOUT_MAX_MS,
+  ENHANCE_TIMEOUT_MIN_MS,
+  formatSourceHash,
   PLATFORM_TOKENS,
   resolveMcpSessionWiring,
   type IMcpServerStatus,
@@ -12,7 +17,6 @@ import {
 } from '@ptah-extension/platform-core';
 import type {
   UserLayerMirrorService,
-  WriteEnhancedResult,
 } from '@ptah-extension/agent-generation';
 import {
   classifyThrownNetworkFailure,
@@ -30,8 +34,8 @@ import {
 } from './lanes/provider-network-backoffs';
 import type {
   SkillCandidateRow,
-  SkillSynthesisSettings,
   CandidateId,
+  EnhancementDraft,
 } from './types';
 import { unjudgedVerdictFields, unmeasuredGateFields } from './types';
 import {
@@ -39,14 +43,19 @@ import {
   SKILL_SYNTHESIS_TOKENS,
   USER_LAYER_MIRROR_SERVICE_TOKEN,
 } from './di/tokens';
-import { SkillCandidateStore } from './skill-candidate.store';
 import {
   SkillRegistryStore,
   type SkillRegistryKind,
 } from './skill-registry.store';
-import { SkillJudgeService } from './skill-judge.service';
-import { TrajectoryExtractor } from './trajectory-extractor';
-import { resolveJudgeModel } from './model-resolver';
+import {
+  MANUAL_PREVIEW_JUDGE_SETTINGS,
+  SkillJudgeService,
+  type JudgeGateSettings,
+} from './skill-judge.service';
+import { PROVIDER_AUTH_RESOLVER_TOKEN } from './di/tokens';
+import type { ILaneAuthResolver } from './lanes/lane-auth-resolver.port';
+import type { LaneAuthOverride } from './lanes/lane.types';
+import { resolveLaneModel } from './lanes/lane-resolver.service';
 import {
   SKILL_REPROPAGATION_TOKEN,
   type SkillRepropagationPort,
@@ -56,9 +65,17 @@ import {
   type SpecFindingsPort,
 } from './spec-findings.port';
 import type { SkillScorecardService } from './skill-scorecard.service';
-import type { AgentScorecard } from '@ptah-extension/shared';
-
-const ENHANCE_TIMEOUT_MS = 30_000;
+import {
+  SKILL_CLONE_MAIN_FILE,
+  phaseKindOfSkillCloneFile,
+  type AgentScorecard,
+  type SkillCloneFile,
+  type SkillClonePhaseFile,
+} from '@ptah-extension/shared';
+import {
+  SKILL_FILE_WRITER_TOKEN,
+  type SkillFileWriterPort,
+} from './skill-file-writer.port';
 /**
  * `generateCandidate`'s answer when the provider never answered, or a
  * background call was held by its open network back-off (TASK_2026_437 C14 f).
@@ -72,32 +89,10 @@ const PROVIDER_UNREACHABLE = Symbol('provider-unreachable');
  * stays bounded.
  */
 const MAX_SCORECARD_CHARS = 1200;
-/** Auto-enhancement cooldown after a successful enhancement. */
+/** Cooldown after a successful enhance. Enforced on manual preview and apply. */
 export const ENHANCE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-/** Minimum recorded invocations before a clone is auto-enhance eligible. */
+/** Invocation floor. Enforced on manual preview and apply. */
 export const MIN_INVOCATIONS_TO_ENHANCE = 5;
-/**
- * The MEASURED win rate at or above which auto-enhancement leaves a clone alone.
- *
- * A second eligibility input ALONGSIDE {@link MIN_INVOCATIONS_TO_ENHANCE}, not a
- * replacement for it: the invocation floor asks "is there enough usage to learn
- * from", this asks "is there anything left to fix". A clone winning 80 % of its
- * measured sessions is working, and spending a background LLM call to rewrite it
- * risks the regression more than it buys the improvement.
- *
- * ## `null` DOES NOT GATE
- *
- * An unmeasured clone (`winRate === null`) is NOT treated as a winner and NOT
- * treated as a loser — the invocation floor decides alone, exactly as it did
- * before this gate existed. That is why the check is written `=== null` first:
- * `winRate >= MAX` would let `null` through by accident today and `winRate ?? 1`
- * would block every unmeasured clone tomorrow. The mirror-image trap is `||`,
- * which turns a measured `0` — the clone most in need of enhancement — into
- * "unmeasured".
- */
-export const MAX_WIN_RATE_TO_AUTO_ENHANCE = 0.8;
-const MAX_TRAJECTORY_SESSIONS = 3;
-const TRAJECTORY_MIN_TURNS = 5;
 
 /**
  * How long a generated-but-unapplied proposal stays redeemable. Long enough to
@@ -108,18 +103,21 @@ export const PROPOSAL_TTL_MS = 15 * 60 * 1000;
 /** Hard cap on cached proposals; oldest is evicted first (insertion order). */
 export const MAX_CACHED_PROPOSALS = 20;
 
-/**
- * `userInitiated` (from `QueryOrigin`): a user is waiting, so the candidate and
- * judge calls skip the background-work governor. Independent of `manual` — a
- * manual CURATOR run sets it without `manual`, so it keeps the cooldowns.
- */
+/** Manual enhancement options. */
 export interface EnhanceOptions extends QueryOrigin {
-  /** Bypass the auto-enhance cooldown, invocation floor and win-rate skip. */
+  /** Required for manual proposal generation. */
   readonly manual?: boolean;
   readonly kind?: SkillRegistryKind;
+  /**
+   * The file of a skill clone to improve. Kind `skill` only; absent means
+   * `SKILL.md`. A phase file is checked with `resolvePhaseDefinition`.
+   */
+  readonly file?: SkillCloneFile;
 }
 
 export type EnhanceSkipReason =
+  | 'usage-stats-unavailable'
+  | 'paused'
   | 'missing-clone'
   | 'cooldown'
   | 'below-threshold'
@@ -128,13 +126,6 @@ export type EnhanceSkipReason =
   | 'no-change'
   | 'invalid-candidate'
   | 'judge-rejected'
-  /**
-   * The clone's MEASURED win rate is at or above
-   * {@link MAX_WIN_RATE_TO_AUTO_ENHANCE}. Distinct from `below-threshold`: that
-   * one means "not enough usage to learn from", this one means "enough usage,
-   * and it says the clone is already working". Unreachable from an unmeasured
-   * clone and unreachable from a manual run.
-   */
   | 'win-rate-sufficient'
   /**
    * The provider was unreachable (network-class failure), or its network
@@ -142,6 +133,11 @@ export type EnhanceSkipReason =
    * no write, no cooldown — the next pass retries.
    */
   | 'provider-unreachable'
+  /** A `file` other than `SKILL.md` was given for an agent or a command. */
+  | 'invalid-file'
+  /** This host has no write port for a phase file (`SKILL_FILE_WRITER_TOKEN`). */
+  | 'phase-write-unavailable'
+  | 'stale-proposal'
   | 'error';
 
 export interface EnhanceResult {
@@ -170,6 +166,8 @@ export interface EnhancementProposal {
   readonly proposalId: string;
   readonly slug: string;
   readonly kind: SkillRegistryKind;
+  /** The clone file this proposal replaces. `SKILL.md` for a file kind. */
+  readonly file: SkillCloneFile;
   readonly currentBody: string;
   readonly proposedBody: string;
   readonly judgeScore: number | null;
@@ -187,11 +185,13 @@ export interface GenerateProposalResult {
   proposed: boolean;
   slug: string;
   kind: SkillRegistryKind;
+  file: SkillCloneFile;
   currentBody: string | null;
   proposedBody: string | null;
   judgeScore: number | null;
   judgeReason: string | null;
   proposalId: string | null;
+  draft?: EnhancementDraft;
   skipReason?: EnhanceSkipReason;
 }
 
@@ -203,10 +203,32 @@ export interface ApplyProposalResult {
   judgeScore: number | null;
   judgeReason: string | null;
   historyTs: string | null;
+  /** Set when the write was refused. The cached proposal is left in place. */
+  skipReason?: EnhanceSkipReason;
 }
 
 /** Why a `proposalId` could not be redeemed. */
 export type ProposalRejectionCode = 'not-found' | 'expired' | 'mismatch';
+
+function safeGenerationError(error: unknown): {
+  errorName: string;
+  errorMessage: string;
+} {
+  if (!(error instanceof Error)) {
+    return { errorName: 'UnknownError', errorMessage: 'Non-Error thrown' };
+  }
+  const errorName = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+    ? error.name
+    : 'Error';
+  const errorMessage = error.message
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/(?:bearer|token|secret|password|api[_-]?key|authorization)\s*[:=]?\s*\S+/gi, '[credential]')
+    .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]+\b/g, '[credential]')
+    .replace(/["'`][^"'`]*["'`]/g, '[quoted value]')
+    .replace(/[A-Za-z0-9+/=_-]{32,}/g, '[value]')
+    .slice(0, 240);
+  return { errorName, errorMessage };
+}
 
 /**
  * Thrown by {@link SkillEnhancerService.applyProposal} when the id does not
@@ -214,6 +236,13 @@ export type ProposalRejectionCode = 'not-found' | 'expired' | 'mismatch';
  * surface this rather than silently regenerating — re-running the LLM would
  * apply a body the user never previewed.
  */
+/** A cached proposal may be written only when its stored score cleared the manual bar. */
+function proposalClearsJudge(score: number | null): boolean {
+  return (
+    score !== null && score >= MANUAL_PREVIEW_JUDGE_SETTINGS.minJudgeScore
+  );
+}
+
 export class ProposalNotFoundError extends Error {
   constructor(
     readonly code: ProposalRejectionCode,
@@ -240,14 +269,10 @@ export class SkillEnhancerService {
     private readonly workspaceProvider: IWorkspaceProvider,
     @inject(USER_LAYER_MIRROR_SERVICE_TOKEN)
     private readonly mirror: UserLayerMirrorService,
-    @inject(SKILL_SYNTHESIS_TOKENS.SKILL_CANDIDATE_STORE)
-    private readonly candidates: SkillCandidateStore,
     @inject(SKILL_SYNTHESIS_TOKENS.SKILL_REGISTRY_STORE)
     private readonly registry: SkillRegistryStore,
     @inject(SKILL_SYNTHESIS_TOKENS.SKILL_JUDGE_SERVICE)
     private readonly judge: SkillJudgeService,
-    @inject(TrajectoryExtractor)
-    private readonly trajectories: TrajectoryExtractor,
     @inject(INTERNAL_QUERY_SERVICE_TOKEN, { isOptional: true })
     private readonly internalQuery: IInternalQuery | null,
     @inject(SKILL_REPROPAGATION_TOKEN, { isOptional: true })
@@ -274,73 +299,39 @@ export class SkillEnhancerService {
      */
     @inject(SKILL_SYNTHESIS_TOKENS.NETWORK_BACKOFF, { isOptional: true })
     private readonly networkBackoffs: ProviderNetworkBackoffs | null = null,
+    /**
+     * Optional and LAST so positional construction in the specs keeps
+     * compiling. Absent ⇒ ride the active provider.
+     */
+    @inject(PROVIDER_AUTH_RESOLVER_TOKEN, { isOptional: true })
+    private readonly authResolver: ILaneAuthResolver | null = null,
+    /**
+     * Write port for one phase file of a skill clone. Optional and LAST, like
+     * the parameters above. Absent means a phase-file apply and a phase-file
+     * revert are refused (`phase-write-unavailable`).
+     */
+    @inject(SKILL_FILE_WRITER_TOKEN, { isOptional: true })
+    private readonly skillFileWriter: SkillFileWriterPort | null = null,
   ) {}
 
-  /**
-   * Two measured inputs, both of which must say "yes", plus the cooldown:
-   * enough recorded usage to learn from ({@link MIN_INVOCATIONS_TO_ENHANCE})
-   * and no measurement saying the clone is already winning
-   * ({@link MAX_WIN_RATE_TO_AUTO_ENHANCE}). An unmeasured clone is decided by
-   * the invocation floor alone — see {@link isAlreadyWinning}.
-   */
+  /** `true` when this host can write and revert one phase file. */
+  supportsPhaseFileWrites(): boolean {
+    return this.skillFileWriter !== null;
+  }
+
+  /** Automatic enhancement is retired; callers retain this compatibility seam. */
   isEligible(
-    slug: string,
-    settings: SkillSynthesisSettings,
-    kind: SkillRegistryKind = 'skill',
+    _slug: string,
+    _settings: JudgeGateSettings,
+    _kind: SkillRegistryKind = 'skill',
   ): boolean {
-    const stats = this.candidates.getInvocationStats(slug);
-    if (stats.total < MIN_INVOCATIONS_TO_ENHANCE) return false;
-    if (this.isWithinCooldown(slug, settings, kind)) return false;
-    return !this.isAlreadyWinning(slug);
-  }
-
-  /**
-   * `true` only when a MEASURED win rate is at or above
-   * {@link MAX_WIN_RATE_TO_AUTO_ENHANCE}.
-   *
-   * `null` (never measured) returns `false` — "we have no evidence this clone is
-   * fine", which leaves the decision exactly where it was before this gate. A
-   * measured `0` also returns `false`, and that is the case the `=== null` test
-   * exists to protect: it is the clone most worth enhancing, and any truthiness
-   * check on this number would file it under "unmeasured".
-   */
-  private isAlreadyWinning(slug: string): boolean {
-    const winRate = this.winRateFor(slug);
-    if (winRate === null) return false;
-    return winRate >= MAX_WIN_RATE_TO_AUTO_ENHANCE;
-  }
-
-  /**
-   * The clone's measured win rate, or `null` for "never measured".
-   *
-   * Fail-soft: a store failure reads as unmeasured, which withholds the gate
-   * rather than inventing a verdict — enhancement then falls back to the
-   * invocation floor alone.
-   */
-  private winRateFor(slug: string): number | null {
-    try {
-      const measured = this.candidates
-        .getWinRates()
-        .find((rate) => rate.slug === slug);
-      return measured ? measured.winRate : null;
-    } catch (error: unknown) {
-      // degradation-audit: optional-capability - Win rate is optional
-      // enhancement evidence; null withholds the measurement-based gate.
-      this.logger.warn(
-        '[skill-enhancer] win-rate read failed; treating as unmeasured',
-        {
-          slug,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
-      return null;
-    }
+    return false;
   }
 
   /**
    * Generate + judge an improvement WITHOUT touching disk.
    *
-   * Runs every gate the write path runs (eligibility, cooldown, generation,
+   * Runs generation,
    * judge verdict, frontmatter validation) and stops immediately before the
    * snapshot/write. A proposal that clears all gates is parked in the
    * in-memory cache and its opaque `proposalId` returned; redeem it with
@@ -348,14 +339,16 @@ export class SkillEnhancerService {
    */
   async generateProposal(
     slug: string,
-    settings: SkillSynthesisSettings,
+    settings: JudgeGateSettings,
     options: EnhanceOptions = {},
   ): Promise<GenerateProposalResult> {
     const kind: SkillRegistryKind = options.kind ?? 'skill';
+    const file: SkillCloneFile = options.file ?? SKILL_CLONE_MAIN_FILE;
     const base: GenerateProposalResult = {
       proposed: false,
       slug,
       kind,
+      file,
       currentBody: null,
       proposedBody: null,
       judgeScore: null,
@@ -364,29 +357,34 @@ export class SkillEnhancerService {
     };
 
     try {
+      if (kind !== 'skill' && file !== SKILL_CLONE_MAIN_FILE) {
+        return { ...base, skipReason: 'invalid-file' };
+      }
+      const phaseKind = phaseKindOfSkillCloneFile(file);
+      if (!options.manual) return { ...base, skipReason: 'paused' };
+      if (
+        this.workspaceProvider.getConfiguration<boolean>(
+          'ptah',
+          'skillSynthesis.enabled',
+        ) === false
+      ) {
+        return { ...base, skipReason: 'paused' };
+      }
       if (!this.internalQuery) {
         return { ...base, skipReason: 'no-internal-query' };
       }
 
-      const bodyPath = this.resolveBodyPath(kind, slug);
+      const bodyPath = this.resolveBodyPath(kind, slug, file);
       const currentBody = await this.readBody(bodyPath);
       if (currentBody === null) {
         return { ...base, skipReason: 'missing-clone' };
       }
 
-      const stats = this.candidates.getInvocationStats(slug);
-      if (!options.manual && stats.total < MIN_INVOCATIONS_TO_ENHANCE) {
-        return { ...base, skipReason: 'below-threshold' };
-      }
-      if (!options.manual && this.isWithinCooldown(slug, settings, kind)) {
-        return { ...base, skipReason: 'cooldown' };
-      }
-      // Last of the three auto-eligibility gates, and the only one that reads a
-      // measurement rather than a count: a clone that is measurably winning gets
-      // no background rewrite. Manual runs bypass it exactly as they bypass the
-      // invocation floor — the user asked.
-      if (!options.manual && this.isAlreadyWinning(slug)) {
-        return { ...base, skipReason: 'win-rate-sufficient' };
+      if (options.manual) {
+        const gate = this.manualEnhanceGate(kind, slug);
+        if (gate !== null) {
+          return { ...base, currentBody, skipReason: gate };
+        }
       }
 
       const cwd = this.resolveCwd();
@@ -394,16 +392,21 @@ export class SkillEnhancerService {
       // fallback) for skills/commands or when no graded/metric data exists.
       const scorecardBlock =
         kind === 'agent' ? this.buildAgentScorecardBlock(slug) : null;
+      const draftContext: {
+        model?: string;
+        evidence?: EnhancementDraft['evidence'];
+      } = {};
       const candidateBody = await this.generateCandidate(
         slug,
         currentBody,
-        settings,
         cwd,
         kind,
         scorecardBlock,
         // A user action (an RPC) skips the governor; the curator daemon's
         // automatic pass must yield to it (C14).
         skillQueryLane(options),
+        draftContext,
+        file,
       );
       if (candidateBody === PROVIDER_UNREACHABLE) {
         return { ...base, currentBody, skipReason: 'provider-unreachable' };
@@ -423,6 +426,19 @@ export class SkillEnhancerService {
         return { ...base, currentBody, skipReason: 'no-change' };
       }
 
+      const draft: EnhancementDraft = {
+        before: currentBody,
+        after: candidateBody,
+        sourceHash: formatSourceHash(currentBody),
+        evidence: draftContext.evidence ?? {
+          trajectory: '',
+          findings: '',
+          scorecard: '',
+        },
+        diff: this.draftDiff(currentBody, candidateBody),
+        model: draftContext.model ?? '',
+      };
+
       const decision = await this.judge.judge(
         this.synthRow(slug, currentBody),
         candidateBody,
@@ -436,6 +452,7 @@ export class SkillEnhancerService {
         ...base,
         currentBody,
         proposedBody: candidateBody,
+        draft,
         judgeScore: decision.score,
         judgeReason: decision.reason,
       };
@@ -443,26 +460,16 @@ export class SkillEnhancerService {
       /**
        * The judge reports; the threshold is applied HERE.
        *
-       * `scored` is the only status carrying a number, so it is the only one
-       * that can clear the bar. The other two are split by who asked:
-       *
-       *  - AUTOMATIC enhancement demands a genuine verdict. `unscored` (the
-       *    judge could not tell us) and `disabled` (no gate configured) both
-       *    stop it, which is the behaviour the pre-lane code got by testing
-       *    `reason === 'judge-verdict'` — except that it used to arrive here
-       *    with a fabricated `score: 10` attached.
-       *  - A MANUAL request is the user asking for this specific change, so
-       *    only an explicit low score refuses them.
+       * `scored` is the only status that can clear the bar. `unscored` and
+       * `disabled` are `judge-rejected` for a manual preview as well: a
+       * direct RPC does not skip the verdict.
        */
       const scoredPass =
         decision.status === 'scored' &&
         decision.score !== null &&
         decision.score >= settings.minJudgeScore;
-      const passedForWrite = options.manual
-        ? decision.status !== 'scored' || scoredPass
-        : scoredPass;
 
-      if (!passedForWrite) {
+      if (!scoredPass) {
         this.logger.info('[skill-enhancer] candidate not written', {
           slug,
           kind,
@@ -474,7 +481,11 @@ export class SkillEnhancerService {
         return { ...judged, skipReason: 'judge-rejected' };
       }
 
-      if (
+      if (phaseKind !== null) {
+        if (!this.isValidPhaseDefinition(slug, file, candidateBody, currentBody)) {
+          return { ...judged, skipReason: 'invalid-candidate' };
+        }
+      } else if (
         this.requiresFrontmatter(kind) &&
         !this.hasValidFrontmatter(candidateBody)
       ) {
@@ -501,6 +512,7 @@ export class SkillEnhancerService {
         proposalId: randomUUID(),
         slug,
         kind,
+        file,
         currentBody,
         proposedBody: candidateBody,
         judgeScore: decision.score,
@@ -514,7 +526,7 @@ export class SkillEnhancerService {
       this.logger.warn('[skill-enhancer] proposal generation failed', {
         slug,
         kind,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeGenerationError(error),
       });
       return { ...base, skipReason: 'error' };
     }
@@ -538,10 +550,44 @@ export class SkillEnhancerService {
     proposalId: string,
     origin: QueryOrigin = {},
   ): Promise<ApplyProposalResult> {
-    const proposal = this.takeProposal(kind, slug, proposalId);
+    const proposal = this.requireProposal(kind, slug, proposalId);
+    const gate = this.manualEnhanceGate(kind, slug);
+    if (gate !== null) {
+      return this.refusedApply(proposal, gate);
+    }
+    if (!proposalClearsJudge(proposal.judgeScore)) {
+      return this.refusedApply(proposal, 'judge-rejected');
+    }
+    const phaseFile = this.asPhaseFile(proposal.file);
+    if (phaseFile !== null) {
+      // A refused apply writes nothing: the old file stays and the cached
+      // proposal stays. The check runs again here because the cache is
+      // process memory and the contract is the gate for every phase write.
+      if (
+        !this.isValidPhaseDefinition(
+          proposal.slug,
+          phaseFile,
+          proposal.proposedBody,
+          proposal.currentBody,
+        )
+      ) {
+        return this.refusedApply(proposal, 'invalid-candidate');
+      }
+      if (!this.skillFileWriter) {
+        return this.refusedApply(proposal, 'phase-write-unavailable');
+      }
+    }
+    this.takeProposal(kind, slug, proposalId);
 
-    const written: WriteEnhancedResult =
-      proposal.kind === 'skill'
+    const written =
+      phaseFile !== null && this.skillFileWriter
+        ? await this.skillFileWriter.writeEnhancedSkillFile({
+            slug: proposal.slug,
+            file: phaseFile,
+            newBody: proposal.proposedBody,
+            expectedBodyHash: formatSourceHash(proposal.currentBody),
+          })
+        : proposal.kind === 'skill'
         ? await this.mirror.writeEnhancedSkill({
             slug: proposal.slug,
             newBody: proposal.proposedBody,
@@ -552,6 +598,10 @@ export class SkillEnhancerService {
             newBody: proposal.proposedBody,
             workspaceRoot: this.resolveAgentScope(),
           });
+
+    if ('stale' in written && written.stale === true) {
+      return this.refusedApply(proposal, 'stale-proposal');
+    }
 
     this.registry.markEnhanced(
       proposal.kind,
@@ -565,6 +615,7 @@ export class SkillEnhancerService {
     this.logger.info('[skill-enhancer] clone enhanced', {
       slug: proposal.slug,
       kind: proposal.kind,
+      file: proposal.file,
       judgeScore: proposal.judgeScore,
       judgeReason: proposal.judgeReason,
       historyTs: written.historyTs,
@@ -583,13 +634,11 @@ export class SkillEnhancerService {
   /**
    * One-shot enhancement: generate, judge, and write in a single pass.
    *
-   * Thin compose of {@link generateProposal} + {@link applyProposal} — the
-   * auto-enhance path and `skillSynthesis:enhanceNow` keep their exact prior
-   * behaviour, including fail-soft error handling.
+   * Thin compose of {@link generateProposal} + {@link applyProposal} for user actions.
    */
   async enhance(
     slug: string,
-    settings: SkillSynthesisSettings,
+    settings: JudgeGateSettings,
     options: EnhanceOptions = {},
   ): Promise<EnhanceResult> {
     const kind: SkillRegistryKind = options.kind ?? 'skill';
@@ -621,6 +670,14 @@ export class SkillEnhancerService {
           userInitiated: options.userInitiated,
         },
       );
+      if (!applied.applied) {
+        return {
+          ...base,
+          judgeScore: applied.judgeScore,
+          judgeReason: applied.judgeReason,
+          skipReason: applied.skipReason ?? 'error',
+        };
+      }
 
       return {
         changed: true,
@@ -663,11 +720,85 @@ export class SkillEnhancerService {
   }
 
   /**
-   * Resolve and consume a proposal, asserting it belongs to `(kind, slug)`.
-   * Removal happens before the write so a failed apply cannot be retried
-   * against a clone whose on-disk state is now unknown.
+   * The 5-use floor and the 24-hour cooldown. A thrown stats or registry
+   * read fails closed (`error`) and does not generate or write.
+   * `null` means the gate is open.
    */
-  private takeProposal(
+  private manualEnhanceGate(
+    kind: SkillRegistryKind,
+    slug: string,
+  ): EnhanceSkipReason | null {
+    let lastEnhancedAt: number | null;
+    try {
+      const row = this.registry.getBySlug(kind, slug);
+      lastEnhancedAt = row?.lastEnhancedAt ?? null;
+    } catch (error: unknown) {
+      // degradation-audit: reported - a registry failure refuses the enhance instead of guessing the cooldown
+      this.logger.warn('[skill-enhancer] enhance gate could not read the registry', {
+        slug,
+        kind,
+        ...safeGenerationError(error),
+      });
+      return 'error';
+    }
+
+    if (!this.scorecard) {
+      this.logger.warn('[skill-enhancer] enhance gate has no invocation stats', {
+        slug,
+        kind,
+      });
+      return 'usage-stats-unavailable';
+    }
+
+    let invocationCount: number;
+    try {
+      invocationCount = this.scorecard.getInvocationStats(
+        kind,
+        slug,
+        this.resolveAgentScope() ?? null,
+      ).invocationCount;
+    } catch (error: unknown) {
+      // degradation-audit: reported - a stats failure refuses the enhance instead of treating the clone as eligible
+      this.logger.warn('[skill-enhancer] enhance gate invocation stats failed', {
+        slug,
+        kind,
+        ...safeGenerationError(error),
+      });
+      return 'error';
+    }
+
+    if (
+      typeof invocationCount !== 'number' ||
+      invocationCount < MIN_INVOCATIONS_TO_ENHANCE
+    ) {
+      return 'below-threshold';
+    }
+    if (
+      typeof lastEnhancedAt === 'number' &&
+      lastEnhancedAt + ENHANCE_COOLDOWN_MS > Date.now()
+    ) {
+      return 'cooldown';
+    }
+    return null;
+  }
+
+  private refusedApply(
+    proposal: EnhancementProposal,
+    skipReason: EnhanceSkipReason,
+  ): ApplyProposalResult {
+    return {
+      applied: false,
+      slug: proposal.slug,
+      kind: proposal.kind,
+      judgeScore: proposal.judgeScore,
+      judgeReason: proposal.judgeReason,
+      historyTs: null,
+      skipReason,
+    };
+  }
+
+  /** Resolve a live proposal without consuming it. */
+  private requireProposal(
     kind: SkillRegistryKind,
     slug: string,
     proposalId: string,
@@ -680,6 +811,15 @@ export class SkillEnhancerService {
     if (proposal.kind !== kind || proposal.slug !== slug) {
       throw new ProposalNotFoundError('mismatch', proposalId);
     }
+    return proposal;
+  }
+
+  private takeProposal(
+    kind: SkillRegistryKind,
+    slug: string,
+    proposalId: string,
+  ): EnhancementProposal {
+    const proposal = this.requireProposal(kind, slug, proposalId);
     this.proposals.delete(proposalId);
     return proposal;
   }
@@ -694,14 +834,43 @@ export class SkillEnhancerService {
     historyTs: string,
     kind: SkillRegistryKind = 'skill',
     origin: QueryOrigin = {},
+    file: SkillCloneFile = SKILL_CLONE_MAIN_FILE,
   ): Promise<RevertEnhancementResult> {
-    try {
-      const result = await this.mirror.revert({
-        kind,
+    const refused: RevertEnhancementResult = {
+      reverted: false,
+      slug,
+      revertedFrom: historyTs,
+      newHistoryTs: null,
+    };
+    if (kind !== 'skill' && file !== SKILL_CLONE_MAIN_FILE) {
+      this.logger.warn('[skill-enhancer] revert refused: file on a file kind', {
         slug,
-        historyTs,
-        workspaceRoot: this.resolveAgentScope(),
+        kind,
       });
+      return refused;
+    }
+    const phaseFile = this.asPhaseFile(file);
+    if (phaseFile !== null && !this.skillFileWriter) {
+      this.logger.warn('[skill-enhancer] revert refused: no phase-file writer', {
+        slug,
+        file: phaseFile,
+      });
+      return refused;
+    }
+    try {
+      const result =
+        phaseFile !== null && this.skillFileWriter
+          ? await this.skillFileWriter.revertSkillFile({
+              slug,
+              file: phaseFile,
+              historyTs,
+            })
+          : await this.mirror.revert({
+              kind,
+              slug,
+              historyTs,
+              workspaceRoot: this.resolveAgentScope(),
+            });
       if (result.restored) {
         this.registry.markEnhanced(kind, slug, Date.now());
         await this.repropagate(slug, kind, origin);
@@ -717,6 +886,7 @@ export class SkillEnhancerService {
         slug,
         kind,
         historyTs,
+        file,
         error: error instanceof Error ? error.message : String(error),
       });
       return {
@@ -750,11 +920,60 @@ export class SkillEnhancerService {
     }
   }
 
-  private resolveBodyPath(kind: SkillRegistryKind, slug: string): string {
+  private resolveBodyPath(
+    kind: SkillRegistryKind,
+    slug: string,
+    file: SkillCloneFile = SKILL_CLONE_MAIN_FILE,
+  ): string {
     const roots = this.mirror.getUserLayerRoots(this.resolveAgentScope());
-    if (kind === 'skill') return join(roots.skills, slug, 'SKILL.md');
+    // `file` is one of the fixed `SKILL_CLONE_FILES` values (no `..`, no
+    // absolute path), so the join stays inside the clone folder.
+    if (kind === 'skill') return join(roots.skills, slug, ...file.split('/'));
     if (kind === 'agent') return join(roots.agents, `${slug}.md`);
     return join(roots.commands, `${slug}.md`);
+  }
+
+  private asPhaseFile(file: SkillCloneFile): SkillClonePhaseFile | null {
+    return file === SKILL_CLONE_MAIN_FILE ? null : file;
+  }
+
+  /**
+   * The phase contract check of a new phase text. It uses the same resolver
+   * as the orchestration runtime, so an apply never writes a phase file that
+   * a phase dispatch refuses to read.
+   */
+  private isValidPhaseDefinition(
+    slug: string,
+    file: SkillCloneFile,
+    body: string,
+    currentBody?: string,
+  ): boolean {
+    const phaseKind = phaseKindOfSkillCloneFile(file);
+    if (phaseKind === null) return true;
+    try {
+      const candidate = resolvePhaseDefinition(phaseKind, () => body).definition;
+      if (currentBody !== undefined) {
+        let baseline = effectiveMachineCapabilities({ kind: phaseKind, version: 1, machineCapabilities: [] });
+        try {
+          const current = resolvePhaseDefinition(phaseKind, () => currentBody).definition;
+          if (candidate.version < current.version) return false;
+          baseline = effectiveMachineCapabilities(current);
+        } catch (error: unknown) {
+          if (!(error instanceof PhaseDefinitionError)) throw error;
+          this.logger.warn('[skill-enhancer] current phase definition invalid; using legacy machine capabilities for repair', { slug, file, code: error.code });
+        }
+        const candidateCapabilities = effectiveMachineCapabilities(candidate);
+        if (baseline.some((capability) => !candidateCapabilities.includes(capability))) return false;
+      }
+      return true;
+    } catch (error: unknown) {
+      if (!(error instanceof PhaseDefinitionError)) throw error;
+      this.logger.warn(
+        '[skill-enhancer] phase candidate refused by the phase contract',
+        { slug, file, code: error.code },
+      );
+      return false;
+    }
   }
 
   private requiresFrontmatter(kind: SkillRegistryKind): boolean {
@@ -764,28 +983,94 @@ export class SkillEnhancerService {
   private async generateCandidate(
     slug: string,
     currentBody: string,
-    settings: SkillSynthesisSettings,
     cwd: string,
     kind: SkillRegistryKind,
     scorecardBlock: string | null,
     lane: string,
+    draftContext?: {
+      model?: string;
+      evidence?: EnhancementDraft['evidence'];
+    },
+    file: SkillCloneFile = SKILL_CLONE_MAIN_FILE,
   ): Promise<string | null | typeof PROVIDER_UNREACHABLE> {
+    const isPhaseFile = file !== SKILL_CLONE_MAIN_FILE;
     if (!this.internalQuery) return null;
     const backoff = this.networkBackoffs?.for(ACTIVE_PROVIDER_KEY) ?? null;
     // A background call waits out an open window; a user's call is never held.
     if (lane !== USER_ACTION_QUERY_LANE && (backoff?.remainingMs() ?? 0) > 0) {
       return PROVIDER_UNREACHABLE;
     }
-    const stats = this.candidates.getInvocationStats(slug);
-    const trajectorySignal = await this.collectTrajectorySignal(slug, cwd);
     const specFindings = await this.collectSpecFindings(slug);
-    const model = resolveJudgeModel(
-      settings.judgeModel,
+    if (draftContext) {
+      draftContext.evidence = {
+        trajectory: '',
+        findings: specFindings.slice(0, 1600),
+        scorecard: (scorecardBlock ?? '').slice(0, MAX_SCORECARD_CHARS),
+      };
+    }
+    const configuredTimeout = this.workspaceProvider.getConfiguration<number>(
+      'ptah',
+      'skills.enhancement.timeoutMs',
+    );
+    const timeoutMs =
+      typeof configuredTimeout === 'number' && Number.isFinite(configuredTimeout)
+      ? Math.min(
+          Math.max(configuredTimeout, ENHANCE_TIMEOUT_MIN_MS),
+          ENHANCE_TIMEOUT_MAX_MS,
+        )
+      : ENHANCE_TIMEOUT_DEFAULT_MS;
+
+    const enhancementProvider = (
+      this.workspaceProvider.getConfiguration<string>(
+        'ptah',
+        'skills.enhancement.provider',
+      ) ?? ''
+    ).trim();
+    const enhancementModel = this.workspaceProvider.getConfiguration<string>(
+      'ptah',
+      'skills.enhancement.model',
+    ) || 'inherit';
+    const model = resolveLaneModel(
+      {
+        id: 'judge',
+        provider: enhancementProvider,
+        model: enhancementModel === 'inherit' ? '' : enhancementModel,
+        defaultTier: 'haiku',
+        structuredOutput: 'sdk',
+        toolUse: 'none',
+        timeoutMs,
+        maxInputChars: 0,
+        maxPasses: 1,
+      },
+      'inherit',
       this.workspaceProvider,
     );
+    if (draftContext) draftContext.model = model;
 
-    const artifactLabel =
-      kind === 'agent'
+    let authOverride: LaneAuthOverride | undefined;
+    if (enhancementProvider && this.authResolver) {
+      try {
+        const resolvedAuth = await this.authResolver.resolve(
+          enhancementProvider,
+          'lane',
+        );
+        authOverride = resolvedAuth ?? undefined;
+      } catch {
+        // Auth errors can quote credentials, so the message is not logged.
+        this.logger.warn(
+          '[skill-enhancer] provider auth resolution failed; provider unreachable',
+          {
+            slug,
+            provider: enhancementProvider,
+          },
+        );
+        return PROVIDER_UNREACHABLE;
+      }
+    }
+
+    const artifactLabel = isPhaseFile
+      ? 'phase definition'
+      : kind === 'agent'
         ? 'agent definition'
         : kind === 'command'
           ? 'command prompt'
@@ -793,20 +1078,17 @@ export class SkillEnhancerService {
     const promptLines = [
       `You are improving an existing AI ${artifactLabel} based on real usage signal.`,
       `Rewrite it to be clearer, more actionable, and more robust against the observed failures.`,
-      ...this.bestPracticeGuidance(kind),
+      ...(isPhaseFile
+        ? this.phaseBestPracticeGuidance()
+        : this.bestPracticeGuidance(kind)),
     ];
-    if (this.requiresFrontmatter(kind)) {
+    if (!isPhaseFile && this.requiresFrontmatter(kind)) {
       promptLines.push(
         `Preserve the YAML frontmatter (name, description) unless it is clearly wrong — and if you touch the description, make sure it still states WHEN to use this ${artifactLabel}.`,
       );
     }
     promptLines.push(
       `Reply with ONLY the full improved ${artifactLabel} content — no commentary, no code fences.`,
-      ``,
-      `Usage stats: total=${stats.total}, succeeded=${stats.succeeded}, failed=${stats.failed}, distinctContexts=${stats.distinctContexts}.`,
-      ``,
-      `Recent trajectory signal:`,
-      trajectorySignal || '(none available)',
       ``,
       `Graded review findings (from orchestration specs — how this ${artifactLabel} actually performed):`,
       specFindings || '(none available)',
@@ -824,10 +1106,7 @@ export class SkillEnhancerService {
     const prompt = promptLines.join('\n');
 
     const abortController = new AbortController();
-    const timeoutHandle = setTimeout(
-      () => abortController.abort(),
-      ENHANCE_TIMEOUT_MS,
-    );
+    const timeoutHandle = setTimeout(() => abortController.abort(), timeoutMs);
     try {
       const handle = await this.internalQuery.execute({
         cwd,
@@ -837,6 +1116,7 @@ export class SkillEnhancerService {
         maxTurns: 1,
         lane,
         abortController,
+        auth: authOverride,
       });
       let collected = '';
       const network = new QueryNetworkObserver();
@@ -872,7 +1152,7 @@ export class SkillEnhancerService {
       }
       this.logger.warn('[skill-enhancer] candidate generation failed', {
         slug,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeGenerationError(error),
       });
       return null;
     } finally {
@@ -885,6 +1165,15 @@ export class SkillEnhancerService {
    * prompt so rewrites converge on well-formed artifacts rather than just
    * "more text". Mirrors the synthesis-time skill-creator guidance.
    */
+  private phaseBestPracticeGuidance(): string[] {
+    return [
+      `Best practices for a phase definition (orchestration phases/<kind>.md):`,
+      `- Keep the YAML frontmatter keys and values exactly as they are, including kind. A strict parser validates them.`,
+      `- Keep every existing level-2 section heading, in the same order. Improve only the text under the headings.`,
+      `- Write short imperative steps. Do not add new top-level sections.`,
+    ];
+  }
+
   private bestPracticeGuidance(kind: SkillRegistryKind): string[] {
     if (kind === 'agent') {
       return [
@@ -909,36 +1198,6 @@ export class SkillEnhancerService {
       `- Body is imperative procedural guidance only: concise steps, generalized (no workspace-specific paths or one-off details), no frontmatter duplication, no README/changelog prose.`,
       `- Match degrees of freedom to the task: exact steps where fragile, heuristics where multiple approaches are valid.`,
     ];
-  }
-
-  private async collectTrajectorySignal(
-    slug: string,
-    workspaceRoot: string,
-  ): Promise<string> {
-    const sessionIds = this.candidates.getRecentSessionsForSlug(
-      slug,
-      MAX_TRAJECTORY_SESSIONS,
-    );
-    const parts: string[] = [];
-    for (const sessionId of sessionIds) {
-      try {
-        const extracted = await this.trajectories.extract(
-          sessionId,
-          workspaceRoot,
-          TRAJECTORY_MIN_TURNS,
-        );
-        if (extracted) {
-          parts.push(extracted.canonicalText.slice(0, 1500));
-        }
-      } catch (error: unknown) {
-        this.logger.debug('[skill-enhancer] trajectory extract failed', {
-          slug,
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    return parts.join('\n\n---\n\n');
   }
 
   private async collectSpecFindings(slug: string): Promise<string> {
@@ -966,7 +1225,7 @@ export class SkillEnhancerService {
   private buildAgentScorecardBlock(slug: string): string | null {
     if (!this.scorecard) return null;
     try {
-      const card = this.scorecard.getScorecards([slug])[slug];
+      const card = this.scorecard.getScorecards([slug], this.resolveAgentScope() ?? null)[slug];
       if (!card || !this.hasScorecardData(card)) return null;
       return this.formatScorecardBlock(card).slice(0, MAX_SCORECARD_CHARS);
     } catch (error: unknown) {
@@ -1032,7 +1291,7 @@ export class SkillEnhancerService {
 
   private synthRow(slug: string, body: string): SkillCandidateRow {
     return {
-      id: slug as unknown as CandidateId,
+      id: slug as CandidateId,
       name: slug,
       description: this.extractDescription(body) || slug,
       bodyPath: '',
@@ -1072,16 +1331,6 @@ export class SkillEnhancerService {
     return match ? match[1].trim().replace(/^["']|["']$/g, '') : '';
   }
 
-  private isWithinCooldown(
-    slug: string,
-    _settings: SkillSynthesisSettings,
-    kind: SkillRegistryKind = 'skill',
-  ): boolean {
-    const row = this.registry.getBySlug(kind, slug);
-    if (!row || row.lastEnhancedAt === null) return false;
-    return Date.now() - row.lastEnhancedAt < ENHANCE_COOLDOWN_MS;
-  }
-
   private resolveCwd(): string {
     try {
       const root = this.workspaceProvider.getWorkspaceRoot();
@@ -1115,7 +1364,17 @@ export class SkillEnhancerService {
   private async readBody(filePath: string): Promise<string | null> {
     try {
       return await readFile(filePath, 'utf8');
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing clone body is null
+      // and the caller reports skipReason 'missing-clone'; other read failures
+      // are logged at warn and also return null.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT') {
+        this.logger.warn('[skill-enhancer] clone body could not be read', {
+          code,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
       return null;
     }
   }
@@ -1123,6 +1382,29 @@ export class SkillEnhancerService {
   private stripCodeFence(text: string): string {
     const fence = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/.exec(text.trim());
     return fence ? fence[1] : text;
+  }
+
+  private draftDiff(before: string, after: string): string {
+    const oldLines = before.split('\n');
+    const newLines = after.split('\n');
+    let prefix = 0;
+    while (
+      prefix < oldLines.length &&
+      prefix < newLines.length &&
+      oldLines[prefix] === newLines[prefix]
+    ) prefix++;
+    let suffix = 0;
+    while (
+      suffix < oldLines.length - prefix &&
+      suffix < newLines.length - prefix &&
+      oldLines[oldLines.length - 1 - suffix] ===
+        newLines[newLines.length - 1 - suffix]
+    ) suffix++;
+    const removed = oldLines.slice(prefix, oldLines.length - suffix)
+      .join('\n').slice(0, 4000).split('\n').map((line) => `-${line}`);
+    const added = newLines.slice(prefix, newLines.length - suffix)
+      .join('\n').slice(0, 4000).split('\n').map((line) => `+${line}`);
+    return [`@@ -${prefix + 1} +${prefix + 1} @@`, ...removed, ...added].join('\n');
   }
 }
 

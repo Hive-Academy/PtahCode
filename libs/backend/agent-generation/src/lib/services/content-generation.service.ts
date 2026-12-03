@@ -35,10 +35,11 @@ import type {
   MessageCompleteEvent,
 } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
-import type { ModelSettings } from '@ptah-extension/settings-core';
 import * as path from 'path';
 import { readFileSync } from 'fs';
+import { AGENT_GENERATION_TOKENS } from '../di/tokens';
+import type { AnalysisFreshnessService } from './analysis-freshness.service';
+import type { AnalysisStorageService } from './analysis-storage.service';
 import {
   IContentGenerationService,
   type ContentGenerationSdkConfig,
@@ -59,7 +60,17 @@ import {
   discoverPluginSkills,
   formatSkillsForPrompt,
 } from '@ptah-extension/agent-sdk';
-import type { InternalQueryService } from '@ptah-extension/agent-sdk';
+import type {
+  InternalQueryService,
+  IWorkspaceLlmResolver,
+  PluginLoaderService,
+  PluginSkillInfo,
+} from '@ptah-extension/agent-sdk';
+import { formatRubricRulesBlock } from './generation-prompt-rules';
+import { selectInvocablePluginSkills } from './invocable-plugin-skills';
+
+/** The plugin policy read the plugin-skill gate needs. */
+type PluginPolicyReader = Pick<PluginLoaderService, 'getEffectivePluginConfig'>;
 import type {
   SDKMessage,
   StreamEventEmitter,
@@ -140,15 +151,48 @@ export class ContentGenerationService implements IContentGenerationService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE)
     private readonly internalQueryService: InternalQueryService,
-    @inject(SETTINGS_TOKENS.MODEL_SETTINGS)
-    private readonly modelSettings: ModelSettings,
+    @inject(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER)
+    private readonly workspaceLlm: IWorkspaceLlmResolver,
     @inject(PLATFORM_TOKENS.MCP_SERVER_STATUS, { isOptional: true })
     private readonly mcpServerStatus: IMcpServerStatus | null = null,
     // Last, and defaulted, so the seventeen existing three-argument
-    // constructions in the spec keep compiling. tsyringe still resolves the
-    // registered `@injectable()` class from `design:paramtypes`; the default
-    // only applies to a hand-rolled `new`.
+    // constructions in the spec keep compiling.
+    //
+    // The `@inject` is REQUIRED and this comment used to say the opposite —
+    // that "tsyringe still resolves the registered `@injectable()` class from
+    // `design:paramtypes`; the default only applies to a hand-rolled `new`".
+    // That is false in the shipped app. `emitDecoratorMetadata` is off in
+    // tsconfig.base.json and esbuild does not implement it, so the Electron
+    // and CLI bundles carry no `design:paramtypes` at all. An undecorated
+    // position receives `undefined`, JavaScript then applies the default, and
+    // the container's registered instance is never consulted.
+    //
+    // That was not merely untidy. The default runs `new
+    // GeneratedSectionValidator()` with NO argument, so its own optional
+    // `FILE_SYSTEM_PROVIDER` stayed `null` and `checkCitedPaths` lost its disk
+    // probe (`canCheckByDisk === false`) in every packaged build. The probe is
+    // what lets a path the model genuinely opened pass when the analysis index
+    // does not happen to list it, so without it those sections were rejected
+    // and shipped the authored fallback instead — the exact regression the
+    // validator's own docs describe as already fixed.
+    //
+    // Specs are no guide here: tsconfig.spec.json sets
+    // `emitDecoratorMetadata: true`, so ts-jest injects a real validator while
+    // production did not.
+    @inject(GeneratedSectionValidator)
     private readonly sectionValidator: GeneratedSectionValidator = new GeneratedSectionValidator(),
+    @inject(AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE, {
+      isOptional: true,
+    })
+    private readonly freshness: AnalysisFreshnessService | null = null,
+    @inject(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+      isOptional: true,
+    })
+    private readonly analysisStorage: AnalysisStorageService | null = null,
+    // Source of the disabled-skill policy for the plugin-skill gate. Absent
+    // means the policy is unknown, so no plugin skill reaches the prompt.
+    @inject(SDK_TOKENS.SDK_PLUGIN_LOADER, { isOptional: true })
+    private readonly pluginPolicy: PluginPolicyReader | null = null,
   ) {}
 
   /**
@@ -222,13 +266,23 @@ export class ContentGenerationService implements IContentGenerationService {
       }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
+      const launchSnapshot = sdkConfig?.setupSnapshot;
+      const pairSuffix = launchSnapshot
+        ? ` (${launchSnapshot.providerId}/${launchSnapshot.model})`
+        : '';
       this.logger.error('Content generation failed', {
         templateId: template.id,
         error: errorMessage,
+        ...(launchSnapshot
+          ? {
+              provider: launchSnapshot.providerId,
+              model: launchSnapshot.model,
+            }
+          : {}),
       });
       return Result.err(
         new ContentGenerationError(
-          `Failed to generate content: ${errorMessage}`,
+          `Failed to generate content${pairSuffix}: ${errorMessage}`,
           'content',
           template.name,
           {
@@ -289,7 +343,7 @@ export class ContentGenerationService implements IContentGenerationService {
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     // The SAME text the prompt shows the model is what the validator mines for
     // citable paths. Anything else would reject a path the model was handed.
-    const analysisData = this.resolveAnalysisData(context, templateName);
+    const analysisData = await this.resolveAnalysisData(context, templateName);
     const pathIndex = this.sectionValidator.buildPathIndex(context.rootPath, [
       analysisData,
       ...context.relevantFiles.map((file) => file.relativePath),
@@ -327,9 +381,21 @@ export class ContentGenerationService implements IContentGenerationService {
         },
         required: ['sections'],
       };
-      const model =
-        sdkConfig?.model ??
-        (this.modelSettings.selectedModel.get() || 'default');
+      // When a launch-pinned Setup snapshot is supplied, dispatch with its
+      // exact model and isolated auth directly — never re-resolve via
+      // workspaceLlm, never honour sdkConfig.model, and never fall back to
+      // process-wide auth. Non-setup callers keep resolveForPath.
+      const setupSnapshot = sdkConfig?.setupSnapshot;
+      if (!setupSnapshot) {
+        this.logger.warn(
+          'Content generation is using the workspace model resolver without a Setup snapshot',
+        );
+      }
+      const { model, auth } =
+        setupSnapshot ??
+        (await this.workspaceLlm.resolveForPath(context.rootPath, {
+          requestedModel: sdkConfig?.model,
+        }));
       let systemPrompt = `You write the repository-specific half of a subagent instruction file. The other half — role, method, output contract — is already authored and stack-agnostic. Your sections tell the agent HOW THIS REPOSITORY DOES THINGS.
 
 WHAT A SECTION IS
@@ -337,11 +403,8 @@ WHAT A SECTION IS
 - Write for a reader six months from now. Every sentence must still be true after someone adds a directory, upgrades a dependency, or fixes the lint backlog.
 
 FORBIDDEN — these make the file wrong the week after it is written:
-- Counts of anything. No "15 libs", "22 tokens", "30 handlers", "three adapters".
-- Version numbers. Name the framework, never its version.
 - Percentages, coverage figures, error or warning tallies.
 - Dates, years, or any "as of" clause.
-- Inventories: do not list or summarise the directory tree, the lib set, or the dependency list.
 
 REQUIRED
 - Every bullet cites at least one concrete path, in backticks: \`path/to/thing.ts\`.
@@ -350,6 +413,8 @@ REQUIRED
 - Keep the section's "## " heading exactly as the template blueprint spells it, as the first line of your output.
 - If the evidence cannot carry the section — fewer than about six distinct claims you can each back with a path — return an empty string for that section. The authored fallback ships instead, which is the right outcome. Do not pad the section with general advice to reach a length.
 
+${formatRubricRulesBlock()}
+
 OUTPUT FORMAT
 - Return a JSON object with a "sections" property mapping each section ID to its markdown.
 - No wrapping markers and no code fences around the section itself.`;
@@ -357,13 +422,15 @@ OUTPUT FORMAT
       if (sdkConfig?.enhancedPromptContent) {
         systemPrompt += `\n\n--- Enhanced Project Guidance ---\n${sdkConfig.enhancedPromptContent}`;
       }
-      if (sdkConfig?.pluginPaths && sdkConfig.pluginPaths.length > 0) {
-        const skills = discoverPluginSkills(sdkConfig.pluginPaths);
-        if (skills.length > 0) {
-          systemPrompt += `\n\n## Available Plugin Skills\nThe generated agent rules should reference these skills where relevant:\n${formatSkillsForPrompt(
-            skills,
-          )}`;
-        }
+      const pluginSkills = await this.resolveInvocablePluginSkills(
+        templateName,
+        context.rootPath,
+        sdkConfig?.pluginPaths,
+      );
+      if (pluginSkills.length > 0) {
+        systemPrompt += `\n\n## Available Plugin Skills\nReference only skills relevant to this agent's role; every skill listed here is one this agent may invoke. When an available skill's description matches this role's work, the generated role instructions must name that skill by its exact id and say to load it before that work; never name a skill that is not in the list.\n${formatSkillsForPrompt(
+          pluginSkills,
+        )}`;
       }
       // Arm the timeout BEFORE execute() so the budget covers the queue wait
       // for a concurrency slot, not just the stream after the handle resolves.
@@ -382,6 +449,7 @@ OUTPUT FORMAT
         maxTurns: 25,
         abortController,
         outputFormat: { type: 'json_schema', schema: outputSchema },
+        ...(auth ? { auth } : {}),
       });
 
       let structuredOutput: unknown | null;
@@ -483,6 +551,12 @@ OUTPUT FORMAT
         'SDK content generation failed, using template fallback for all sections',
         {
           error: error instanceof Error ? error.message : String(error),
+          ...(sdkConfig?.setupSnapshot
+            ? {
+                provider: sdkConfig.setupSnapshot.providerId,
+                model: sdkConfig.setupSnapshot.model,
+              }
+            : {}),
         },
       );
     } finally {
@@ -499,6 +573,64 @@ OUTPUT FORMAT
       rejectedSections: warnings.length,
       tailoredSections: 0,
     };
+  }
+
+  /**
+   * The plugin skills the prompt may list for this agent type (rubric rule 8).
+   *
+   * Discovery runs only when plugin paths were supplied; the disabled-skill
+   * policy is read only when discovery found something to gate.
+   */
+  private async resolveInvocablePluginSkills(
+    agentType: string,
+    rootPath: string,
+    pluginPaths: readonly string[] | undefined,
+  ): Promise<PluginSkillInfo[]> {
+    if (!pluginPaths || pluginPaths.length === 0) return [];
+    const skills = discoverPluginSkills([...pluginPaths]);
+    if (skills.length === 0) return [];
+    const disabledSkillIds = await this.readDisabledSkillIds(rootPath);
+    const invocable = selectInvocablePluginSkills(
+      agentType,
+      skills,
+      disabledSkillIds,
+    );
+    if (invocable.length < skills.length) {
+      this.logger.debug('Plugin skills withheld from the generation prompt', {
+        agentType,
+        discovered: skills.length,
+        listed: invocable.length,
+        policyKnown: disabledSkillIds !== null,
+      });
+    }
+    return invocable;
+  }
+
+  /**
+   * The skills switched off for `rootPath` (workspace config over the global
+   * layer), or `null` when that policy cannot be read.
+   */
+  private async readDisabledSkillIds(
+    rootPath: string,
+  ): Promise<readonly string[] | null> {
+    if (!this.pluginPolicy) return null;
+    try {
+      const effective =
+        await this.pluginPolicy.getEffectivePluginConfig(rootPath);
+      return effective.config.disabledSkillIds;
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - an unreadable skill policy
+      // is answered as unknown, which lists no plugin skill in the prompt;
+      // generation itself proceeds and the authored half is unaffected.
+      this.logger.warn(
+        'Skill policy unreadable; no plugin skill is listed in the generation prompt',
+        {
+          rootPath,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return null;
+    }
   }
 
   /**
@@ -536,6 +668,7 @@ ${sectionDescriptions}
 4. No counts, no version numbers, no percentages, no dates, no directory inventories. A section containing any of them is discarded and the generic blueprint text ships instead.
 5. 8 to 15 lines per section. Prefer bullets over paragraphs.
 6. If a section's evidence supports fewer than about six distinct path-backed claims, return an empty string for that section. The authored blueprint text ships in its place, which is better than a padded section.
+7. When an available skill's description under Available Plugin Skills matches this role's work, the generated role instructions must name that skill by its exact id and say to load it before that work; never name a skill that is not in the list.
 
 Return a JSON object: { "sections": { "<sectionId>": "<markdown or empty string>", ... } }`;
   }
@@ -546,16 +679,50 @@ Return a JSON object: { "sections": { "<sectionId>": "<markdown or empty string>
    * The multi-phase files are richer and already role-filtered; the formatted
    * context summary is the fallback when the wizard did not run them.
    */
-  private resolveAnalysisData(
+  private async resolveAnalysisData(
     context: AgentProjectContext,
     templateName: string,
-  ): string {
+  ): Promise<string> {
     if (context.analysisDir) {
-      const phaseContext = this.readPhaseContextForRole(
-        context.analysisDir,
-        templateName,
-      );
-      if (phaseContext) return phaseContext;
+      try {
+        const status = await this.freshness?.getStatus(context.rootPath);
+        if (!status || !this.analysisStorage) {
+          this.logger.warn(
+            'ContentGenerationService: Analysis freshness unavailable; using gathered context',
+          );
+          return this.formatAnalysisData(context);
+        }
+        const freshDir = status.analysisDir
+          ? this.analysisStorage.resolveAuthorizedAnalysisDir(
+              context.rootPath,
+              status.analysisDir,
+            )
+          : null;
+        const requestedDir = this.analysisStorage.resolveAuthorizedAnalysisDir(
+          context.rootPath,
+          context.analysisDir,
+        );
+        if (status.state === 'fresh' && freshDir && requestedDir === freshDir) {
+          const phaseContext = this.readPhaseContextForRole(
+            freshDir,
+            templateName,
+          );
+          if (phaseContext) return phaseContext;
+        }
+        this.logger.warn(
+          'ContentGenerationService: Analysis unavailable or stale; using gathered context',
+        );
+      } catch (error) {
+        // degradation-audit: optional-capability - freshness failure uses gathered context.
+        this.logger.warn(
+          'ContentGenerationService: Analysis freshness unavailable',
+          {
+            errorName: error instanceof Error ? error.name : typeof error,
+            errorMessage:
+              error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
     }
     return this.formatAnalysisData(context);
   }
@@ -784,8 +951,7 @@ Return a JSON object: { "sections": { "<sectionId>": "<markdown or empty string>
   /**
    * What each registered section id is FOR, in the words the model needs.
    *
-   * The ids are role-assigned — a developer's template carries
-   * `FRAMEWORK_CONVENTIONS`, a reviewer's carries `REVIEW_FOCUS` — so the topic
+   * The ids are template-assigned. The topic
    * is the one place the prompt can say what a section of that name should
    * contain. Left to a de-kebabbed id ("Framework Conventions") the model wrote
    * whatever "conventions" suggested, which is how a lib census ended up under
@@ -806,8 +972,6 @@ Return a JSON object: { "sections": { "<sectionId>": "<markdown or empty string>
       'where tests live relative to the code they cover, how they are named and executed, what the harness provides, and the rules a new test has to follow to run at all',
     EXISTING_PATTERNS:
       'the patterns already established here that a new design must extend rather than replace — the established way to add a unit of behaviour, and the seams a change is expected to use',
-    REVIEW_FOCUS:
-      'what a reviewer of THIS repository looks at first: the conventions most often broken here, the boundaries most often crossed by accident, and the files where a mistake is expensive',
   };
 
   /**

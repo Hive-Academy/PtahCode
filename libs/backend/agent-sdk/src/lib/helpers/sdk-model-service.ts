@@ -12,6 +12,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { injectable, inject } from 'tsyringe';
 import { z } from 'zod';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
@@ -19,13 +20,28 @@ import {
   PLATFORM_TOKENS,
   type IStateStorage,
 } from '@ptah-extension/platform-core';
-import { AuthEnv, isDirectAnthropic } from '@ptah-extension/shared';
+import {
+  AuthEnv,
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
+  getProviderLiveModelCapabilities,
+  getAllAnthropicProviders,
+  isDirectAnthropic,
+  type ModelListFailureReason,
+  type ProviderProfile,
+} from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
+import type {
+  ClaudeAccountRoute,
+  ClaudeAccountNamedRoute,
+  ClaudeCertifiedLaunchContext,
+} from '@ptah-extension/auth-providers-tokens';
+import { certifiedNamedEnv } from './claude-certified-launch';
 import { ModelInfo } from '../types/sdk-types/claude-sdk.types';
 import { PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
 import { SdkModuleLoader } from './sdk-module-loader';
 import { OffThreadProcessSpawner } from './off-thread-process-spawner';
+import { ProfileModelCache } from './profile-model-cache';
 import type { IModelResolver, IAuthEnvProvider } from '../auth-env.port';
 
 /**
@@ -38,13 +54,36 @@ interface ApiModelEntry {
   createdAt: string;
 }
 
+/** A /v1/models read: the rows, or why there are none. */
+export type ApiModelsRead<T> =
+  | { readonly ok: true; readonly models: T[] }
+  | { readonly ok: false; readonly reason: ModelListFailureReason };
+
+/**
+ * Reason for a thrown /v1/models `fetch`: the `AbortSignal.timeout` rejection
+ * is a `TimeoutError`, undici reports a connection failure as a `TypeError`
+ * ("fetch failed"), and an unparsable body is a `SyntaxError`.
+ */
+function classifyApiModelsError(error: unknown): ModelListFailureReason {
+  // The timeout rejection is a DOMException, which is not an `Error`
+  // instance in every realm, so its name is read structurally.
+  const name =
+    error && typeof error === 'object'
+      ? (error as { name?: unknown }).name
+      : undefined;
+  if (name === 'TimeoutError' || name === 'AbortError') return 'timeout';
+  if (error instanceof SyntaxError) return 'bad-response';
+  if (error instanceof TypeError) return 'network';
+  return 'unexpected';
+}
+
 /** Valid tier names for model resolution */
 export type ModelTier = 'opus' | 'sonnet' | 'haiku' | 'default';
 
 /**
  * The only model values a third-party Anthropic-compatible provider can serve.
  *
- * Under a translation proxy (Codex, Copilot, OpenRouter, Moonshot, …) the SDK's
+ * Under a translation proxy (such as OpenRouter) the SDK's
  * `supportedModels()` still reports Anthropic-only ids it bundles natively —
  * e.g. `claude-fable-5[1m]` ("Fable") and `opus[1m]` ("Opus (1M context)").
  * Those are NOT tier aliases, so tier mapping leaves them untouched and they
@@ -142,10 +181,41 @@ export const ALL_TIER_ENV_KEYS: ReadonlyArray<keyof AuthEnv> = [
 ];
 
 /**
+ * Build the tier `_SUPPORTED_CAPABILITIES` env from the capabilities a
+ * provider declares for its live models (`liveModelCapabilities`).
+ *
+ * The runtime gates effort and thinking per model id and does not recognise
+ * non-Claude ids, so a provider must declare the capabilities itself. Writes a
+ * tier's key only when the tier has a model id and the provider declares a
+ * non-empty list; never a partial or guessed one, because the runtime treats
+ * the value as an allowlist. A provider that declares nothing gets no key.
+ *
+ * @param providerId - Registry provider ID (CLI lane entries resolve too)
+ * @param tiers - Resolved model id per tier (missing tiers are skipped)
+ * @returns The capability env keys to merge (empty when nothing is declared)
+ */
+export function buildTierCapabilityEnv(
+  providerId: string,
+  tiers: Partial<Record<EnvMappedTier, string>>,
+): AuthEnv {
+  const env: AuthEnv = {};
+  const capabilities = getProviderLiveModelCapabilities(providerId);
+  if (!capabilities || capabilities.length === 0) return env;
+  const value = capabilities.join(',');
+  for (const tier of Object.keys(
+    TIER_METADATA_ENV_VAR_MAP,
+  ) as EnvMappedTier[]) {
+    if (!tiers[tier]) continue;
+    env[TIER_METADATA_ENV_VAR_MAP[tier].capabilities] = value;
+  }
+  return env;
+}
+
+/**
  * Build tier env var defaults for SDK subprocess environments.
  *
  * Only applies to third-party Anthropic-compatible providers (OpenRouter,
- * Moonshot, Z.AI) where bare tier names in subagent subprocesses need to be
+ * Z.AI) where bare tier names in subagent subprocesses need to be
  * remapped to provider-specific model IDs via ANTHROPIC_DEFAULT_*_MODEL.
  *
  * For direct Anthropic (CLI or API key → api.anthropic.com), this returns an
@@ -174,6 +244,17 @@ export function buildTierEnvDefaults(authEnv: AuthEnv): Record<string, string> {
 /** Cache TTL for API models (5 minutes) */
 const API_MODELS_CACHE_TTL = 5 * 60 * 1000;
 
+/** Most `/v1/models` pages followed for one catalog read. */
+const MAX_API_MODELS_PAGES = 10;
+
+/**
+ * How old an in-memory catalog may be and still answer a live read
+ * (`getLive*`). The provider model-list chain saves what a live read returns
+ * with the current time, so an entry fetched long ago would be re-stamped as
+ * fresh; past this age the live read fetches again.
+ */
+const LIVE_READ_MAX_AGE_MS = 60 * 60 * 1000;
+
 /** Timeout for SDK bridge initialization when fetching supported models */
 const SDK_MODELS_TIMEOUT_MS = 15_000;
 
@@ -185,6 +266,7 @@ const SDK_MODELS_TIMEOUT_MS = 15_000;
  * changes it, and that arrives through {@link SdkModelService.clearCache}.
  */
 const NATIVE_MODELS_CACHE_KEY = 'native';
+const CATALOG_REVALIDATE_DELAY_MS = 10_000;
 
 /**
  * `IStateStorage` key holding the cross-boot copy of {@link
@@ -220,6 +302,7 @@ const persistedCatalogSchema = z
   .array(
     z.object({
       value: z.string().min(1),
+      resolvedModel: z.string().optional(),
       displayName: z.string(),
       description: z.string(),
       supportsEffort: z.boolean().optional(),
@@ -234,6 +317,25 @@ const persistedCatalogSchema = z
   .min(1);
 
 /**
+ * Version of one persisted entry. An entry with another version, without
+ * `origin: 'live'`, or older than {@link PERSISTED_CATALOG_MAX_AGE_MS} is
+ * ignored: it predates live-only lists or is too old to stand in for the
+ * account's catalog (the same rule as `provider.<id>.modelCatalog`).
+ */
+const PERSISTED_CATALOG_SCHEMA = 2;
+
+/** Vendors retire models; a saved catalog older than this is not served. */
+const PERSISTED_CATALOG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** One versioned entry: `{schema: 2, origin: 'live', savedAt, models}`. */
+const persistedRecordSchema = z.object({
+  schema: z.literal(PERSISTED_CATALOG_SCHEMA),
+  origin: z.literal('live'),
+  savedAt: z.number().finite(),
+  models: persistedCatalogSchema,
+});
+
+/**
  * The store itself: cache key → catalog, each entry validated separately.
  *
  * Kept as `unknown` values on purpose. Validating the whole store at once
@@ -242,6 +344,39 @@ const persistedCatalogSchema = z
  * that were never involved.
  */
 const persistedStoreSchema = z.record(z.string(), z.unknown());
+
+/** Ephemeral proxy ports change each boot, making their saved catalogs unreachable. */
+function isPersistableCatalogKey(key: string): boolean {
+  const baseUrl = key
+    .split('|')
+    .find((part) => part.startsWith('ANTHROPIC_BASE_URL='))
+    ?.slice('ANTHROPIC_BASE_URL='.length);
+  if (!baseUrl) return true;
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    // degradation-audit: optional-capability - a base URL that does not parse cannot be a dead loopback proxy key, so the key stays persistable.
+    return true;
+  }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'];
+  if (!loopback.includes(url.hostname.toLowerCase())) return true;
+  return getAllAnthropicProviders().some((provider) => {
+    try {
+      const registered = new URL(provider.baseUrl);
+      return (
+        loopback.includes(registered.hostname.toLowerCase()) &&
+        url.protocol === registered.protocol &&
+        url.port === registered.port &&
+        url.pathname.replace(/\/$/, '') ===
+          registered.pathname.replace(/\/$/, '')
+      );
+    } catch {
+      // degradation-audit: optional-capability - a registered provider URL that does not parse cannot match the key, so the compare skips it.
+      return false;
+    }
+  });
+}
 
 /**
  * The AuthEnv keys that change which catalog the SDK reports.
@@ -279,6 +414,22 @@ function hashSecret(value: string): string {
  */
 @injectable()
 export class SdkModelService {
+  private readonly profileModels = new ProfileModelCache();
+  private readonly revalidationTimers = new Map<string, NodeJS.Timeout>();
+  private readonly revalidatedKeys = new Set<string>();
+  private readonly accountModels = new Map<string, ModelInfo[]>();
+  private readonly accountEpochs = new Map<string, number>();
+  private readonly activeAccountReads = new Map<string, number>();
+  private readonly accountProbes = new Map<
+    string,
+    {
+      promise: Promise<ModelInfo[]>;
+      controller: AbortController;
+      refs: number;
+      identity: string;
+      epoch: number;
+    }
+  >();
   /**
    * Model lists from `supportedModels()`, keyed by {@link authFingerprint} —
    * plus {@link NATIVE_MODELS_CACHE_KEY} for the ambient Claude login.
@@ -290,6 +441,16 @@ export class SdkModelService {
    * credential, base URL or tier mapping misses by construction.
    */
   private readonly modelsCache = new Map<string, ModelInfo[]>();
+  /**
+   * Keys whose {@link modelsCache} entry was restored from the cross-boot
+   * store and not yet confirmed by a live fetch, with the `savedAt` of the
+   * saved entry. The live reads ({@link getLiveSupportedModels},
+   * {@link getLiveNativeClaudeModels}) do not answer from these entries, and
+   * every memory read drops one once it passes the 30-day limit.
+   */
+  private readonly restoredKeys = new Map<string, number>();
+  /** When each live (non-restored) {@link modelsCache} entry was fetched. */
+  private readonly liveFetchedAt = new Map<string, number>();
 
   /**
    * In-flight fetches, keyed the same way, so concurrent callers asking the
@@ -312,6 +473,14 @@ export class SdkModelService {
    */
   private cachedApiModels: ApiModelEntry[] | null = null;
   private apiModelsCacheTime = 0;
+  /**
+   * Bumped whenever {@link cachedApiModels} is cleared. A `/v1/models` read
+   * writes the unkeyed slot only when this is unchanged since it started, so
+   * a response for the previous credentials cannot land after an auth change
+   * cleared the slot. Separate from {@link cacheGeneration}, which would also
+   * discard the keyed catalogs an auth change keeps.
+   */
+  private apiModelsGeneration = 0;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -333,6 +502,203 @@ export class SdkModelService {
     @inject(PLATFORM_TOKENS.STATE_STORAGE, { isOptional: true })
     private readonly stateStorage?: IStateStorage,
   ) {}
+
+  /**
+   * Catalog for a named account route. Without a certified launch the catalog
+   * is unknown: `[]`, and no child is started (D-K), because only the launch
+   * proves which executable and env the account runs under.
+   */
+  private async getAccountModels(
+    route: ClaudeAccountNamedRoute,
+    signal: AbortSignal | undefined,
+    launch: ClaudeCertifiedLaunchContext | undefined,
+  ): Promise<ModelInfo[]> {
+    if (!launch || signal?.aborted) return [];
+    // Snapshot the admitted identity and launch before the first await.
+    route = { ...route };
+    const { executable, envDigest } = launch;
+    const identity = JSON.stringify([route.provider, route.routeFingerprint]);
+    const epoch = this.accountEpochs.get(identity);
+    if (epoch !== undefined && epoch > route.authEpoch) {
+      this.invalidateAccountRoute(route);
+      return [];
+    }
+    this.activeAccountReads.set(
+      identity,
+      (this.activeAccountReads.get(identity) ?? 0) + 1,
+    );
+    this.invalidateAccountRoute(route);
+    const generation = this.cacheGeneration;
+    const current = (): boolean =>
+      generation === this.cacheGeneration &&
+      this.accountEpochs.get(identity) === route.authEpoch;
+    try {
+      // The certified executable and env pin the catalog; `cwd` does not,
+      // because the probe reads no setting source.
+      const key = JSON.stringify([
+        identity,
+        route.routeRevision,
+        route.authEpoch,
+        executable.sdkExecutablePath,
+        executable.version,
+        envDigest,
+      ]);
+      const cached = this.accountModels.get(key);
+      if (cached) return cached;
+      let probe = this.accountProbes.get(key);
+      if (!probe) {
+        const controller = new AbortController();
+        const promise = this.probeAccountModels(route, launch, controller).then(
+          (models) => {
+            if (!current() || controller.signal.aborted) return [];
+            if (models.length > 0) {
+              this.accountModels.set(key, models);
+              if (this.accountModels.size > 64) {
+                const oldest = this.accountModels.keys().next().value;
+                if (oldest !== undefined) this.accountModels.delete(oldest);
+              }
+            }
+            return models;
+          },
+        );
+        probe = {
+          promise,
+          controller,
+          refs: 0,
+          identity,
+          epoch: route.authEpoch,
+        };
+        this.accountProbes.set(key, probe);
+      }
+      const shared = probe;
+      shared.refs++;
+      let onAbort: (() => void) | undefined;
+      try {
+        const models = await (signal
+          ? Promise.race([
+              shared.promise,
+              new Promise<ModelInfo[]>((resolve) => {
+                onAbort = () => resolve([]);
+                signal.addEventListener('abort', onAbort, { once: true });
+                if (signal.aborted) onAbort();
+              }),
+            ])
+          : shared.promise);
+        return current() && !signal?.aborted ? models : [];
+      } finally {
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
+        if (--shared.refs === 0) {
+          shared.controller.abort();
+          if (this.accountProbes.get(key) === shared)
+            this.accountProbes.delete(key);
+        }
+      }
+    } catch {
+      // degradation-audit: optional-capability - an empty list is the specified
+      // "catalog unknown" result for a named account; callers keep configured
+      // precedence. Control errors may contain account data, so never log them.
+      this.logger.debug('[SdkModelService] Named account catalog unavailable');
+      return [];
+    } finally {
+      const remaining = (this.activeAccountReads.get(identity) ?? 1) - 1;
+      if (remaining === 0) this.activeAccountReads.delete(identity);
+      else this.activeAccountReads.set(identity, remaining);
+      this.trimAccountEpochs();
+    }
+  }
+
+  /** Admission/auth lifecycle can advance an epoch without starting a probe. */
+  invalidateAccountRoute(route: ClaudeAccountNamedRoute): void {
+    const identity = JSON.stringify([route.provider, route.routeFingerprint]);
+    const epoch = Math.max(
+      this.accountEpochs.get(identity) ?? -1,
+      route.authEpoch,
+    );
+    this.accountEpochs.delete(identity);
+    this.accountEpochs.set(identity, epoch);
+    for (const probe of this.accountProbes.values()) {
+      if (probe.identity === identity && probe.epoch < route.authEpoch)
+        probe.controller.abort();
+    }
+    this.trimAccountEpochs();
+  }
+
+  // Active reads may temporarily exceed the cap; trim again when they settle.
+  private trimAccountEpochs(): void {
+    for (const identity of this.accountEpochs.keys()) {
+      if (this.accountEpochs.size <= 128) break;
+      if (!this.activeAccountReads.has(identity))
+        this.accountEpochs.delete(identity);
+    }
+  }
+
+  private async probeAccountModels(
+    route: ClaudeAccountNamedRoute,
+    launch: ClaudeCertifiedLaunchContext,
+    controller: AbortController,
+  ): Promise<ModelInfo[]> {
+    let query:
+      | ReturnType<Awaited<ReturnType<SdkModuleLoader['getQueryFunction']>>>
+      | undefined;
+    const processController = new AbortController();
+    let onAbort: (() => void) | undefined;
+    const timer = setTimeout(() => controller.abort(), SDK_MODELS_TIMEOUT_MS);
+    try {
+      // Throws a refusal when the launch no longer matches the route; the
+      // catch below turns that into the unknown catalog before any spawn.
+      const env = certifiedNamedEnv(route, launch);
+      if (env['ANTHROPIC_AUTH_TOKEN'] === CODEX_PROXY_TOKEN_PLACEHOLDER) {
+        this.logger.warn(
+          '[SdkModelService] Skipping a stale Codex proxy model probe',
+        );
+        return [];
+      }
+      const cancelled = new Promise<null>((resolve) => {
+        onAbort = () => resolve(null);
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        if (controller.signal.aborted) onAbort();
+      });
+      const factory = await Promise.race([
+        this.moduleLoader.getQueryFunction(),
+        cancelled,
+      ]);
+      if (!factory || controller.signal.aborted) return [];
+      query = factory({
+        prompt: (async function* () {})(),
+        options: {
+          abortController: processController,
+          cwd: launch.cwd,
+          pathToClaudeCodeExecutable: launch.executable.sdkExecutablePath,
+          // Control-only probe: do not load user/project hooks or auth helpers.
+          settingSources: [],
+          settings: PTAH_DISABLE_SDK_AUTO_MEMORY,
+          strictMcpConfig: true,
+          mcpServers: {},
+          skills: [],
+          env,
+          spawnClaudeCodeProcess: (options) =>
+            this.processSpawner.spawn(options),
+        },
+      });
+      const models = await Promise.race([query.supportedModels(), cancelled]);
+      return !controller.signal.aborted && Array.isArray(models) ? models : [];
+    } catch {
+      // degradation-audit: optional-capability - a failed or timed-out control
+      // probe yields the specified empty "catalog unknown" list; no inference.
+      this.logger.debug('[SdkModelService] Named account control probe failed');
+      return [];
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort);
+      try {
+        query?.close();
+      } catch {
+        this.logger.debug('[SdkModelService] Named account probe close failed');
+      } finally {
+        processController.abort();
+      }
+    }
+  }
 
   /**
    * Identity of the auth the SDK bridge would be spawned under: the active auth
@@ -378,14 +744,22 @@ export class SdkModelService {
    * - claudeCli  → query.supportedModels() directly (tier slots: opus/sonnet/haiku)
    * - apiKey     → /v1/models API directly (full versioned model IDs)
    * - thirdParty → query.supportedModels() + tier mapping to provider model IDs
+   *
+   * A named `route` probes only under its certified `launch` (env, `cwd`,
+   * executable); without one the result is `[]` and no child starts.
    */
-  async getSupportedModels(): Promise<ModelInfo[]> {
+  async getSupportedModels(
+    route?: ClaudeAccountRoute,
+    signal?: AbortSignal,
+    launch?: ClaudeCertifiedLaunchContext,
+  ): Promise<ModelInfo[]> {
+    if (route?.kind === 'named') {
+      return this.getAccountModels(route, signal, launch);
+    }
     const key = this.authFingerprint();
 
-    const cached = this.modelsCache.get(key);
-    if (cached && cached.length > 0) {
-      return cached;
-    }
+    const cached = this.memoryCatalog(key);
+    if (cached) return cached;
 
     const inFlight = this.pendingModels.get(key);
     if (!inFlight) {
@@ -404,6 +778,38 @@ export class SdkModelService {
     }
 
     return this.startFetch(key, () => this.fetchSupportedModelsInternal(key));
+  }
+
+  /** Probe the same isolated auth environment used to launch a workspace session. */
+  async getModelsForProviderProfile(
+    profile: ProviderProfile,
+  ): Promise<ModelInfo[]> {
+    return this.profileModels.get(profile, () =>
+      this.probeProviderProfile(profile),
+    );
+  }
+
+  private async probeProviderProfile(
+    profile: ProviderProfile,
+  ): Promise<ModelInfo[]> {
+    const env = profile.authEnv;
+    if (
+      isDirectAnthropic(env) &&
+      !env.ANTHROPIC_API_KEY &&
+      !env.ANTHROPIC_AUTH_TOKEN
+    ) {
+      return this.getNativeClaudeModels();
+    }
+    if (isDirectAnthropic(env) && env.ANTHROPIC_API_KEY) {
+      const apiModels = await this.fetchModelsViaApi(env);
+      return apiModels.length > 0
+        ? apiModels
+        : this.fetchModelsViaSdk(env, true);
+    }
+    const models = await this.fetchModelsViaSdk(env, true);
+    return isDirectAnthropic(env)
+      ? models
+      : this.applyTierMapping(models, env, true);
   }
 
   /**
@@ -445,8 +851,47 @@ export class SdkModelService {
       return false;
     }
     this.modelsCache.set(key, models);
+    this.restoredKeys.delete(key);
+    this.liveFetchedAt.set(key, Date.now());
     this.persistCatalog(key, models);
     return true;
+  }
+
+  /**
+   * The in-memory catalog for `key`, or `null`. A restored entry that has
+   * passed the 30-day limit since its fetch is dropped here and reads as a
+   * miss, so an unconfirmed saved catalog cannot outlive the rule in memory.
+   */
+  private memoryCatalog(key: string): ModelInfo[] | null {
+    const cached = this.modelsCache.get(key);
+    if (!cached || cached.length === 0) return null;
+    const savedAt = this.restoredKeys.get(key);
+    if (
+      savedAt !== undefined &&
+      Date.now() - savedAt > PERSISTED_CATALOG_MAX_AGE_MS
+    ) {
+      this.modelsCache.delete(key);
+      this.restoredKeys.delete(key);
+      return null;
+    }
+    return cached;
+  }
+
+  /**
+   * The in-memory catalog for `key` when a live read may hand it out: fetched
+   * live (not restored) within {@link LIVE_READ_MAX_AGE_MS}.
+   */
+  private liveMemoryCatalog(key: string): ModelInfo[] | null {
+    const cached = this.modelsCache.get(key);
+    if (!cached || cached.length === 0 || this.restoredKeys.has(key))
+      return null;
+    const fetchedAt = this.liveFetchedAt.get(key);
+    if (
+      fetchedAt === undefined ||
+      Date.now() - fetchedAt > LIVE_READ_MAX_AGE_MS
+    )
+      return null;
+    return cached;
   }
 
   /**
@@ -464,30 +909,109 @@ export class SdkModelService {
   private restorePersistedCatalog(key: string): ModelInfo[] | null {
     const entry = this.readPersistedEntry(key);
     if (!entry) return null;
-    this.modelsCache.set(key, entry);
+    this.modelsCache.set(key, entry.models);
+    this.restoredKeys.set(key, entry.savedAt);
     this.logger.debug(
       '[SdkModelService] Restored model catalog from persisted store',
-      { models: entry.length },
+      { models: entry.models.length },
     );
-    return entry;
+    // Each restore path (`getSupportedModels`, `getNativeClaudeModels`,
+    // `hasCachedModels`) must start the one revalidation of this key.
+    this.scheduleCatalogRevalidation(key);
+    return entry.models;
   }
 
-  private readPersistedEntry(key: string): ModelInfo[] | null {
+  private scheduleCatalogRevalidation(key: string): void {
+    if (this.revalidatedKeys.has(key)) return;
+    this.revalidatedKeys.add(key);
+    const timer = setTimeout(() => {
+      this.revalidationTimers.delete(key);
+      void this.revalidateCatalog(key);
+    }, CATALOG_REVALIDATE_DELAY_MS);
+    timer.unref();
+    this.revalidationTimers.set(key, timer);
+  }
+
+  private async revalidateCatalog(key: string): Promise<void> {
+    try {
+      // Inside the try on purpose: the timer call site drops the returned
+      // promise (`void this.revalidateCatalog(key)`), so a throw from
+      // `authFingerprint()` outside the try would reject with no handler.
+      if (key !== NATIVE_MODELS_CACHE_KEY && this.authFingerprint() !== key)
+        return;
+      const generation = this.cacheGeneration;
+      const models =
+        key === NATIVE_MODELS_CACHE_KEY
+          ? await this.fetchModelsViaSdk(NATIVE_CLAUDE_AUTH_ENV)
+          : await this.fetchSupportedModelsInternal(key, false);
+      if (
+        generation !== this.cacheGeneration ||
+        (key !== NATIVE_MODELS_CACHE_KEY && this.authFingerprint() !== key) ||
+        models.length === 0
+      )
+        return;
+      const previous = this.modelsCache.get(key);
+      const savedPrevious = persistedCatalogSchema.safeParse(previous);
+      const savedLive = persistedCatalogSchema.safeParse(models);
+      if (
+        savedPrevious.success &&
+        savedLive.success &&
+        isDeepStrictEqual(savedPrevious.data, savedLive.data)
+      ) {
+        // Confirmed live; the saved entry keeps its `savedAt`, so it still
+        // ages out 30 days after the fetch that wrote it.
+        this.restoredKeys.delete(key);
+        this.liveFetchedAt.set(key, Date.now());
+        this.logger.debug(
+          '[SdkModelService] Revalidated model catalog unchanged',
+        );
+        return;
+      }
+      this.modelsCache.set(key, models);
+      this.restoredKeys.delete(key);
+      this.liveFetchedAt.set(key, Date.now());
+      this.persistCatalog(key, models);
+      const pairs = (rows: ModelInfo[] | undefined) =>
+        rows?.map(({ value, displayName }) => ({ value, displayName })) ?? [];
+      this.logger.info('[SdkModelService] Revalidated model catalog changed', {
+        old: pairs(previous),
+        new: pairs(models),
+      });
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - saved catalog remains usable when refresh fails.
+      this.logger.warn('[SdkModelService] Model catalog revalidation failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private readPersistedEntry(
+    key: string,
+  ): { models: ModelInfo[]; savedAt: number } | null {
+    if (!isPersistableCatalogKey(key)) return null;
     if (!this.stateStorage) return null;
     const store = this.readPersistedStore();
     if (!store || !(key in store)) return null;
 
-    const parsed = persistedCatalogSchema.safeParse(store[key]);
+    const parsed = persistedRecordSchema.safeParse(store[key]);
     if (!parsed.success) {
       // Ignored, not repaired: a partially valid catalog is a wrong answer,
-      // while a miss is one fetch. The entry is left in place — the next
+      // while a miss is one fetch. An unstamped entry (an older release's
+      // bare row array) lands here too. The entry is left in place — the next
       // successful fetch for this key overwrites it.
       this.logger.warn(
         '[SdkModelService] Ignoring a malformed persisted model catalog',
       );
       return null;
     }
-    return parsed.data;
+    if (Date.now() - parsed.data.savedAt > PERSISTED_CATALOG_MAX_AGE_MS) {
+      this.logger.debug(
+        '[SdkModelService] Ignoring a persisted model catalog that is too old',
+        { savedAt: parsed.data.savedAt },
+      );
+      return null;
+    }
+    return { models: parsed.data.models, savedAt: parsed.data.savedAt };
   }
 
   private readPersistedStore(): Record<string, unknown> | null {
@@ -519,11 +1043,20 @@ export class SdkModelService {
    */
   private persistCatalog(key: string, models: ModelInfo[]): void {
     const storage = this.stateStorage;
-    if (!storage || models.length === 0) return;
+    if (!storage || models.length === 0 || !isPersistableCatalogKey(key))
+      return;
 
     const next = this.readPersistedStore() ?? {};
+    for (const storedKey of Object.keys(next)) {
+      if (!isPersistableCatalogKey(storedKey)) delete next[storedKey];
+    }
     delete next[key];
-    next[key] = models;
+    next[key] = {
+      schema: PERSISTED_CATALOG_SCHEMA,
+      origin: 'live',
+      savedAt: Date.now(),
+      models,
+    };
 
     const keys = Object.keys(next);
     for (const stale of keys.slice(
@@ -570,19 +1103,27 @@ export class SdkModelService {
    * report the ACTIVE provider's catalog — e.g. Codex models while a Codex
    * translation proxy owns `ANTHROPIC_BASE_URL`.
    *
+   * A named `route` follows {@link getSupportedModels}: certified `launch`
+   * required, `[]` without one.
+   *
    * @returns ModelInfo[] from the native login, empty array on failure
    */
-  async getNativeClaudeModels(): Promise<ModelInfo[]> {
+  async getNativeClaudeModels(
+    route?: ClaudeAccountRoute,
+    signal?: AbortSignal,
+    launch?: ClaudeCertifiedLaunchContext,
+  ): Promise<ModelInfo[]> {
+    if (route?.kind === 'named') {
+      return this.getAccountModels(route, signal, launch);
+    }
     // Already on the native login — the normal path fetches the same list and
     // shares its cache.
     if (isDirectAnthropic(this.authEnv) && !this.authEnv.ANTHROPIC_API_KEY) {
       return this.getSupportedModels();
     }
 
-    const cached = this.modelsCache.get(NATIVE_MODELS_CACHE_KEY);
-    if (cached && cached.length > 0) {
-      return cached;
-    }
+    const cached = this.memoryCatalog(NATIVE_MODELS_CACHE_KEY);
+    if (cached) return cached;
 
     const inFlight = this.pendingModels.get(NATIVE_MODELS_CACHE_KEY);
     if (inFlight) {
@@ -592,44 +1133,114 @@ export class SdkModelService {
     const restored = this.restorePersistedCatalog(NATIVE_MODELS_CACHE_KEY);
     if (restored) return restored;
 
-    return this.startFetch(NATIVE_MODELS_CACHE_KEY, async () => {
-      const generation = this.cacheGeneration;
-      const models = await this.fetchModelsViaSdk(NATIVE_CLAUDE_AUTH_ENV);
-      if (models.length > 0) {
-        this.cacheModels(NATIVE_MODELS_CACHE_KEY, generation, models);
-      }
-      return models;
-    });
+    return this.startFetch(NATIVE_MODELS_CACHE_KEY, () =>
+      this.fetchNativeModels(),
+    );
+  }
+
+  /**
+   * The active identity's catalog from a live fetch, never from the
+   * cross-boot store.
+   *
+   * For the provider model-list chain (`ProviderModelsService`), which saves
+   * every list a fetcher returns as live with a fresh timestamp. A restored
+   * entry handed to it would be re-saved as fresh and escape the 30-day rule,
+   * so this read fetches instead of answering from a restored entry. An entry
+   * fetched live this boot (or confirmed by the revalidation) is served from
+   * memory, and an in-flight fetch is joined.
+   *
+   * @returns live rows; `[]` when every source failed (the chain then reports
+   *   its own persisted list)
+   */
+  async getLiveSupportedModels(): Promise<ModelInfo[]> {
+    const key = this.authFingerprint();
+    const cached = this.liveMemoryCatalog(key);
+    if (cached) return cached;
+    const models = await (this.pendingModels.get(key) ??
+      this.startFetch(key, () => this.fetchSupportedModelsInternal(key)));
+    // The answer belongs to the identity the read started under. When the
+    // active auth moved while it ran, the caller would publish it for the new
+    // identity, so it gets nothing instead.
+    if (this.authFingerprint() !== key) {
+      this.logger.debug(
+        '[SdkModelService] Discarding a live catalog read that outlived its auth identity',
+      );
+      return [];
+    }
+    return models;
+  }
+
+  /**
+   * {@link getNativeClaudeModels} from a live fetch, never from the
+   * cross-boot store. Same contract as {@link getLiveSupportedModels}.
+   */
+  async getLiveNativeClaudeModels(): Promise<ModelInfo[]> {
+    if (isDirectAnthropic(this.authEnv) && !this.authEnv.ANTHROPIC_API_KEY) {
+      return this.getLiveSupportedModels();
+    }
+    const key = NATIVE_MODELS_CACHE_KEY;
+    const cached = this.liveMemoryCatalog(key);
+    if (cached) return cached;
+    const inFlight = this.pendingModels.get(key);
+    if (inFlight) return inFlight;
+    return this.startFetch(key, () => this.fetchNativeModels());
+  }
+
+  private async fetchNativeModels(): Promise<ModelInfo[]> {
+    const generation = this.cacheGeneration;
+    const models = await this.fetchModelsViaSdk(NATIVE_CLAUDE_AUTH_ENV);
+    if (models.length > 0) {
+      this.cacheModels(NATIVE_MODELS_CACHE_KEY, generation, models);
+    }
+    return models;
   }
 
   private async fetchSupportedModelsInternal(
     cacheKey: string,
+    persist = true,
   ): Promise<ModelInfo[]> {
     const generation = this.cacheGeneration;
     const { authMethod } = this.authProvider.resolveActiveAuth();
+    // `this.authEnv` is mutated in place by the auth strategies. The cache
+    // key was taken from it in this same tick, so the probe, the tier mapping
+    // and the key describe one identity only if they all read this snapshot.
+    const env: AuthEnv = { ...this.authEnv };
 
     this.logger.info('[SdkModelService] Fetching models', {
       authMethod,
-      hasApiKey: !!this.authEnv.ANTHROPIC_API_KEY,
-      hasBaseUrl: !!this.authEnv.ANTHROPIC_BASE_URL,
+      hasApiKey: !!env.ANTHROPIC_API_KEY,
+      hasBaseUrl: !!env.ANTHROPIC_BASE_URL,
     });
 
     let models: ModelInfo[];
 
     if (authMethod === 'claudeCli') {
-      models = await this.fetchModelsViaSdk();
+      models = await this.fetchModelsViaSdk(env);
     } else if (authMethod === 'apiKey') {
-      models = await this.fetchModelsForApiKey();
+      models = await this.fetchModelsForApiKey(env);
     } else {
-      const sdkModels = await this.fetchModelsViaSdk();
-      models = sdkModels.length > 0 ? this.applyTierMapping(sdkModels) : [];
+      const sdkModels = await this.fetchModelsViaSdk(env);
+      models =
+        sdkModels.length > 0 ? this.applyTierMapping(sdkModels, env) : [];
     }
 
     if (models.length > 0) {
       const isDegradedApiKeyFallback =
         authMethod === 'apiKey' &&
         models.every((m) => !m.value.startsWith('claude-'));
-      if (!isDegradedApiKeyFallback) {
+      if (!persist && isDegradedApiKeyFallback) {
+        // The only persist=false caller is `revalidateCatalog`, which writes
+        // any non-empty result into the cache AND the persisted store. The
+        // persist guard above exists so this degraded list is never saved;
+        // handing it to the revalidation would replace a good restored
+        // catalog with the tier slots. An empty result is ignored there.
+        this.logger.warn(
+          '[SdkModelService] Discarding the degraded API-key fallback on the revalidation path',
+          { authMethod },
+        );
+        return [];
+      }
+      if (persist && !isDegradedApiKeyFallback) {
         this.cacheModels(cacheKey, generation, models);
       }
       this.logger.info('[SdkModelService] Models resolved', {
@@ -654,7 +1265,7 @@ export class SdkModelService {
    * API key auth: try /v1/models first (full versioned list), fall back to
    * SDK tier slots. No tier mapping — Anthropic native auth, IDs are valid as-is.
    */
-  private async fetchModelsForApiKey(): Promise<ModelInfo[]> {
+  private async fetchModelsForApiKey(env: AuthEnv): Promise<ModelInfo[]> {
     const apiModels = await this.fetchModelsViaApi();
     if (apiModels.length > 0) {
       this.logger.info('[SdkModelService] Models from /v1/models API', {
@@ -665,7 +1276,7 @@ export class SdkModelService {
     this.logger.warn(
       '[SdkModelService] /v1/models failed for API key auth, trying SDK',
     );
-    return await this.fetchModelsViaSdk();
+    return await this.fetchModelsViaSdk(env);
   }
 
   /**
@@ -677,13 +1288,19 @@ export class SdkModelService {
    *
    * Only called for authMethod === 'thirdParty'. Never called for claudeCli or apiKey.
    */
-  private applyTierMapping(models: ModelInfo[]): ModelInfo[] {
+  private applyTierMapping(
+    models: ModelInfo[],
+    env: AuthEnv = this.authEnv,
+    profileProbe = false,
+  ): ModelInfo[] {
     this.logger.info('[SdkModelService] applyTierMapping (third-party)', {
       count: models.length,
-      rawValues: models.map((m) => ({
-        value: m.value,
-        displayName: m.displayName,
-      })),
+      ...(!profileProbe && {
+        rawValues: models.map((m) => ({
+          value: m.value,
+          displayName: m.displayName,
+        })),
+      }),
     });
     const seen = new Set<string>();
     const normalized: ModelInfo[] = [];
@@ -698,8 +1315,8 @@ export class SdkModelService {
       }
       isDefault = raw === 'default';
       const resolvedValue = isDefault
-        ? this.resolveModelId('opus')
-        : this.resolveModelId(m.value);
+        ? this.resolveModelId('opus', env, profileProbe)
+        : this.resolveModelId(m.value, env, profileProbe);
       if (!isDefault) {
         if (seen.has(resolvedValue)) continue;
         seen.add(resolvedValue);
@@ -714,7 +1331,7 @@ export class SdkModelService {
     if (dropped.length > 0) {
       this.logger.info(
         '[SdkModelService] applyTierMapping: dropped Anthropic-only models the provider cannot serve',
-        { dropped },
+        profileProbe ? { droppedCount: dropped.length } : { dropped },
       );
     }
 
@@ -767,7 +1384,14 @@ export class SdkModelService {
    */
   private async fetchModelsViaSdk(
     authEnv: AuthEnv = this.authEnv,
+    profileProbe = false,
   ): Promise<ModelInfo[]> {
+    if (authEnv.ANTHROPIC_AUTH_TOKEN === CODEX_PROXY_TOKEN_PLACEHOLDER) {
+      this.logger.warn(
+        '[SdkModelService] Skipping a stale Codex proxy model probe',
+      );
+      return [];
+    }
     const cliJsPath = await this.moduleLoader.getCliJsPath();
     if (!cliJsPath) {
       this.logger.warn(
@@ -822,7 +1446,16 @@ export class SdkModelService {
       const onStderr = (data: string): void => {
         stderrLines.push(data);
         if (data.includes('[ERROR]')) {
-          this.logger.error(`[SdkModelService] Bridge stderr: ${data.trim()}`);
+          if (profileProbe) {
+            this.logger.error(
+              '[SdkModelService] Profile bridge stderr',
+              new Error('SDK bridge reported an error'),
+            );
+          } else {
+            this.logger.error(
+              `[SdkModelService] Bridge stderr: ${data.trim()}`,
+            );
+          }
         }
       };
 
@@ -834,6 +1467,14 @@ export class SdkModelService {
           pathToClaudeCodeExecutable: cliJsPath,
           settingSources,
           settings: PTAH_DISABLE_SDK_AUTO_MEMORY,
+          // The probe only asks for the model list, so it loads no MCP server
+          // and no skill. Without these it started every server and listed every
+          // skill the user's config declares, including ones the capability
+          // policy turned off, just to answer `supportedModels()`
+          // (TASK_2026_560, C5).
+          strictMcpConfig: true,
+          mcpServers: {},
+          skills: [],
           env,
           stderr: onStderr,
           spawnClaudeCodeProcess: (spawnOptions) =>
@@ -861,7 +1502,11 @@ export class SdkModelService {
         this.logger.warn(
           '[SdkModelService] SDK returned empty models',
           stderrLines.length > 0
-            ? { stderr: stderrLines.slice(-5).join('\n') }
+            ? {
+                stderr: profileProbe
+                  ? '[redacted]'
+                  : stderrLines.slice(-5).join('\n'),
+              }
             : undefined,
         );
         return [];
@@ -869,7 +1514,9 @@ export class SdkModelService {
 
       this.logger.info('[SdkModelService] Fetched supported models from SDK', {
         count: models.length,
-        models: models.map((m) => `${m.value}: ${m.displayName}`),
+        ...(!profileProbe && {
+          models: models.map((m) => `${m.value}: ${m.displayName}`),
+        }),
       });
 
       return models;
@@ -880,7 +1527,11 @@ export class SdkModelService {
 
       this.logger.error(
         '[SdkModelService] SDK supportedModels() failed (will try /v1/models API next)',
-        error instanceof Error ? error : new Error(String(error)),
+        profileProbe
+          ? new Error('Profile model probe failed')
+          : error instanceof Error
+            ? error
+            : new Error(String(error)),
       );
       return [];
     } finally {
@@ -898,9 +1549,9 @@ export class SdkModelService {
    *
    * @returns ModelInfo[] converted from API models, empty array on failure
    */
-  private async fetchModelsViaApi(): Promise<ModelInfo[]> {
+  private async fetchModelsViaApi(envOverride?: AuthEnv): Promise<ModelInfo[]> {
     try {
-      const apiModels = await this.fetchApiModels();
+      const apiModels = await this.fetchApiModels(envOverride);
       if (apiModels.length === 0) return [];
       const models: ModelInfo[] = apiModels.map((m) => ({
         value: m.id,
@@ -922,7 +1573,11 @@ export class SdkModelService {
       // (SDK tier slots), and the exhausted chain warns for itself.
       this.logger.warn(
         '[SdkModelService] /v1/models API fallback also failed',
-        error instanceof Error ? error : new Error(String(error)),
+        envOverride
+          ? new Error('Profile API model probe failed')
+          : error instanceof Error
+            ? error
+            : new Error(String(error)),
       );
       return [];
     }
@@ -935,34 +1590,64 @@ export class SdkModelService {
    * supportedModels() doesn't expose.
    *
    * Skipped for:
-   * - Local proxy providers (127.0.0.1) — Copilot/Codex proxies may not implement /v1/models
+   * - Local proxy providers (127.0.0.1) — translation proxies may not implement /v1/models
    * - Missing auth credentials
    *
    * @returns Array of ApiModelEntry, or empty array on failure/skip
    */
-  async fetchApiModels(): Promise<ApiModelEntry[]> {
+  async fetchApiModels(envOverride?: AuthEnv): Promise<ApiModelEntry[]> {
+    const read = await this.readApiModels(envOverride);
+    return read.ok ? read.models : [];
+  }
+
+  /**
+   * /v1/models for the active direct-Anthropic API key, with the reason when
+   * it fails. For the provider model-list chain: a refused key must surface
+   * as `auth-rejected`, never as an empty list that sends the caller on to
+   * the SDK tier aliases (which the chain would then save as live).
+   */
+  async getLiveApiModels(): Promise<ApiModelsRead<ModelInfo>> {
+    const read = await this.readApiModels();
+    if (!read.ok) return read;
+    return {
+      ok: true,
+      models: read.models.map((m) => ({
+        value: m.id,
+        displayName: m.displayName,
+        description: '',
+      })),
+    };
+  }
+
+  /** {@link fetchApiModels} with the failure reason kept. */
+  private async readApiModels(
+    envOverride?: AuthEnv,
+  ): Promise<ApiModelsRead<ApiModelEntry>> {
     if (
+      !envOverride &&
       this.cachedApiModels &&
       Date.now() - this.apiModelsCacheTime < API_MODELS_CACHE_TTL
     ) {
-      return this.cachedApiModels;
+      return { ok: true, models: this.cachedApiModels };
     }
-    const baseUrl = this.authEnv.ANTHROPIC_BASE_URL;
+    const env = envOverride ?? this.authEnv;
+    const generation = this.apiModelsGeneration;
+    const baseUrl = env.ANTHROPIC_BASE_URL;
     if (baseUrl && baseUrl.includes('127.0.0.1')) {
       this.logger.debug(
         '[SdkModelService] Skipping /v1/models for local proxy',
       );
-      return [];
+      return { ok: false, reason: 'no-live-source' };
     }
-    const apiKey = this.authEnv.ANTHROPIC_API_KEY;
-    const authToken = this.authEnv.ANTHROPIC_AUTH_TOKEN;
+    const apiKey = env.ANTHROPIC_API_KEY;
+    const authToken = env.ANTHROPIC_AUTH_TOKEN;
     if (!apiKey && !authToken) {
       this.logger.debug('[SdkModelService] No auth credentials for /v1/models');
-      return [];
+      return { ok: false, reason: 'no-key' };
     }
 
     try {
-      const url = `${baseUrl || 'https://api.anthropic.com'}/v1/models?limit=100`;
+      const endpoint = `${baseUrl || 'https://api.anthropic.com'}/v1/models`;
       const headers: Record<string, string> = {
         'anthropic-version': '2023-06-01',
       };
@@ -973,60 +1658,109 @@ export class SdkModelService {
         headers['Authorization'] = `Bearer ${authToken}`;
       }
 
-      const response = await fetch(url, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(5000),
+      // Follow `last_id` until `has_more` is false: one page is not the
+      // catalog. An empty or repeated cursor would restart the listing.
+      const rows: unknown[] = [];
+      const followed = new Set<string>();
+      let afterId: string | undefined;
+      for (let page = 1; ; page++) {
+        const url = new URL(endpoint);
+        url.searchParams.set('limit', '100');
+        if (afterId) url.searchParams.set('after_id', afterId);
+        const response = await fetch(url.toString(), {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(5000),
+        });
+
+        if (!response.ok) {
+          this.logger.warn(
+            `[SdkModelService] /v1/models returned ${response.status}`,
+            { status: response.status },
+          );
+          return {
+            ok: false,
+            reason:
+              response.status === 401 || response.status === 403
+                ? 'auth-rejected'
+                : 'http-error',
+          };
+        }
+
+        const body: unknown = await response.json();
+        const envelope =
+          body && typeof body === 'object' && !Array.isArray(body)
+            ? (body as Record<string, unknown>)
+            : undefined;
+        const pageRows = envelope?.['data'];
+        if (!Array.isArray(pageRows)) {
+          this.logger.warn('[SdkModelService] /v1/models returned no data');
+          return { ok: false, reason: 'bad-response' };
+        }
+        rows.push(...pageRows);
+        if (envelope?.['has_more'] !== true) break;
+        const lastId = envelope['last_id'];
+        if (
+          typeof lastId !== 'string' ||
+          lastId.length === 0 ||
+          followed.has(lastId) ||
+          page >= MAX_API_MODELS_PAGES
+        ) {
+          this.logger.warn(
+            '[SdkModelService] /v1/models pagination cannot continue',
+            { page },
+          );
+          return { ok: false, reason: 'bad-response' };
+        }
+        followed.add(lastId);
+        afterId = lastId;
+      }
+
+      const models: ApiModelEntry[] = rows.flatMap((row) => {
+        if (!row || typeof row !== 'object') return [];
+        const m = row as Record<string, unknown>;
+        const id = m['id'];
+        if (typeof id !== 'string' || !id.startsWith('claude-')) return [];
+        const displayName = m['display_name'];
+        const createdAt = m['created_at'];
+        return [
+          {
+            id,
+            displayName:
+              typeof displayName === 'string' && displayName ? displayName : id,
+            createdAt: typeof createdAt === 'string' ? createdAt : '',
+          },
+        ];
       });
-
-      if (!response.ok) {
-        this.logger.warn(
-          `[SdkModelService] /v1/models returned ${response.status}`,
-          { status: response.status },
-        );
-        return [];
-      }
-
-      const body = (await response.json()) as {
-        data?: Array<{
-          id: string;
-          display_name?: string;
-          created_at?: string;
-          type?: string;
-        }>;
-      };
-
-      if (!body.data || !Array.isArray(body.data)) {
-        this.logger.warn('[SdkModelService] /v1/models returned no data');
-        return [];
-      }
-      const models: ApiModelEntry[] = body.data
-        .filter((m) => m.id.startsWith('claude-'))
-        .map((m) => ({
-          id: m.id,
-          displayName: m.display_name || m.id,
-          createdAt: m.created_at || '',
-        }));
-
-      this.cachedApiModels = models;
-      this.apiModelsCacheTime = Date.now();
 
       this.logger.info('[SdkModelService] Fetched models from /v1/models API', {
-        total: body.data.length,
+        total: rows.length,
         claudeModels: models.length,
-        ids: models.map((m) => m.id),
+        ...(!envOverride && { ids: models.map((m) => m.id) }),
       });
 
-      return models;
+      if (models.length === 0) return { ok: false, reason: 'empty' };
+
+      // An auth change cleared the slot while this read ran: these rows
+      // belong to the previous credentials, so they are not cached.
+      if (!envOverride && generation === this.apiModelsGeneration) {
+        this.cachedApiModels = models;
+        this.apiModelsCacheTime = Date.now();
+      }
+      return { ok: true, models };
     } catch (error) {
-      // degradation-audit: optional-capability - /v1/models is an optional
-      // catalog source reached over the network; [] is the same answer as a
-      // response with no data and sends the caller to the SDK source.
+      // degradation-audit: reported - the failure is returned as a classified
+      // reason (callers that treat /v1/models as optional map it to []); the
+      // raw error stays in this warn log.
       this.logger.warn(
         '[SdkModelService] Failed to fetch /v1/models',
-        error instanceof Error ? error : new Error(String(error)),
+        envOverride
+          ? new Error('Profile API model probe failed')
+          : error instanceof Error
+            ? error
+            : new Error(String(error)),
       );
-      return [];
+      return { ok: false, reason: classifyApiModelsError(error) };
     }
   }
 
@@ -1053,11 +1787,17 @@ export class SdkModelService {
    * that the global provider remaps) would be resolved against the wrong
    * provider's tier env vars. Omitted callers keep the global behavior.
    */
-  resolveModelId(model: string, envOverride?: AuthEnv): string {
+  resolveModelId(
+    model: string,
+    envOverride?: AuthEnv,
+    profileProbe = false,
+  ): string {
     const resolved = this.modelResolver.resolve(model, envOverride);
     if (resolved !== model) {
       this.logger.debug(
-        `[SdkModelService] Resolved '${model}' → '${resolved}' via ModelResolver`,
+        profileProbe
+          ? '[SdkModelService] Resolved profile model via ModelResolver'
+          : `[SdkModelService] Resolved '${model}' → '${resolved}' via ModelResolver`,
       );
     }
     return resolved;
@@ -1072,8 +1812,7 @@ export class SdkModelService {
    */
   hasCachedModels(): boolean {
     const key = this.authFingerprint();
-    const cached = this.modelsCache.get(key);
-    if (cached && cached.length > 0) return true;
+    if (this.memoryCatalog(key)) return true;
     // A persisted catalog is just as free as an in-memory one, and answering
     // `false` beside one would send the pre-flight into a spawn it does not
     // need. Restoring here is the same read the next `getSupportedModels()`
@@ -1089,8 +1828,18 @@ export class SdkModelService {
    * {@link invalidateForAuthChange}.
    */
   clearCache(): void {
+    this.profileModels.clear();
     this.cacheGeneration++;
+    for (const timer of this.revalidationTimers.values()) clearTimeout(timer);
+    this.revalidationTimers.clear();
+    this.revalidatedKeys.clear();
+    this.accountModels.clear();
+    this.accountEpochs.clear();
+    for (const probe of this.accountProbes.values()) probe.controller.abort();
+    this.accountProbes.clear();
     this.modelsCache.clear();
+    this.restoredKeys.clear();
+    this.liveFetchedAt.clear();
     this.pendingModels.clear();
     this.clearApiModelsCache();
     // The persisted copy goes with it. `clearCache()` is the "I have no idea
@@ -1134,6 +1883,7 @@ export class SdkModelService {
    * the commonest thing a user does between two boots (TASK_2026_383 11.1).
    */
   invalidateForAuthChange(): void {
+    this.profileModels.clear();
     this.clearApiModelsCache();
     this.logger.debug(
       '[SdkModelService] Auth-scoped model caches invalidated (per-identity catalogs kept)',
@@ -1143,5 +1893,6 @@ export class SdkModelService {
   private clearApiModelsCache(): void {
     this.cachedApiModels = null;
     this.apiModelsCacheTime = 0;
+    this.apiModelsGeneration++;
   }
 }

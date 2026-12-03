@@ -2,11 +2,46 @@ import {
   discoverAuthorizationServer,
   discoverAuthServerMetadata,
   parseResourceMetadataChallenge,
+  parseScopeChallenge,
   registerClient,
+  selectAuthorizationScope,
   OAuthDiscoveryError,
   OAUTH_DISCOVERY_ERROR_NAME,
+  OAuthTimeoutError,
+  OAUTH_TIMEOUT_ERROR_NAME,
+  withRequestTimeout,
   type FetchLike,
 } from './mcp-oauth-metadata';
+import {
+  HIGGSFIELD_AS,
+  HIGGSFIELD_AS_PATH_INSERT,
+  HIGGSFIELD_AS_ROOT,
+  HIGGSFIELD_AUTHORIZE,
+  HIGGSFIELD_CHALLENGE,
+  HIGGSFIELD_MCP_URL,
+  HIGGSFIELD_PRM_URL,
+  HIGGSFIELD_RESOURCE_SCOPE,
+  higgsfieldFetch,
+} from './__fixtures__/higgsfield-oauth.fixture';
+
+/**
+ * A request that never answers on its own and settles only when its signal
+ * aborts, which is how the real `fetch` behaves against a silent server.
+ * `AbortSignal.timeout` runs on Node's internal timers, which Jest's fake
+ * timers do not drive, so the timeout specs use real timers with small bounds.
+ */
+function hangingFetch(seen: string[]): FetchLike {
+  return (url, init) => {
+    seen.push(url);
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason),
+        { once: true },
+      );
+    });
+  };
+}
 
 function jsonResp(body: unknown, ok = true, status = 200) {
   return {
@@ -86,7 +121,7 @@ describe('discoverAuthorizationServer', () => {
       'https://mcp.example.com/mcp',
       fetchImpl,
     );
-    expect(result).toBe('https://auth.example.com');
+    expect(result.authorizationServer).toBe('https://auth.example.com');
   });
 
   it('falls back to the server origin when PRM is absent', async () => {
@@ -95,7 +130,7 @@ describe('discoverAuthorizationServer', () => {
       'https://mcp.example.com/mcp',
       fetchImpl,
     );
-    expect(result).toBe('https://mcp.example.com');
+    expect(result.authorizationServer).toBe('https://mcp.example.com');
   });
 
   it('reads the RFC 9728 path form first (Smithery shape)', async () => {
@@ -104,7 +139,7 @@ describe('discoverAuthorizationServer', () => {
       'https://server.smithery.ai/hubspot/mcp',
       smitheryFetch(seen),
     );
-    expect(result).toBe('https://auth.smithery.ai/hubspot');
+    expect(result.authorizationServer).toBe('https://auth.smithery.ai/hubspot');
     // The path form is tried BEFORE the root document, which Smithery 404s.
     expect(seen[0]).toBe(SMITHERY_PRM_PATH);
   });
@@ -126,9 +161,11 @@ describe('discoverAuthorizationServer', () => {
       'https://mcp.hubspot.com',
       fetchImpl,
     );
-    expect(result).toBe('https://mcp.hubspot.com');
+    expect(result.authorizationServer).toBe('https://mcp.hubspot.com');
+    // The document first, then the server's own 401 for its challenge scope.
     expect(seen).toEqual([
       'https://mcp.hubspot.com/.well-known/oauth-protected-resource',
+      'https://mcp.hubspot.com',
     ]);
   });
 
@@ -152,7 +189,7 @@ describe('discoverAuthorizationServer', () => {
       'https://hubspot.run.tools/mcp',
       fetchImpl,
     );
-    expect(result).toBe('https://auth.smithery.ai/hubspot');
+    expect(result.authorizationServer).toBe('https://auth.smithery.ai/hubspot');
   });
 
   it('falls back to the origin when the challenge document names no auth server', async () => {
@@ -169,7 +206,7 @@ describe('discoverAuthorizationServer', () => {
       'https://mcp.example.com/mcp',
       fetchImpl,
     );
-    expect(result).toBe('https://mcp.example.com');
+    expect(result.authorizationServer).toBe('https://mcp.example.com');
   });
 
   it('tolerates a fetch impl that exposes no response headers', async () => {
@@ -182,7 +219,10 @@ describe('discoverAuthorizationServer', () => {
     });
     await expect(
       discoverAuthorizationServer('https://mcp.example.com/mcp', fetchImpl),
-    ).resolves.toBe('https://mcp.example.com');
+    ).resolves.toEqual({
+      authorizationServer: 'https://mcp.example.com',
+      challengeScope: undefined,
+    });
   });
 });
 
@@ -227,7 +267,9 @@ describe('discoverAuthServerMetadata', () => {
     );
     expect(meta.tokenEndpoint).toBe('https://auth.example.com/token');
     expect(meta.registrationEndpoint).toBe('https://auth.example.com/register');
-    expect(meta.scopesSupported).toEqual(['read', 'write']);
+    // The AS list is every scope it knows, never a request scope
+    // (TASK_2026_HIGGSFIELD), so the metadata does not carry it at all.
+    expect(meta).not.toHaveProperty('scopesSupported');
   });
 
   it('falls back to the OIDC discovery document', async () => {
@@ -400,5 +442,307 @@ describe('registerClient', () => {
         fetchImpl,
       ),
     ).rejects.toThrow(/Dynamic client registration failed/);
+  });
+});
+
+describe('withRequestTimeout', () => {
+  it('aborts a hanging request after the per-request timeout', async () => {
+    const timed = withRequestTimeout(hangingFetch([]), 30);
+    const started = Date.now();
+
+    const error = await timed('https://auth.example.com/token').catch(
+      (e: unknown) => e,
+    );
+
+    expect(error).toBeInstanceOf(OAuthTimeoutError);
+    expect(error).toMatchObject({
+      name: OAUTH_TIMEOUT_ERROR_NAME,
+      url: 'https://auth.example.com/token',
+      message: 'The authorization server did not respond in time.',
+    });
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(20);
+    expect(elapsed).toBeLessThan(5000);
+  });
+
+  it('honours a caller signal that fires before the per-request timeout', async () => {
+    const timed = withRequestTimeout(hangingFetch([]), 10_000);
+    await expect(
+      timed('https://auth.example.com/x', { signal: AbortSignal.timeout(20) }),
+    ).rejects.toBeInstanceOf(OAuthTimeoutError);
+  });
+
+  it('passes a normal response through and leaves other failures unchanged', async () => {
+    const ok = withRequestTimeout(async () => jsonResp({ a: 1 }), 1000);
+    const resp = await ok('https://auth.example.com/x');
+    expect(resp.ok).toBe(true);
+    expect(resp.status).toBe(200);
+    await expect(resp.json()).resolves.toEqual({ a: 1 });
+
+    const failing = withRequestTimeout(async () => {
+      throw new TypeError('fetch failed');
+    }, 1000);
+    await expect(failing('https://auth.example.com/x')).rejects.toThrow(
+      new TypeError('fetch failed'),
+    );
+  });
+});
+
+describe('discovery deadline', () => {
+  it('discoverAuthorizationServer stops trying candidates once the deadline passes', async () => {
+    const seen: string[] = [];
+    // Each request would wait 10 s; the phase deadline fires at 40 ms.
+    const timed = withRequestTimeout(hangingFetch(seen), 10_000);
+
+    await expect(
+      discoverAuthorizationServer(
+        'https://mcp.example.com/mcp',
+        timed,
+        AbortSignal.timeout(40),
+      ),
+    ).rejects.toBeInstanceOf(OAuthTimeoutError);
+    // Only the first of the path / root / 401-challenge candidates was tried.
+    expect(seen).toEqual([
+      'https://mcp.example.com/.well-known/oauth-protected-resource/mcp',
+    ]);
+  });
+
+  it('discoverAuthServerMetadata stops mid-way when per-request timeouts exhaust the deadline', async () => {
+    const seen: string[] = [];
+    // Each candidate times out after 30 ms; the deadline fires at 75 ms, so
+    // the candidate list (six forms for a path issuer) is not exhausted.
+    const timed = withRequestTimeout(hangingFetch(seen), 30);
+
+    await expect(
+      discoverAuthServerMetadata(
+        'https://auth.smithery.ai/hubspot',
+        timed,
+        AbortSignal.timeout(75),
+      ),
+    ).rejects.toBeInstanceOf(OAuthTimeoutError);
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(seen.length).toBeLessThan(6);
+  });
+
+  it('reports a passed deadline as a timeout, not as "no OAuth discovery"', async () => {
+    const seen: string[] = [];
+    await expect(
+      discoverAuthServerMetadata(
+        'https://auth.example.com',
+        smitheryFetch(seen),
+        AbortSignal.abort(),
+      ),
+    ).rejects.toMatchObject({ name: OAUTH_TIMEOUT_ERROR_NAME });
+    expect(seen).toEqual([]);
+  });
+
+  it('leaves discovery unchanged when the deadline has not passed', async () => {
+    const seen: string[] = [];
+    const meta = await discoverAuthServerMetadata(
+      'https://auth.smithery.ai/hubspot',
+      withRequestTimeout(smitheryFetch(seen), 1000),
+      AbortSignal.timeout(5000),
+    );
+    expect(meta.tokenEndpoint).toBe('https://auth.smithery.ai/hubspot/token');
+    expect(seen).toEqual([SMITHERY_AS_PATH_INSERT]);
+  });
+});
+
+describe('parseScopeChallenge', () => {
+  it.each([
+    [HIGGSFIELD_CHALLENGE, HIGGSFIELD_RESOURCE_SCOPE],
+    ['Bearer scope="read write"', 'read write'],
+    ['Bearer scope=read', 'read'],
+    ['Bearer realm="x",scope="a b"', 'a b'],
+    ['Bearer error="insufficient_scope", scope="files:read"', 'files:read'],
+  ])('parses %s', (header, expected) => {
+    expect(parseScopeChallenge(header)).toBe(expected);
+  });
+
+  it('returns undefined when the challenge names no scope', () => {
+    expect(parseScopeChallenge(null)).toBeUndefined();
+    expect(parseScopeChallenge(undefined)).toBeUndefined();
+    expect(
+      parseScopeChallenge('Bearer resource_metadata="https://a/prm"'),
+    ).toBeUndefined();
+    expect(
+      parseScopeChallenge('Bearer error="insufficient_scope"'),
+    ).toBeUndefined();
+    expect(parseScopeChallenge('Bearer scope=""')).toBeUndefined();
+  });
+});
+
+describe('selectAuthorizationScope (MCP scope selection)', () => {
+  const both = { challengeScope: 'a b', resourceScopes: ['c', 'd'] };
+
+  it('prefers an explicit scope', () => {
+    expect(selectAuthorizationScope('x y', both)).toBe('x y');
+  });
+
+  it('uses the 401 challenge scope over the protected-resource scopes', () => {
+    expect(selectAuthorizationScope(undefined, both)).toBe('a b');
+  });
+
+  it('falls back to the protected-resource scopes_supported', () => {
+    expect(
+      selectAuthorizationScope(undefined, { resourceScopes: ['c', 'd'] }),
+    ).toBe('c d');
+  });
+
+  it('requests no scope when none is known', () => {
+    expect(selectAuthorizationScope(undefined, {})).toBeUndefined();
+    expect(
+      selectAuthorizationScope('  ', { resourceScopes: [] }),
+    ).toBeUndefined();
+  });
+
+  it('treats a blank explicit scope as absent', () => {
+    expect(selectAuthorizationScope('   ', both)).toBe('a b');
+  });
+});
+
+describe('Higgsfield (Clerk) discovery shape', () => {
+  it('reads the PRM path form, then the 401 challenge for its scope', async () => {
+    const seen: string[] = [];
+    const result = await discoverAuthorizationServer(
+      HIGGSFIELD_MCP_URL,
+      higgsfieldFetch(seen),
+    );
+    expect(result).toEqual({
+      authorizationServer: HIGGSFIELD_AS,
+      challengeScope: HIGGSFIELD_RESOURCE_SCOPE,
+      resourceScopes: ['openid', 'email', 'offline_access'],
+    });
+    expect(seen).toEqual([HIGGSFIELD_PRM_URL, HIGGSFIELD_MCP_URL]);
+  });
+
+  it('lets a narrower challenge scope win over broad PRM scopes', async () => {
+    const fetchImpl: FetchLike = async (url) => {
+      if (
+        url ===
+        'https://mcp.example.com/.well-known/oauth-protected-resource/mcp'
+      ) {
+        return jsonResp({
+          authorization_servers: ['https://auth.example.com'],
+          scopes_supported: ['files:read', 'files:write', 'admin'],
+        });
+      }
+      if (url === 'https://mcp.example.com/mcp') {
+        return challenge401(
+          'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", scope="files:read"',
+        );
+      }
+      return notFound();
+    };
+    const result = await discoverAuthorizationServer(
+      'https://mcp.example.com/mcp',
+      fetchImpl,
+    );
+    expect(result.challengeScope).toBe('files:read');
+    expect(result.resourceScopes).toEqual([
+      'files:read',
+      'files:write',
+      'admin',
+    ]);
+    expect(selectAuthorizationScope(undefined, result)).toBe('files:read');
+  });
+
+  it.each<[string, FetchLike]>([
+    [
+      'the challenge request throws',
+      async (url) => {
+        if (url.includes('oauth-protected-resource')) {
+          return jsonResp({
+            authorization_servers: ['https://auth.example.com'],
+            scopes_supported: ['a', 'b'],
+          });
+        }
+        throw new TypeError('fetch failed');
+      },
+    ],
+    [
+      'the server answers without a challenge',
+      async (url) =>
+        url.includes('oauth-protected-resource')
+          ? jsonResp({
+              authorization_servers: ['https://auth.example.com'],
+              scopes_supported: ['a', 'b'],
+            })
+          : jsonResp({}),
+    ],
+  ])('falls back to PRM scopes when %s', async (_case, fetchImpl) => {
+    const result = await discoverAuthorizationServer(
+      'https://mcp.example.com/mcp',
+      fetchImpl,
+    );
+    expect(result).toEqual({
+      authorizationServer: 'https://auth.example.com',
+      challengeScope: undefined,
+      resourceScopes: ['a', 'b'],
+    });
+    expect(selectAuthorizationScope(undefined, result)).toBe('a b');
+  });
+
+  it('carries the 401 challenge scope when the challenge led to the PRM', async () => {
+    const result = await discoverAuthorizationServer(
+      HIGGSFIELD_MCP_URL,
+      higgsfieldFetch([], { prmOnlyViaChallenge: true }),
+    );
+    expect(result).toEqual({
+      authorizationServer: HIGGSFIELD_AS,
+      challengeScope: HIGGSFIELD_RESOURCE_SCOPE,
+      resourceScopes: ['openid', 'email', 'offline_access'],
+    });
+  });
+
+  it('keeps the challenge scope when the origin fallback is used', async () => {
+    const fetchImpl: FetchLike = async (url) =>
+      url === 'https://mcp.example.com/mcp'
+        ? challenge401('Bearer scope="files:read"')
+        : notFound();
+    await expect(
+      discoverAuthorizationServer('https://mcp.example.com/mcp', fetchImpl),
+    ).resolves.toEqual({
+      authorizationServer: 'https://mcp.example.com',
+      challengeScope: 'files:read',
+    });
+  });
+
+  it('reads Clerk metadata from the path-insert form first', async () => {
+    const seen: string[] = [];
+    const meta = await discoverAuthServerMetadata(
+      HIGGSFIELD_AS,
+      higgsfieldFetch(seen),
+    );
+    expect(meta.authorizationEndpoint).toBe(HIGGSFIELD_AUTHORIZE);
+    expect(seen).toEqual([HIGGSFIELD_AS_PATH_INSERT]);
+    // Clerk's scopes_supported is published but never surfaced.
+    expect(JSON.stringify(meta)).not.toContain('private_metadata');
+  });
+
+  it('never counts an HTML 200 page as authorization-server metadata', async () => {
+    const seen: string[] = [];
+    const base = higgsfieldFetch(seen);
+    // Hide every JSON form, so only the SPA's HTML 200 root answers.
+    const fetchImpl: FetchLike = async (url, init) =>
+      url === HIGGSFIELD_AS_ROOT ? base(url, init) : notFound();
+    await expect(
+      discoverAuthServerMetadata(HIGGSFIELD_AS, fetchImpl),
+    ).rejects.toBeInstanceOf(OAuthDiscoveryError);
+    expect(seen).toEqual([HIGGSFIELD_AS_ROOT]);
+  });
+
+  it('never counts an HTML 200 page as protected-resource metadata', async () => {
+    const html = {
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse('<!doctype html>') as unknown,
+      text: async () => '<!doctype html>',
+    };
+    const result = await discoverAuthorizationServer(
+      'https://spa.example.com/mcp',
+      async () => html,
+    );
+    expect(result.authorizationServer).toBe('https://spa.example.com');
   });
 });

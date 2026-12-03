@@ -9,7 +9,7 @@ import type {
   PeerSessionRow,
   PeerSessionSendResult,
 } from '@ptah-extension/shared';
-import { PeerSessionPickerComponent } from '@ptah-extension/ui';
+import { PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahTextareaDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 
 /**
  * PeerSessionSendDialogComponent — presentational modal dialog for composing
@@ -34,7 +34,7 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
   selector: 'ptah-peer-session-send-dialog',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PeerSessionPickerComponent],
+  imports: [PtahBadgeDirective, PeerSessionPickerComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahTextareaDirective],
   template: `
     @if (isOpen()) {
       <dialog class="modal modal-open" data-testid="peer-session-send-dialog">
@@ -50,10 +50,9 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
             </h3>
             <button
               type="button"
-              class="btn btn-ghost btn-xs btn-circle"
+              ptahIconButton size="xs" label="Close dialog"
               (click)="onClose()"
               [disabled]="isSending()"
-              aria-label="Close dialog"
               data-testid="peer-session-dialog-close-btn"
             >
               ✕
@@ -82,9 +81,7 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
               >
                 <span>Workspace: {{ target.workspaceLabel }}</span>
                 <span
-                  class="badge badge-xs"
-                  [class.badge-success]="target.reachability === 'reachable'"
-                  [class.badge-error]="target.reachability === 'unreachable'"
+                  ptahBadge size="xs" [tone]="target.reachability === 'reachable' ? 'ok' : target.reachability === 'unreachable' ? 'err' : 'neutral'"
                 >
                   {{ target.reachability }}
                 </span>
@@ -92,23 +89,17 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
             }
 
             <!-- Message input textarea -->
-            <div class="flex flex-col gap-1">
-              <label
-                for="peer-session-message-input"
-                class="text-xs font-semibold text-base-content-muted"
-              >
-                Message
-              </label>
+            <ptah-field label="Message" appearance="stacked">
               <textarea
                 id="peer-session-message-input"
-                class="textarea textarea-bordered w-full h-24 text-sm resize-none"
+                ptahTextarea class="w-full h-24 text-sm resize-none"
                 placeholder="Type a message or instruction for the peer session..."
                 [value]="message()"
                 (input)="onMessageInput($event)"
                 [disabled]="isSending() || sendResult() !== null"
                 data-testid="peer-session-message-input"
               ></textarea>
-            </div>
+            </ptah-field>
 
             <!-- Criterion 5: Cost disclosure notice BEFORE sending -->
             <div
@@ -160,14 +151,14 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
                   </span>
                   @if (res.outcome === 'accepted') {
                     <span
-                      class="badge badge-info badge-sm font-medium"
+                      class="font-medium" ptahBadge tone="info"
                       data-testid="peer-session-outcome"
                     >
                       Accepted
                     </span>
                   } @else {
                     <span
-                      class="badge badge-error badge-sm font-medium"
+                      class="font-medium" ptahBadge tone="err"
                       data-testid="peer-session-outcome"
                     >
                       Refused
@@ -226,7 +217,7 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
             @if (sendResult()) {
               <button
                 type="button"
-                class="btn btn-ghost btn-sm"
+                ptahButton variant="ghost"
                 (click)="resetOutcome.emit()"
                 data-testid="peer-session-reset-btn"
               >
@@ -234,7 +225,7 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
               </button>
               <button
                 type="button"
-                class="btn btn-primary btn-sm"
+                ptahButton variant="primary"
                 (click)="onClose()"
                 data-testid="peer-session-done-btn"
               >
@@ -243,7 +234,7 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
             } @else {
               <button
                 type="button"
-                class="btn btn-ghost btn-sm"
+                ptahButton variant="ghost"
                 (click)="onClose()"
                 [disabled]="isSending()"
                 data-testid="peer-session-cancel-btn"
@@ -252,7 +243,7 @@ import { PeerSessionPickerComponent } from '@ptah-extension/ui';
               </button>
               <button
                 type="button"
-                class="btn btn-primary btn-sm"
+                ptahButton variant="primary"
                 [disabled]="isActionDisabled()"
                 (click)="sendRequested.emit()"
                 data-testid="peer-session-submit-btn"

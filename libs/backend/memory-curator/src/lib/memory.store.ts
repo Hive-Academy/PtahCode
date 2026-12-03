@@ -1,3 +1,8 @@
+import type {
+  MemoryGraphParams,
+  MemoryGraphResult,
+} from '@ptah-extension/shared';
+import { resolveMemoryGraphParams, buildMemoryGraph } from './memory-graph';
 /**
  * MemoryStore — typed CRUD over the `memories` and `memory_chunks` tables
  * (plus the `memory_chunks_fts` and `memory_chunks_vec` virtual tables).
@@ -7,9 +12,16 @@
  * gracefully degrades to BM25-only.
  */
 import { inject, injectable } from 'tsyringe';
+import { MEMORY_TOKENS } from './di/tokens';
+import type { ISqliteSearchWorker } from './search-worker.port';
 import { ulid } from 'ulid';
 import { blankToNull } from '@ptah-extension/shared';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
+import type {
+  CuratorLogger,
+  SqliteDbProvider,
+  VecAvailability,
+} from './sqlite-reader-deps.types';
 import {
   type IMemoryLister,
   type IMemoryUsageRecorder,
@@ -17,8 +29,6 @@ import {
 } from '@ptah-extension/memory-contracts';
 import {
   PERSISTENCE_TOKENS,
-  SqliteConnectionService,
-  VecStatusService,
   type IEmbedder,
 } from '@ptah-extension/persistence-sqlite';
 import {
@@ -29,12 +39,20 @@ import {
   type MemoryChunk,
   type MemoryId,
   type MemoryInsert,
+  type MemoryKind,
   type MemoryListResponse,
   type MemoryStatsResponse,
   type MemoryTier,
   type MemoryType,
+  type QuarantinedMemoryPage,
 } from './memory.types';
-import { salienceRankOrderBy } from './salience-ranking';
+import {
+  salienceRankExpression,
+  salienceRankOrderBy,
+} from './salience-ranking';
+
+/** Most ids one `restoreQuarantined` call accepts; the rest are dropped. */
+const RESTORE_ID_CAP = 500;
 
 interface MemoryRow {
   id: string;
@@ -81,6 +99,8 @@ function parseStringArrayJson(
     if (Array.isArray(parsed))
       return parsed.filter((x): x is string => typeof x === 'string');
   } catch {
+    // degradation-audit: optional-capability - pure row parser; a malformed
+    // JSON column reads as an empty list, the same as an absent one.
     return [];
   }
   return [];
@@ -140,13 +160,62 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   private embedderWarnedOnce = false;
 
   constructor(
-    @inject(TOKENS.LOGGER) private readonly logger: Logger,
+    @inject(TOKENS.LOGGER) private readonly logger: CuratorLogger,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
-    private readonly connection: SqliteConnectionService,
+    private readonly connection: SqliteDbProvider,
     @inject(PERSISTENCE_TOKENS.EMBEDDER) private readonly embedder: IEmbedder,
     @inject(PERSISTENCE_TOKENS.VEC_STATUS)
-    private readonly vecStatus: VecStatusService,
+    private readonly vecStatus: VecAvailability,
+    @inject(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, { isOptional: true })
+    private readonly searchWorker: ISqliteSearchWorker | null = null,
   ) {}
+
+  async graphSnapshot(
+    params: MemoryGraphParams,
+    deadlineMs?: number,
+  ): Promise<MemoryGraphResult> {
+    const resolved = resolveMemoryGraphParams(params);
+    if (this.searchWorker) {
+      const result = await this.searchWorker.graphMemories(
+        resolved,
+        deadlineMs,
+      );
+      if (result !== null) return result;
+      // A worker that used the whole deadline timed out. The fallback is
+      // synchronous database work on this thread, so it must not start after
+      // the deadline: the caller gets a recoverable error.
+      if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
+        this.logger.warn('[memory-graph] worker timed out; no graph fallback');
+        throw new RpcUserError(
+          'The memory graph took too long to load.',
+          'PERSISTENCE_UNAVAILABLE',
+        );
+      }
+      this.logger.warn(
+        '[memory-graph] worker unavailable; using graph fallback',
+      );
+    }
+    // The fallback reads no vectors (`semantic: false`): one bounded SELECT of
+    // at most MEMORY_GRAPH_LIMITS.maxNodes rows plus linear chain edges. It
+    // runs only when no worker exists or the worker refused the request
+    // before the deadline.
+    return buildMemoryGraph(this.connection.db, {
+      params: resolved,
+      semantic: false,
+    });
+  }
+
+  listSnapshot(workspaceRoot: string, limit: number): Promise<MemoryListPage> {
+    return this.searchWorker
+      ? this.searchWorker.listMemories(workspaceRoot, limit)
+      : Promise.resolve(this.listAll(workspaceRoot, undefined, limit, 0));
+  }
+
+  getChunksAsync(id: MemoryId): Promise<readonly MemoryChunk[]> {
+    return this.searchWorker
+      ? this.searchWorker.getChunks(id)
+      : Promise.resolve(this.getChunks(id));
+  }
 
   /**
    * Returns the current write generation for a workspace root.
@@ -157,21 +226,29 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     return this.writeCounts.get(workspaceRoot) ?? 0;
   }
 
-  /** Invalidate search-cache generations after lifecycle writes committed. */
+  /**
+   * Invalidate search-cache generations after committed writes. Each root's
+   * generation advances, and the unscoped ('') generation advances exactly once
+   * per call: all-workspace searches key their cache on it, so a named-root
+   * write must invalidate them too.
+   */
   markWorkspacesChanged(roots: Iterable<string | null>): void {
     let changed = false;
     let unscopedChanged = false;
     for (const root of roots) {
-      this.bumpWriteCounter(root);
+      this.incrementGeneration(root ?? '');
       changed = true;
       if (root === null || root === '') unscopedChanged = true;
     }
-    if (changed && !unscopedChanged) this.bumpWriteCounter('');
+    if (changed && !unscopedChanged) this.incrementGeneration('');
   }
 
-  /** Increment the write counter for the given workspaceRoot (or '' if null). */
+  /** One committed write to `workspaceRoot` (null/undefined = unscoped). */
   private bumpWriteCounter(workspaceRoot: string | null | undefined): void {
-    const key = workspaceRoot ?? '';
+    this.markWorkspacesChanged([workspaceRoot ?? null]);
+  }
+
+  private incrementGeneration(key: string): void {
     this.writeCounts.set(key, (this.writeCounts.get(key) ?? 0) + 1);
   }
 
@@ -199,7 +276,10 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       workspace_root: insert.workspaceRoot ?? null,
       tier: insert.tier,
       kind: insert.kind,
-      subject: insert.subject ?? null,
+      // Subject equality is the curator's merge identity. Normalize it at the
+      // write boundary so future rows cannot become unreachable solely because
+      // an extractor returned surrounding whitespace.
+      subject: blankToNull(insert.subject),
       content: insert.content,
       source_message_ids: sourceJson,
       salience: insert.salience ?? 0,
@@ -277,8 +357,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           const vec = embeddings[i];
           if (vec && vec.length === this.embedder.dim) {
             const row = fetchRowidStmt.get(cid) as
-              | { rowid: number }
-              | undefined;
+              { rowid: number } | undefined;
             if (row) {
               insertVecStmt.run(
                 row.rowid,
@@ -307,6 +386,8 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     try {
       return await this.embedder.embed(texts);
     } catch (err) {
+      // degradation-audit: reported - logged at warn once per process
+      // (embedderWarnedOnce); chunks are stored without vectors.
       if (!this.embedderWarnedOnce) {
         this.embedderWarnedOnce = true;
         this.logger.warn(
@@ -328,6 +409,31 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     return row ? rowToMemory(row) : null;
   }
 
+  /**
+   * Content-facing lookup by id: a quarantined row reads as missing. `getById`
+   * stays the raw identity lookup for callers that already filtered in SQL.
+   */
+  getActiveById(id: MemoryId): Memory | null {
+    const row = this.connection.db
+      .prepare(`SELECT * FROM memories WHERE id = ? AND quarantined_at IS NULL`)
+      .get(id) as MemoryRow | undefined;
+    return row ? rowToMemory(row) : null;
+  }
+
+  /**
+   * The id when `id` names an active (not quarantined) row in exactly
+   * `workspaceRoot` (`null` = the unscoped rows), else `null`. The curator
+   * checks a resolver-chosen merge target through this before appending to it.
+   */
+  getMergeTarget(id: MemoryId, workspaceRoot: string | null): MemoryId | null {
+    const row = this.connection.db
+      .prepare(
+        `SELECT id FROM memories WHERE id = ? AND workspace_root IS ? AND quarantined_at IS NULL`,
+      )
+      .get(id, workspaceRoot) as { id: string } | undefined;
+    return row ? memoryId(row.id) : null;
+  }
+
   findBySubjectAndTier(subject: string, tier: MemoryTier): readonly Memory[] {
     const rows = this.connection.db
       .prepare(
@@ -335,6 +441,73 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       )
       .all(subject, tier) as MemoryRow[];
     return rows.map(rowToMemory);
+  }
+
+  /**
+   * Merge candidates for a set of draft subjects, matched on lowercased
+   * subject across the WHOLE workspace.
+   *
+   * The curator used to read the 200 highest-ranked rows and filter them by
+   * exact, case-sensitive subject equality. In a 36k-row workspace that horizon
+   * holds only the last few days, so a subject older than that produced no
+   * candidate and the draft was stored as a new singleton: 98.3 percent of rows
+   * were singletons when measured (TASK_2026_471 forensics). The ranking still
+   * decides WHICH rows come back, it no longer decides which rows are eligible.
+   */
+  findMergeCandidates(
+    subjects: readonly string[],
+    workspaceRoot: string | null,
+    perSubjectLimit = 5,
+    totalLimit = 50,
+  ): ReadonlyArray<{ id: string; subject: string | null; content: string }> {
+    const keys = [
+      ...new Set(
+        subjects.map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0),
+      ),
+    ];
+    if (keys.length === 0 || perSubjectLimit <= 0 || totalLimit <= 0) return [];
+    const placeholders = keys.map(() => '?').join(',');
+    return this.connection.db
+      .prepare(
+        `WITH candidates AS (
+           SELECT m.id AS id,
+                  m.subject AS subject,
+                  m.content AS content,
+                   TRIM(LOWER(m.subject)) AS subject_key,
+                  ${salienceRankExpression('?')} AS rank_score
+           FROM memories m
+           WHERE m.workspace_root IS ?
+             AND m.subject IS NOT NULL
+              AND TRIM(LOWER(m.subject)) IN (${placeholders})
+             AND m.quarantined_at IS NULL
+         ), ranked AS (
+           SELECT id,
+                  subject,
+                  content,
+                  rank_score,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY subject_key
+                    ORDER BY rank_score DESC, id DESC
+                  ) AS subject_rank
+           FROM candidates
+         )
+         SELECT id, subject, content
+         FROM ranked
+         WHERE subject_rank <= ?
+         ORDER BY rank_score DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(
+        Date.now(),
+        workspaceRoot,
+        ...keys,
+        perSubjectLimit,
+        totalLimit,
+      ) as Array<{
+      id: string;
+      subject: string | null;
+      content: string;
+    }>;
   }
 
   list(
@@ -345,7 +518,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       offset?: number;
     } = {},
   ): MemoryListResponse {
-    const where: string[] = [];
+    const where: string[] = ['quarantined_at IS NULL'];
     const params: Record<string, unknown> = {};
     if (filter.workspaceRoot !== undefined) {
       where.push('workspace_root IS @workspace_root');
@@ -355,7 +528,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       where.push('tier = @tier');
       params['tier'] = filter.tier;
     }
-    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const whereSql = `WHERE ${where.join(' AND ')}`;
     const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
     const offset = Math.max(0, filter.offset ?? 0);
     const totalRow = this.connection.db
@@ -378,6 +551,14 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   }
 
   /**
+   * Prompt-cache revision: the unscoped write generation, which advances on
+   * every committed memory write in this process.
+   */
+  getRevision(): number {
+    return this.getWriteCounter('');
+  }
+
+  /**
    * IMemoryLister implementation — read-only list for cross-layer consumers.
    * Returns a page of memories with a total count for pagination, sorted by ranking salience.
    */
@@ -387,7 +568,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     limit = 50,
     offset = 0,
   ): MemoryListPage {
-    const conditions: string[] = [];
+    const conditions: string[] = ['quarantined_at IS NULL'];
     const params: unknown[] = [];
     if (workspaceRoot) {
       conditions.push('workspace_root IS ?');
@@ -397,8 +578,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       conditions.push('tier = ?');
       params.push(tier);
     }
-    const where =
-      conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = `WHERE ${conditions.join(' AND ')}`;
     const clampedLimit = Math.max(1, Math.min(500, limit));
     const clampedOffset = Math.max(0, offset);
     const rows = this.connection.db
@@ -440,12 +620,22 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     return rows.map(rowToChunk);
   }
 
-  setPinned(id: MemoryId, pinned: boolean): void {
+  /**
+   * Set the pinned flag of an active row. Returns `true` when an active row
+   * matched (SQLite counts a matched row even when `pinned` already held the
+   * value), `false` for a missing or quarantined id, whose state stays frozen.
+   * Callers must report `false` as a failed mutation, never as success.
+   */
+  setPinned(id: MemoryId, pinned: boolean): boolean {
     const ws = this.lookupWorkspaceRoot(id);
-    this.connection.db
-      .prepare(`UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ?`)
+    const result = this.connection.db
+      .prepare(
+        `UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ? AND quarantined_at IS NULL`,
+      )
       .run(pinned ? 1 : 0, Date.now(), id);
-    this.bumpWriteCounter(ws);
+    const matched = Number(result.changes) > 0;
+    if (matched) this.bumpWriteCounter(ws);
+    return matched;
   }
 
   forget(id: MemoryId): void {
@@ -552,7 +742,8 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
             `SELECT DISTINCT workspace_root
                FROM memories
               WHERE id IN (SELECT value FROM json_each(@ids))
-                AND tier = 'archival'`,
+                AND tier = 'archival'
+                AND quarantined_at IS NULL`,
           )
           .all({ ids: params.ids }) as Array<{ workspace_root: string | null }>;
         db.prepare(
@@ -561,12 +752,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
                   last_used_at = @now,
                   tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END,
                   archived_at = NULL
-            WHERE id IN (SELECT value FROM json_each(@ids))`,
+            WHERE id IN (SELECT value FROM json_each(@ids))
+              AND quarantined_at IS NULL`,
         ).run(params);
         return roots;
       })();
-      for (const row of restoredRoots) {
-        this.bumpWriteCounter(row.workspace_root);
+      if (restoredRoots.length > 0) {
+        this.markWorkspacesChanged(
+          restoredRoots.map((row) => row.workspace_root),
+        );
       }
     } catch (error: unknown) {
       this.logger.warn('[memory-curator] failed to record memory use', {
@@ -575,30 +769,37 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     }
   }
 
-  /** Append source content to an existing memory's chunk list (used on merge). */
+  /**
+   * Append source content to an existing memory's chunk list (used on merge).
+   *
+   * Eligibility is checked inside the write transaction, after embeddings are
+   * computed: the target must still exist in exactly `opts.workspaceRoot`
+   * (`null` = the unscoped rows) and must not be quarantined. Otherwise nothing
+   * is written and the result is `'ineligible'`, so the caller can insert the
+   * draft as a new memory instead. A merge counts only on `'appended'`.
+   */
   async appendChunks(
     id: MemoryId,
     additional: readonly Omit<ChunkInsert, 'memoryId'>[],
-  ): Promise<void> {
-    if (additional.length === 0) return;
-    const existing = this.connection.db
-      .prepare(`SELECT workspace_root, tier FROM memories WHERE id = ?`)
-      .get(id) as
-      | { workspace_root: string | null; tier: MemoryTier }
-      | undefined;
-    const ws = existing?.workspace_root;
+    opts: { readonly workspaceRoot: string | null },
+  ): Promise<'appended' | 'ineligible'> {
+    const ws = opts.workspaceRoot;
+    const db = this.connection.db;
+    const eligibleStmt = db.prepare(
+      `SELECT 1 AS ok FROM memories WHERE id = ? AND workspace_root IS ? AND quarantined_at IS NULL`,
+    );
+    const isEligible = (): boolean => eligibleStmt.get(id, ws) !== undefined;
+    if (additional.length === 0) {
+      return isEligible() ? 'appended' : 'ineligible';
+    }
     const now = Date.now();
     const vecAvailable = this.vecStatus.available;
     const embeddings: Float32Array[] = vecAvailable
       ? await this.embedderEmbed(additional.map((c) => c.text))
       : [];
-    const db = this.connection.db;
-    const baseOrdRow = db
-      .prepare(
-        `SELECT COALESCE(MAX(ord), -1) AS m FROM memory_chunks WHERE memory_id = ?`,
-      )
-      .get(id) as { m: number } | undefined;
-    const baseOrd = (baseOrdRow?.m ?? -1) + 1;
+    const baseOrdStmt = db.prepare(
+      `SELECT COALESCE(MAX(ord), -1) AS m FROM memory_chunks WHERE memory_id = ?`,
+    );
     const insertChunkStmt = db.prepare(
       `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at)
        VALUES (@id, @memory_id, @ord, @text, @token_count, @created_at)`,
@@ -612,9 +813,14 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       `SELECT rowid AS rowid FROM memory_chunks WHERE id = ?`,
     );
     const updateMemoryStmt = db.prepare(
-      `UPDATE memories SET updated_at = ?, last_used_at = ?, tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END, archived_at = NULL WHERE id = ?`,
+      `UPDATE memories SET updated_at = ?, last_used_at = ?, tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END, archived_at = NULL WHERE id = ? AND quarantined_at IS NULL`,
     );
-    const txn = db.transaction(((..._args: unknown[]) => {
+    const txn = db.transaction(((): 'appended' | 'ineligible' => {
+      // Re-checked here, after the embedding await: another writer may have
+      // quarantined the row or moved it to another workspace meanwhile.
+      if (!isEligible()) return 'ineligible';
+      const baseOrdRow = baseOrdStmt.get(id) as { m: number } | undefined;
+      const baseOrd = (baseOrdRow?.m ?? -1) + 1;
       for (let i = 0; i < additional.length; i++) {
         const c = additional[i];
         const cid = chunkId(ulid());
@@ -630,8 +836,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           const vec = embeddings[i];
           if (vec && vec.length === this.embedder.dim) {
             const row = fetchRowidStmt.get(cid) as
-              | { rowid: number }
-              | undefined;
+              { rowid: number } | undefined;
             if (row) {
               insertVecStmt.run(
                 row.rowid,
@@ -642,14 +847,18 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         }
       }
       updateMemoryStmt.run(now, now, id);
-    }) as (...args: unknown[]) => unknown);
+      return 'appended';
+    }) as (...args: unknown[]) => unknown) as unknown as () =>
+      'appended' | 'ineligible';
+    let outcome: 'appended' | 'ineligible';
     try {
-      txn();
-      this.bumpWriteCounter(ws);
+      outcome = txn();
     } catch (err: unknown) {
       this.connection.handleFatalWriteError(err);
       throw err;
     }
+    if (outcome === 'appended') this.bumpWriteCounter(ws);
+    return outcome;
   }
 
   /**
@@ -667,11 +876,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * reachable from an RPC call: `MemoryRpcHandlers` resolves the tri-state at
    * the boundary, because `memory:stats` landing in this branch is what made a
    * no-workspace call answer with a cross-workspace union (TASK_2026_315 A4).
+   *
+   * Quarantined rows are excluded in every state, so the counts equal what
+   * search can return.
    */
   stats(workspaceRoot?: string | null): MemoryStatsResponse {
     const db = this.connection.db;
     const whereSql =
-      workspaceRoot !== undefined ? 'WHERE workspace_root IS ?' : '';
+      workspaceRoot !== undefined
+        ? 'WHERE workspace_root IS ? AND quarantined_at IS NULL'
+        : 'WHERE quarantined_at IS NULL';
     const args = workspaceRoot !== undefined ? [workspaceRoot] : [];
 
     const tiers = db
@@ -696,6 +910,130 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       archival: counts.archival,
       lastCuratedAt: last?.m ?? null,
     };
+  }
+
+  /**
+   * Quarantined memories, newest quarantine first. `workspaceRoot` is the same
+   * tri-state as {@link stats}: a string is that workspace, `null` the unscoped
+   * rows, `undefined` every workspace (each row carries its own root).
+   */
+  listQuarantined(filter: {
+    workspaceRoot: string | null | undefined;
+    reason?: string;
+    limit?: number;
+    offset?: number;
+  }): QuarantinedMemoryPage {
+    const where: string[] = ['quarantined_at IS NOT NULL'];
+    const params: Record<string, unknown> = {};
+    if (filter.workspaceRoot !== undefined) {
+      where.push('workspace_root IS @workspace_root');
+      params['workspace_root'] = filter.workspaceRoot;
+    }
+    if (filter.reason !== undefined) {
+      where.push('quarantine_reason = @reason');
+      params['reason'] = filter.reason;
+    }
+    const whereSql = `WHERE ${where.join(' AND ')}`;
+    const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
+    const offset = Math.max(0, filter.offset ?? 0);
+    const db = this.connection.db;
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS n FROM memories ${whereSql}`)
+      .get(params) as { n: number } | undefined;
+    const rows = db
+      .prepare(
+        `SELECT id, workspace_root, subject, kind, tier, quarantine_reason,
+                quarantined_at, SUBSTR(content, 1, 200) AS excerpt
+           FROM memories ${whereSql}
+          ORDER BY quarantined_at DESC, id DESC
+          LIMIT @__limit OFFSET @__offset`,
+      )
+      .all({ ...params, __limit: limit, __offset: offset }) as Array<{
+      id: string;
+      workspace_root: string | null;
+      subject: string | null;
+      kind: MemoryKind;
+      tier: MemoryTier;
+      quarantine_reason: string | null;
+      quarantined_at: number;
+      excerpt: string;
+    }>;
+    return {
+      rows: rows.map((r) => ({
+        id: memoryId(r.id),
+        workspaceRoot: r.workspace_root,
+        subject: r.subject,
+        kind: r.kind,
+        tier: r.tier,
+        reason: r.quarantine_reason,
+        quarantinedAt: r.quarantined_at,
+        excerpt: r.excerpt,
+      })),
+      total: totalRow?.n ?? rows.length,
+    };
+  }
+
+  /**
+   * Lift the quarantine on the selected rows of exactly one scope
+   * (`workspaceRoot: null` = `workspace_root IS NULL`; there is no
+   * all-workspaces form). Only the two quarantine columns are cleared, so every
+   * other field, the chunks, FTS and vectors come back exactly as they were.
+   * Restoring an active row matches nothing, so the call is idempotent.
+   */
+  restoreQuarantined(
+    selector:
+      | { readonly ids: readonly string[] }
+      | { readonly reason: string }
+      | { readonly all: true },
+    workspaceRoot: string | null,
+  ): { restored: number } {
+    const params: Record<string, unknown> = { ws: workspaceRoot };
+    let selectorSql: string;
+    if ('ids' in selector) {
+      const uniqueIds = [...new Set(selector.ids)];
+      if (uniqueIds.length > RESTORE_ID_CAP) {
+        this.logger.debug(
+          '[memory-curator] restoreQuarantined truncated memory ids',
+          { received: uniqueIds.length, restored: RESTORE_ID_CAP },
+        );
+      }
+      const ids = uniqueIds.slice(0, RESTORE_ID_CAP);
+      if (ids.length === 0) return { restored: 0 };
+      selectorSql = 'AND id IN (SELECT value FROM json_each(@ids))';
+      params['ids'] = JSON.stringify(ids);
+    } else if ('reason' in selector) {
+      selectorSql = 'AND quarantine_reason = @reason';
+      params['reason'] = selector.reason;
+    } else {
+      selectorSql = '';
+    }
+    const db = this.connection.db;
+    const statement = db.prepare(
+      `UPDATE memories
+          SET quarantined_at = NULL, quarantine_reason = NULL
+        WHERE quarantined_at IS NOT NULL
+          AND workspace_root IS @ws
+          ${selectorSql}`,
+    );
+    const txn = db.transaction((() =>
+      Number(statement.run(params).changes)) as (
+      ...args: unknown[]
+    ) => unknown) as unknown as () => number;
+    let restored: number;
+    try {
+      restored = txn();
+    } catch (err: unknown) {
+      this.connection.handleFatalWriteError(err);
+      throw err;
+    }
+    if (restored > 0) {
+      this.markWorkspacesChanged([workspaceRoot]);
+      this.logger.info('[memory-curator] restored quarantined memories', {
+        restored,
+        scope: workspaceRoot === null ? 'unscoped' : 'workspace',
+      });
+    }
+    return { restored };
   }
 
   /** Iterate all memory rows (for the decay job sweep). */

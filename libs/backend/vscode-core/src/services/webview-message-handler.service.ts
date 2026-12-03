@@ -21,7 +21,7 @@ import type { Logger } from '../logging';
 import type { RpcHandler } from '../messaging';
 
 interface PermissionPromptServiceLike {
-  resolveRequest(payload: unknown): void;
+  resolveRequest(payload: unknown): boolean;
 }
 
 const SDK_PERMISSION_HANDLER_TOKEN = Symbol.for('SdkPermissionHandler');
@@ -387,7 +387,7 @@ export class WebviewMessageHandlerService {
    * - Triggered by: User clicking Allow/Deny on agent card permission UI
    * - Message type: MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_RESPONSE
    * - Delegates to: RPC method 'agent:permissionResponse' (registered in AgentRpcHandlers)
-   *   which resolves the pending Promise in CopilotPermissionBridge
+   *   which resolves the pending approval request
    *
    * This handler forwards the raw postMessage to the existing RPC method
    * rather than duplicating the bridge resolution logic.
@@ -456,6 +456,13 @@ export class WebviewMessageHandlerService {
           }
         | undefined;
       const requestId = String(payload?.id ?? '');
+
+      // Older webview cards send the SDK message type for MCP approvals.
+      // Consume a matching MCP request before handing the ID to the SDK handler.
+      if (payload && this.permissionPromptService?.resolveRequest(payload)) {
+        this.logger.info(`[${webviewId}] MCP Permission response processed`, { requestId });
+        return;
+      }
 
       if (this.runtimeContainer.isRegistered(SDK_PERMISSION_HANDLER_TOKEN)) {
         const permissionHandler =

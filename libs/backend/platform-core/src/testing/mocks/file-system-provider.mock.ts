@@ -77,6 +77,7 @@ export function createMockFileSystemProvider(
 ): MockFileSystemProvider {
   const files = new Map<string, Uint8Array>();
   const directories = new Set<string>();
+  const modes = new Map<string, number>();
 
   const registerDirChain = (path: string): void => {
     let dir = parentDir(path);
@@ -101,6 +102,18 @@ export function createMockFileSystemProvider(
       files.set(path, toBytes(content));
       registerDirChain(path);
     }),
+    writeFileExclusive: jest.fn(
+      async (path: string, content: string | Uint8Array, options?: { mode?: number }): Promise<void> => {
+        // Synchronous check-and-create, like `open` with `wx`.
+        const normalized = path.replace(/\\/g, '/').replace(/\/$/, '');
+        if (files.has(path) || directories.has(normalized)) {
+          throw eexist(path);
+        }
+        files.set(path, typeof content === 'string' ? toBytes(content) : content);
+        if (options?.mode !== undefined) modes.set(path, options.mode);
+        registerDirChain(path);
+      },
+    ),
     writeFileBytes: jest.fn(
       async (path: string, content: Uint8Array): Promise<void> => {
         files.set(path, content);
@@ -143,6 +156,8 @@ export function createMockFileSystemProvider(
           ctime: 0,
           mtime: 0,
           size: bytes.byteLength,
+          nlink: 1,
+          mode: modes.get(path),
         };
       }
       const normalized = path.replace(/\\/g, '/').replace(/\/$/, '');
@@ -151,10 +166,33 @@ export function createMockFileSystemProvider(
       }
       throw enoent(path);
     }),
+    lstat: jest.fn(async (path: string): Promise<FileStat> => mock.stat(path)),
+    realpath: jest.fn(async (path: string): Promise<string> => path),
+    readFileBoundedNoFollow: jest.fn(async (path: string, maxBytes: number) => {
+      const bytes = await mock.readFileBytes(path);
+      return { bytes: bytes.slice(0, maxBytes), truncated: bytes.length > maxBytes };
+    }),
+    readFileRangeNoFollow: jest.fn(async (path: string, offset: number, maxBytes: number) => {
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 256 * 1024 || !Number.isSafeInteger(offset + maxBytes)) {
+        throw new RangeError('Invalid file range');
+      }
+      const bytes = await mock.readFileBytes(path);
+      return { bytes: bytes.slice(offset, offset + maxBytes), truncated: bytes.length > offset + maxBytes };
+    }),
     exists: jest.fn(async (path: string): Promise<boolean> => {
       if (files.has(path)) return true;
       const normalized = path.replace(/\\/g, '/').replace(/\/$/, '');
       return directories.has(normalized);
+    }),
+    rename: jest.fn(async (source: string, destination: string): Promise<void> => {
+      const bytes = files.get(source);
+      if (!bytes) throw enoent(source);
+      files.set(destination, bytes);
+      const mode = modes.get(source);
+      if (mode === undefined) modes.delete(destination);
+      else modes.set(destination, mode);
+      modes.delete(source);
+      files.delete(source);
     }),
     delete: jest.fn(
       async (
@@ -162,6 +200,8 @@ export function createMockFileSystemProvider(
         options?: { recursive?: boolean },
       ): Promise<void> => {
         const posix = path.replace(/\\/g, '/').replace(/\/$/, '');
+        modes.delete(path);
+        modes.delete(posix);
         if (files.delete(path) || files.delete(posix)) return;
         if (directories.has(posix)) {
           directories.delete(posix);

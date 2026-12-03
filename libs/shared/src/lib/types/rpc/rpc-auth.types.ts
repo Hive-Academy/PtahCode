@@ -1,8 +1,12 @@
+import type { AuthStrategyType } from '../auth-strategy.types';
+import type { ProviderModelTier } from './rpc-providers.types';
+import type { ProviderSessionProfileId } from '../provider-session-profile.types';
+
 /**
  * Authentication RPC Type Definitions
  *
  * Types for auth:getHealth, auth:saveSettings, auth:testConnection,
- * auth:copilotLogin/Logout/Status, auth:codexLogin, auth:getAuthStatus
+ * auth:codexLogin, auth:getAuthStatus
  */
 
 /** Supported authentication methods */
@@ -27,7 +31,7 @@ export interface AuthGetHealthResponse {
 export interface AuthSaveSettingsParams {
   authMethod: AuthMethod;
   anthropicApiKey?: string;
-  /** Provider API key - used for OpenRouter, Moonshot, Z.AI, etc. */
+  /** Provider API key - used for OpenRouter, Z.AI, etc. */
   providerApiKey?: string;
   /** Selected Anthropic-compatible provider ID */
   anthropicProviderId?: string;
@@ -52,44 +56,97 @@ export interface AuthTestConnectionResponse {
     errorMessage?: string;
     responseTime?: number;
     uptime?: number;
-  };
+  } | null;
   errorMessage?: string;
 }
 
-/** Parameters for auth:copilotLogin RPC method */
-export type AuthCopilotLoginParams = Record<string, never>;
+/** In-app Codex sign-in mode. */
+export type CodexLoginMode = 'browser' | 'device';
 
-/** Response from auth:copilotLogin RPC method */
-export interface AuthCopilotLoginResponse {
-  success: boolean;
-  username?: string;
-  error?: string;
+/** Phase of an in-app Codex sign-in. The last three states are terminal. */
+export type CodexLoginStatus =
+  | 'starting'
+  | 'running'
+  | 'awaiting-user'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled';
+
+/** Display-safe failure category for an in-app Codex sign-in. */
+export type CodexLoginErrorCode =
+  | 'unavailable'
+  | 'spawn-failed'
+  | 'exited'
+  | 'timeout'
+  | 'no-credentials';
+
+/** Sign-in snapshot returned by the RPC and sent as a status push. */
+export interface CodexLoginState {
+  readonly attemptId: string;
+  readonly status: CodexLoginStatus;
+  readonly mode: CodexLoginMode;
+  readonly executableSource?: 'installed' | 'bundled';
+  /** Validated HTTPS URL only. */
+  readonly verificationUrl?: string;
+  readonly userCode?: string;
+  /** Set after the host's browser-open attempt returns or throws. */
+  readonly browserOpened?: boolean;
+  readonly errorCode?: CodexLoginErrorCode;
+  readonly exitCode?: number | null;
+  /** Fixed host copy; never raw CLI output or provider errors. */
+  readonly error?: string;
 }
 
-/** Parameters for auth:copilotLogout RPC method */
-export type AuthCopilotLogoutParams = Record<string, never>;
-
-/** Response from auth:copilotLogout RPC method */
-export interface AuthCopilotLogoutResponse {
-  success: boolean;
+/** Parameters for auth:codexLogin RPC method; an empty object remains valid. */
+export interface AuthCodexLoginParams {
+  readonly mode?: CodexLoginMode;
+  readonly restart?: boolean;
 }
-
-/** Parameters for auth:copilotStatus RPC method */
-export type AuthCopilotStatusParams = Record<string, never>;
-
-/** Response from auth:copilotStatus RPC method */
-export interface AuthCopilotStatusResponse {
-  authenticated: boolean;
-  username?: string;
-}
-
-/** Parameters for auth:codexLogin RPC method */
-export type AuthCodexLoginParams = Record<string, never>;
 
 /** Response from auth:codexLogin RPC method */
 export interface AuthCodexLoginResponse {
+  /** With state, true for a live or succeeded attempt; false for failed or cancelled. */
   success: boolean;
+  /** Fixed copy for failed attempts; absent for cancelled attempts. */
   error?: string;
+  /** Current sign-in state; absent for the existing CLI login path. */
+  state?: CodexLoginState;
+}
+
+export type AuthCodexLoginCancelParams = Record<string, never>;
+
+export interface AuthCodexLoginCancelResponse {
+  cancelled: boolean;
+}
+
+export type ReadinessTrigger = 'mount' | 'follow-up' | 'recheck';
+
+export type CodexSignInOutcome =
+  | 'signed-in'
+  | 'stale'
+  | 'signed-out'
+  | 'unreadable'
+  | 'timeout';
+
+export type CodexReadinessBinary =
+  | { readonly state: 'found'; readonly path: string; readonly version: string; readonly source: 'installed' | 'bundled' }
+  | { readonly state: 'missing' }
+  | { readonly state: 'unknown'; readonly reason: 'timeout' | 'local' };
+
+export interface CodexReadinessSignIn {
+  readonly outcome: CodexSignInOutcome;
+  readonly unreadable?: 'auth-file' | 'home';
+}
+
+export interface AuthGetCodexReadinessParams {
+  readonly refresh?: boolean;
+  readonly trigger?: ReadinessTrigger;
+}
+
+export interface AuthGetCodexReadinessResponse {
+  readonly binary: CodexReadinessBinary;
+  readonly signIn: CodexReadinessSignIn;
+  readonly checkedAt: string;
 }
 
 /** Parameters for auth:getAuthStatus RPC method */
@@ -124,7 +181,7 @@ export interface AnthropicProviderInfo {
   maskedKeyDisplay: string;
   /** Whether this provider supports dynamic model listing via API */
   hasDynamicModels?: boolean;
-  /** Authentication type: 'apiKey' (default), 'oauth' (e.g., GitHub Copilot), or 'none' (local providers) */
+  /** Authentication type: 'apiKey' (default), 'oauth' (e.g., Codex), or 'none' (local providers) */
   authType?: 'apiKey' | 'oauth' | 'none';
   /** Whether this is a local provider (no API key needed) */
   isLocal?: boolean;
@@ -141,6 +198,13 @@ export interface AnthropicProviderInfo {
    * continues to work without a key.
    */
   supportsOptionalApiKey?: boolean;
+  /**
+   * An OAuth provider that also accepts a stored API key when its sign-in is
+   * unavailable. The UI shows the sign-in AND an
+   * optional key input. Distinct from `supportsOptionalApiKey` (Ollama-style
+   * metadata key) — see `AnthropicProvider.apiKeyFallback`.
+   */
+  apiKeyFallback?: boolean;
   /**
    * Whether this provider runs on the host's AMBIENT Claude credentials
    * (`~/.claude`) rather than any endpoint or key of its own — currently only
@@ -160,14 +224,30 @@ export interface AnthropicProviderInfo {
 }
 
 /**
+ * Masked, display-only hint of a stored key: four bullets (U+2022), a space,
+ * then the LAST 4 characters of the stored secret (`'•••• 8f21'`).
+ *
+ * SECURITY: computed in the extension host from the stored secret; the full
+ * key and every other part of it stay in the host. Absent when no key is
+ * stored, when the stored key is shorter than 12 characters (the last 4 would
+ * be too large a share of it), or when the key store could not be read. The
+ * hint is never accepted as input, never logged and never echoed in an error.
+ */
+export type StoredKeyHint = string;
+
+/**
  * Response from auth:getAuthStatus RPC method
  *
- * SECURITY: This response NEVER contains actual credential values.
- * Only boolean flags indicating whether credentials are configured.
+ * SECURITY: This response NEVER contains a credential value. It carries
+ * presence flags plus, at most, the masked `apiKeyHint` ({@link StoredKeyHint}:
+ * bullets + last 4 characters, host-computed, only for keys of 12 or more
+ * characters).
  */
 export interface AuthGetAuthStatusResponse {
   /** Whether API key is configured in SecretStorage */
   hasApiKey: boolean;
+  /** Masked hint of the stored Claude API key; see {@link StoredKeyHint}. */
+  apiKeyHint?: StoredKeyHint;
   /** Whether provider API key is configured for the currently selected provider */
   hasOpenRouterKey: boolean;
   /** Whether ANY provider has a key configured (covers all third-party providers) */
@@ -178,16 +258,30 @@ export interface AuthGetAuthStatusResponse {
   anthropicProviderId: string;
   /** Available Anthropic-compatible providers */
   availableProviders: AnthropicProviderInfo[];
-  /** Whether Copilot OAuth is authenticated */
-  copilotAuthenticated?: boolean;
-  /** Connected GitHub username for Copilot */
-  copilotUsername?: string;
   /** Whether Codex auth file exists and has valid tokens */
   codexAuthenticated?: boolean;
   /** Whether the Codex OAuth token is expired/stale */
   codexTokenStale?: boolean;
   /** Whether Claude CLI is installed and detected on the system */
   claudeCliInstalled?: boolean;
+  /**
+   * One row per provider-session profile this host admits; a profile with no
+   * row is not offered. Never carries a credential.
+   */
+  providerSessionStatus?: Partial<
+    Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
+  >;
+}
+
+/** Install and sign-in state of one provider-session profile. */
+export interface ProviderSessionAuthStatus {
+  readonly installed: boolean;
+  readonly authenticated: boolean;
+  /** The CLI is ready; ACP checks authentication when it opens a session. */
+  readonly authenticationCheckedOnOpen?: true;
+  readonly version?: string;
+  /** User-facing instruction for signing in (for example a CLI command). */
+  readonly signInHint: string;
 }
 
 /** Response from auth:getScope RPC method */
@@ -201,4 +295,418 @@ export interface AuthGetScopeResult {
 /** Response from auth:clearWorkspaceOverride RPC method */
 export interface AuthClearWorkspaceOverrideResult {
   success: boolean;
+}
+
+/**
+ * Minimal provider shape consumed by `resolveEffectiveAuthRoute`. Kept
+ * structurally compatible with the CLI's `DoctorProviderEntry` so callers
+ * can reuse their probe results without a translation layer.
+ */
+export interface EffectiveRouteProvider {
+  id: string;
+  /**
+   * Auth modality reported by the registry. Mirrors
+   * `LlmGetProviderStatusEntry.authType` after the local-* split:
+   *   - 'apiKey'       → IAuthStrategy = 'api-key'
+   *   - 'oauth'        → IAuthStrategy = 'oauth-proxy'
+   *   - 'local-native' → IAuthStrategy = 'local-native'
+   *   - 'local-proxy'  → IAuthStrategy = 'local-proxy'
+   *   - 'cli'          → IAuthStrategy = 'cli'
+   */
+  type: 'apiKey' | 'oauth' | 'local-native' | 'local-proxy' | 'cli' | 'unknown';
+  /**
+   * Connectivity verdict from the host. For deferred authentication, the
+   * CLI is available and checks sign-in when the session opens.
+   */
+  status:
+    | 'connected'
+    | 'authentication-deferred'
+    | 'needs-key'
+    | 'unauthenticated'
+    | 'reachable'
+    | 'unreachable'
+    | 'not-installed'
+    | 'missing'
+    | 'unknown'
+    | 'skipped';
+  /**
+   * The last explicit check of this connection in this host session
+   * (`auth:checkConnection`, `provider:testCustomEntry`). Absent until one ran.
+   */
+  lastCheck?: ConnectionCheckRecord;
+}
+
+/**
+ * Why a connection check failed: the draft-probe reasons, plus the
+ * verdicts of connections that sign in or run a local CLI.
+ */
+export type ConnectionCheckFailureReason =
+  | ProbeFailureReason
+  | 'authentication-deferred' // ACP checks sign-in when the session opens
+  | 'signed-out' // Copilot / Codex: no valid sign-in
+  | 'not-installed'; // Claude CLI: not detected
+
+/**
+ * The result of one explicit connection check, held in memory per host
+ * session (never persisted). A newer check replaces it; an older check that
+ * finishes late never does.
+ */
+export interface ConnectionCheckRecord {
+  status: 'verified' | 'failed';
+  /** `null` only when `status` is `'verified'`. */
+  reason: ConnectionCheckFailureReason | null;
+  /**
+   * Whole milliseconds around the provider request. `null` when the check
+   * failed, or when the connection has no request to time (CLI and sign-in
+   * connections are checked by detection or a token read).
+   */
+  latencyMs: number | null;
+  /** ISO 8601 time the check completed. */
+  checkedAt: string;
+}
+
+/** Parameters for auth:checkConnection RPC method */
+export interface AuthCheckConnectionParams {
+  /** Saved connection to check: a registry id, a custom entry id, or `'anthropic'`. */
+  providerId: string;
+}
+
+/**
+ * Response from auth:checkConnection RPC method: the recorded check.
+ *
+ * SECURITY: carries no credential and no provider or SDK text; a failure is
+ * the fixed `reason` union only.
+ */
+export type AuthCheckConnectionResult = ConnectionCheckRecord;
+
+export interface EffectiveRouteResult {
+  /** Resolved IAuthStrategy id, or 'unresolved' when the input is unusable. */
+  route: AuthStrategyType | 'unresolved';
+  /** True when no blockers are present. */
+  ready: boolean;
+  /** Human-readable reasons the route is not ready. Empty when ready. */
+  blockers: string[];
+  driverProviderId: string | null;
+}
+
+export type SettingScope = 'global' | 'app' | 'workspace';
+
+export interface AuthGetEffectiveRouteParams {
+  refresh?: boolean;
+}
+export interface AuthGetEffectiveRouteResult extends Omit<
+  EffectiveRouteResult,
+  'blockers'
+> {
+  blockers: readonly string[];
+  resolvedAuthModality: 'api-key' | 'oauth' | 'cli' | 'local' | 'unknown';
+  resolvedModel:
+    | { kind: 'model'; id: string }
+    | { kind: 'tier'; tier: ProviderModelTier }
+    | { kind: 'unresolved' };
+  /** Raw diagnostic only. Never render as a user-facing auth enum. */
+  storedAuthMethodDiagnostic: string | null;
+  storedAuthMethodScope: SettingScope;
+  providers: readonly EffectiveRouteProvider[];
+  lastSuccessfulProbeAt: string | null;
+  lastFailedProbeAt: string | null;
+  probedAt: string;
+  fromCache: boolean;
+}
+
+export interface ScopedSettingEntry {
+  key: string;
+  scope: SettingScope;
+  hasOverride: boolean;
+  effectiveKey: string;
+  supportedTargets: readonly SettingScope[];
+  fallbackPreview: { scope: SettingScope; value: unknown } | null;
+  credentialSource: 'machine-secret-store' | 'host-supplied' | 'not-a-secret';
+  runtime?: string;
+}
+export interface ConfigGetScopesParams {
+  keys: readonly string[];
+}
+export interface ConfigGetScopesResult {
+  activePath: string | null;
+  entries: readonly ScopedSettingEntry[];
+}
+export interface ConfigClearScopeOverrideParams {
+  key: string;
+  target?: 'nearest' | 'all-above-global';
+}
+export interface ConfigClearScopeOverrideResult {
+  success: boolean;
+  cleared: readonly string[];
+  resolvesFrom: SettingScope;
+}
+
+/** Only these plain settings may be inspected or cleared through config scope RPCs.
+ * Angle-bracket entries are key families, matched and validated by the handler.
+ */
+export const SCOPED_SETTING_KEYS: Record<
+  string,
+  {
+    appScopable: boolean;
+    supportedTargets: SettingScope[];
+  }
+> = {
+  authMethod: {
+    appScopable: true,
+    supportedTargets: ['global', 'app', 'workspace'],
+  },
+  anthropicProviderId: {
+    appScopable: true,
+    supportedTargets: ['global', 'app', 'workspace'],
+  },
+  'provider.<authKey>.selectedModel': {
+    appScopable: true,
+    supportedTargets: ['global', 'app', 'workspace'],
+  },
+  'provider.<authKey>.reasoningEffort': {
+    appScopable: true,
+    supportedTargets: ['global', 'app', 'workspace'],
+  },
+  // Tier usage scopes (mainAgent/cliAgent/lane) are not workspace write targets.
+  // ProviderModelsService persists these through ConfigManager, globally.
+  'provider.<id>.modelTier.opus': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'provider.<id>.modelTier.sonnet': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'provider.<id>.modelTier.haiku': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  ptahCliAgents: { appScopable: false, supportedTargets: ['global'] },
+  'agentOrchestration.codexModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.codexReasoningEffort': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.laneRepeatCallStopAt': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.codexWebSearch': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.subagentPromptCacheTtl': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.copilotModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.copilotReasoningEffort': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.piReasoningEffort': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.grokReasoningEffort': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.antigravityReasoningEffort': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.cursorModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.antigravityModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.grokModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.opencodeModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.piModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  // Claude system lane. Global like every other per-CLI lane setting.
+  'agentOrchestration.claudeModel': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'agentOrchestration.claudeReasoningEffort': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'memory.curatorProvider': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'memory.curatorModel': { appScopable: false, supportedTargets: ['global'] },
+  'setup.provider': { appScopable: false, supportedTargets: ['global'] },
+  'setup.model': { appScopable: false, supportedTargets: ['global'] },
+  'skills.enhancement.provider': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'skills.enhancement.model': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+  'skills.enhancement.timeoutMs': {
+    appScopable: false,
+    supportedTargets: ['global'],
+  },
+};
+
+/**
+ * Why a draft connection probe (`auth:verifyDraftConnection`) failed.
+ *
+ * One-to-one with the setup wizard's "Probe failure copy by reason" table: the
+ * frontend selects copy from a data map keyed by this union and never parses a
+ * message string. `null` on the wire only when the outcome is `verified`.
+ *
+ * Values are assigned by a fixed precedence table (ten rules, evaluated in
+ * order — see `classifyDraftProbeFailure` in
+ * `libs/backend/auth-providers/.../draft-verification.service.ts`). A probe
+ * that matches several rules reports the FIRST matching one, so the order of
+ * that table is behaviour, not presentation.
+ */
+export type ProbeFailureReason =
+  | 'credential-rejected' // 401
+  | 'permission-denied' // 403
+  | 'unreachable' // DNS, refused, reset
+  | 'timeout'
+  | 'rate-limited' // 429
+  | 'quota-exhausted'
+  | 'model-unavailable'
+  | 'cancelled'
+  | 'unclassified'
+  // `credential: { kind: 'stored' }` but the host holds no key for the
+  // provider. Assigned before the probe starts, outside the precedence table.
+  | 'no-stored-credential'
+  // `credential: { kind: 'stored' }` with a mode or endpoint the key was not
+  // saved for. Refused before the key is read; a typed key is required.
+  | 'stored-credential-mismatch';
+
+/**
+ * Draft probe credential. `apiKey` carries a TRANSIENT typed key; `stored`
+ * asks the host to use the key it already holds for `providerId` — the secret
+ * never crosses the RPC boundary in either direction.
+ */
+export type DraftProbeCredential =
+  { kind: 'apiKey'; value: string } | { kind: 'stored' };
+
+/** Parameters for auth:verifyDraftConnection RPC method */
+export interface AuthVerifyDraftConnectionParams {
+  /**
+   * Client-generated probe identifier. Echoed back verbatim so the frontend can
+   * discard results from superseded probes (a stale result whose `probeId` does
+   * not match the latest issued id is dropped, not rendered).
+   */
+  probeId: string;
+  /** Provider registry id, or the draft custom entry's id. */
+  providerId: string;
+  /** The connection mode the wizard step is configuring. */
+  authMode:
+    'apiKey' | 'oauth' | 'cli' | 'local-native' | 'local-proxy' | 'custom';
+  /**
+   * TRANSIENT: the draft credential, held in memory only for the duration of
+   * this probe. It is never written to `~/.ptah/settings.json` or the
+   * encrypted secrets file, never echoed back, and dropped when the probe
+   * completes, is cancelled, or expires. `{ kind: 'stored' }` verifies the
+   * key already stored on the host for `providerId` (Manage / Edit without
+   * re-entry); the host reads it and uses it exactly like a typed draft key.
+   */
+  credential?: DraftProbeCredential;
+  /** Base URL for local and custom providers. */
+  baseUrl?: string;
+  /** Model to probe with; the provider's default tier when absent. */
+  model?: string;
+  /** Probe timeout in milliseconds; clamped server-side. */
+  timeoutMs?: number;
+}
+
+/**
+ * Response from auth:verifyDraftConnection RPC method.
+ *
+ * SECURITY: `detail` is a sanitized diagnostic string. It never contains the
+ * credential, an `Authorization` header, or a full request URL, and it never
+ * echoes a raw provider error message.
+ */
+export interface AuthVerifyDraftConnectionResult {
+  probeId: string;
+  readonly authenticationCheckedOnOpen?: true;
+  outcome: 'verified' | 'failed' | 'cancelled';
+  /** `null` only when `outcome` is `'verified'`. */
+  reason: ProbeFailureReason | null;
+  detail: string | null;
+  /** Wall-clock cost of the probe; `null` when it never started. */
+  latencyMs: number | null;
+  /** The model the probe ran with, when one was known. */
+  modelUsed: string | null;
+  /** ISO 8601 timestamp of the completed check. */
+  checkedAt: string;
+}
+
+/** Parameters for auth:cancelDraftVerification RPC method */
+export interface AuthCancelDraftVerificationParams {
+  probeId: string;
+}
+
+/** Response from auth:cancelDraftVerification RPC method */
+export interface AuthCancelDraftVerificationResult {
+  cancelled: boolean;
+}
+
+/** Parameters for auth:deleteStoredKey RPC method */
+export interface AuthDeleteStoredKeyParams {
+  providerId: string;
+}
+
+/** One provider row of auth:getApiKeyStatus. */
+export interface AuthApiKeyStatusEntry {
+  provider: string;
+  displayName: string;
+  hasApiKey: boolean;
+  isDefault: boolean;
+  /** Masked hint of this provider's stored key; see {@link StoredKeyHint}. */
+  keyHint?: StoredKeyHint;
+  /**
+   * Present (`true`) when this provider's stored key could not be read. The
+   * entry then has `hasApiKey: false` and no `keyHint`: whether a key is
+   * stored is unknown, not "no key".
+   */
+  keyUnreadable?: true;
+}
+
+/**
+ * Response from auth:getApiKeyStatus RPC method.
+ *
+ * SECURITY: never contains a key value; `keyHint` is the only key-derived
+ * field. Each provider is read on its own: one unreadable key marks only its
+ * entry (`keyUnreadable`). When no provider's key can be read, the call fails
+ * with fixed text ("Could not read the stored keys.") instead of a list.
+ */
+export interface AuthGetApiKeyStatusResult {
+  providers: AuthApiKeyStatusEntry[];
+}
+
+/** Response from auth:deleteStoredKey RPC method */
+export interface AuthDeleteStoredKeyResult {
+  success: boolean;
+  error?: string;
 }

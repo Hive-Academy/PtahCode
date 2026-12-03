@@ -1,6 +1,9 @@
 export { registerPlatformElectronServices } from './registration';
+export { ElectronHostAttentionNotifications } from './implementations/electron-host-attention-notifications';
+export type { ElectronAttentionCapabilities, ElectronNotificationHandle } from './implementations/electron-host-attention-notifications';
 export type { ElectronPlatformOptions } from './registration';
 export { registerElectronSettings } from './settings/electron-settings-registration';
+export { createAgentModelSettingsGetter } from './settings/agent-model-settings-getter';
 export { FileSettingsStore } from './settings/file-settings-store';
 export { ElectronFileSystemProvider } from './implementations/electron-file-system-provider';
 export { ElectronFileDialog } from './implementations/electron-file-dialog';
@@ -32,3 +35,5 @@ export { ElectronWorkspaceWatcher } from './workspace-watch/electron-workspace-w
 export type { ElectronWorkspaceWatcherOptions } from './workspace-watch/electron-workspace-watcher';
 export { createInProcessWorkspaceWatchHostForker } from './workspace-watch/in-process-workspace-watch-host';
 export type { InProcessWorkspaceWatchHostOptions } from './workspace-watch/in-process-workspace-watch-host';
+
+export { resolveElectronWindowsJobBinaryPath } from './implementations/electron-windows-job-assigner';

@@ -25,11 +25,18 @@ import {
 import {
   registerSkillSynthesisServices,
   SKILL_REPROPAGATION_TOKEN,
+  SKILL_FILE_WRITER_TOKEN,
+  type SkillFileWriterPort,
 } from '@ptah-extension/skill-synthesis';
+import { USER_LAYER_COMPOSITION_TOKENS, type UserLayerMirrorService } from '@ptah-extension/user-layer-composition';
 import {
   registerTaskSpecsServices,
   startTaskSpecsIndex,
 } from '@ptah-extension/task-specs';
+import {
+  registerSessionOrganizationServices,
+  startSessionOrganization,
+} from '@ptah-extension/session-organization';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import {
   registerCronSchedulerServices,
@@ -128,7 +135,12 @@ export function registerThothLibraries(
   ensureMemoryContractFallbacks(container, logger);
 
   try {
+    // RPC handlers still require the shared registration, including its
+    // Library stores, trigger, harvester, and foreground activity tracker.
     registerSkillSynthesisServices(container, logger);
+    container.register<SkillFileWriterPort>(SKILL_FILE_WRITER_TOKEN, {
+      useFactory: (c) => c.resolve<UserLayerMirrorService>(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE),
+    });
     container.registerInstance(
       SKILL_REPROPAGATION_TOKEN,
       new CliSkillRepropagation(container),
@@ -148,6 +160,15 @@ export function registerThothLibraries(
   // README.md` lands even in a headless run that never touches the Tasks RPCs.
   // Non-blocking and failure-swallowing by contract — see startTaskSpecsIndex.
   startTaskSpecsIndex(container, logger);
+
+  // Session organization (TASK_2026_580). Binds nothing when the SQLite block
+  // above was skipped, and `start` only subscribes, never aborting activation.
+  // The caller runs this after `registerSdkServices` (the callback registries
+  // it subscribes to) and before phase 4, so the producers holding the
+  // optional recorder (WorktreeHookHandler, SessionForkService,
+  // PtahAPIBuilder) are first resolved with the recorder already bound.
+  registerSessionOrganizationServices(container);
+  startSessionOrganization(container);
 
   // output-styles registered independently for the same reason as task-specs:
   // OutputStyleRpcHandlers is a `requires: []` manifest entry fanned to every

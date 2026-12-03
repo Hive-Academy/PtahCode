@@ -3,7 +3,8 @@
  *
  * The adapter runs in-process via @cursor/sdk (Agent.create → send →
  * run.stream()). Tests mock the SDK module and drive a fake run stream.
- * Covers: detect()/ensureTokensFresh() gated on API key, runSdk() streaming
+ * Covers: key resolution order (CURSOR_API_KEY env → injected resolver),
+ * detect()/ensureTokensFresh() gated on API key, runSdk() streaming
  * of SDKMessage events, tool-call dedup, AbortSignal → run.cancel(), resume
  * via Agent.resume, and the missing-key error path.
  */
@@ -18,6 +19,7 @@ interface FakeRunControls {
     id: string;
     agentId: string;
     stream: () => AsyncGenerator<unknown, void>;
+    wait: jest.Mock;
     cancel: jest.Mock;
   };
 }
@@ -67,7 +69,7 @@ function createFakeRun(agentId: string): FakeRunControls {
       wake();
     },
     cancel,
-    run: { id: 'run-1', agentId, stream, cancel },
+    run: { id: 'run-1', agentId, stream, cancel, wait: jest.fn(async () => ({ id: 'run-1', status: 'completed' })) },
   };
 }
 
@@ -87,7 +89,18 @@ jest.mock('@cursor/sdk', () => ({
   },
 }));
 
+// The adapter must source its key from env + the injected resolver, never
+// from a settings file on disk (TASK_2026_538).
+jest.mock('fs', () => {
+  const actual = jest.requireActual('fs');
+  return { ...actual, readFileSync: jest.fn() };
+});
+
+import * as fs from 'fs';
 import { CursorCliAdapter } from './cursor-cli.adapter';
+import { laneTurnInputContractViolations } from '../testing/lane-turn-input-contract';
+import type { CliOutputSegment } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
 import type { SdkHandle } from './cli-adapter.interface';
 import type { AgentRoleDefinition } from '@ptah-extension/shared';
 import { buildTaskPrompt, renderRoleBlock } from './cli-adapter.utils';
@@ -96,12 +109,14 @@ const ORIGINAL_ENV = process.env;
 
 describe('CursorCliAdapter', () => {
   let adapter: CursorCliAdapter;
+  let resolveKey: jest.Mock<Promise<string | undefined>, []>;
   let currentRun: FakeRunControls | null = null;
 
   beforeEach(() => {
     jest.clearAllMocks();
     process.env = { ...ORIGINAL_ENV, CURSOR_API_KEY: 'test-key' };
     currentRun = null;
+    resolveKey = jest.fn(async () => undefined);
 
     mockCreate.mockImplementation(async () => {
       currentRun = createFakeRun('agent-abc');
@@ -115,11 +130,89 @@ describe('CursorCliAdapter', () => {
       };
     });
 
-    adapter = new CursorCliAdapter();
+    adapter = new CursorCliAdapter(undefined, resolveKey);
   });
 
   afterEach(() => {
     process.env = ORIGINAL_ENV;
+  });
+
+  it('advertises an empty effort list for routing', () => {
+    expect(adapter.laneEfforts()).toEqual([]);
+  });
+
+  describe('API key resolution (env → injected resolver)', () => {
+    it('prefers CURSOR_API_KEY over the resolver value', async () => {
+      resolveKey.mockResolvedValue('secret-key');
+
+      const result = await adapter.detect();
+      expect(result.installed).toBe(true);
+      expect(resolveKey).not.toHaveBeenCalled();
+    });
+
+    it('uses the resolver value (trimmed) when CURSOR_API_KEY is unset', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      resolveKey.mockResolvedValue('  secret-key  ');
+
+      const result = await adapter.detect();
+      expect(result.installed).toBe(true);
+      expect(await adapter.ensureTokensFresh()).toBe(true);
+      expect(resolveKey).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports no key when both env and resolver values are blank', async () => {
+      process.env['CURSOR_API_KEY'] = '   ';
+      resolveKey.mockResolvedValue('  ');
+
+      const result = await adapter.detect();
+      expect(result.installed).toBe(false);
+      expect(await adapter.ensureTokensFresh()).toBe(false);
+    });
+
+    it('treats a throwing resolver as no key and logs only a fixed text', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      resolveKey.mockRejectedValue(new Error('boom'));
+
+      const result = await adapter.detect();
+      expect(result.installed).toBe(false);
+      expect(await adapter.ensureTokensFresh()).toBe(false);
+    });
+
+    it('logs a fixed text without error detail when the resolver throws', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      resolveKey.mockRejectedValue(new Error('boom secret=abc'));
+      const debugMock = jest.fn();
+      const logger = {
+        debug: debugMock,
+        info: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+      } as unknown as Logger;
+      const guarded = new CursorCliAdapter(logger, resolveKey);
+
+      await expect(guarded.detect()).resolves.toMatchObject({
+        installed: false,
+      });
+
+      expect(debugMock).toHaveBeenCalledWith(
+        '[CursorCliAdapter] Cursor API key resolver failed; treating as no key',
+      );
+      const logged = JSON.stringify(debugMock.mock.calls);
+      expect(logged).not.toContain('boom');
+      expect(logged).not.toContain('secret=abc');
+    });
+
+    it('never reads ~/.ptah/settings.json for the key', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      resolveKey.mockResolvedValue('secret-key');
+      mockModelsList.mockResolvedValue([]);
+
+      await adapter.detect();
+      await adapter.ensureTokensFresh();
+      await adapter.listModels();
+
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
   });
 
   describe('detect() / ensureTokensFresh()', () => {
@@ -133,8 +226,6 @@ describe('CursorCliAdapter', () => {
 
     it('reports NOT installed when no API key is resolvable', async () => {
       delete process.env['CURSOR_API_KEY'];
-      delete process.env['HOME'];
-      delete process.env['USERPROFILE'];
 
       const result = await adapter.detect();
       expect(result.installed).toBe(false);
@@ -143,8 +234,6 @@ describe('CursorCliAdapter', () => {
     it('ensureTokensFresh() reflects API key presence', async () => {
       expect(await adapter.ensureTokensFresh()).toBe(true);
       delete process.env['CURSOR_API_KEY'];
-      delete process.env['HOME'];
-      delete process.env['USERPROFILE'];
       expect(await adapter.ensureTokensFresh()).toBe(false);
     });
   });
@@ -161,12 +250,42 @@ describe('CursorCliAdapter', () => {
         { id: 'composer-2.5', name: 'Composer 2.5' },
         { id: 'composer-2', name: 'composer-2' },
       ]);
+      expect(models.every((model) => model.isFallback !== true)).toBe(true);
     });
 
-    it('falls back to the curated list when the API throws', async () => {
+    it('lists nothing without an API key and never calls the SDK', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      const debugMock = jest.fn();
+      const warnMock = jest.fn();
+      const logged = new CursorCliAdapter(
+        { debug: debugMock, info: jest.fn(), warn: warnMock, error: jest.fn() } as unknown as Logger,
+        resolveKey,
+      );
+
+      await expect(logged.listModels()).resolves.toEqual([]);
+      expect(mockModelsList).not.toHaveBeenCalled();
+      expect(debugMock).toHaveBeenCalledWith(expect.stringContaining('not configured'));
+      expect(warnMock).not.toHaveBeenCalled();
+    });
+
+    it('returns [] and warns (without a fallback) when the API lists nothing', async () => {
+      mockModelsList.mockResolvedValue([{ id: '' }]);
+      const warnMock = jest.fn();
+      const logged = new CursorCliAdapter(
+        { debug: jest.fn(), info: jest.fn(), warn: warnMock, error: jest.fn() } as unknown as Logger,
+        resolveKey,
+      );
+
+      await expect(logged.listModels()).resolves.toEqual([]);
+      expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('returned no models'));
+      expect(JSON.stringify(warnMock.mock.calls)).not.toMatch(/fallback/i);
+    });
+
+    it('rethrows a fixed error when the API throws', async () => {
       mockModelsList.mockRejectedValue(new Error('network'));
-      const models = await adapter.listModels();
-      expect(models.some((m) => m.id === 'composer-2.5')).toBe(true);
+      await expect(adapter.listModels()).rejects.toThrow(
+        new Error('Cursor models.list() failed'),
+      );
     });
   });
 
@@ -175,6 +294,103 @@ describe('CursorCliAdapter', () => {
       task: 'Refactor module',
       workingDirectory: '/proj',
     };
+
+    it('emits one completed-turn telemetry record from the SDK usage event', async () => {
+      const handle = await adapter.runSdk(defaultOptions);
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      handle.onSegment?.((value) => segments.push(value));
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+      currentRun?.end();
+      await handle.done;
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
+      expect(handle).toMatchObject({ outcomeUsageIsTurnTotal: true, usageScope: 'turn' });
+      expect(handle.getObservedNativeThreadId?.()).toBe('agent-abc');
+      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({ status: 'reported', usage: { turnId: 'run-1', modelId: 'cursor/unknown', inputTokens: 12, outputTokens: 3 } });
+    });
+
+    it('uses only the final usage snapshot when the SDK repeats it', async () => {
+      const handle = await adapter.runSdk(defaultOptions);
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      handle.onSegment?.((value) => segments.push(value));
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 6 } });
+      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+      currentRun?.end();
+      await handle.done;
+      const records = segments.filter((segment) => segment.turnTelemetry);
+      expect(records).toHaveLength(1);
+      expect(records[0]?.turnTelemetry).toMatchObject({ status: 'reported', usage: { inputTokens: 12, outputTokens: 3 } });
+    });
+
+    it('records unavailable telemetry when a successful stream has no usage', async () => {
+      const handle = await adapter.runSdk(defaultOptions);
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      handle.onSegment?.((value) => segments.push(value));
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.end();
+      await handle.done;
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
+      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({
+        status: 'unavailable', reason: 'no-usage-event',
+      });
+    });
+
+    it('reconciles usage from the final run result when the stream omits it', async () => {
+      const handle = await adapter.runSdk(defaultOptions);
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      handle.onSegment?.((value) => segments.push(value));
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.run.wait.mockResolvedValue({
+        id: 'run-1', status: 'completed', model: { id: 'billed-model' },
+        usage: { inputTokens: 9, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 11 },
+      });
+      currentRun?.end();
+      await handle.done;
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
+      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({
+        status: 'reported', usage: { turnId: 'run-1', modelId: 'billed-model', inputTokens: 9, outputTokens: 2 },
+      });
+    });
+    it('keeps streamed usage when wait rejects after stream completion', async () => {
+      const handle = await adapter.runSdk(defaultOptions);
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      handle.onSegment?.((value) => segments.push(value));
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.run.wait.mockRejectedValue(new Error('late SDK failure'));
+      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1',
+        usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15 } });
+      currentRun?.end();
+      expect(await handle.done).toBe(0);
+      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({
+        status: 'reported', usage: { inputTokens: 12, outputTokens: 3 },
+      });
+    });
+
+    it('binds yolo to agent mode with the local sandbox disabled', async () => {
+      const handle = await adapter.runSdk({ ...defaultOptions, permission: 'yolo', network: 'allow' });
+      handle.onOutput(() => {});
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.end();
+      await handle.done;
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
+        mode: 'agent',
+        local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
+      }));
+    });
+
+    it('rejects unverified plan mode before creating an SDK agent', async () => {
+      await expect(adapter.runSdk({ ...defaultOptions, permission: 'plan', network: 'allow' }))
+        .rejects.toThrow('no local no-mutation proof');
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockResume).not.toHaveBeenCalled();
+    });
 
     it('creates a local agent with cwd + default model and streams text', async () => {
       const handle: SdkHandle = await adapter.runSdk(defaultOptions);
@@ -214,6 +430,25 @@ describe('CursorCliAdapter', () => {
       expect(output.join('')).toContain('Done.');
       expect(handle.getSessionId?.()).toBe('agent-abc');
       expect(mockClose).not.toHaveBeenCalled();
+    });
+
+    it('passes the resolver-provided key to Agent.create when env is unset', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      resolveKey.mockResolvedValue('secret-key');
+
+      const handle = await adapter.runSdk(defaultOptions);
+      handle.onOutput(() => {
+        /* drain */
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.end();
+      await handle.done;
+
+      const createArg = mockCreate.mock.calls[0][0] as {
+        apiKey?: string;
+      };
+      expect(createArg.apiKey).toBe('secret-key');
     });
 
     it('emits incremental text deltas for growing assistant messages', async () => {
@@ -306,6 +541,8 @@ describe('CursorCliAdapter', () => {
       const handle = await adapter.runSdk({
         ...defaultOptions,
         resumeSessionId: 'agent-resumed',
+        permission: 'yolo',
+        network: 'allow',
       });
       handle.onOutput(() => {
         /* drain */
@@ -317,13 +554,47 @@ describe('CursorCliAdapter', () => {
 
       expect(mockResume).toHaveBeenCalledWith(
         'agent-resumed',
-        expect.anything(),
+        expect.objectContaining({
+          mode: 'agent',
+          local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
+        }),
       );
       expect(mockCreate).not.toHaveBeenCalled();
     });
 
+    it('sends policy, guidance and role on an external resume with no delivery record', async () => {
+      mockResume.mockImplementation(async () => {
+        currentRun = createFakeRun('agent-resumed');
+        return { agentId: 'agent-resumed', send: mockSend, close: mockClose };
+      });
+      const role: AgentRoleDefinition = {
+        name: 'reviewer',
+        body: 'Review the diff.',
+        sourcePath: '/proj/reviewer.md',
+        bytes: 16,
+      };
+      const handle = await adapter.runSdk({
+        ...defaultOptions,
+        resumeSessionId: 'agent-resumed',
+        projectGuidance: 'PROJECT GUIDANCE',
+        role,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      const prompt = mockSend.mock.calls[0][0] as string;
+      expect(prompt).toContain('Lane policy id: ptah-lane-policy-v1');
+      expect(prompt).toContain('PROJECT GUIDANCE');
+      expect(prompt).toContain(renderRoleBlock(role, 'cursor'));
+      currentRun?.end();
+      await handle.done;
+    });
+
     it('passes the Ptah MCP server inline when mcpPort is set', async () => {
-      const handle = await adapter.runSdk({ ...defaultOptions, mcpPort: 4321 });
+      const handle = await adapter.runSdk({
+        ...defaultOptions,
+        mcpPort: 4321,
+        mcpToken: 'lane-token',
+      });
       handle.onOutput(() => {
         /* drain */
       });
@@ -333,12 +604,97 @@ describe('CursorCliAdapter', () => {
       await handle.done;
 
       const createArg = mockCreate.mock.calls[0][0] as {
-        mcpServers?: Record<string, { url?: string }>;
+        mcpServers?: Record<
+          string,
+          { url?: string; headers?: Record<string, string> }
+        >;
       };
       // Scoped to the spawn's working directory (TASK_2026_364).
       expect(createArg.mcpServers?.['ptah']?.url).toBe(
         'http://localhost:4321/workspace/%2Fproj',
       );
+      expect(createArg.mcpServers?.['ptah']?.headers).toEqual({
+        Authorization: 'Bearer lane-token',
+      });
+    });
+
+    // A5 (TASK_2026_979): `@cursor/sdk` loads project and user
+    // `.cursor/mcp.json` and plugin MCP only for the matching
+    // `local.settingSources` entries, so an empty list leaves `ptah` alone.
+    it('loads no ambient Cursor settings, so `ptah` is the only MCP server', async () => {
+      const handle = await adapter.runSdk({
+        ...defaultOptions,
+        mcpPort: 4321,
+        mcpToken: 'lane-token',
+      });
+      handle.onOutput(() => {
+        /* drain */
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.end();
+      await handle.done;
+
+      const createArg = mockCreate.mock.calls[0][0] as {
+        local?: { settingSources?: unknown };
+        mcpServers?: Record<string, unknown>;
+      };
+      expect(createArg.local?.settingSources).toEqual([]);
+      expect(Object.keys(createArg.mcpServers ?? {})).toEqual(['ptah']);
+    });
+
+    it.each([undefined, 'agent-resumed'])(
+      'does not create or resume an agent when aborted during key resolution (resumeSessionId: %s)',
+      async (resumeSessionId) => {
+        delete process.env['CURSOR_API_KEY'];
+        let releaseKey!: (key: string) => void;
+        resolveKey.mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              releaseKey = resolve;
+            }),
+        );
+
+        const handle = await adapter.runSdk({
+          ...defaultOptions,
+          resumeSessionId,
+        });
+        expect(resolveKey).toHaveBeenCalledTimes(1);
+        handle.abort.abort();
+        releaseKey('secret-key');
+
+        await expect(handle.done).resolves.toBe(1);
+        expect(mockCreate).not.toHaveBeenCalled();
+        expect(mockResume).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
+      },
+    );
+
+    it('closes the created agent when aborted during Agent.create', async () => {
+      let releaseCreate!: () => void;
+      let notifyCreateStarted!: () => void;
+      const createStarted = new Promise<void>((resolve) => {
+        notifyCreateStarted = resolve;
+      });
+      const createPending = new Promise<void>((resolve) => {
+        releaseCreate = resolve;
+      });
+      mockCreate.mockImplementationOnce(async () => {
+        notifyCreateStarted();
+        await createPending;
+        return { agentId: 'agent-abc', send: mockSend, close: mockClose };
+      });
+
+      const handle = await adapter.runSdk(defaultOptions);
+      await createStarted;
+      handle.abort.abort();
+      expect(mockClose).not.toHaveBeenCalled();
+      releaseCreate();
+
+      await expect(handle.done).resolves.toBe(1);
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+      expect(mockClose).toHaveBeenCalledTimes(1);
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('cancels the run on abort and resolves done with 1', async () => {
@@ -346,6 +702,7 @@ describe('CursorCliAdapter', () => {
       handle.onOutput(() => {
         /* drain */
       });
+      await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
 
@@ -359,8 +716,7 @@ describe('CursorCliAdapter', () => {
 
     it('resolves done with 1 and emits an error segment on missing API key', async () => {
       delete process.env['CURSOR_API_KEY'];
-      delete process.env['HOME'];
-      delete process.env['USERPROFILE'];
+      resolveKey.mockResolvedValue(undefined);
 
       const handle = await adapter.runSdk(defaultOptions);
       const output: string[] = [];
@@ -405,6 +761,7 @@ describe('CursorCliAdapter', () => {
       model: 'composer-2',
       reasoningEffort: 'high',
       mcpPort: 51820,
+      mcpToken: 'lane-token',
     };
 
     beforeEach(() => {
@@ -438,7 +795,10 @@ describe('CursorCliAdapter', () => {
       const outcome = await handle.continue?.('Follow-up');
       await outcome?.done;
 
-      expect(mockSend.mock.calls[1][0]).toBe('Follow-up');
+      expect(mockSend.mock.calls[1][0]).toContain('Follow-up');
+      expect(mockSend.mock.calls[1][0]).not.toContain(
+        'Lane policy id: ptah-lane-policy-v1',
+      );
     });
 
     it('creates the agent with the same options whether or not a role is set', async () => {
@@ -490,7 +850,7 @@ describe('CursorCliAdapter', () => {
         };
       });
 
-      const handle = await adapter.runSdk(defaultOptions);
+      const handle = await adapter.runSdk({ ...defaultOptions, permission: 'yolo', network: 'allow' });
       handle.onOutput(() => {
         /* drain */
       });
@@ -512,8 +872,15 @@ describe('CursorCliAdapter', () => {
 
       expect(code).toBe(0);
       expect(mockCreate).toHaveBeenCalledTimes(1);
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
+        mode: 'agent',
+        local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
+      }));
       expect(mockSend).toHaveBeenCalledTimes(2);
-      expect(mockSend.mock.calls[1][0]).toBe('Follow-up');
+      expect(mockSend.mock.calls[1][0]).toContain('Follow-up');
+      expect(mockSend.mock.calls[1][0]).not.toContain(
+        'Lane policy id: ptah-lane-policy-v1',
+      );
       expect(mockClose).not.toHaveBeenCalled();
     });
 
@@ -565,6 +932,7 @@ describe('CursorCliAdapter', () => {
       });
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
 
       handle.abort.abort();
       const code = await handle.done;
@@ -599,6 +967,7 @@ describe('CursorCliAdapter', () => {
     it('reports supportsInterrupt() true', async () => {
       const handle = await adapter.runSdk(defaultOptions);
       expect(handle.supportsInterrupt?.()).toBe(true);
+      await Promise.resolve();
       currentRun?.end();
       await handle.done;
     });
@@ -611,6 +980,7 @@ describe('CursorCliAdapter', () => {
       handle.onOutput(() => {
         /* drain */
       });
+      await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
 
@@ -635,7 +1005,10 @@ describe('CursorCliAdapter', () => {
       expect(await outcome?.done).toBe(0);
       expect(mockCreate).toHaveBeenCalledTimes(1);
       expect(mockSend).toHaveBeenCalledTimes(2);
-      expect(mockSend.mock.calls[1][0]).toBe('Do this instead');
+      expect(mockSend.mock.calls[1][0]).toContain('Do this instead');
+      expect(mockSend.mock.calls[1][0]).not.toContain(
+        'Lane policy id: ptah-lane-policy-v1',
+      );
       expect(handle.getSessionId?.()).toBe('agent-abc');
     });
 
@@ -666,6 +1039,7 @@ describe('CursorCliAdapter', () => {
       });
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
 
       runs[0]?.cancel.mockRejectedValueOnce(new Error('run already gone'));
 
@@ -679,15 +1053,309 @@ describe('CursorCliAdapter', () => {
 
   describe('capabilities() / parseOutput()', () => {
     it('reports interrupt and continuation, but no mid-turn steer', () => {
-      expect(adapter.capabilities()).toEqual({
-        steer: false,
-        interrupt: true,
-        continuation: true,
+      expect(adapter.capabilities().messaging).toMatchObject({
+        steer: { state: 'unsupported' },
+        interrupt: { state: 'supported' },
+        continuation: { state: 'supported' },
       });
+      expect(adapter.capabilities().limitReader.state).toBe('no-reliable-source');
     });
 
     it('strips ANSI escape codes', () => {
       expect(adapter.parseOutput('\x1b[32mok\x1b[0m')).toBe('ok');
     });
+  });
+
+  // 551: the resolved Cursor API key must never reach a logger argument, an
+  // output chunk or a segment through any Cursor error path.
+  describe('Cursor API key redaction (551)', () => {
+    const SECRET = 'sk-cursor-secret-551';
+    const defaultOptions = {
+      task: 'Refactor module',
+      workingDirectory: '/proj',
+    };
+
+    function makeLogger(): {
+      logger: Logger;
+      debugMock: jest.Mock;
+      warnMock: jest.Mock;
+      errorMock: jest.Mock;
+    } {
+      const debugMock = jest.fn();
+      const warnMock = jest.fn();
+      const errorMock = jest.fn();
+      const logger = {
+        debug: debugMock,
+        info: jest.fn(),
+        warn: warnMock,
+        error: errorMock,
+      } as unknown as Logger;
+      return { logger, debugMock, warnMock, errorMock };
+    }
+
+    /** Agent whose every send() hands back a fresh run, recorded in `runs`. */
+    function agentWithFreshRuns(runs: FakeRunControls[]): void {
+      mockCreate.mockImplementation(async () => ({
+        agentId: 'agent-abc',
+        send: (...args: unknown[]) => {
+          mockSend(...args);
+          const next = createFakeRun('agent-abc');
+          runs.push(next);
+          currentRun = next;
+          return Promise.resolve(next.run);
+        },
+        close: mockClose,
+      }));
+    }
+
+    it('runTurn rejection: no logger arg, output chunk or segment contains the key', async () => {
+      process.env['CURSOR_API_KEY'] = SECRET;
+      const { logger, errorMock } = makeLogger();
+      const guarded = new CursorCliAdapter(logger, resolveKey);
+      mockCreate.mockImplementationOnce(async () => {
+        throw new Error(
+          `auth failed: invalid API key ${SECRET} in request headers`,
+        );
+      });
+
+      const handle = await guarded.runSdk(defaultOptions);
+      const output: string[] = [];
+      const segments: unknown[] = [];
+      handle.onOutput((data) => output.push(data));
+      handle.onSegment?.((seg) => segments.push(seg));
+
+      const code = await handle.done;
+      expect(code).toBe(1);
+
+      const logged = JSON.stringify(errorMock.mock.calls);
+      expect(logged).not.toContain(SECRET);
+      expect(logged).toContain('[REDACTED]');
+      expect(output.join('')).not.toContain(SECRET);
+      expect(output.join('')).toContain('[REDACTED]');
+      expect(JSON.stringify(segments)).not.toContain(SECRET);
+      expect(JSON.stringify(segments)).toContain('[REDACTED]');
+    });
+
+    it('streamed status ERROR, thinking, tool-call and tool-result text never carries the key (final review M-2)', async () => {
+      process.env['CURSOR_API_KEY'] = SECRET;
+      const handle = await adapter.runSdk(defaultOptions);
+      const output: string[] = [];
+      const segments: unknown[] = [];
+      handle.onOutput((data) => output.push(data));
+      handle.onSegment?.((seg) => segments.push(seg));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      currentRun?.push({ type: 'thinking', text: `using key ${SECRET}` });
+      currentRun?.push({
+        type: 'tool_call',
+        status: 'running',
+        call_id: 'call-1',
+        name: 'run_terminal_command',
+        args: { command: `curl -H "Authorization: ${SECRET}"` },
+      });
+      currentRun?.push({
+        type: 'tool_call',
+        status: 'error',
+        call_id: 'call-1',
+        name: 'run_terminal_command',
+        result: { stderr: `401 for ${SECRET}` },
+      });
+      currentRun?.push({
+        type: 'status',
+        status: 'ERROR',
+        message: `request with api key ${SECRET} was rejected`,
+      });
+      currentRun?.push({ type: 'task', text: `retrying with ${SECRET}` });
+      currentRun?.end();
+      await handle.done;
+
+      const streamed = output.join('') + JSON.stringify(segments);
+      expect(streamed).not.toContain(SECRET);
+      expect(streamed).toContain('[REDACTED]');
+      expect(segments).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'error',
+            content: 'request with api key [REDACTED] was rejected',
+          }),
+          expect.objectContaining({
+            type: 'tool-call',
+            toolInput: { command: 'curl -H "Authorization: [REDACTED]"' },
+          }),
+          expect.objectContaining({ type: 'tool-result-error' }),
+        ]),
+      );
+    });
+
+    it('run.cancel() rejection: the log and the rethrown error carry the marker, not the key', async () => {
+      process.env['CURSOR_API_KEY'] = SECRET;
+      const runs: FakeRunControls[] = [];
+      agentWithFreshRuns(runs);
+      const { logger, errorMock } = makeLogger();
+      const guarded = new CursorCliAdapter(logger, resolveKey);
+
+      const handle = await guarded.runSdk(defaultOptions);
+      handle.onOutput(() => {
+        /* drain */
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      runs[0]?.cancel.mockRejectedValueOnce(
+        new Error(`cancel failed for key ${SECRET}`),
+      );
+
+      let thrown: unknown;
+      try {
+        await handle.interrupt?.();
+      } catch (error: unknown) {
+        thrown = error;
+      }
+
+      const logged = JSON.stringify(errorMock.mock.calls);
+      expect(logged).not.toContain(SECRET);
+      expect(logged).toContain('[REDACTED]');
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).not.toContain(SECRET);
+      expect((thrown as Error).message).toContain('[REDACTED]');
+
+      runs[0]?.end();
+      await handle.done;
+    });
+
+    it('detect resolver failure carrying the key: no logger call contains it', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      const { logger, debugMock } = makeLogger();
+      const guarded = new CursorCliAdapter(logger, resolveKey);
+      resolveKey.mockRejectedValue(
+        new Error(`cannot read cursor key ${SECRET} from the store`),
+      );
+
+      await expect(guarded.detect()).resolves.toMatchObject({
+        installed: false,
+      });
+
+      const logged = JSON.stringify(debugMock.mock.calls);
+      expect(logged).not.toContain(SECRET);
+    });
+
+    it('listModels failure carrying the key: no logger call contains it', async () => {
+      process.env['CURSOR_API_KEY'] = SECRET;
+      const { logger, debugMock, warnMock, errorMock } = makeLogger();
+      const guarded = new CursorCliAdapter(logger, resolveKey);
+      mockModelsList.mockRejectedValue(
+        new Error(`models request rejected for ${SECRET}`),
+      );
+
+      const thrown = await guarded.listModels().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe('Cursor models.list() failed');
+
+      // The SDK message reaches the debug log redacted.
+      expect(debugMock).toHaveBeenCalledWith(
+        expect.stringContaining('models.list() failed'),
+        expect.anything(),
+      );
+      expect(JSON.stringify(debugMock.mock.calls)).toContain(
+        'models request rejected',
+      );
+      expect(JSON.stringify(debugMock.mock.calls)).toContain('[REDACTED]');
+      expect(JSON.stringify(debugMock.mock.calls)).not.toContain(SECRET);
+      expect(JSON.stringify(warnMock.mock.calls)).not.toContain(SECRET);
+      expect(JSON.stringify(errorMock.mock.calls)).not.toContain(SECRET);
+    });
+  });
+});
+
+describe('CursorCliAdapter lane turn input (B9)', () => {
+  let adapter: CursorCliAdapter;
+  let currentRun: FakeRunControls | null = null;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    currentRun = null;
+    process.env = { ...ORIGINAL_ENV, CURSOR_API_KEY: 'test-key' };
+    mockCreate.mockImplementation(async () => ({
+      agentId: 'agent-abc',
+      send: (...args: unknown[]) => {
+        mockSend(...args);
+        currentRun = createFakeRun('agent-abc');
+        return Promise.resolve(currentRun.run);
+      },
+      close: mockClose,
+    }));
+    adapter = new CursorCliAdapter(undefined, jest.fn(async () => undefined));
+  });
+
+  afterEach(() => {
+    process.env = ORIGINAL_ENV;
+  });
+
+  async function firstTurn(): Promise<SdkHandle> {
+    const handle = await adapter.runSdk({ task: 'Refactor module', workingDirectory: '/proj', model: 'cursor-a' });
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1) await Promise.resolve();
+    currentRun?.end();
+    await handle.done;
+    return handle;
+  }
+
+  it('declares per-send model, images and turn-end usage', async () => {
+    const manifest = adapter.capabilities();
+    expect(manifest.turnInput).toMatchObject({
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'unsupported' },
+      images: { state: 'supported', onSteer: false },
+      files: { state: 'unsupported' },
+      commands: { state: 'unsupported' },
+      skills: { state: 'unsupported' },
+    });
+    expect(manifest.usage).toEqual({ timing: 'turn-end', reason: 'Cursor reports usage once, when the turn ends.' });
+    const handle = await firstTurn();
+    expect(laneTurnInputContractViolations(handle, manifest)).toEqual([]);
+  });
+
+  it('sends the applied model and inline images on the next send of the same agent', async () => {
+    const handle = await firstTurn();
+    mockModelsList.mockResolvedValue([{ id: 'cursor-a' }, { id: 'cursor-b' }]);
+    await expect(handle.applyTurnSettings?.({ model: 'cursor-b' }))
+      .resolves.toEqual({ model: 'cursor-b', appliesAt: 'next-turn' });
+    const next = await handle.continue?.('Follow-up', { images: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }] });
+    for (let tick = 0; tick < 10 && mockSend.mock.calls.length < 2; tick += 1) await Promise.resolve();
+    currentRun?.end();
+    await next?.done;
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    const [message, sendOptions] = mockSend.mock.calls[1] as [{ text: string; images: unknown[] }, unknown];
+    expect(message.text).toContain('Follow-up');
+    expect(message.images).toEqual([{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }]);
+    expect(sendOptions).toEqual({ model: { id: 'cursor-b' } });
+    expect(mockSend.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('refuses effort, an unknown model and an unreadable model list', async () => {
+    const handle = await firstTurn();
+    await expect(handle.applyTurnSettings?.({ reasoningEffort: 'high' }))
+      .rejects.toMatchObject({ field: 'reasoningEffort' });
+    mockModelsList.mockResolvedValue([{ id: 'cursor-a' }]);
+    await expect(handle.applyTurnSettings?.({ model: 'cursor-z' }))
+      .rejects.toMatchObject({ field: 'model', reason: 'Cursor has no model "cursor-z".' });
+    mockModelsList.mockRejectedValue(new Error('network'));
+    await expect(handle.applyTurnSettings?.({ model: 'cursor-a' }))
+      .rejects.toMatchObject({ field: 'model', reason: 'Cursor models could not be read; the model was not changed.' });
+  });
+
+  it('marks the one turn-end usage segment as the turn total', async () => {
+    const handle = await adapter.runSdk({ task: 'Refactor module', workingDirectory: '/proj' });
+    const segments: CliOutputSegment[] = [];
+    handle.onSegment?.((value) => segments.push(value));
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1) await Promise.resolve();
+    currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+    currentRun?.end();
+    await handle.done;
+    expect(segments.filter((segment) => segment.usage).map((segment) => segment.usageScope)).toEqual(['turn']);
   });
 });

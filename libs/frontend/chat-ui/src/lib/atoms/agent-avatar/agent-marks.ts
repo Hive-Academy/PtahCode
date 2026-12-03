@@ -1,0 +1,114 @@
+import { Bot } from 'lucide-angular';
+import type { LucideIconData } from 'lucide-angular';
+import type { CliType } from '@ptah-extension/shared';
+
+/**
+ * THE `cliId -> providerId` table for CLI lane marks. Every id resolves in
+ * `ptah-provider-mark`: eight through `PROVIDER_BRAND_SLUGS` (vendored art) and
+ * `pi` / `ptah-cli` through `PROVIDER_MARKS` (hand-authored strokes). Keyed by
+ * `CliType`, so a new CLI fails typecheck until it gets a row.
+ *
+ * The system `claude` CLI lane uses the existing `claude-cli` provider id, which
+ * draws the vendored Claude art. It stays distinct from `ptah-cli`, the
+ * configured Ptah CLI (SDK) provider, and from the `anthropic` API provider.
+ * The key is typed explicitly so that this table compiles both before and after
+ * `claude` joins `CliType`.
+ */
+export const CLI_PROVIDER_MARK_IDS: Readonly<
+  Record<CliType | 'claude', string>
+> = {
+  codex: 'codex',
+  copilot: 'copilot',
+  cursor: 'cursor',
+  antigravity: 'antigravity',
+  opencode: 'opencode',
+  grok: 'grok',
+  kimi: 'kimi',
+  pi: 'pi',
+  'ptah-cli': 'ptah-cli',
+  claude: 'claude-cli',
+};
+
+/**
+ * THE `providerId -> mark id` table for Ptah CLI lanes. A Ptah CLI lane always
+ * runs through one provider, so its mark is that provider's mark. Every value
+ * resolves in `ptah-provider-mark`. A provider that is absent here (for example
+ * `requesty`, `sakana` and user-defined providers) has no freely licensed mark
+ * and keeps the `ptah-cli` mark (the `P`).
+ */
+export const PTAH_CLI_PROVIDER_MARK_IDS: Readonly<Record<string, string>> = {
+  // Anthropic family: the lane-only Claude API entry and the API provider.
+  'anthropic-api': 'anthropic',
+  anthropic: 'anthropic',
+  'claude-cli': 'claude-cli',
+  ollama: 'ollama',
+  'ollama-cloud': 'ollama',
+  openrouter: 'openrouter',
+  'z-ai': 'z-ai',
+  'lm-studio': 'lm-studio',
+  opencode: 'opencode',
+  'opencode-zen': 'opencode-zen',
+  'opencode-go': 'opencode-go',
+  'openai-codex': 'openai-codex',
+  'github-copilot': 'github-copilot',
+  'copilot-cli': 'github-copilot',
+  openai: 'openai',
+  xai: 'xai',
+};
+
+/**
+ * The mark id of a Ptah CLI lane's provider, or `null` when the provider is
+ * unknown, missing or has no mark (the caller then keeps the `P`).
+ */
+export function ptahCliProviderMarkId(
+  providerId: string | null | undefined,
+): string | null {
+  const id = providerId?.trim() ?? '';
+  return Object.hasOwn(PTAH_CLI_PROVIDER_MARK_IDS, id)
+    ? PTAH_CLI_PROVIDER_MARK_IDS[id]
+    : null;
+}
+
+/** The mark of a CLI lane: a provider mark, or a lettered monogram. */
+export type CliMark =
+  | { readonly kind: 'provider'; readonly providerId: string }
+  | { readonly kind: 'monogram'; readonly label: string };
+
+/** Monogram label when a lane has no CLI id, so a tile is never blank. */
+const NO_CLI_ID_LABEL = 'CLI lane';
+
+/**
+ * The mark of a CLI id. Only an id in `CLI_PROVIDER_MARK_IDS` gets a provider
+ * mark; any other id is drawn as its own monogram (never `Bot`, never a
+ * terminal glyph), and a missing id as the `CLI lane` monogram.
+ */
+export function cliMarkFor(
+  cliId: string | null | undefined,
+  providerId?: string | null,
+): CliMark {
+  const id = cliId?.trim() ?? '';
+  if (id.length === 0) return { kind: 'monogram', label: NO_CLI_ID_LABEL };
+  if (id === 'ptah-cli') {
+    const providerMark = ptahCliProviderMarkId(providerId);
+    if (providerMark) return { kind: 'provider', providerId: providerMark };
+  }
+  if (Object.hasOwn(CLI_PROVIDER_MARK_IDS, id)) {
+    return {
+      kind: 'provider',
+      providerId:
+        CLI_PROVIDER_MARK_IDS[id as keyof typeof CLI_PROVIDER_MARK_IDS],
+    };
+  }
+  return { kind: 'monogram', label: id };
+}
+
+/** THE role-icon table: one lucide glyph per workspace agent type. */
+export const AGENT_ROLE_ICONS: Readonly<Record<string, LucideIconData>> = {};
+
+/** The glyph of a sub-agent or background agent type; `Bot` when unknown. */
+export function roleIconFor(
+  agentType: string | null | undefined,
+): LucideIconData {
+  const key = agentType?.trim() ?? '';
+  return Object.hasOwn(AGENT_ROLE_ICONS, key) ? AGENT_ROLE_ICONS[key] : Bot;
+}

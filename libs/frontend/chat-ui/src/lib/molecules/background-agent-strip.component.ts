@@ -16,12 +16,15 @@ import {
   Ellipsis,
   MessageSquare,
   Moon,
-  ScrollText,
   Square,
 } from 'lucide-angular';
-import { NativeDropdownComponent } from '@ptah-extension/ui';
+import {
+  NativeDropdownComponent,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 import { AgentSteerInputComponent } from './agent-steer-input.component';
 import { generateAgentColor } from '../utils/agent-color.utils';
+import { backgroundAgentPopulation } from './background-agent-population';
 
 /**
  * Presentational status buckets for a strip row. Mapped from the richer
@@ -29,11 +32,7 @@ import { generateAgentColor } from '../utils/agent-color.utils';
  * wrapper — the dumb component never sees the source models.
  */
 export type BackgroundAgentStripStatus =
-  | 'running'
-  | 'background'
-  | 'completed'
-  | 'error'
-  | 'stopped';
+  'running' | 'background' | 'completed' | 'error' | 'stopped';
 
 /**
  * View-model for a single row in the {@link BackgroundAgentStripComponent}.
@@ -47,13 +46,19 @@ export interface BackgroundAgentStripEntry {
   /** Stable identity — the subagent/background `toolCallId`. Also the `@for` key
    * and the value echoed back through every output. */
   readonly id: string;
-  /** Primary label — the agent type when known, e.g. `software-architect`. */
+  /** Primary label — the agent type when known, e.g. `team-leader`. */
   readonly name: string;
   /** Secondary label shown muted after the name (e.g. the teammate name) when
    * it adds information beyond {@link name}. */
   readonly hint?: string;
   /** Colour identity key for the agent dot. Falls back to {@link name}. */
   readonly agentType?: string;
+  /**
+   * Which population the row belongs to: an active foreground subagent, or a
+   * background agent (running or finished). The summary names each population
+   * explicitly, because this list is not the session's agent count.
+   */
+  readonly origin: 'foreground' | 'background';
   /** One-line tidy summary of current or final work. Truncated in the template. */
   readonly description?: string;
   /** Elapsed/total run time in milliseconds, when reported. */
@@ -62,6 +67,13 @@ export interface BackgroundAgentStripEntry {
   readonly totalTokens?: number;
   /** Presentational lifecycle bucket driving the status indicator. */
   readonly status: BackgroundAgentStripStatus;
+  /**
+   * Set on a `stopped` row when Ptah's subagent budget monitor, not the user,
+   * stopped the agent.
+   */
+  readonly stoppedBy?: 'budget-monitor';
+  /** Ptah's full notice for a budget-monitor stop, shown as the row tooltip. */
+  readonly stopReason?: string;
   /** Whether a steer input should be offered (running or background agents). */
   readonly steerable: boolean;
   /** Whether a stop action applies (running or background agents). */
@@ -69,9 +81,6 @@ export interface BackgroundAgentStripEntry {
   /** Whether the "send to background" action applies — foreground running
    * subagents only. */
   readonly canBackground: boolean;
-  /** Whether a "view transcript" action applies — set by the smart wrapper when
-   * both the SDK `agentId` and owning session id are known for this agent. */
-  readonly canViewTranscript: boolean;
 }
 
 /** Payload emitted when a row's inline steer input is submitted. */
@@ -121,10 +130,19 @@ const STATUS_LABEL: Record<BackgroundAgentStripStatus, string> = {
   stopped: 'Stopped',
 };
 
+/** Short label for a row Ptah's budget monitor stopped; the notice is the tooltip. */
+const BUDGET_STOP_LABEL = 'Stopped by Ptah budget monitor';
+
+function isBudgetStop(entry: BackgroundAgentStripEntry): boolean {
+  return entry.status === 'stopped' && entry.stoppedBy === 'budget-monitor';
+}
+
 interface StripRow {
   readonly entry: BackgroundAgentStripEntry;
   readonly color: string;
   readonly statusLine: string;
+  /** Row tooltip: name and status line, plus the budget-stop notice. */
+  readonly title: string;
   readonly hasActions: boolean;
 }
 
@@ -133,7 +151,8 @@ interface StripRow {
  * the session's subagents and background agents.
  *
  * Collapsed (default): one thin toggle row with overlapping per-agent colour
- * dots and a status-bucket summary (`4 agents · 3 running · 1 background`).
+ * dots and a population + status summary (`1 background · 3 foreground ·
+ * 4 running`).
  * Expanded: a vertical list, capped at four rows before it scrolls, where each
  * row shows a status indicator, the agent name, a tidy status line with elapsed
  * time and tokens, and a single `⋯` actions menu (view transcript / steer /
@@ -153,6 +172,7 @@ interface StripRow {
     LucideAngularModule,
     NativeDropdownComponent,
     AgentSteerInputComponent,
+    PtahIconButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -264,10 +284,10 @@ interface StripRow {
                     'Open agent ' +
                     row.entry.name +
                     ', ' +
-                    statusLabel(row.entry.status) +
+                    statusLabel(row.entry) +
                     (row.statusLine ? ': ' + row.statusLine : '')
                   "
-                  [title]="row.entry.name + ' — ' + row.statusLine"
+                  [title]="row.title"
                   (click)="focusAgent.emit(row.entry.id)"
                 >
                   <span
@@ -301,11 +321,11 @@ interface StripRow {
                       #menuTrigger
                       trigger
                       type="button"
-                      class="btn btn-ghost btn-xs btn-square w-6 h-6 min-h-0 text-base-content-muted hover:text-base-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60"
+                      ptahIconButton
+                      size="xs"
                       data-test="agent-strip-menu-trigger"
                       [attr.aria-expanded]="openMenuId() === row.entry.id"
-                      [attr.aria-label]="'Actions for agent ' + row.entry.name"
-                      title="Agent actions"
+                      [label]="'Actions for agent ' + row.entry.name"
                       (click)="toggleMenu(row.entry.id)"
                     >
                       <lucide-angular
@@ -320,23 +340,6 @@ interface StripRow {
                       class="flex flex-col py-1 min-w-40"
                       (keydown.escape)="closeMenu(menuTrigger)"
                     >
-                      @if (row.entry.canViewTranscript) {
-                        <button
-                          type="button"
-                          class="flex items-center gap-2 px-3 py-1.5 text-xs text-left hover:bg-base-300 focus-visible:bg-base-300 focus-visible:outline-none"
-                          data-test="agent-menu-transcript"
-                          (click)="
-                            closeMenu(); viewTranscript.emit(row.entry.id)
-                          "
-                        >
-                          <lucide-angular
-                            [img]="ScrollTextIcon"
-                            class="w-3.5 h-3.5 text-base-content-muted"
-                            aria-hidden="true"
-                          />
-                          View transcript
-                        </button>
-                      }
                       @if (row.entry.steerable) {
                         <button
                           type="button"
@@ -423,13 +426,10 @@ export class BackgroundAgentStripComponent {
   readonly stop = output<string>();
   /** Emits the entry id when Send to background is chosen from its menu. */
   readonly sendToBackground = output<string>();
-  /** Emits the entry id when View transcript is chosen from its menu. */
-  readonly viewTranscript = output<string>();
 
   protected readonly SteerIcon = MessageSquare;
   protected readonly StopIcon = Square;
   protected readonly BackgroundIcon = Moon;
-  protected readonly ScrollTextIcon = ScrollText;
   protected readonly ChevronDownIcon = ChevronDown;
   protected readonly EllipsisIcon = Ellipsis;
   protected readonly CheckIcon = Check;
@@ -458,41 +458,34 @@ export class BackgroundAgentStripComponent {
   }
 
   protected readonly rows = computed<readonly StripRow[]>(() =>
-    this.entries().map((entry) => ({
-      entry,
-      color: generateAgentColor(entry.agentType || entry.name),
-      statusLine: this.buildStatusLine(entry),
-      hasActions:
-        entry.canViewTranscript ||
-        entry.steerable ||
-        entry.canBackground ||
-        entry.stoppable,
-    })),
+    this.entries().map((entry) => {
+      const statusLine = this.buildStatusLine(entry);
+      const notice = isBudgetStop(entry) ? entry.stopReason?.trim() : undefined;
+      return {
+        entry,
+        color: generateAgentColor(entry.agentType || entry.name),
+        statusLine,
+        title:
+          `${entry.name} — ${statusLine}` + (notice ? `\n${notice}` : ''),
+        hasActions: entry.steerable || entry.canBackground || entry.stoppable,
+      };
+    }),
   );
 
   protected readonly previewRows = computed(() =>
     this.rows().slice(0, MAX_PREVIEW_DOTS),
   );
 
-  /** `4 agents · 3 running · 1 background` — zero buckets omitted. */
-  readonly summaryText = computed(() => {
-    const counts: Record<BackgroundAgentStripStatus, number> = {
-      running: 0,
-      background: 0,
-      completed: 0,
-      error: 0,
-      stopped: 0,
-    };
-    const list = this.entries();
-    for (const e of list) counts[e.status]++;
-    const parts = [`${list.length} ${list.length === 1 ? 'agent' : 'agents'}`];
-    if (counts.running) parts.push(`${counts.running} running`);
-    if (counts.background) parts.push(`${counts.background} background`);
-    if (counts.completed) parts.push(`${counts.completed} done`);
-    if (counts.error) parts.push(`${counts.error} failed`);
-    if (counts.stopped) parts.push(`${counts.stopped} stopped`);
-    return parts.join(' · ');
-  });
+  /**
+   * `5 background · 5 done`, or `3 background · 2 foreground · 3 running ·
+   * 2 done` for a mixed list — each population named, then the status
+   * buckets; zero counts omitted. The list is a different population from the
+   * session AGENTS chip (the backend's lifetime count), so it never calls its
+   * rows "agents".
+   */
+  readonly summaryText = computed(() =>
+    backgroundAgentPopulation(this.entries()),
+  );
 
   /**
    * The entry whose steer input is shown, or null. Resolves against the live
@@ -537,13 +530,17 @@ export class BackgroundAgentStripComponent {
     return status === 'completed' || status === 'error' || status === 'stopped';
   }
 
-  protected statusLabel(status: BackgroundAgentStripStatus): string {
-    return STATUS_LABEL[status];
+  protected statusLabel(entry: BackgroundAgentStripEntry): string {
+    return isBudgetStop(entry) ? BUDGET_STOP_LABEL : STATUS_LABEL[entry.status];
   }
 
   private buildStatusLine(entry: BackgroundAgentStripEntry): string {
+    // A budget stop leads with its label: the agent's last summary would read
+    // as an ordinary end, and the SDK's own reads as a user stop.
     const parts = [
-      entry.description?.trim() || STATUS_LABEL[entry.status],
+      isBudgetStop(entry)
+        ? BUDGET_STOP_LABEL
+        : entry.description?.trim() || STATUS_LABEL[entry.status],
       formatAgentElapsed(entry.durationMs),
       formatAgentTokens(entry.totalTokens),
     ].filter((p): p is string => !!p);

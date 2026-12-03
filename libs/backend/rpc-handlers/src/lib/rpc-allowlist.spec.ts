@@ -34,10 +34,44 @@ jest.mock('@ptah-extension/memory-curator', () => ({
 
 import 'reflect-metadata';
 import { ALLOWED_METHOD_PREFIXES } from '@ptah-extension/vscode-core';
-import { RPC_METHOD_NAMES } from '@ptah-extension/shared';
+import {
+  PROVIDER_ACCOUNT_RPC_METHOD_NAMES,
+  RPC_METHOD_NAMES,
+} from '@ptah-extension/shared';
 import { RPC_HANDLER_MANIFEST, assertManifestInvariants } from './host-profile';
 
 describe('RPC handler manifest', () => {
+  it('assigns the attention snapshot to its library handler', () => {
+    const owners = RPC_HANDLER_MANIFEST.filter((entry) =>
+      (entry.methods as readonly string[]).includes('attention:getSnapshot'),
+    );
+    expect(owners).toHaveLength(1);
+    expect(owners[0].key).toBe('attention');
+    expect('handler' in owners[0]).toBe(true);
+    expect(ALLOWED_METHOD_PREFIXES).toContain('attention:');
+  });
+  it('publishes all bound generation methods', () => {
+    const methods = RPC_HANDLER_MANIFEST.flatMap((entry) => entry.methods);
+    expect(methods).toEqual(
+      expect.arrayContaining([
+        'enhancedPrompts:cancel',
+        'enhancedPrompts:getRunState',
+        'wizard:get-generation-run-state',
+        'wizard:preview-skills-for-consent',
+      ]),
+    );
+  });
+  it.each([
+    'wizard:get-setup-model',
+    'wizard:set-setup-model',
+    'wizard:generate-skill-draft',
+  ] as const)('registers %s on the allowlisted Setup handler', (method) => {
+    expect(RPC_METHOD_NAMES).toContain(method);
+    expect(ALLOWED_METHOD_PREFIXES).toContain('wizard:');
+    const setup = RPC_HANDLER_MANIFEST.find((entry) => entry.key === 'setup');
+    expect(setup?.methods).toContain(method);
+  });
+
   it('claims every registry method exactly once', () => {
     expect(() => assertManifestInvariants(RPC_METHOD_NAMES)).not.toThrow();
   });
@@ -56,6 +90,9 @@ describe('RPC handler manifest', () => {
 });
 
 describe('RPC allowlist dual-registration guard', () => {
+  it('accepts the review RPC prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('review:');
+  });
   it('every manifest method has its prefix in ALLOWED_METHOD_PREFIXES', () => {
     const missing: string[] = [];
 
@@ -127,5 +164,147 @@ describe('wizard:get-resumable-run registration (TASK_2026_361)', () => {
 
   it('is accepted by the existing `wizard:` runtime prefix', () => {
     expect(ALLOWED_METHOD_PREFIXES).toContain('wizard:');
+  });
+});
+
+describe('plugin kept-item and config-home registration (TASK_2026_701 B12)', () => {
+  const methods = [
+    'plugins:replace-kept-items',
+    'plugins:resolve-config-home',
+  ] as const;
+
+  it.each(methods)('%s is in the shared RPC registry', (method) => {
+    expect(RPC_METHOD_NAMES).toContain(method);
+  });
+
+  it.each(methods)(
+    '%s is owned by the plugin handler manifest entry and no other',
+    (method) => {
+      const owners = RPC_HANDLER_MANIFEST.filter((entry) =>
+        (entry.methods as readonly string[]).includes(method),
+      ).map((entry) => entry.key);
+      expect(owners).toEqual(['plugin']);
+    },
+  );
+
+  it('is accepted by the existing `plugins:` runtime prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('plugins:');
+  });
+});
+
+describe('displayWindow methods (TASK_2026_853_3401)', () => {
+  const displayWindowMethods = [
+    'displayWindow:open',
+    'displayWindow:close',
+    'displayWindow:status',
+    'displayWindow:publishState',
+    'displayWindow:getState',
+    'displayWindow:action',
+  ] as const;
+
+  it.each(displayWindowMethods)(
+    '%s is in the shared RPC registry',
+    (method) => {
+      expect(RPC_METHOD_NAMES).toContain(method);
+    },
+  );
+
+  it('the displayWindow entry is library-owned, ungated and claims exactly these six', () => {
+    const entry = RPC_HANDLER_MANIFEST.find(
+      (candidate) => candidate.key === 'displayWindow',
+    );
+    expect(entry && 'handler' in entry).toBe(true);
+    expect(entry?.requires).toEqual([]);
+    expect([...(entry?.methods ?? [])].sort()).toEqual(
+      [...displayWindowMethods].sort(),
+    );
+  });
+
+  it.each(displayWindowMethods)(
+    '%s is owned by the displayWindow entry and no other',
+    (method) => {
+      const owners = RPC_HANDLER_MANIFEST.filter((entry) =>
+        (entry.methods as readonly string[]).includes(method),
+      ).map((entry) => entry.key);
+      expect(owners).toEqual(['displayWindow']);
+    },
+  );
+
+  it('is accepted by the `displayWindow:` runtime prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('displayWindow:');
+  });
+});
+
+describe('gitWindow methods', () => {
+  const gitWindowMethods = [
+    'gitWindow:open',
+    'gitWindow:close',
+    'gitWindow:status',
+    'gitWindow:publishScope',
+    'gitWindow:getScope',
+    'gitWindow:setMode',
+  ] as const;
+
+  it('has exactly six distinct methods in the shared RPC registry', () => {
+    expect(new Set(gitWindowMethods).size).toBe(6);
+    for (const method of gitWindowMethods)
+      expect(RPC_METHOD_NAMES).toContain(method);
+  });
+
+  it('is ungated and owns exactly these methods', () => {
+    const entry = RPC_HANDLER_MANIFEST.find(
+      (candidate) => candidate.key === 'gitWindow',
+    );
+    expect(entry?.requires).toEqual([]);
+    expect([...(entry?.methods ?? [])].sort()).toEqual(
+      [...gitWindowMethods].sort(),
+    );
+    for (const method of gitWindowMethods) {
+      const owners = RPC_HANDLER_MANIFEST.filter((candidate) =>
+        (candidate.methods as readonly string[]).includes(method),
+      ).map((candidate) => candidate.key);
+      expect(owners).toEqual(['gitWindow']);
+    }
+  });
+
+  it('is accepted by the runtime prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('gitWindow:');
+  });
+});
+
+describe('provider account methods (TASK_2026_712 Batch 35)', () => {
+  const accountMethods: readonly string[] = PROVIDER_ACCOUNT_RPC_METHOD_NAMES;
+
+  it('has twelve distinct methods, all in the shared registry', () => {
+    expect(accountMethods).toHaveLength(12);
+    expect(new Set(accountMethods).size).toBe(accountMethods.length);
+    for (const method of accountMethods) {
+      expect(RPC_METHOD_NAMES).toContain(method);
+    }
+  });
+
+  it('each is claimed exactly once, by the providerAccounts entry', () => {
+    for (const method of accountMethods) {
+      const owners = RPC_HANDLER_MANIFEST.filter((entry) =>
+        (entry.methods as readonly string[]).includes(method),
+      ).map((entry) => entry.key);
+      expect(owners).toEqual(['providerAccounts']);
+    }
+  });
+
+  it('the providerAccounts entry claims nothing but the account methods', () => {
+    const entry = RPC_HANDLER_MANIFEST.find(
+      (candidate) => candidate.key === 'providerAccounts',
+    );
+    expect([...(entry?.methods ?? [])].sort()).toEqual(
+      [...accountMethods].sort(),
+    );
+  });
+
+  it('every account method is under the allowlisted `provider:` prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('provider:');
+    for (const method of accountMethods) {
+      expect(method.startsWith('provider:')).toBe(true);
+    }
   });
 });

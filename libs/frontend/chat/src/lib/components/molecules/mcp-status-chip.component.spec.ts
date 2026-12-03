@@ -13,6 +13,7 @@
  *  - The claude.ai notice is INFORMATION, not an error, and names the provider
  *    the session actually runs on.
  */
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
 import { SessionMcpStatusRegistry } from '@ptah-extension/chat-state';
@@ -81,7 +82,7 @@ describe('McpStatusChipComponent', () => {
 
   const appStateMock = {
     setCurrentView: jest.fn(),
-    setMarketplaceActiveProvider: jest.fn(),
+    openMarketplace: jest.fn(),
   };
 
   const createComponent = async (
@@ -110,7 +111,7 @@ describe('McpStatusChipComponent', () => {
     responders = new Map();
     rpcMock.call.mockClear();
     appStateMock.setCurrentView.mockClear();
-    appStateMock.setMarketplaceActiveProvider.mockClear();
+    appStateMock.openMarketplace.mockClear();
     setResponder('mcpDirectory:listOAuthConnected', () => ok({ servers: [] }));
     setResponder('session:status', () =>
       ok({ isActive: true, isStreaming: false }),
@@ -295,10 +296,12 @@ describe('McpStatusChipComponent', () => {
 
       await component.authorize(component.rows()[0]);
 
-      expect(appStateMock.setMarketplaceActiveProvider).toHaveBeenCalledWith(
-        'smithery',
-      );
-      expect(appStateMock.setCurrentView).toHaveBeenCalledWith('marketplace');
+      expect(appStateMock.openMarketplace).toHaveBeenCalledTimes(1);
+      expect(appStateMock.openMarketplace).toHaveBeenCalledWith({
+        page: 'servers',
+        source: 'smithery',
+      });
+      expect(appStateMock.setCurrentView).not.toHaveBeenCalled();
       expect(callsTo('mcpDirectory:openSmitherySetup')).toHaveLength(0);
       expect(callsTo('mcpDirectory:connectOAuth')).toHaveLength(0);
     });
@@ -332,6 +335,7 @@ describe('McpStatusChipComponent', () => {
         name: 'Sentry',
       });
       expect(appStateMock.setCurrentView).not.toHaveBeenCalled();
+      expect(appStateMock.openMarketplace).not.toHaveBeenCalled();
     });
 
     it('falls back to Connectors when an `oauth-` key has no manifest record', async () => {
@@ -345,9 +349,9 @@ describe('McpStatusChipComponent', () => {
       await component.authorize(component.rows()[0]);
 
       expect(callsTo('mcpDirectory:connectOAuth')).toHaveLength(0);
-      expect(appStateMock.setMarketplaceActiveProvider).toHaveBeenCalledWith(
-        'connectors',
-      );
+      expect(appStateMock.openMarketplace).toHaveBeenCalledWith({
+        page: 'connectors',
+      });
     });
 
     it('routes any other key to the Connectors surface', async () => {
@@ -359,10 +363,11 @@ describe('McpStatusChipComponent', () => {
 
       await component.authorize(component.rows()[0]);
 
-      expect(appStateMock.setMarketplaceActiveProvider).toHaveBeenCalledWith(
-        'connectors',
-      );
-      expect(appStateMock.setCurrentView).toHaveBeenCalledWith('marketplace');
+      expect(appStateMock.openMarketplace).toHaveBeenCalledTimes(1);
+      expect(appStateMock.openMarketplace).toHaveBeenCalledWith({
+        page: 'connectors',
+      });
+      expect(appStateMock.setCurrentView).not.toHaveBeenCalled();
     });
 
     it('closes the popover on any Authorize route', async () => {
@@ -447,7 +452,8 @@ describe('McpStatusChipComponent', () => {
       await createComponent({ sessionId: 's1' });
       await openPopover();
 
-      const text = hostElement.textContent ?? '';
+      const text =
+        TestBed.inject(OverlayContainer).getContainerElement().textContent ?? '';
       expect(text).toContain('claude.ai connectors are not loaded');
       expect(text).toContain('Switch the provider to Claude login');
       expect(text.toLowerCase()).not.toContain('error');
@@ -460,7 +466,9 @@ describe('McpStatusChipComponent', () => {
       await openPopover();
 
       expect(component.providerLabel()).toBe('OpenAI Codex');
-      expect(hostElement.textContent).toContain('OpenAI Codex');
+      expect(
+        TestBed.inject(OverlayContainer).getContainerElement().textContent,
+      ).toContain('OpenAI Codex');
     });
 
     it('says "another provider" rather than guessing when the read fails', async () => {

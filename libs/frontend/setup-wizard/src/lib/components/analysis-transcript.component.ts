@@ -5,6 +5,7 @@ import {
   effect,
   ElementRef,
   inject,
+  input,
   signal,
   viewChild,
 } from '@angular/core';
@@ -15,6 +16,7 @@ import {
   Terminal,
 } from 'lucide-angular';
 import { ExecutionNodeComponent } from '@ptah-extension/chat';
+import { PtahBadgeDirective, PtahStatePanelComponent } from '@ptah-extension/ui';
 import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import { SetupWizardStateService } from '../services/setup-wizard-state.service';
 
@@ -42,13 +44,21 @@ import { SetupWizardStateService } from '../services/setup-wizard-state.service'
 @Component({
   selector: 'ptah-analysis-transcript',
   standalone: true,
-  imports: [LucideAngularModule, ExecutionNodeComponent],
+  imports: [LucideAngularModule, ExecutionNodeComponent, PtahBadgeDirective, PtahStatePanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[class.block]': 'paneMode()',
+    '[class.h-full]': 'paneMode()',
+    '[class.min-h-0]': 'paneMode()',
+  },
   template: `
     <div
-      class="bg-base-200 rounded-lg overflow-hidden h-full max-h-[70vh] flex flex-col"
+      class="bg-base-200 rounded-lg overflow-hidden h-full flex flex-col"
+      [class.max-h-[70vh]]="!paneMode()"
+      [class.min-h-0]="paneMode()"
     >
       <!-- Header with toggle -->
+      @if (!paneMode()) {
       <button
         type="button"
         class="w-full flex items-center justify-between p-3 hover:bg-base-300 transition-colors"
@@ -63,7 +73,7 @@ import { SetupWizardStateService } from '../services/setup-wizard-state.service'
             aria-hidden="true"
           />
           <span class="text-sm font-medium">Agent Transcript</span>
-          <span class="badge badge-sm badge-ghost">
+          <span ptahBadge size="sm" count>
             {{ messageCount() }}
           </span>
         </span>
@@ -73,9 +83,10 @@ import { SetupWizardStateService } from '../services/setup-wizard-state.service'
           aria-hidden="true"
         />
       </button>
+      }
 
       <!-- Scrollable content -->
-      @if (isExpanded()) {
+      @if (paneMode() || isExpanded()) {
         <div
           id="analysis-transcript-content"
           #scrollContainer
@@ -90,18 +101,7 @@ import { SetupWizardStateService } from '../services/setup-wizard-state.service'
               />
             }
           } @empty {
-            <div class="space-y-3 py-4">
-              <div class="flex items-center gap-2">
-                <div class="skeleton w-4 h-4 rounded-full shrink-0"></div>
-                <div class="skeleton h-3 w-3/4"></div>
-              </div>
-              <div class="skeleton h-12 w-full rounded-md"></div>
-              <div class="flex items-center gap-2">
-                <div class="skeleton w-4 h-4 rounded-full shrink-0"></div>
-                <div class="skeleton h-3 w-1/2"></div>
-              </div>
-              <div class="skeleton h-8 w-full rounded-md"></div>
-            </div>
+            <ptah-state-panel state="loading" title="Loading agent transcript" />
           }
         </div>
       }
@@ -109,6 +109,14 @@ import { SetupWizardStateService } from '../services/setup-wizard-state.service'
   `,
 })
 export class AnalysisTranscriptComponent {
+  readonly variant = input<'standalone' | 'pane'>('standalone');
+  private readonly hostElement = inject(ElementRef<HTMLElement>);
+  // The onboarding page marks its nested DetailsLog host; the transcript is
+  // projected by DetailsLog, so the page cannot bind this input directly.
+  protected readonly paneMode = computed(() =>
+    this.variant() === 'pane' ||
+    this.hostElement.nativeElement.closest('[data-transcript-variant="pane"]') !== null,
+  );
   private readonly wizardState = inject(SetupWizardStateService);
   private readonly treeBuilder = inject(ExecutionTreeBuilderService);
   protected readonly TerminalIcon = Terminal;

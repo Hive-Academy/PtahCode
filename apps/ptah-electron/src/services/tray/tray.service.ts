@@ -1,16 +1,12 @@
 /**
- * Ptah tray — the keep-alive surface for background skill synthesis (C5,
- * TASK_2026_180 batch B5.1).
+ * Ptah tray — the pause surface for memory (TASK_2026_620 B-P).
  *
  * ## Why this file exists
  *
- * `skillSynthesis.trayKeepalive` lets the app keep running with no windows open
- * so the synthesis drain can keep draining. Suppressing `window-all-closed` is
- * the easy half; the hard half is that once it is suppressed the user has **no
- * window and no dock/taskbar entry** — the tray is the only remaining way to
- * terminate the process.
+ * The tray is always created. It carries the "Pause memory" checkbox
+ * (`memory.enabled`), a Quit item, and a tooltip naming the pause state.
  *
- * ## R10 — the "Quit Ptah" item is UNCONDITIONAL, and its absence is a defect
+ * ## R10 — the "Quit PtahCode" item is UNCONDITIONAL, and its absence is a defect
  *
  * Two mechanisms enforce that, because one is not enough:
  *
@@ -19,30 +15,36 @@
  *      there is no code path through it that omits the item.
  *   2. `assertQuitItemPresent()` re-checks the built template and THROWS.
  *      `create()` runs it before returning, so a tray that somehow lost its quit
- *      item never becomes live — `create()` returns `null` instead, keep-alive
- *      stays off, and `window-all-closed` quits exactly as it does today.
+ *      item never becomes live — `create()` returns `null` instead.
  *
- * That second mechanism is why `handleWindowAllClosed()` below gates on a LIVE
- * TRAY rather than on the `trayKeepalive` setting. Reading the setting would
- * suppress the quit even when the tray failed to construct (missing icon, Linux
- * with no StatusNotifier host, sandboxed session) — which is precisely the
- * unkillable-background-process defect R10 names.
+ * ## The pause checkbox writes the memory master switch
  *
- * ## The "Pause background learning" checkbox writes the MASTER switch
+ * The checkbox writes `memory.enabled` through `IWorkspaceProvider`.
+ * It does not touch a trigger sub-switch. The key is file-routed, so the
+ * write lands in `~/.ptah/settings.json` and
+ * also pauses any other Ptah process sharing that file.
  *
- * It writes `skillSynthesis.enabled` — the drain's FIRST gate
- * (`skill-drain.service.ts`, gate 1, "Nothing above it"), so a paused drain
- * reads nothing and spends nothing. This is decision Q-B option A: deliberately
- * NOT a second "off" concept, and deliberately NOT a `trayPaused` key. The
- * accepted trade-off is that pausing from the tray also pauses a VS Code window
- * sharing the same `~/.ptah/settings.json`.
+ * ## Freshness
+ *
+ * The menu is rebuilt whenever the switch changes in `~/.ptah/settings.json`
+ * — an in-process write OR an edit by another process — through the injected
+ * `watchSetting` port (`PtahFileSettingsManager.watch`, whose cross-process
+ * `fs.watch` diff fires the same listeners). This works on every OS, including
+ * Linux AppIndicator, which emits no tray events. The menu is also rebuilt just
+ * before it opens (`mouse-enter`, `click`, `right-click`; Windows and macOS) as
+ * a backstop for a watcher that `PtahFileSettingsManager` had to give up on.
+ *
+ * Clicks are intent-based: the value written follows the clicked item's NEW
+ * checked state (paused = checked ⇒ enabled = !checked), never a toggle of a
+ * cached value, so a click on a stale menu still writes what the user asked
+ * for. The menu is re-read and rebuilt after every write.
  *
  * ## Platform placement
  *
  * `Tray` is Electron-only, so this lives in the app layer by construction and
  * never leaks into `libs/backend/**`. The settings write goes through the
  * `IWorkspaceProvider` port the app already uses — this file does NOT import
- * `skill-synthesis`.
+ * `skill-synthesis` or `memory-curator`.
  *
  * NOTE: this module must stay free of `import.meta`, or it stops being
  * importable under ts-jest (`module: commonjs` → TS1343). That is why the icon
@@ -54,28 +56,20 @@ import type { MenuItem, MenuItemConstructorOptions } from 'electron';
 
 import {
   FILE_BASED_SETTINGS_KEYS,
+  type IDisposable,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import { PRODUCT_DISPLAY_NAME } from '../../config/product-identity';
 
 /** The configuration section every Ptah setting lives under. */
 export const PTAH_CONFIG_SECTION = 'ptah';
 
-/**
- * Ships `false` (C0/B0.5). Read once at startup; the tray is created only when
- * it is explicitly on, which is what makes C5 purely additive.
- */
-export const TRAY_KEEPALIVE_KEY = 'skillSynthesis.trayKeepalive';
+/** The memory master switch. */
+export const MEMORY_ENABLED_KEY = 'memory.enabled';
 
-/**
- * The drain's first gate — and therefore the one thing "pause" is allowed to
- * write. Both keys are asserted to be members of `FILE_BASED_SETTINGS_KEYS` by
- * the spec: an unrouted key fails in the WRITE direction only, silently.
- */
-export const SKILL_SYNTHESIS_ENABLED_KEY = 'skillSynthesis.enabled';
-
-export const PAUSE_ITEM_LABEL = 'Pause background learning';
-export const QUIT_ITEM_LABEL = 'Quit Ptah';
-export const TRAY_TOOLTIP = 'Ptah';
+export const PAUSE_MEMORY_ITEM_LABEL = 'Pause memory';
+export const QUIT_ITEM_LABEL = `Quit ${PRODUCT_DISPLAY_NAME}`;
+export const TRAY_TOOLTIP = PRODUCT_DISPLAY_NAME;
 
 /**
  * The slice of the logger this service uses. Structurally satisfied by
@@ -87,31 +81,53 @@ export interface TrayLogger {
   warn(message: string, ...args: unknown[]): void;
 }
 
-/** The only two configuration operations the tray performs. */
+/** The configuration operations the tray performs. */
 export type TrayWorkspaceProvider = Pick<
   IWorkspaceProvider,
   'getConfiguration' | 'setConfiguration'
 >;
 
+/**
+ * Subscribe to one file-routed key. Must fire for in-process writes AND for
+ * external edits of `~/.ptah/settings.json`. `main.ts` adapts
+ * `PtahFileSettingsManager.watch` to it.
+ */
+export type TraySettingWatcher = (
+  key: string,
+  onChange: () => void,
+) => IDisposable;
+
 export interface TrayServiceOptions {
   readonly workspace: TrayWorkspaceProvider;
+  readonly watchSetting: TraySettingWatcher;
   /** Absolute path to the tray icon. Supplied by `main.ts` (see NOTE above). */
   readonly iconPath: string;
   readonly quit: () => void;
   readonly logger: TrayLogger;
 }
 
-export interface TrayMenuTemplateOptions {
-  /** `true` when `skillSynthesis.enabled` is off. */
-  readonly paused: boolean;
+/** `true` means the switch is off, i.e. the checkbox is checked. */
+export interface TrayPauseState {
+  readonly memoryPaused: boolean;
+}
+
+export interface TrayMenuTemplateOptions extends TrayPauseState {
   readonly onTogglePause: (paused: boolean) => void;
   readonly onQuit: () => void;
+}
+
+/** The tooltip for a pause state: which switch, if any, is paused. */
+export function trayTooltip(state: TrayPauseState): string {
+  if (state.memoryPaused) {
+    return `${TRAY_TOOLTIP} — memory paused`;
+  }
+  return TRAY_TOOLTIP;
 }
 
 /**
  * Build the tray's context-menu template.
  *
- * R10: the "Quit Ptah" item is emitted unconditionally. There is exactly one
+ * R10: the "Quit PtahCode" item is emitted unconditionally. There is exactly one
  * `return` and the quit item is a literal member of it — do not make it
  * conditional, and do not reorder it behind an early return.
  */
@@ -120,13 +136,14 @@ export function buildTrayMenuTemplate(
 ): MenuItemConstructorOptions[] {
   return [
     {
-      label: PAUSE_ITEM_LABEL,
+      label: PAUSE_MEMORY_ITEM_LABEL,
       type: 'checkbox',
-      checked: options.paused,
+      checked: options.memoryPaused,
       enabled: true,
       // Electron flips `checked` before firing `click`, so this reads the NEW
       // state rather than the one the template was built with.
-      click: (item: MenuItem) => options.onTogglePause(item.checked === true),
+      click: (item: MenuItem) =>
+        options.onTogglePause(item.checked === true),
     },
     { type: 'separator' },
     {
@@ -138,7 +155,7 @@ export function buildTrayMenuTemplate(
 }
 
 /**
- * Throw unless the template carries a usable "Quit Ptah" item.
+ * Throw unless the template carries a usable "Quit PtahCode" item.
  *
  * "Usable" means present, not disabled, and actually wired to a handler — a
  * greyed-out or inert quit item is the same defect as a missing one.
@@ -155,19 +172,20 @@ export function assertQuitItemPresent(
   if (!usable) {
     throw new Error(
       `Ptah tray: menu has no usable "${QUIT_ITEM_LABEL}" item. Refusing to go ` +
-        'live — a tray that suppresses window-all-closed without a working ' +
-        'quit leaves an unkillable background process (R10).',
+        'live (R10).',
     );
   }
 }
 
 /**
  * The tray itself. Construct via `PtahTrayService.create()`, which returns
- * `null` rather than throwing: a tray that cannot be built must degrade to
- * "no keep-alive", never to "keep-alive with no way out".
+ * `null` rather than throwing when tray construction fails.
  */
 export class PtahTrayService {
   private tray: Tray | null;
+  private settingSubscriptions: IDisposable[] = [];
+  /** The state the mounted menu was built from; `null` before the first build. */
+  private appliedState: TrayPauseState | null = null;
 
   private constructor(
     private readonly options: TrayServiceOptions,
@@ -177,75 +195,96 @@ export class PtahTrayService {
   }
 
   static create(options: TrayServiceOptions): PtahTrayService | null {
+    let service: PtahTrayService | null = null;
     try {
       const tray = new Tray(options.iconPath);
-      const service = new PtahTrayService(options, tray);
-      // Throws if the quit item is not usable — before the tray is handed back
-      // and therefore before anything can treat keep-alive as available.
+      service = new PtahTrayService(options, tray);
+      // Throws if the quit item is not usable before the tray is handed back.
       service.applyMenu();
-      tray.setToolTip(TRAY_TOOLTIP);
-      options.logger.info(
-        '[Ptah Electron] Tray keep-alive active — closing all windows will ' +
-          'leave Ptah running; use the tray to quit',
-      );
+      service.subscribeToChanges(tray);
+      options.logger.info('[Ptah Electron] Tray created (memory pause control)');
       return service;
     } catch (error: unknown) {
-      // degradation-audit: optional-capability - the tray is an optional
-      // keep-alive surface; null is the R10 fail-safe the caller reads as
-      // "no tray", so window-all-closed quits normally instead of hanging.
+      // degradation-audit: optional-capability - tray construction can fail;
+      // window-all-closed still quits normally on non-darwin.
+      service?.destroy();
       options.logger.warn(
-        '[Ptah Electron] Tray unavailable — keep-alive disabled, ' +
-          'window-all-closed will quit normally (R10 fail-safe):',
+        '[Ptah Electron] Tray unavailable (R10 fail-safe):',
         error instanceof Error ? error.message : String(error),
       );
       return null;
     }
   }
 
-  /**
-   * Whether a real, undestroyed tray exists. This — not the `trayKeepalive`
-   * setting — is what may suppress the quit.
-   */
+  /** Whether a real, undestroyed tray exists. */
   isLive(): boolean {
     return this.tray !== null && !this.tray.isDestroyed();
   }
 
   /** Not wired into `will-quit`: Electron reclaims the tray on exit anyway. */
   destroy(): void {
+    for (const subscription of this.settingSubscriptions) {
+      subscription.dispose();
+    }
+    this.settingSubscriptions = [];
     if (this.tray !== null && !this.tray.isDestroyed()) {
       this.tray.destroy();
     }
     this.tray = null;
   }
 
-  /** `true` when the master switch is off. */
-  private isPaused(): boolean {
-    const enabled = this.options.workspace.getConfiguration<boolean>(
-      PTAH_CONFIG_SECTION,
-      SKILL_SYNTHESIS_ENABLED_KEY,
-      true,
+  private subscribeToChanges(tray: Tray): void {
+    // In-process writes and external edits of settings.json, on every OS.
+    this.settingSubscriptions.push(
+      this.options.watchSetting(MEMORY_ENABLED_KEY, () => this.refreshMenu(false)),
     );
-    return enabled === false;
+     // Backstop just before the menu can open. Cheap: the rebuild is skipped
+     // unless memory pause changed since the menu was last built. The
+    // listeners go with the tray in `destroy()`.
+    const refreshBeforeOpen = (): void => this.refreshMenu(false);
+    tray.on('mouse-enter', refreshBeforeOpen);
+    tray.on('click', refreshBeforeOpen);
+    tray.on('right-click', refreshBeforeOpen);
+  }
+
+  private readPauseState(): TrayPauseState {
+    return {
+      memoryPaused: this.options.workspace.getConfiguration<boolean>(
+        PTAH_CONFIG_SECTION, MEMORY_ENABLED_KEY, true,
+      ) === false,
+    };
   }
 
   private applyMenu(): void {
+    const state = this.readPauseState();
     const template = buildTrayMenuTemplate({
-      paused: this.isPaused(),
+      ...state,
       onTogglePause: (paused) => {
         void this.togglePause(paused);
       },
       onQuit: () => this.options.quit(),
     });
     assertQuitItemPresent(template);
-    this.tray?.setContextMenu(Menu.buildFromTemplate(template));
+    if (this.tray === null || this.tray.isDestroyed()) return;
+    this.tray.setContextMenu(Menu.buildFromTemplate(template));
+    this.tray.setToolTip(trayTooltip(state));
+    this.appliedState = state;
   }
 
   /**
-   * Rebuild the menu from persisted state. Any failure leaves the PREVIOUS
+   * Rebuild the menu from persisted state. `force` rebuilds even when the
+   * persisted state matches the last build — needed after a click, because
+   * Electron already flipped the live checkbox. Any failure leaves the PREVIOUS
    * menu mounted, which `create()` already proved carries a usable quit item.
    */
-  private refreshMenu(): void {
+  private refreshMenu(force: boolean): void {
     try {
+      if (!force && this.appliedState !== null) {
+        const current = this.readPauseState();
+        if (current.memoryPaused === this.appliedState.memoryPaused) {
+          return;
+        }
+      }
       this.applyMenu();
     } catch (error: unknown) {
       this.options.logger.warn(
@@ -256,31 +295,33 @@ export class PtahTrayService {
     }
   }
 
+  /**
+   * Write the user's intent. `paused` is the clicked item's NEW checked state,
+   * so the value written never depends on what the (possibly stale) menu or any
+   * cached value believed the setting was.
+   */
   private async togglePause(paused: boolean): Promise<void> {
     try {
       await this.options.workspace.setConfiguration(
         PTAH_CONFIG_SECTION,
-        SKILL_SYNTHESIS_ENABLED_KEY,
+        MEMORY_ENABLED_KEY,
         !paused,
       );
     } catch (error: unknown) {
       this.options.logger.warn(
-        '[Ptah Electron] Tray pause toggle failed to persist ' +
-          `${SKILL_SYNTHESIS_ENABLED_KEY} (non-fatal):`,
+        `[Ptah Electron] Tray pause toggle failed to persist ${MEMORY_ENABLED_KEY} ` +
+          '(non-fatal):',
         error instanceof Error ? error.message : String(error),
       );
     }
     // Re-read after the write so a failed write visibly reverts the checkbox
     // rather than leaving the menu claiming a state that was never persisted.
-    this.refreshMenu();
+    this.refreshMenu(true);
   }
 }
 
 /** The keys the tray touches, for the "actually routed to the file store" spec. */
-export const TRAY_SETTINGS_KEYS = [
-  TRAY_KEEPALIVE_KEY,
-  SKILL_SYNTHESIS_ENABLED_KEY,
-] as const;
+export const TRAY_SETTINGS_KEYS = [MEMORY_ENABLED_KEY] as const;
 
 /** Re-exported so the spec can assert routing without reaching past this module. */
 export const ROUTED_FILE_SETTINGS_KEYS: ReadonlySet<string> =
@@ -289,7 +330,6 @@ export const ROUTED_FILE_SETTINGS_KEYS: ReadonlySet<string> =
 export interface WindowAllClosedDeps {
   readonly platform: NodeJS.Platform;
   readonly quit: () => void;
-  readonly hasLiveTray: () => boolean;
 }
 
 /**
@@ -298,32 +338,10 @@ export interface WindowAllClosedDeps {
  * ts-jest — see the NOTE at the top of this file.) `main.ts` keeps only a
  * branch-free delegation to this function.
  *
- * Pre-change behaviour, which the default path must reproduce EXACTLY
- * (`main.ts:161-165` before C5):
- *
- * ```ts
- * app.on('window-all-closed', () => {
- *   if (process.platform !== 'darwin') {
- *     app.quit();
- *   }
- * });
- * ```
- *
- * With no live tray — the shipped default, since `trayKeepalive` is `false` and
- * no tray is created — this is that code and nothing else.
+ * Closing the last window quits on non-darwin platforms.
  */
 export function handleWindowAllClosed(deps: WindowAllClosedDeps): void {
-  // macOS keeps the app resident with no windows; unchanged from before C5.
-  if (deps.platform === 'darwin') {
-    return;
+  if (deps.platform !== 'darwin') {
+    deps.quit();
   }
-
-  // The ONLY thing permitted to suppress the quit. Gating on the
-  // `trayKeepalive` setting instead would suppress it even when the tray failed
-  // to construct, stranding an unkillable process (R10).
-  if (deps.hasLiveTray()) {
-    return;
-  }
-
-  deps.quit();
 }

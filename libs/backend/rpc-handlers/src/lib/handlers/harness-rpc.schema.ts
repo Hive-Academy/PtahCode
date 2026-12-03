@@ -72,9 +72,13 @@ export const HarnessWorkspacePinParamsSchema = z
     workspaceRoot: z
       .string()
       .min(1)
-      .refine((wr) => path.isAbsolute(wr), {
-        message: 'workspaceRoot must be an absolute path',
-      })
+      .refine(
+        (wr) =>
+          (process.platform === 'win32' ? path.win32 : path).isAbsolute(wr),
+        {
+          message: 'workspaceRoot must be an absolute path',
+        },
+      )
       // Reject `..` in the RAW value (checking both separators) so a traversal
       // segment can never slip through — `path.normalize` would otherwise
       // silently collapse interior `..` on an already-absolute path.
@@ -85,10 +89,18 @@ export const HarnessWorkspacePinParamsSchema = z
   })
   .passthrough();
 
-export const HarnessWorkflowPromptParamsSchema = z.object({
-  mode: z.literal('configure-harness'),
-  intent: z.string().min(1),
-});
+export const HarnessWorkflowPromptParamsSchema = z.union([
+  z.object({
+    mode: z.literal('configure-harness'),
+    intent: z.string().min(1),
+    contextOnly: z.never().optional(),
+  }),
+  z.object({
+    mode: z.literal('configure-harness'),
+    contextOnly: z.literal(true),
+    intent: z.never().optional(),
+  }),
+]);
 
 /**
  * The reconciler surface (TASK_2026_278 Batch 4).
@@ -105,6 +117,7 @@ export const HarnessTargetIdSchema = z.enum([
   'copilot',
   'cursor',
   'antigravity',
+  'opencode',
   'vscode',
 ]);
 
@@ -114,7 +127,7 @@ export const HarnessHealthParamsSchema = z.object({
 
 export const HarnessReconcileParamsSchema = z.object({
   mode: z.enum(['full', 'preflight']).optional(),
-  targets: z.array(HarnessTargetIdSchema).max(6).optional(),
+  targets: z.array(HarnessTargetIdSchema).max(7).optional(),
 });
 
 /**
@@ -146,6 +159,9 @@ export const HarnessRemoveParamsSchema = z.object({
  *   what could not be a workspace-relative POSIX path in the first place, so a
  *   traversal attempt dies at the boundary as well as at the gate rather than
  *   relying on either alone.
+ * - **A client `expectedDigest` is stripped (A30).** This RPC repairs blocked
+ *   paths only. A kept local edit is replaceable only with a server-recorded
+ *   approval digest, so without one the service refuses it as `not-blocked`.
  * - **`.strict()`, not the default strip.** Stripping an unknown key is the
  *   right default almost everywhere and is the wrong one here: a caller that
  *   sends `{ paths: [], all: true }` has a MISCONCEPTION about this method, and
@@ -175,8 +191,14 @@ export const HarnessRepairBlockedParamsSchema = z
           .object({
             target: HarnessTargetIdSchema,
             relPath: HarnessRepairBlockedRelPathSchema,
+            // Accepted only to be dropped (A30). The approval digest is
+            // recorded server-side when an item is offered for replace; a
+            // digest from the client would let it vouch for content it never
+            // showed the user, so it never reaches the repair.
+            expectedDigest: z.unknown().optional(),
           })
-          .strict(),
+          .strict()
+          .transform(({ target, relPath }) => ({ target, relPath })),
       )
       .max(200),
   })
@@ -190,6 +212,29 @@ export const HarnessRepairBlockedParamsSchema = z
  * key to a read-only method has done nothing that needs refusing.
  */
 export const HarnessGetSkillSelectionParamsSchema = z.object({});
+
+export const HarnessGetProposalParamsSchema = z
+  .object({
+    sessionId: z.string().trim().min(1).max(256),
+    workspaceRoot:
+      HarnessWorkspacePinParamsSchema.shape.workspaceRoot.transform((root) =>
+        root === undefined
+          ? undefined
+          : (process.platform === 'win32' ? path.win32 : path).normalize(root),
+      ),
+  })
+  .strict();
+
+export const HarnessInitializeParamsSchema = z
+  .object({
+    workspaceRoot:
+      HarnessWorkspacePinParamsSchema.shape.workspaceRoot.transform((root) =>
+        root === undefined
+          ? undefined
+          : (process.platform === 'win32' ? path.win32 : path).normalize(root),
+      ),
+  })
+  .strict();
 
 /**
  * One entry in the allowlist: a skill DIRECTORY name, keyed exactly as

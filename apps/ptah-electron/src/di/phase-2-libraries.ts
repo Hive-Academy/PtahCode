@@ -10,77 +10,153 @@
  *   - Phase 2.5: llm-abstraction
  */
 
-import type { DependencyContainer } from 'tsyringe';
+import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
+import { resolve, join } from 'node:path';
+import { resolveReviewRootsForPath } from '../services/review/resolve-review-roots-for-path';
+import { registerElectronCodexAccountProbe } from './codex-account-probe-composition';
+import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
+import { registerTaskEndHookComposition } from './task-end-hook-composition';
+import { registerElectronTreeSitterWorker } from './tree-sitter-worker-composition';
 
 import {
   TOKENS,
+  hangBreadcrumbs,
   type Logger,
   type WorkspaceAwareStateStorage,
 } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
+  resolvePtahHomeDir,
+  type IFileSystemProvider,
   type ContentDownloadService,
   type IProcessSpawner,
   type IWorkspaceProvider,
+  type ISecretStorage,
 } from '@ptah-extension/platform-core';
-import { ElectronEditorLauncher } from '@ptah-extension/platform-electron';
+import { registerReviewCore, findRepositoryWorkspaceFolder, REVIEW_CORE_TOKENS, REVIEW_CONTEXT_TOKENS, REVIEW_LANE_TOKENS, ReviewWorktreeService, ReviewPolicyService, ReviewStatusCoordinatorService, type IReviewSettingsStore, type ReviewOrchestratorService, type ReviewStageEnvironment } from '@ptah-extension/review-core';
+import { registerReviewGithubServices, REVIEW_GITHUB_TOKENS, REVIEW_GITHUB_TOKEN_KEY, type ReviewPublicationGuard } from '@ptah-extension/review-github';
+import type { IGitHubReviewPort } from '@ptah-extension/review-contracts';
+import { ReviewSecretPresence } from '../services/review/review-secret-presence';
+import { ElectronReviewEnvironment } from '../services/review/electron-review-environment';
+import { ReviewCommandRunner } from '../services/review/review-command-runner';
+import { ReviewLaneGateway, type ReviewPtahCliRegistry } from '../services/review/review-lane-gateway';
+import { ReviewFiles } from '../services/review/review-files';
+import { ReviewLaneFiles } from '../services/review/review-lane-files';
+import { REVIEW_SYNC_TOKENS, ReviewSyncScheduleService, type ReviewSyncHooks } from '../services/review/review-sync-schedule.service';
+import {
+  ElectronEditorLauncher,
+  resolveElectronWindowsJobBinaryPath,
+  createAgentModelSettingsGetter,
+} from '@ptah-extension/platform-electron';
 import { SessionId, type IAgentAdapter } from '@ptah-extension/shared';
 import {
   registerWorkspaceIntelligenceServices,
   registerTypeScriptDiagnosticsProvider,
 } from '@ptah-extension/workspace-intelligence';
 import {
+  TreeSitterCodeOutliner,
+  mcpAttachmentObserver,
+} from '@ptah-extension/vscode-lm-tools';
+import {
   registerSdkServices,
   wireAgentAdapterAliases,
   SDK_TOKENS,
+  type SdkCliAgentOwnerLookup,
+  type SdkSessionLivenessLookup,
   HARNESS_PREFLIGHT_TOKEN,
+  type PluginLoaderService,
+  type CodexChatAdapter,
+  type ProviderSessionChatAdapter,
+  type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
 import {
   registerHarnessSyncServices,
   createPluginConfigSourceResolver,
   HARNESS_SYNC_TOKENS,
+  type IHarnessSourceResolver,
+  SkillSyncGate,
+  ManagedManifestStore,
+  createOrchestrationPhaseSources,
+  resolveHarnessWorkspaceRoot,
   type HarnessPluginConfigReader,
 } from '@ptah-extension/harness-sync';
 import {
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from '@ptah-extension/auth-providers';
+import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
+import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
+import { CodexRolloutUsageCollector, selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
+import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
+import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
+import { RepositoryIdentityResolver, ReadOnlyGit, TASK_END_TOKENS, type GitReadRunner } from '@ptah-extension/task-end-hook';
+import { createLiveChatSessionResolver, toClaudeLiveChatSession } from './live-chat-session-resolver';
+import { listClaudeProjectFiles } from './claude-project-discovery';
 import {
   registerCliAgentRuntimeServices,
+  CLI_AGENT_RUNTIME_TOKENS,
+  type IAgentSpawnTrustedRoots,
   createContainerHarnessCliDetector,
+  AgentProcessManager,
+  AgentSpawnEnvironment,
+  CliDetectionService,
+  LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
+import {
+  LANE_ROUTING_TOKENS,
+  PhaseDefinitionFileReader,
+  registerLaneRoutingServices,
+  type LaneModelListing,
+} from '@ptah-extension/lane-routing';
+import {
+  LANE_OUTCOME_TOKENS,
+  registerLaneOutcomeServices,
+} from '@ptah-extension/lane-outcomes';
+import { bindRoutingBypassPorts } from './routing-bypass-composition';
 import {
   registerAgentGenerationServices,
   AGENT_GENERATION_TOKENS,
 } from '@ptah-extension/agent-generation';
+import { registerUserLayerCompositionServices, USER_LAYER_COMPOSITION_TOKENS, type UserLayerMirrorService } from '@ptah-extension/user-layer-composition';
 import {
   registerPersistenceSqliteServices,
   PERSISTENCE_TOKENS,
   resolvePtahDbPath,
   resolveVecPackageName,
   resolveVecBinaryName,
+  type SlowStatementSink,
   type SqliteConnectionService,
+  type IEmbedder,
   type SqliteVecPathResolver,
+  type VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
 import * as fs from 'node:fs';
 import { app } from 'electron';
 import {
   registerMemoryCuratorServices,
   MEMORY_TOKENS,
+  SearchWorkerClient,
 } from '@ptah-extension/memory-curator';
+import { ElectronSearchWorkerFactory } from '../services/platform/electron-search-worker-factory';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
   registerSkillSynthesisServices,
+  SKILL_FILE_WRITER_TOKEN,
+  type SkillFileWriterPort,
   SKILL_REPROPAGATION_TOKEN,
 } from '@ptah-extension/skill-synthesis';
 import {
   registerTaskSpecsServices,
   startTaskSpecsIndex,
 } from '@ptah-extension/task-specs';
+import {
+  registerSessionOrganizationServices,
+  startSessionOrganization,
+} from '@ptah-extension/session-organization';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import { registerPluginMarketplaceServices } from '@ptah-extension/plugin-marketplace';
-import { registerCronSchedulerServices } from '@ptah-extension/cron-scheduler';
+import { CRON_TOKENS, registerCronSchedulerServices, type IHandlerRegistry, type IJobStore } from '@ptah-extension/cron-scheduler';
 import {
   registerMessagingGatewayServices,
   GATEWAY_TOKENS,
@@ -96,13 +172,27 @@ import { ElectronSafeStorageVault } from '../services/platform/electron-safe-sto
 import { ElectronVoiceWorkerFactory } from '../services/platform/electron-voice-worker-factory';
 import { ElectronEmbedderWorkerFactory } from '../services/platform/electron-embedder-worker-factory';
 import { ElectronIntegrityWorkerFactory } from '../services/platform/electron-integrity-worker-factory';
+import {
+  ElectronWalCheckpointWorkerFactory,
+  WAL_CHECKPOINT_WORKER_FILE,
+} from '../services/platform/electron-wal-checkpoint-worker-factory';
 import { MetadataGatewaySessionLister } from '../services/gateway/metadata-gateway-session-lister';
 import { ElectronSetupWizardService } from '../services/electron-setup-wizard.service';
 import { ElectronSkillRepropagation } from '../activation/skill-repropagation';
-import {
-  createUserLayerRefresher,
-  readDormantSkillSlugs,
-} from '../activation/plugin-activation';
+import { createUserLayerRefresher } from '../activation/plugin-activation';
+import { registerClaudeNamedAccountBindings } from './claude-named-account-bindings';
+import { registerElectronCodexLaneFactory } from './codex-lane-composition';
+
+/** `fs.promises.realpath`, or a rejection as soon as `signal` aborts; a late result is dropped. */
+function realpathUntilAborted(folder: string, signal: AbortSignal): Promise<string> {
+  return new Promise<string>((resolvePath, reject) => {
+    const onAbort = (): void => reject(new Error('Review usage folder lookup aborted'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    void fs.promises.realpath(folder).then(resolvePath, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 
 /**
  * `harness.preflightTimeoutMs` — how long a session start may wait for the
@@ -170,17 +260,82 @@ export function registerPhase2Libraries(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  container.register(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, {
+    useValue: createLiveChatSessionResolver([
+      (callerId) => container
+        .resolve<SessionLifecycleManager>(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER)
+        .findMatches(callerId)
+        .map(toClaudeLiveChatSession),
+      (callerId) => container
+        .resolve<CodexChatAdapter | null>(SDK_TOKENS.CODEX_CHAT_ADAPTER)
+        ?.findLiveChatSessions(callerId) ?? [],
+      (callerId) => container
+        .resolve<ProviderSessionChatAdapter | null>(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER)
+        ?.findLiveChatSessions(callerId) ?? [],
+    ]),
+  });
+  // Before workspace-intelligence: its registration resolves the parser,
+  // which reads the optional worker factory once, at construction.
+  registerElectronTreeSitterWorker(container, logger);
   registerWorkspaceIntelligenceServices(container, logger);
   // Override the Phase 0 diagnostics stub with the real TypeScript compiler
   // provider. Must come AFTER workspace-intelligence so IFileSystemProvider is
   // registered. PtahAPIBuilder resolves DIAGNOSTICS_PROVIDER in Phase 4 (later).
-  registerTypeScriptDiagnosticsProvider(container, logger);
+  //
+  // The getter attaches the opt-in `go vet` checker (TASK_2026_559 Batch 37b1d,
+  // O2 §2 "DI timing"). It is lazy because `registerSdkServices`, which owns
+  // SDK_PROCESS_SPAWNER, runs a few lines below; the checker reads it at its
+  // first run. Consent stays off until the user grants it per workspace
+  // (`diagnostics:go-vet-consent-set`, served because this host's profile
+  // enables `goVetDiagnostics`), so nothing is spawned before that.
+  registerTypeScriptDiagnosticsProvider(container, logger, {
+    getProcessSpawner: () =>
+      container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+  });
+  // Install the Electron executable selection before auth providers register their fallback.
+  registerElectronCodexAccountProbe(container, logger);
   registerAuthProvidersServices(container, logger);
+  registerUsageAnalytics(container);
+  container.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, {
+    useFactory: (c) => new ClaudeJsonlUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+  });
+  container.register(USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR, {
+    useFactory: (c) => new CodexRolloutUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+  });
+  container.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useToken: SqliteUsageCursorRepository });
+  container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
+    useFactory: (c) => ({
+      listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
+      listCodexRoots: async () => selectedCodexUsageRoots(),
+      listClaudeFiles: listClaudeProjectFiles,
+      listCodexFiles,
+      realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
+    }),
+  });
+  container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
+  container.registerSingleton(RepositoryIdentityBackfillService);
   // MUST precede registerSdkServices: PluginLoaderService injects the external
   // consent store as its allowlist source. Its late `initialize()` runs from
   // plugin activation, next to `pluginLoader.initialize()`.
   registerPluginMarketplaceServices(container, logger);
-  registerSdkServices(container, logger);
+  // Code outliner for the tool-output capper: must be bound BEFORE
+  // registerSdkServices' capper is first resolved (it looks the token up then).
+  // The parser is resolved lazily; workspace-intelligence registered it above.
+  container.register(SDK_TOKENS.SDK_CODE_OUTLINER, {
+    useFactory: (c) =>
+      new TreeSitterCodeOutliner(c.resolve(TOKENS.TREE_SITTER_PARSER_SERVICE)),
+  });
+  registerSdkServices(container, logger, {
+    // Unpackaged builds only (`npm run dev`); packaged apps ignore PTAH_DEV_* overrides.
+    devHost: !app.isPackaged,
+    windowsJobs: {
+      assigner: container.resolve(PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER),
+      binaryPath: resolveElectronWindowsJobBinaryPath({ appPath: app.getAppPath() }),
+      setting: () => container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+        .getConfiguration<boolean>('ptah', 'agentOrchestration.windowsJobs') === true,
+    },
+  });
+  registerElectronCodexReadinessAndLogin(container, logger);
   container.register(PLATFORM_TOKENS.EDITOR_LAUNCHER, {
     useValue: new ElectronEditorLauncher(
       container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
@@ -197,38 +352,34 @@ export function registerPhase2Libraries(
   // `CLI_DETECTION_SERVICE`) runs a few lines further down.
   registerHarnessSyncServices(container, logger, {
     cliDetector: createContainerHarnessCliDetector(container),
-    sourceResolver: createPluginConfigSourceResolver(() => {
-      if (!container.isRegistered(SDK_TOKENS.SDK_PLUGIN_LOADER)) return null;
-      const loader = container.resolve<HarnessPluginConfigReader>(
-        SDK_TOKENS.SDK_PLUGIN_LOADER,
-      );
-      // Every wrapper forwards `workspaceRoot`. Electron is the ONE host that
-      // can have two folders open at once, so it is the one host where the
-      // active workspace and the root being reconciled are routinely different
-      // — dropping the argument here is how folder B's overlay was written into
-      // folder A and reaped again on the way back (TASK_2026_346).
-      return {
-        resolveCurrentPluginPaths: (workspaceRoot) =>
-          loader.resolveCurrentPluginPaths(workspaceRoot),
-        // Dormant promoted skills are folded into the disabled channel here,
-        // once, rather than at every reconcile call site. The residency
-        // budget's decision is "this skill must not occupy prompt budget",
-        // which is precisely what `disabledSkillIds` means to the builder.
-        // Electron-only: the candidate store is a Thoth (SQLite) service.
-        //
-        // `readDormantSkillSlugs` takes no root and is NOT widened to take one:
-        // `SkillCandidateStore` is backed by the single machine-level
-        // `~/.ptah/ptah.db`, and dormancy is a residency-budget decision about
-        // the model's prompt, not about a folder. Giving it a workspace
-        // argument it does not honour would be a scope this side cannot keep.
-        getDisabledSkillIds: (workspaceRoot) => [
-          ...loader.getDisabledSkillIds(workspaceRoot),
-          ...readDormantSkillSlugs(container),
-        ],
-        getWorkspacePluginConfig: (workspaceRoot) =>
-          loader.getWorkspacePluginConfig(workspaceRoot),
-      };
-    }),
+    sourceResolver: createPluginConfigSourceResolver(
+      (): HarnessPluginConfigReader | null => {
+        if (!container.isRegistered(SDK_TOKENS.SDK_PLUGIN_LOADER)) return null;
+        const loader = container.resolve<PluginLoaderService>(
+          SDK_TOKENS.SDK_PLUGIN_LOADER,
+        );
+        // Every wrapper forwards `workspaceRoot`. Electron is the ONE host that
+        // can have two folders open at once, so it is the one host where the
+        // active workspace and the root being reconciled are routinely different
+        // — dropping the argument here is how folder B's overlay was written into
+        // folder A and reaped again on the way back (TASK_2026_346).
+        return {
+          resolveCurrentPluginPaths: (workspaceRoot) =>
+            loader.resolveCurrentPluginPaths(workspaceRoot),
+          getDisabledSkillIds: (workspaceRoot) =>
+            loader.getDisabledSkillIds(workspaceRoot),
+          getWorkspacePluginConfig: (workspaceRoot) =>
+            loader.getWorkspacePluginConfig(workspaceRoot),
+          // The layered (global + workspace) policy, which the source resolver
+          // reads INSTEAD of the three members above whenever it is present
+          // (TASK_2026_560).
+          getEffectivePluginConfig: (workspaceRoot) =>
+            loader.getEffectivePluginConfig(workspaceRoot),
+        };
+      },
+      undefined,
+      createAgentModelSettingsGetter(container),
+    ),
     // Batch 3. `HarnessPropagationService` runs this before each reconcile, so
     // a trigger that changed an upstream source is visible in `~/.ptah/user`
     // before the reconciler reads it. Lazy by construction — the mirror service
@@ -252,7 +403,62 @@ export function registerPhase2Libraries(
     useToken: HARNESS_SYNC_TOKENS.PREFLIGHT,
   });
   registerCuratorAuthServices(container, logger);
+  // Before phase 3 registerVsCodeLmToolsServices and wire-runtime
+  // registerRpcSurface. AgentRpcHandlers injects DECISION_MODEL_CONFIG.
+  container.register(LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER, {
+    useFactory: (c) => {
+      const userSkillsRoot = join(resolvePtahHomeDir(), 'user', 'skills');
+      const pluginsRoot = c.resolve<ContentDownloadService>(PLATFORM_TOKENS.CONTENT_DOWNLOAD).getPluginsPath();
+      const workspaceRoot = () => resolveHarnessWorkspaceRoot(
+        c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER).getWorkspaceRoot() ?? process.cwd(),
+      );
+      const sources = createOrchestrationPhaseSources({
+        resolveWorkspaceRoot: workspaceRoot,
+        userSkillsRoot,
+        pluginsRoot,
+        sourceResolver: c.resolve<IHarnessSourceResolver>(HARNESS_SYNC_TOKENS.SOURCE_RESOLVER),
+        skillSyncGate: c.resolve<SkillSyncGate>(HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE),
+        manifestStore: c.resolve<ManagedManifestStore>(HARNESS_SYNC_TOKENS.MANIFEST_STORE),
+      });
+      return new PhaseDefinitionFileReader(
+        c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
+        userSkillsRoot,
+        pluginsRoot,
+        sources.isCloneActive,
+        () => c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER).getWorkspaceRoot() == null
+          ? undefined
+          : sources.workspaceSkillsRoot(),
+        sources.isWorkspaceOwned,
+      );
+    },
+  });
+  registerLaneRoutingServices(container, logger);
+  registerLaneOutcomeServices(container, logger);
+  container.register(LANE_ROUTING_TOKENS.LANE_OUTCOME_READER, {
+    useToken: LANE_OUTCOME_TOKENS.READER,
+  });
+  container.register(LANE_OUTCOME_TOKENS.FAILURE_CLASSIFIER, {
+    useToken: LANE_ROUTING_TOKENS.FAILURE_CLASSIFIER,
+  });
+  container.register(LANE_OUTCOME_TOKENS.TASK_KIND_CLASSIFIER, {
+    useToken: LANE_ROUTING_TOKENS.TASK_KIND_CLASSIFIER,
+  });
+  registerElectronCodexLaneFactory(container, logger, {
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    env: process.env,
+    platform: process,
+  });
   registerCliAgentRuntimeServices(container, logger);
+  registerElectronSdkLaneOwnerLookup(container);
+  registerElectronSdkSessionLivenessLookup(container);
+  container.register<IAgentSpawnTrustedRoots>(CLI_AGENT_RUNTIME_TOKENS.AGENT_SPAWN_TRUSTED_ROOTS, {
+    useValue: { roots: () => [resolve(app.getPath('userData'), 'review', 'attempts')] },
+  });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.MCP_ATTACHMENT_PROBE, {
+    useValue: mcpAttachmentObserver,
+  });
 
   wireAgentAdapterAliases(container);
   try {
@@ -268,6 +474,7 @@ export function registerPhase2Libraries(
     );
   }
   registerAgentGenerationServices(container, logger);
+  registerUserLayerCompositionServices(container);
   container.register(AGENT_GENERATION_TOKENS.SETUP_WIZARD_SERVICE, {
     useClass: ElectronSetupWizardService,
   });
@@ -323,7 +530,171 @@ export function registerPhase2Libraries(
       useValue: new ElectronIntegrityWorkerFactory(integrityWorkerEntry),
     });
 
+    // WAL checkpoints run in their own utilityProcess, so no COMMIT on the main
+    // thread copies WAL frames into the database file and fsyncs it (a 1150 ms
+    // `<transaction anonymous>` in fix-10). Electron only: without this
+    // factory `WalCheckpointScheduler.start()` changes nothing and VS Code and
+    // the CLI keep SQLite's auto-checkpoint. `build-wal-checkpoint-worker`
+    // puts the bundle beside `integrity-worker.mjs`.
+    container.register(PERSISTENCE_TOKENS.WAL_CHECKPOINT_WORKER_FACTORY, {
+      useValue: new ElectronWalCheckpointWorkerFactory(
+        path.join(
+          dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+          WAL_CHECKPOINT_WORKER_FILE,
+        ),
+      ),
+    });
+
+    // Slow SQLite statements feed the main-loop watchdog's hang breadcrumbs,
+    // so a freeze inside better-sqlite3 names its SQL. Host composition only:
+    // the persistence lib defaults to no observer (VS Code, CLI benchmark).
+    const slowStatementSink: SlowStatementSink = {
+      noteSlowStatement: (label, durationMs) =>
+        hangBreadcrumbs.noteSlowSql(label, durationMs),
+    };
+    container.register(PERSISTENCE_TOKENS.SQLITE_SLOW_STATEMENT_SINK, {
+      useValue: slowStatementSink,
+    });
+    // Includes BOT_REPOSITORY on the shared connection, with its default clock.
     registerPersistenceSqliteServices(container, logger);
+    bindRoutingBypassPorts(container, logger);
+    registerReviewCore(container);
+    registerReviewGithubServices(container);
+    container.register<ReviewPublicationGuard>(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD, {
+      useFactory: (provider) => ({ mayPublish: async (target) => {
+        if (!await provider.resolve<ISecretStorage>(PLATFORM_TOKENS.SECRET_STORAGE).get(REVIEW_GITHUB_TOKEN_KEY))
+          return false;
+        const settings = await provider.resolve<IReviewSettingsStore>(REVIEW_CORE_TOKENS.SETTINGS_STORE).getSettings();
+        const gate = await provider.resolve<IReviewSettingsStore>(REVIEW_CORE_TOKENS.SETTINGS_STORE).getLiveGate();
+        if (!gate?.attestation || !gate.verifiedAt || gate.repo.owner !== target.repo.owner || gate.repo.name !== target.repo.name
+          || !settings?.maintainerLogins.some((login) => login.toLowerCase() === gate.attestation?.who.toLowerCase())) return false;
+        const pull = await provider.resolve<IGitHubReviewPort>(REVIEW_GITHUB_TOKENS.REVIEW_PORT).getPull(target.repo, target.number);
+        if (pull.headSha !== target.headSha) return false;
+        const config = await provider.resolve<ReviewStageEnvironment>(REVIEW_CORE_TOKENS.ENVIRONMENT)
+          .baseConfig(target.repo, pull.baseSha);
+        const policy = provider.resolve(ReviewPolicyService);
+        return policy.eligibility({ owner: target.repo.owner, name: target.repo.name,
+          authorLogin: pull.authorLogin, state: pull.state, draft: pull.draft,
+          headIsFork: pull.headIsFork, headRepoId: pull.headRepoId, baseRepoId: pull.baseRepoId,
+          settings, baseConfig: config }).eligible && policy.publication(settings, config, target.repo).allowed;
+      } }),
+    });
+    container.register(REVIEW_CORE_TOKENS.GITHUB, { useToken: REVIEW_GITHUB_TOKENS.REVIEW_PORT });
+    container.register(REVIEW_CORE_TOKENS.STATUS_PORT, { useToken: REVIEW_GITHUB_TOKENS.STATUS_PORT });
+    container.register(REVIEW_CORE_TOKENS.SECRET_PRESENCE, {
+      useFactory: (provider) => new ReviewSecretPresence(
+        provider.resolve<ISecretStorage>(PLATFORM_TOKENS.SECRET_STORAGE),
+      ),
+    });
+    container.register(REVIEW_CORE_TOKENS.ENVIRONMENT, {
+      useFactory: (provider) => new ElectronReviewEnvironment(
+        provider.resolve<IReviewSettingsStore>(REVIEW_CORE_TOKENS.SETTINGS_STORE),
+        provider.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
+        undefined, undefined, undefined,
+        provider.resolve<ISecretStorage>(PLATFORM_TOKENS.SECRET_STORAGE),
+      ),
+    });
+    container.register(REVIEW_CONTEXT_TOKENS.COMMAND_RUNNER, {
+      useFactory: (provider) => {
+        const environment = provider.resolve<ReviewStageEnvironment>(REVIEW_CORE_TOKENS.ENVIRONMENT);
+        return new ReviewCommandRunner((repo) => environment.resolve(repo), logger);
+      },
+    });
+    container.register(REVIEW_LANE_TOKENS.GATEWAY, {
+      useFactory: (provider) => {
+        const workspaceProvider = (): IWorkspaceProvider | undefined => {
+          try {
+            return provider.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+          } catch (error) {
+            // degradation-audit: reported - logged at warn here; review lanes
+            // get no workspace provider (undefined).
+            logger.warn('[Electron DI] Review lanes cannot resolve the workspace provider', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          }
+        };
+        return new ReviewLaneGateway(
+          provider.resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER),
+          provider.resolve(CliDetectionService),
+          provider.resolve<LaneLimitLookupService>(CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP),
+          provider.resolve(AgentSpawnEnvironment),
+          () => {
+            try {
+              return provider.resolve<ReviewPtahCliRegistry>(CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_REGISTRY);
+            } catch (error) {
+              // degradation-audit: reported - logged at warn here; review lanes
+              // get no Ptah CLI registry (undefined).
+              logger.warn('[Electron DI] Review lanes cannot resolve the Ptah CLI registry', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return undefined;
+            }
+          },
+          workspaceProvider,
+          logger,
+          () => {
+            try {
+              return provider.resolve<LaneModelListing>(LANE_ROUTING_TOKENS.LANE_MODEL_LISTING);
+            } catch (error) {
+              // degradation-audit: reported - logged at warn here; review lanes
+              // read no model catalogs (undefined), so saved models pass unchecked.
+              logger.warn('[Electron DI] Review lanes cannot resolve the lane model listing', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return undefined;
+            }
+          },
+          // The checkout folder keys the lane's usage ledger rows; the folder read stops when the lane's signal aborts.
+          (repo, signal) => findRepositoryWorkspaceFolder({
+            environment: provider.resolve<ReviewStageEnvironment>(REVIEW_CORE_TOKENS.ENVIRONMENT), repo,
+            folders: workspaceProvider()?.getWorkspaceFolders() ?? [],
+            realpath: (folder) => realpathUntilAborted(folder, signal),
+          }),
+        );
+      },
+    });
+    container.register(ReviewFiles, {
+      useFactory: (provider) => {
+        const environment = provider.resolve<ReviewStageEnvironment>(REVIEW_CORE_TOKENS.ENVIRONMENT);
+        return new ReviewFiles((path) => resolveReviewRootsForPath(
+          path, environment, provider.resolve<IReviewSettingsStore>(REVIEW_CORE_TOKENS.SETTINGS_STORE)));
+      },
+    });
+    container.register(REVIEW_CONTEXT_TOKENS.FILES, { useToken: ReviewFiles });
+    container.register(REVIEW_CORE_TOKENS.ARTIFACT_FILES, { useToken: ReviewFiles });
+    container.register(REVIEW_LANE_TOKENS.FILES, {
+      useFactory: (provider) => {
+        const environment = provider.resolve<ReviewStageEnvironment>(REVIEW_CORE_TOKENS.ENVIRONMENT);
+        return new ReviewLaneFiles(provider.resolve(ReviewWorktreeService),
+          (path) => resolveReviewRootsForPath(
+            path, environment, provider.resolve<IReviewSettingsStore>(REVIEW_CORE_TOKENS.SETTINGS_STORE)));
+      },
+    });
+    container.register<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS, { useFactory: (provider) => ({
+      syncThreads: (repo, signal) => provider.resolve<ReviewOrchestratorService>(REVIEW_CORE_TOKENS.ORCHESTRATOR)
+        .syncThreads(repo, signal),
+      recoverStatuses: async () => {
+        const statuses = provider.resolve(ReviewStatusCoordinatorService);
+        await statuses.recoverOwnPending();
+        await statuses.retryDue();
+        return 0;
+      },
+    }) });
+    // Cron registers later in this phase and may fail (non-fatal); the factory runs at boot, so a
+    // missing scheduler gives a schedule that reports itself unavailable instead of a boot error.
+    container.register(REVIEW_SYNC_TOKENS.SCHEDULE, {
+      useFactory: instanceCachingFactory((provider) => new ReviewSyncScheduleService({
+        orchestrator: provider.resolve<ReviewOrchestratorService>(REVIEW_CORE_TOKENS.ORCHESTRATOR),
+        settings: provider.resolve<IReviewSettingsStore>(REVIEW_CORE_TOKENS.SETTINGS_STORE),
+        jobs: provider.isRegistered(CRON_TOKENS.CRON_JOB_STORE, true)
+          ? provider.resolve<IJobStore>(CRON_TOKENS.CRON_JOB_STORE) : null,
+        registry: provider.isRegistered(CRON_TOKENS.CRON_HANDLER_REGISTRY, true)
+          ? provider.resolve<IHandlerRegistry>(CRON_TOKENS.CRON_HANDLER_REGISTRY) : null,
+        hooks: provider.resolve<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS),
+        logger: provider.resolve<Logger>(TOKENS.LOGGER),
+      })),
+    });
     try {
       const sqliteConnection = container.resolve<SqliteConnectionService>(
         PERSISTENCE_TOKENS.SQLITE_CONNECTION,
@@ -339,6 +710,28 @@ export function registerPhase2Libraries(
       );
     }
     registerMemoryCuratorServices(container, logger);
+    // Memory / code-symbol search, the session-start memory listing and chunk
+    // lookup run in their own utilityProcess with a read-only connection, so
+    // their synchronous SQLite reads never block this thread. Built
+    // `search-worker.mjs` sits beside `main.mjs`, like the embedder worker.
+    // The stores take this token as optional; VS Code and the CLI leave it
+    // unregistered and keep searching in-process.
+    const searchWorkerEntry = path.join(
+      dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+      'search-worker.mjs',
+    );
+    container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {
+      useFactory: instanceCachingFactory(
+        (c) =>
+          new SearchWorkerClient(
+            new ElectronSearchWorkerFactory(searchWorkerEntry, dbPath, () =>
+              loadedVecPath(c.resolve<VecStatusService>(PERSISTENCE_TOKENS.VEC_STATUS)),
+            ),
+            c.resolve<IEmbedder>(PERSISTENCE_TOKENS.EMBEDDER),
+            logger,
+          ),
+      ),
+    });
     logger.info('[Electron DI] Memory curator services registered (Track 1)', {
       dbPath,
       workerEntry,
@@ -352,13 +745,71 @@ export function registerPhase2Libraries(
       },
     );
   }
+  // Named Claude accounts (TASK_2026_719 B17): binds the certified adapter
+  // over the null defaults only when the SQLite block above registered
+  // SQLITE_CONNECTION; otherwise named runs keep refusing.
+  const namedAccountsBound = registerClaudeNamedAccountBindings(container);
+  logger.info('[Electron DI] Named Claude account persistence', {
+    bound: namedAccountsBound,
+  });
+  // Register the skill trigger and telemetry seam for library RPC handlers.
   registerSkillSynthesisServices(container, logger);
+  container.register<SkillFileWriterPort>(SKILL_FILE_WRITER_TOKEN, {
+    useFactory: (c) => c.resolve<UserLayerMirrorService>(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE),
+  });
   registerTaskSpecsServices(container, logger);
-  // Warm the index at activation (TASK_2026_179 step 11) so `.ptah/specs/
-  // README.md` lands even for a user who never opens the Tasks board. Electron
-  // restores its workspace AFTER DI, so the helper also re-attempts on
-  // `onDidChangeWorkspaceFolders`. Non-blocking and failure-swallowing.
+  // Task-end hook (TASK_2026_886): binds the seven host ports, then the
+  // library. Only with the SQLite block's connection: the run store and its
+  // journal live there. Bound before phase 3 registers the API builder, whose
+  // optional run-reader slot builds the detector with these ports (D39).
+  // Starting the hook is an activation step, not a registration.
+  if (container.isRegistered(PERSISTENCE_TOKENS.SQLITE_CONNECTION, true)) {
+    registerTaskEndHookComposition(container, logger);
+  }
+  container.register<UsageRepositoryIdentityResolver>(REPOSITORY_IDENTITY_BACKFILL_TOKENS.resolver, {
+    useFactory: (c) => {
+      const resolver = new RepositoryIdentityResolver(
+        new ReadOnlyGit(c.resolve<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER)),
+        (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
+      );
+      return { resolve: async (file) => {
+        try {
+          const result = await resolver.resolve(file);
+          if (result.kind === 'ok') return { repositoryId: result.identity.repoId, worktreePath: file };
+          // Only a rejected git runner (timeout, spawn failure) can be transient,
+          // and only when the path still exists: a deleted worktree also rejects.
+          // Each other code is a definitive answer, so the row gets its retry mark.
+          if (result.error === 'common-dir-git-failed') {
+            let exists = true;
+            try {
+              await c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file);
+            } catch (error: unknown) {
+              if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
+              exists = false;
+            }
+            if (exists) throw new Error(`Repository identity backfill probe failed: ${result.error}`);
+          }
+          logger.debug('Repository identity backfill could not resolve path');
+          return null;
+        } catch (error: unknown) {
+          const failure = error instanceof Error ? error : new Error(String(error));
+          logger.warn('Repository identity backfill probe failed', failure);
+          throw failure;
+        }
+      } };
+    },
+  });
+  // Resolve the index after the task-end hook has bound its status overlay.
+  // The helper also retries when Electron restores workspace folders.
   startTaskSpecsIndex(container, logger);
+  // Session organization (TASK_2026_580). Binds nothing when the SQLite block
+  // above was skipped, and `start` only subscribes, never aborting activation.
+  // Runs after `registerSdkServices` (the callback registries it subscribes
+  // to) and before phase 4, so the producers holding the optional recorder
+  // (WorktreeHookHandler, SessionForkService, PtahAPIBuilder) are first
+  // resolved with the recorder already bound.
+  registerSessionOrganizationServices(container);
+  startSessionOrganization(container);
   // output-styles registered in all three hosts: OutputStyleRpcHandlers is a
   // `requires: []` manifest entry, so every host resolves it. Its services
   // depend only on the Phase 1 platform adapters (FILE_SYSTEM_PROVIDER,
@@ -432,6 +883,47 @@ export function registerPhase2Libraries(
       { error: error instanceof Error ? error.message : String(error) },
     );
   }
+}
+
+/** Bind the SDK lane owner port after the CLI runtime registers its manager. */
+export function registerElectronSdkLaneOwnerLookup(container: DependencyContainer): void {
+  let permissionOwnerManager: AgentProcessManager | undefined;
+  const permissionOwnerLookup: SdkCliAgentOwnerLookup = {
+    findAgentInfo: (agentId) => permissionOwnerManager?.findAgentInfo(agentId),
+  };
+  container.registerInstance(SDK_TOKENS.SDK_CLI_AGENT_OWNER_LOOKUP, permissionOwnerLookup);
+  container.afterResolution(TOKENS.AGENT_PROCESS_MANAGER, (_token, resolved) => {
+    if (resolved instanceof AgentProcessManager) permissionOwnerManager = resolved;
+  });
+}
+
+/**
+ * Bind the SDK session-liveness port a child's `AskUserQuestion`/
+ * `ExitPlanMode` uses to decide whether its parent tab can still be asked.
+ * Resolved lazily, same as {@link ISessionActivityProbe} above: the agent
+ * adapter is bound later in composition, and a failed resolution means "no
+ * live session", the only truthful answer when no adapter exists yet.
+ */
+export function registerElectronSdkSessionLivenessLookup(
+  container: DependencyContainer,
+): void {
+  const sessionLiveness: SdkSessionLivenessLookup = {
+    isSessionLive: (routingId: string): boolean => {
+      try {
+        const adapter = container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER);
+        return adapter.isSessionActive(SessionId.from(routingId));
+      } catch {
+        // degradation-audit: optional-capability - the adapter is bound later in
+        // composition; resolving before then means no live session, the only
+        // truthful default for a child's parent-routing check.
+        return false;
+      }
+    },
+  };
+  container.registerInstance(
+    SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP,
+    sessionLiveness,
+  );
 }
 
 // Native ffmpeg cannot spawn from inside app.asar (the archive is a file).
@@ -524,6 +1016,16 @@ function configureElectronVoiceProviders(
     modelCacheDir,
     ffmpegConfigured: ffmpegPath !== null,
   });
+}
+
+/**
+ * The sqlite-vec binary the main connection actually loaded, so the search
+ * worker loads the same file. `undefined` while vec is unavailable: the
+ * worker then searches lexically, as the main connection would.
+ */
+function loadedVecPath(vecStatus: VecStatusService): string | undefined {
+  const diagnostic = vecStatus.diagnostic;
+  return diagnostic.ok ? diagnostic.attemptedPath : undefined;
 }
 
 function createElectronVecPathResolver(logger: Logger): SqliteVecPathResolver {

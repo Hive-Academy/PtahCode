@@ -19,10 +19,11 @@ import { signal, computed } from '@angular/core';
 import {
   MESSAGE_TYPES,
   UNKNOWN_AGENT_TOOL_CALL_ID,
+  parsePermissionRequest,
   type PermissionRequest,
   type AskUserQuestionRequest,
 } from '@ptah-extension/shared';
-import { VSCodeService } from '@ptah-extension/core';
+import { NotificationService, VSCodeService } from '@ptah-extension/core';
 import { PermissionHandlerService } from './permission-handler.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type { StreamingState } from '@ptah-extension/chat-types';
@@ -71,8 +72,6 @@ function emptyStreamingState(): StreamingState {
     toolCallMap: new Map(),
     textAccumulators: new Map(),
     toolInputAccumulators: new Map(),
-    agentSummaryAccumulators: new Map(),
-    agentContentBlocksMap: new Map(),
     currentMessageId: null,
     currentTokenUsage: null,
     eventsByMessage: new Map(),
@@ -159,6 +158,52 @@ describe('PermissionHandlerService', () => {
   });
 
   describe('handlePermissionResponse', () => {
+    it('answers a parser-produced request with Claude decisions', () => {
+      const wire = {
+        id: '550e8400-e29b-41d4-a716-446655440000',
+        toolName: 'Bash',
+        toolInput: { command: 'ls' },
+        timestamp: 1,
+        description: 'List files',
+        timeoutAt: 0,
+        allowedDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+      };
+      const answers = [
+        { decision: 'allow' as const, modifiedInput: { command: 'ls -la' } },
+        { decision: 'always_allow' as const },
+        { decision: 'deny_with_message' as const, reason: 'use ls' },
+        { decision: 'deny' as const },
+      ];
+      const posted: unknown[] = [];
+      for (const answer of answers) {
+        const request = parsePermissionRequest(wire);
+        if (!request) throw new Error('parser rejected the permission payload');
+        expect(request).not.toHaveProperty('allowedDecisions');
+        service.handlePermissionRequest(request);
+        expect(service.handlePermissionResponse({ id: request.id, ...answer }, 'tab-1')).toBe(true);
+        posted.push({ id: request.id, ...answer });
+      }
+      expect(vscodePostMessage.mock.calls.map((call) => call[0])).toEqual(
+        posted.map((response) => ({ type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE, response })),
+      );
+      expect(service.permissionRequests()).toEqual([]);
+      expect(service.consumeHardDenyToolUseIds('tab-1').has(UNKNOWN_AGENT_TOOL_CALL_ID)).toBe(true);
+    });
+
+    it.each(['allow', 'deny'] as const)('posts the same SDK response for a tab-less decision: %s', decision => {
+      service.handlePermissionRequest(makePermissionRequest({ tabId: undefined, sessionId: undefined }));
+      expect(service.handlePermissionResponse({ id: 'req-1', decision })).toBe(true);
+      expect(vscodePostMessage).toHaveBeenCalledWith({
+        type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
+        response: { id: 'req-1', decision },
+      });
+      expect(service.permissionRequests()).toEqual([]);
+    });
+
+    it('returns false for a request that is no longer pending', () => {
+      expect(service.handlePermissionResponse({ id: 'missing', decision: 'allow' })).toBe(false);
+      expect(vscodePostMessage).not.toHaveBeenCalled();
+    });
     it('removes the request and posts SDK_PERMISSION_RESPONSE', () => {
       const req = makePermissionRequest();
       service.handlePermissionRequest(req);
@@ -199,6 +244,26 @@ describe('PermissionHandlerService', () => {
 
       const ids = service.consumeHardDenyToolUseIds('sess-1');
       expect(ids.has(UNKNOWN_AGENT_TOOL_CALL_ID)).toBe(true);
+    });
+
+    it('buckets an unscoped deny under the explicit deciding tab instead of the active tab', () => {
+      tabSignals.tabs.set([{ id: 'tab-active' }, { id: 'tab-card' }]);
+      tabSignals.activeTabId.set('tab-active');
+      service.handlePermissionRequest(
+        makePermissionRequest({ sessionId: undefined, tabId: undefined }),
+      );
+
+      service.handlePermissionResponse(
+        { id: 'req-1', decision: 'deny' } as never,
+        'tab-card',
+      );
+
+      expect(
+        service
+          .consumeHardDenyToolUseIds('tab-card')
+          .has(UNKNOWN_AGENT_TOOL_CALL_ID),
+      ).toBe(true);
+      expect(service.consumeHardDenyToolUseIds('tab-active').size).toBe(0);
     });
 
     it('does not track deny ids on allow decisions', () => {
@@ -409,6 +474,7 @@ describe('PermissionHandlerService', () => {
 
   describe('permission lookup', () => {
     it('getPermissionByToolId returns the matching request', () => {
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-1' }]);
       const req = makePermissionRequest({ toolUseId: 'tool-XYZ' });
       service.handlePermissionRequest(req);
       expect(service.getPermissionByToolId('tool-XYZ')).toBe(req);
@@ -425,6 +491,7 @@ describe('PermissionHandlerService', () => {
     });
 
     it('getPermissionForTool returns the matching request', () => {
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-1' }]);
       const req = makePermissionRequest({ toolUseId: 'tool-abc' });
       service.handlePermissionRequest(req);
       expect(service.getPermissionForTool('tool-abc')).toBe(req);
@@ -439,6 +506,7 @@ describe('PermissionHandlerService', () => {
     it('flags permissions with no toolUseId as unmatched', () => {
       const req = makePermissionRequest({ toolUseId: undefined as never });
       service.handlePermissionRequest(req);
+      service.attachPromptTargets(req.id, ['tab-1']);
       expect(service.unmatchedPermissions()).toEqual([req]);
     });
 
@@ -456,8 +524,56 @@ describe('PermissionHandlerService', () => {
     it('flags a permission as unmatched when its toolUseId is nowhere in the tree', () => {
       const req = makePermissionRequest({ toolUseId: 'tool-orphan' });
       service.handlePermissionRequest(req);
+      service.attachPromptTargets(req.id, ['tab-1']);
       tabSignals.activeTabStreamingState.set(emptyStreamingState());
       expect(service.unmatchedPermissions()).toEqual([req]);
+    });
+
+    it('does not flag a permission routed only to another live tab', () => {
+      tabSignals.tabs.set([{ id: 'tab-1' }, { id: 'tab-child' }]);
+      const req = makePermissionRequest({ toolUseId: 'tool-child' });
+      service.handlePermissionRequest(req);
+      tabSignals.activeTabStreamingState.set(emptyStreamingState());
+
+      service.attachPromptTargets(req.id, ['tab-child']);
+      expect(service.unmatchedPermissions()).toEqual([]);
+
+      service.attachPromptTargets(req.id, ['tab-child', 'tab-1']);
+      expect(service.unmatchedPermissions()).toEqual([req]);
+    });
+
+    it('keeps the permission queued when the only target tab closes during pop-out', () => {
+      tabSignals.tabs.set([{ id: 'tab-1' }, { id: 'tab-source' }]);
+      const req = makePermissionRequest({ toolUseId: 'tool-popout' });
+      service.handlePermissionRequest(req);
+      service.attachPromptTargets(req.id, ['tab-source']);
+      expect(service.unmatchedPermissions()).toEqual([]);
+
+      tabSignals.tabs.set([{ id: 'tab-1' }]);
+      expect(service.permissionRequests()).toContainEqual(req);
+      expect(service.unmatchedPermissions()).toEqual([]);
+    });
+
+    it('keeps an ownerless prompt off an unrelated active tab', () => {
+      const req = makePermissionRequest({ sessionId: undefined, tabId: undefined, toolUseId: undefined });
+      service.handlePermissionRequest(req);
+      expect(service.unmatchedPermissions()).toEqual([]);
+      expect(service.getPermissionByToolId('tool-1')).toBeUndefined();
+    });
+
+    it('does not show a stale tab binding after its session changes', () => {
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'session-current' }]);
+      const req = makePermissionRequest({ tabId: 'tab-1', sessionId: 'session-old' });
+      service.handlePermissionRequest(req);
+      expect(service.getPermissionByToolId('tool-1')).toBeUndefined();
+    });
+
+    it('keeps genuine surface-only prompts out of the fallback', () => {
+      const req = makePermissionRequest({ toolUseId: 'tool-surface' });
+      service.handlePermissionRequest(req);
+      service.attachPromptTargets(req.id, ['surface-harness-1']);
+
+      expect(service.unmatchedPermissions()).toEqual([]);
     });
   });
 
@@ -470,12 +586,15 @@ describe('PermissionHandlerService', () => {
 
     it('handleQuestionResponse removes the request and posts ASK_USER_QUESTION_RESPONSE', () => {
       service.handleQuestionRequest(makeQuestionRequest({ id: 'q-1' }));
+      const notifications = TestBed.inject(NotificationService);
+      notifications.upsert({ key: 'question:q-1', generation: 1, kind: 'question', source: 'host', workspacePath: '', workspaceName: '', severity: 'warning', title: 'Question', actions: [], actionable: true, soundEligible: false });
       service.handleQuestionResponse({
         id: 'q-1',
         answers: { a: 'yes' },
       } as never);
 
       expect(service.questionRequests()).toEqual([]);
+      expect(notifications.needsYou()).toEqual([]);
       expect(vscodePostMessage).toHaveBeenCalledWith({
         type: MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE,
         payload: { id: 'q-1', answers: { a: 'yes' } },
@@ -483,6 +602,7 @@ describe('PermissionHandlerService', () => {
     });
 
     it('getQuestionForTool returns the matching request', () => {
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-1' }]);
       const q = makeQuestionRequest({ toolUseId: 'q-tool' });
       service.handleQuestionRequest(q);
       expect(service.getQuestionForTool('q-tool')).toBe(q);
@@ -677,6 +797,33 @@ describe('PermissionHandlerService', () => {
         expect(service.decisionPulse()?.decidingTabId).toBeNull();
       });
 
+      it('uses an explicit tabId as decidingTabId instead of the active tab', () => {
+        tabSignals.activeTabId.set('tab-active');
+        service.handlePermissionRequest(makePermissionRequest({ id: 'p-1' }));
+        service.attachPromptTargets('p-1', ['tab-active', 'tab-card']);
+
+        service.handlePermissionResponse(
+          { id: 'p-1', decision: 'allow' } as never,
+          'tab-card',
+        );
+
+        const pulse = service.decisionPulse();
+        expect(pulse?.promptId).toBe('p-1');
+        expect(pulse?.decidingTabId).toBe('tab-card');
+      });
+
+      it('uses an explicit tabId even when no tab is active', () => {
+        tabSignals.activeTabId.set(null);
+        service.handlePermissionRequest(makePermissionRequest({ id: 'p-1' }));
+
+        service.handlePermissionResponse(
+          { id: 'p-1', decision: 'deny' } as never,
+          'tab-card',
+        );
+
+        expect(service.decisionPulse()?.decidingTabId).toBe('tab-card');
+      });
+
       it('emits a fresh pulse with a higher seq for each response', () => {
         service.handlePermissionRequest(makePermissionRequest({ id: 'p-1' }));
         service.handlePermissionRequest(makePermissionRequest({ id: 'p-2' }));
@@ -777,12 +924,24 @@ describe('PermissionHandlerService', () => {
   describe('TASK_2026_109_FOLLOWUP_QUESTIONS Q10 — cancelQuestion + clearQuestionTargets', () => {
     it('Q10: cancelQuestion removes the question from the queue AND drops its targets', () => {
       service.handleQuestionRequest(makeQuestionRequest({ id: 'q-cancel' }));
+      const notifications = TestBed.inject(NotificationService);
+      notifications.upsert({ key: 'question:q-cancel', generation: 1, kind: 'question', source: 'host', workspacePath: '', workspaceName: '', severity: 'warning', title: 'Question', actions: [], actionable: true, soundEligible: false });
       service.attachQuestionTargets('q-cancel', ['tab-A', 'tab-B']);
 
       service.cancelQuestion('q-cancel', 'tab-A');
 
       expect(service.questionRequests()).toHaveLength(0);
+      expect(notifications.needsYou()).toEqual([]);
       expect(service.questionTargetTabsFor('q-cancel')).toEqual([]);
+    });
+
+    it('clears needsYou when cleaning up a question session', () => {
+      service.handleQuestionRequest(makeQuestionRequest({ id: 'q-cleanup', sessionId: 'session-cleanup' }));
+      const notifications = TestBed.inject(NotificationService);
+      notifications.upsert({ key: 'question:q-cleanup', generation: 1, kind: 'question', source: 'host', workspacePath: '', workspaceName: '', severity: 'warning', title: 'Question', actions: [], actionable: true, soundEligible: false });
+      service.cleanupSession('session-cleanup');
+      expect(service.questionRequests()).toEqual([]);
+      expect(notifications.needsYou()).toEqual([]);
     });
 
     it('Q10: cancelQuestion is idempotent — second call on already-cancelled id is a no-op', () => {
@@ -851,6 +1010,43 @@ describe('PermissionHandlerService', () => {
       service.handleQuestionResponse({ id: 'q-done', answers: {} });
 
       expect(service.hasSurfaceQuestionTargets('q-done')).toBe(false);
+    });
+  });
+
+  describe('reactive routing target revision', () => {
+    it('changes for permission/question attachment and target cleanup', () => {
+      const initial = service.routingTargetRevision();
+      service.attachPromptTargets('reactive-permission', ['tab-1']);
+      expect(service.routingTargetRevision()).toBe(initial + 1);
+
+      service.handleQuestionRequest(
+        makeQuestionRequest({ id: 'reactive-question' }),
+      );
+      service.attachQuestionTargets('reactive-question', ['tab-1']);
+      expect(service.routingTargetRevision()).toBe(initial + 2);
+
+      service.clearQuestionTargets('reactive-question');
+      expect(service.routingTargetRevision()).toBe(initial + 3);
+      service.cancelPrompt('reactive-permission', null);
+      expect(service.routingTargetRevision()).toBe(initial + 4);
+    });
+  });
+
+  describe('response delivery failure', () => {
+    it('keeps a permission pending when the transport throws', () => {
+      service.handlePermissionRequest(makePermissionRequest({ id: 'retry-permission' }));
+      vscodePostMessage.mockImplementationOnce(() => { throw new Error('transport'); });
+      expect(() => service.handlePermissionResponse({ id: 'retry-permission', decision: 'allow' }, 'tab-1')).toThrow('transport');
+      expect(service.permissionRequests().map(request => request.id)).toContain('retry-permission');
+      service.handlePermissionResponse({ id: 'retry-permission', decision: 'allow' }, 'tab-1');
+      expect(service.permissionRequests()).toHaveLength(0);
+    });
+
+    it('keeps a question pending when the transport throws', () => {
+      service.handleQuestionRequest(makeQuestionRequest({ id: 'retry-question' }));
+      vscodePostMessage.mockImplementationOnce(() => { throw new Error('transport'); });
+      expect(() => service.handleQuestionResponse({ id: 'retry-question', answers: {} })).toThrow('transport');
+      expect(service.questionRequests().map(request => request.id)).toContain('retry-question');
     });
   });
 });

@@ -17,11 +17,18 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import type { AgentRoleDefinition, AuthEnv } from '@ptah-extension/shared';
+import type {
+  AgentRoleDefinition,
+  AuthEnv,
+  EffectiveCapabilitySet,
+} from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
   type IMcpServerStatus,
+  type IMcpCallerCredentials,
+  type IMcpGateway,
+  type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
   SDK_TOKENS,
@@ -29,9 +36,22 @@ import {
   CompactionHookHandler,
   CompactionConfigProvider,
   assembleSystemPrompt,
+  buildSafeEnv,
+  capabilityFlagsFor,
+  capabilityIsolationOptions,
+  filterMcpServersByPolicy,
+  gatewayServesPtah,
   getActiveProviderId,
+  guardClaudeBuiltinSkillDenials,
+  readClaudeBuiltinOptInSettings,
+  readSyncedClaudeSkills,
+  resolveClaudeConfigDir,
   resolveAutoCompactControl,
+  resolveClaudeBuiltinPolicy,
+  unverifiedCapabilityPolicy,
+  withClaudeBuiltinSkillDenials,
   type AutoCompactSettings,
+  type ClaudeBuiltinPolicy,
   type HookEvent,
   type HookCallbackMatcher,
   type McpHttpServerConfig,
@@ -44,7 +64,14 @@ import {
 } from '@ptah-extension/output-styles';
 import { blankToUndefined } from './ptah-cli-registry.utils';
 import { ptahMcpServerUrl } from '../../cli-agents/cli-adapters/ptah-mcp-url';
-import { renderRoleBlock } from '../../cli-agents/cli-adapters/cli-adapter.utils';
+import {
+  issueLaneMcpToken,
+  type LaneMcpPhaseInput,
+} from '../../cli-agents/cli-adapters/lane-mcp-credentials';
+import {
+  renderRoleBlock,
+  PTAH_LANE_POLICY,
+} from '../../cli-agents/cli-adapters/cli-adapter.utils';
 
 /**
  * Assembled spawn options returned by assembleSpawnOptions()
@@ -70,6 +97,42 @@ export interface PtahSpawnAssembly {
    * already folded into `systemPromptContent` and never reaches here.
    */
   readonly outputStyleName: string | undefined;
+  /**
+   * Flag-tier capability lists (TASK_2026_560, C5), merged by the caller
+   * through `buildFlagSettingsArg`. They ride the flag tier, so a spawn on a
+   * custom-base-URL provider enforces exactly what a direct one does.
+   */
+  readonly capabilityFlags: ReturnType<typeof capabilityFlagsFor>;
+  /**
+   * `{strictMcpConfig: true, skills: []}` when the policy is unverified;
+   * `{strictMcpConfig: true}` when it is verified and the MCP gateway serves
+   * this spawn's `ptah` (C11, so no native copy duplicates a served server);
+   * `{}` otherwise. Spread by the caller into the SDK options.
+   */
+  readonly capabilityIsolation: ReturnType<typeof capabilityIsolationOptions>;
+  /**
+   * Claude built-ins this spawn must deny (TASK_2026_853), from the same
+   * global opt-in settings the main session reads. The caller sets
+   * `disallowedTools` from it on every route; its skill denials are already
+   * in {@link capabilityFlags} on the verified path only, minus any that
+   * would hide a same-name workspace, user or plugin skill.
+   */
+  readonly builtinPolicy: ClaudeBuiltinPolicy;
+}
+
+/**
+ * Where a spawn's Claude child really reads skills from, when that differs
+ * from the ambient defaults (a named account lane: its certified cwd and
+ * config dir). Used only to find skills a built-in denial must not hide.
+ */
+export interface PtahSpawnSkillScope {
+  readonly cwd?: string;
+  readonly claudeConfigDir?: string;
+  /**
+   * The child's SDK `settingSources`. Absent is the ambient lane and spawn
+   * default, `user`, `project` and `local`.
+   */
+  readonly settingSources?: readonly string[];
 }
 
 /**
@@ -122,8 +185,18 @@ export class PtahCliSpawnOptions {
      */
     @inject(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { isOptional: true })
     private readonly outputStyleActivation:
-      | OutputStyleSessionActivationService
-      | undefined,
+      OutputStyleSessionActivationService | undefined,
+    /**
+     * Reads the Claude built-in opt-ins. Optional like the builder's: a host
+     * without it spawns with every catalog built-in off, the safe default.
+     */
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspace?: IWorkspaceProvider,
+    @inject(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, { isOptional: true })
+    private readonly mcpCredentials?: IMcpCallerCredentials,
+    /** Bound gateway: a spawn that gets `ptah` runs strict MCP (C11). */
+    @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
+    private readonly mcpGateway?: IMcpGateway,
   ) {}
 
   /**
@@ -131,7 +204,6 @@ export class PtahCliSpawnOptions {
    *
    * @param authEnv - Isolated auth environment for the agent
    * @param cwd - Working directory
-   * @param projectGuidance - Optional project guidance text
    * @param resolvedModel - The concrete model this spawn runs on, already
    *   resolved from `modelTier` by `PtahCliRegistry.spawnAgent`. Feeds the
    *   model-identity clarification; passing the wrong value here is what made
@@ -144,16 +216,28 @@ export class PtahCliSpawnOptions {
    *   rides the MCP URL as `/agent/{id}`, which is how the MCP server learns
    *   which spawned agent is calling `ptah_agent_report`. Absent yields the
    *   pre-existing workspace-only URL and an unattributed caller.
+   * @param capabilityPolicy - The capability policy `PtahCliRegistry`
+   *   resolved for `cwd` (TASK_2026_560). Absent is treated as unverified, so
+   *   a caller that supplies none can only narrow the spawn, never widen it
+   *   (R8).
+   * @param skillScope - The named launch's cwd, config dir and setting
+   *   sources, so the built-in skill guard and the synced-skill reader scan
+   *   what that child reads. Absent is the `CLAUDE_CONFIG_DIR` of the env
+   *   the child gets (or `~/.claude`) and `cwd`; the host env is not read.
+   * @param phase - Phase whose tool denials are copied onto the lane
+   *   credential. Absent leaves the binding without phase fields.
    * @returns Assembled spawn options
    */
   async assembleSpawnOptions(
     authEnv: AuthEnv,
     cwd: string,
-    projectGuidance?: string,
     resolvedModel?: string,
     sessionContext?: PtahSpawnSessionContext,
     agentId?: string,
     role?: AgentRoleDefinition,
+    capabilityPolicy?: EffectiveCapabilitySet,
+    skillScope?: PtahSpawnSkillScope,
+    phase?: LaneMcpPhaseInput,
   ): Promise<PtahSpawnAssembly> {
     const mcpPort = this.resolveMcpPort();
     const mcpServerRunning = mcpPort !== undefined;
@@ -171,27 +255,99 @@ export class PtahCliSpawnOptions {
       // already plumbed instead of silently dropping the style.
       outputStyleBody: outputStyle.outputStyleBody,
     });
+    // Project guidance reaches the prompt once, as `enhancedPromptsContent`
+    // above. A second `## Project Guidance` copy used to be appended here
+    // (TASK_2026_597, R3.4). The role goes through the shared, capped
+    // `renderRoleBlock`.
     const fullSystemPromptContent =
       [
         promptResult.content,
-        projectGuidance
-          ? `\n\n## Project Guidance\n${projectGuidance}`
-          : undefined,
         role ? renderRoleBlock(role, 'ptah-cli') : undefined,
+        PTAH_LANE_POLICY,
       ]
         .filter(Boolean)
         .join('\n\n') || undefined;
-    const mcpServers: Record<string, McpHttpServerConfig> = mcpServerRunning
-      ? {
-          ptah: {
-            type: 'http' as const,
-            // Scoped to the spawn's cwd so the server attributes this agent's
-            // calls to the right workspace (TASK_2026_364), and to the agent
-            // id so it attributes them to the right agent (TASK_2026_402).
-            url: ptahMcpServerUrl(mcpPort, cwd, agentId),
-          },
-        }
-      : {};
+    const policy =
+      capabilityPolicy ??
+      unverifiedCapabilityPolicy(
+        cwd,
+        'no capability policy was supplied to the Ptah CLI spawn',
+      );
+    if (policy.status !== 'verified') {
+      this.logger.warn(
+        '[PtahCliSpawnOptions] Capability policy is unverified — strict MCP with Ptah only, no skills',
+        { cwd, reasons: policy.reasons },
+      );
+    }
+    // Same settings, pure rule, synced reader and same-name guard as the
+    // main session (TASK_2026_853, R1 and Phase B). Only the verified path
+    // emits skill denials, so only it reads the synced skills.
+    const optIns = readClaudeBuiltinOptInSettings(this.workspace, this.logger);
+    const optInPolicy = resolveClaudeBuiltinPolicy(optIns);
+    // The config dir this child reads, from the env the child gets
+    // (`buildClaudeLaneEnv`): a named launch's certified dir, else the safe
+    // env's (the auth env's value; the host `CLAUDE_CONFIG_DIR` does not reach
+    // an ambient child), else `~/.claude` (decision #42).
+    const claudeConfigDir = resolveClaudeConfigDir([
+      skillScope?.claudeConfigDir
+        ? { CLAUDE_CONFIG_DIR: skillScope.claudeConfigDir }
+        : buildSafeEnv(authEnv),
+    ]);
+    const builtinPolicy =
+      policy.status === 'verified'
+        ? await guardClaudeBuiltinSkillDenials(
+            resolveClaudeBuiltinPolicy({
+              ...optIns,
+              // Qualified `anthropic-skills:<name>` ids only; none on failure.
+              syncedSkillIds: (
+                await readSyncedClaudeSkills(claudeConfigDir, this.logger)
+              ).map((skill) => skill.id),
+            }),
+            {
+              cwds: skillScope?.cwd ? [cwd, skillScope.cwd] : [cwd],
+              claudeConfigDir,
+              // Only the tiers the child loads can collide (R2).
+              settingSources: skillScope?.settingSources,
+            },
+            this.logger,
+          )
+        : optInPolicy;
+    // A spawn has no MCP back-off set of its own; the only lists are the
+    // policy's, plus the built-in skill denials when the policy is verified.
+    const capabilityFlags = withClaudeBuiltinSkillDenials(
+      capabilityFlagsFor(policy, []),
+      policy,
+      builtinPolicy,
+    );
+    const mcpToken = mcpServerRunning
+      ? issueLaneMcpToken(
+          this.mcpCredentials,
+          this.logger,
+          agentId,
+          cwd,
+          'privileged',
+          phase,
+        )
+      : undefined;
+    const builtMcpServers: Record<string, McpHttpServerConfig> =
+      mcpServerRunning && mcpToken
+        ? {
+            ptah: {
+              type: 'http' as const,
+              // Scoped to the spawn's cwd so the server attributes this agent's
+              // calls to the right workspace (TASK_2026_364), and to the agent
+              // id so it attributes them to the right agent (TASK_2026_402).
+              url: ptahMcpServerUrl(mcpPort, cwd, agentId),
+              headers: { Authorization: `Bearer ${mcpToken}` },
+            },
+          }
+        : {};
+    // ptah is dropped only when the policy turned it OFF.
+    const mcpServers = filterMcpServersByPolicy(
+      builtMcpServers,
+      policy,
+      capabilityFlags.deniedMcpServers,
+    );
     const parentSessionId = blankToUndefined(sessionContext?.parentSessionId);
     const ownSessionId = blankToUndefined(sessionContext?.ownSessionId);
     let hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> | undefined;
@@ -253,6 +409,8 @@ export class PtahCliSpawnOptions {
       parentSessionId: parentSessionId ?? null,
       ownSessionId: ownSessionId ?? null,
       role: role?.name ?? null,
+      capabilityPolicy: policy.status,
+      disallowedBuiltinTools: builtinPolicy.disallowedTools,
     });
 
     return {
@@ -262,6 +420,12 @@ export class PtahCliSpawnOptions {
       hooks,
       autoCompact,
       outputStyleName: outputStyle.outputStyleName,
+      capabilityFlags,
+      capabilityIsolation: capabilityIsolationOptions(
+        policy,
+        gatewayServesPtah(this.mcpGateway, mcpServers),
+      ),
+      builtinPolicy,
     };
   }
 
@@ -289,6 +453,14 @@ export class PtahCliSpawnOptions {
       workspaceRoot: cwd,
       userSettingSourceIncluded: true,
     });
+  }
+
+  hasMcpPort(): boolean {
+    return this.resolveMcpPort() !== undefined;
+  }
+
+  getMcpPort(): number | undefined {
+    return this.resolveMcpPort();
   }
 
   private resolveMcpPort(): number | undefined {

@@ -23,11 +23,41 @@
  * `authored` and `synth` entries can never be rebased and must never be offered
  * the action.
  */
-import type {
-  CloneSummary,
-  SkillCloneKind,
-  SkillCloneStatus,
+import { formatDuration, formatRelative as formatRelativeAge } from '@ptah-extension/ui';
+import {
+  isRetiredRole,
+  type CloneSummary,
+  type SkillCloneKind,
+  type SkillCloneStatus,
 } from '@ptah-extension/shared';
+import { isRoleAgentClone } from '../../role-agent-clone';
+
+export { isRoleAgentClone };
+
+/**
+ * True for an agent clone whose role Phase 4 retired and whose file the setup
+ * wizard wrote and nobody changed (`setup-wizard` origin and
+ * `wizardOriginUnchanged === true`). Read-only history. A file with a retired
+ * slug and no wizard origin, or a wizard file that a hand edit changed, is
+ * user-owned and stays active (same rule as `AgentRoleResolver`). The
+ * `setup-wizard` provenance survives a hand edit, so the unchanged signal is
+ * required.
+ */
+export function isRetiredRoleClone(
+  clone: CloneSummary,
+  isRetired: (slug: string) => boolean = isRetiredRole,
+): boolean {
+  return (
+    clone.kind === 'agent' &&
+    isRetired(clone.slug) &&
+    clone.provenance?.kind === 'setup-wizard' &&
+    clone.wizardOriginUnchanged === true
+  );
+}
+
+/** Reason shown when an action is not available for a retired role. */
+export const RETIRED_ROLE_REASON =
+  'This role was replaced by a phase. It is read-only history now.';
 
 /** Availability of one card action plus the reason when it is unavailable. */
 export interface CloneActionState {
@@ -55,6 +85,8 @@ export interface CloneActionModel {
   readonly eligibility: CloneEnhanceEligibility;
   /** Compact eligibility tag: `3/5 runs`, `cooldown 2h`, or `ready`. */
   readonly eligibilityLabel: string;
+  /** Retired role: the card shows the badge and history only. */
+  readonly retired: boolean;
 }
 
 /**
@@ -127,12 +159,26 @@ export function eligibleForBulkRebase(
   kind: SkillCloneKind,
 ): CloneSummary[] {
   return clones.filter(
-    (c) =>
-      c.kind === kind &&
-      c.diverged &&
-      c.orphaned !== true &&
-      hasUpstreamSource(c),
+    (c) => bulkRebaseCandidate(c, kind) && !isRoleAgentClone(c),
   );
+}
+
+function bulkRebaseCandidate(c: CloneSummary, kind: SkillCloneKind): boolean {
+  return (
+    c.kind === kind && c.diverged && c.orphaned !== true && hasUpstreamSource(c)
+  );
+}
+
+/**
+ * How many role agents a bulk rebase of this kind skips. A fifth condition of
+ * {@link eligibleForBulkRebase}: a role file is rebased from its own card.
+ */
+export function bulkSkippedRoleCount(
+  clones: readonly CloneSummary[],
+  kind: SkillCloneKind,
+): number {
+  return clones.filter((c) => bulkRebaseCandidate(c, kind) && isRoleAgentClone(c))
+    .length;
 }
 
 /**
@@ -202,26 +248,14 @@ export function cloneStatusLabel(clone: CloneSummary): SkillCloneStatus {
   return clone.diverged ? 'diverged' : clone.cloneStatus;
 }
 
-/** Coarse duration for eligibility copy: minutes, then hours, then days. */
-export function formatDuration(ms: number): string {
-  const minutes = Math.max(1, Math.floor(ms / 60_000));
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
-/** Relative "x ago" for epoch-ms timestamps; `—` when never. */
-export function formatRelative(epochMs: number | null): string {
+/**
+ * Relative "x ago" for epoch-ms timestamps; `—` when never or not finite.
+ * The text comes from the shared `formatRelative` owner (imported as `formatRelativeAge`). This wrapper only
+ * keeps the null guard and the em dash.
+ */
+export function formatCloneAge(epochMs: number | null): string {
   if (epochMs === null || !Number.isFinite(epochMs)) return '—';
-  const deltaMs = Date.now() - epochMs;
-  if (deltaMs < 0) return 'just now';
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+  return formatRelativeAge(epochMs, Date.now());
 }
 
 /**
@@ -236,12 +270,22 @@ export function formatHistoryTimestamp(ts: string): string {
   return `${y}-${mo}-${d} ${h}:${mi}`;
 }
 
-/** Success rate as a percentage, or `—` when nothing has been recorded. */
-export function formatSuccessRate(clone: CloneSummary): string | null {
-  if (clone.invocationCount <= 0 || !Number.isFinite(clone.successRate)) {
-    return null;
+/**
+ * Success rate as a percentage, or `No grade` when the clone is ungraded.
+ *
+ * `CloneSummary.successRate` is nullable (`number | null`). A null grade
+ * renders `No grade`, regardless of the invocation count. The `typeof` guard is the narrowing test:
+ * `Number.isFinite` accepts `unknown` and narrows nothing, so arithmetic
+ * after it would not compile against the nullable field. A null rate — and
+ * a non-finite number, defensively — renders `No grade` instead of a
+ * fabricated percentage.
+ */
+export function formatSuccessRate(clone: CloneSummary): string {
+  const rate: number | null = clone.successRate;
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+    return 'No grade';
   }
-  return `${Math.round(clone.successRate * 100)}%`;
+  return `${Math.round(rate * 100)}%`;
 }
 
 function remainingCooldownMs(clone: CloneSummary, now: number): number {
@@ -258,7 +302,24 @@ function remainingCooldownMs(clone: CloneSummary, now: number): number {
 export function cloneActionModel(
   clone: CloneSummary,
   now: number = Date.now(),
+  isRetired: (slug: string) => boolean = isRetiredRole,
 ): CloneActionModel {
+  if (isRetiredRoleClone(clone, isRetired)) {
+    const blocked: CloneActionState = {
+      enabled: false,
+      reason: RETIRED_ROLE_REASON,
+    };
+    return {
+      enhance: blocked,
+      revert: blocked,
+      rebase: null,
+      keep: null,
+      upstreamNote: null,
+      eligibility: 'ready',
+      eligibilityLabel: 'retired',
+      retired: true,
+    };
+  }
   const belowThreshold = clone.invocationCount < clone.enhanceMinInvocations;
   const cooldownMs = remainingCooldownMs(clone, now);
 
@@ -314,6 +375,7 @@ export function cloneActionModel(
       upstreamNote: null,
       eligibility,
       eligibilityLabel,
+      retired: false,
     };
   }
 
@@ -327,5 +389,6 @@ export function cloneActionModel(
     upstreamNote,
     eligibility,
     eligibilityLabel,
+    retired: false,
   };
 }

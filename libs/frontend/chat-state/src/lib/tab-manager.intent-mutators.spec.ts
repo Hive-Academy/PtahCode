@@ -7,6 +7,7 @@
  * path through `updateTabInternal`.
  */
 
+import { computed } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   StreamingState,
@@ -16,9 +17,59 @@ import {
 import {
   ExecutionChatMessage,
   SessionId,
+  type SessionBudgetState,
+  type SessionStatsEntry,
   type SessionTurnPhase,
   type SessionTurnState,
 } from '@ptah-extension/shared';
+
+/** A backend session snapshot (TASK_2026_533); `cost` scales every figure. */
+function sessionSnapshot(
+  sessionId: string,
+  revision: number,
+  cost: number,
+): SessionStatsEntry {
+  return {
+    sessionId,
+    model: 'claude-opus-4-7',
+    totalCost: cost,
+    knownCost: cost,
+    tokens: {
+      input: cost * 100,
+      output: cost * 10,
+      cacheRead: cost * 1000,
+      cacheCreation: cost,
+    },
+    tokenCount: cost * 1111,
+    messageCount: 0,
+    agentSessionCount: 1,
+    status: 'ok',
+    pricingCoverage: 'full',
+    scope: 'session',
+    revision,
+  };
+}
+
+/** A session budget state computed from the snapshot at `revision`. */
+function budgetState(
+  sessionId: string,
+  revision: number,
+  used: number,
+): SessionBudgetState {
+  return {
+    sessionId,
+    stage: 'normal',
+    unit: 'tokens',
+    measure: 'tokens',
+    used,
+    limit: 1000,
+    percent: used / 10,
+    lowerBound: false,
+    revision,
+    compactions: 0,
+    autoHandoff: false,
+  };
+}
 
 // Production `TabManagerService.attachSession` and `applyResumingSession`
 // validate the incoming sessionId via `SessionId.from()` (UUID v4). Mint
@@ -34,8 +85,10 @@ import {
   MODEL_REFRESH_CONTROL,
   type ModelRefreshControl,
 } from './model-refresh-control';
+import { SessionTurnActivityStore } from './session-turn-activity.store';
 import { TabManagerService } from './tab-manager.service';
 import { TabWorkspacePartitionService } from './tab-workspace-partition.service';
+import { TabId } from './identity/ids';
 
 describe('TabManagerService — intent-named mutators', () => {
   let service: TabManagerService;
@@ -73,6 +126,7 @@ describe('TabManagerService — intent-named mutators', () => {
       getWorkspaceTabs: jest.fn().mockReturnValue([]),
       setBackendEncodedPath: jest.fn(),
       updateBackgroundTab: jest.fn(),
+      findBackgroundTabIds: jest.fn().mockReturnValue([]),
     };
     const modelRefreshMock: jest.Mocked<ModelRefreshControl> = {
       refreshModels: jest.fn().mockResolvedValue(undefined),
@@ -87,6 +141,110 @@ describe('TabManagerService — intent-named mutators', () => {
       ],
     });
     service = TestBed.inject(TabManagerService);
+  });
+
+  describe('page-lifetime turn activity', () => {
+    const activity = () => TestBed.inject(SessionTurnActivityStore);
+    const terminal: SessionTurnState = {
+      phase: 'idle', revision: 2, backgroundTasks: [], sessionCrons: [],
+      terminalReason: 'completed', timestamp: 1,
+    };
+
+    it('records streaming immediately and remains sticky after the turn ends', () => {
+      const id = service.createTab('turn');
+      service.attachSession(id, SESS_123);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(false);
+      service.markStreaming(id);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(true);
+      service.markLoaded(id);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(true);
+    });
+
+    it('retains generating and idle accepted in the same tick', () => {
+      const id = service.createTab('short turn');
+      service.attachSession(id, SESS_123);
+      service.applyTurnState(id, { ...terminal, phase: 'generating', revision: 1, terminalReason: null }, SESS_123);
+      service.applyTurnState(id, terminal, SESS_123);
+      expect(service.tabs().find((tab) => tab.id === id)?.status).toBe('loaded');
+      expect(activity().hasTurnActivity(SESS_123)).toBe(true);
+    });
+
+    it('does not infer activity from idle bind, resume, attachment or history load', () => {
+      const id = service.createTab('old session');
+      service.attachSession(id, SESS_123);
+      service.markLoaded(id);
+      service.markTabAttached(id, { bindingId: 'binding', platform: 'telegram' });
+      service.markSessionActive(id);
+      service.applyResumingSession(id, {
+        sessionId: SESS_123, name: 'old', title: 'old', streamingState: createEmptyStreamingState(),
+      });
+      service.applyFinalizedHistory(id, []);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(false);
+    });
+
+    it('does not treat accepted terminal or hidden status-only state as turn activity', () => {
+      const id = service.createTab('idle terminal');
+      service.attachSession(id, SESS_123);
+      service.applyHiddenTurnStateStatus(id, terminal, SESS_123);
+      service.applyTurnState(id, terminal, SESS_123);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(false);
+    });
+
+    // An event with no session id is not accepted, as before: it records nothing.
+    it.each([true, false])('records hidden activity only for an accepted event (session given: %s)', (explicitSession) => {
+      const id = service.createTab('hidden turn');
+      service.attachSession(id, SESS_123);
+      service.applyHiddenTurnStateStatus(id, terminal, explicitSession ? SESS_123 : undefined, { turnRan: true });
+      expect(activity().hasTurnActivity(SESS_123)).toBe(explicitSession);
+    });
+
+    it('rejects stale and unowned hidden activity', () => {
+      const id = service.createTab('hidden stale');
+      service.attachSession(id, SESS_123);
+      service.applyTurnState(id, { ...terminal, revision: terminal.revision + 1 }, SESS_123);
+      service.applyHiddenTurnStateStatus(id, terminal, SESS_123, { turnRan: true });
+      service.applyHiddenTurnStateStatus(id, terminal, SESS_XYZ, { turnRan: true });
+      expect(activity().hasTurnActivity(SESS_123)).toBe(false);
+      expect(activity().hasTurnActivity(SESS_XYZ)).toBe(false);
+    });
+
+    it('records an id first bound mid-turn and a replacement id while streaming', () => {
+      const id = service.createTab('unbound turn');
+      service.markStreaming(id);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(false);
+      service.attachSession(id, SESS_123);
+      service.attachSession(id, SESS_XYZ);
+      service.markLoaded(id);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(true);
+      expect(activity().hasTurnActivity(SESS_XYZ)).toBe(true);
+    });
+
+    it('records background streaming without a budget', () => {
+      const id = service.createTab('background');
+      service.attachSession(id, SESS_123);
+      const background = service.tabs().find((tab) => tab.id === id);
+      if (!background) throw new Error('Missing fixture tab');
+      service.forceCloseTab(id);
+      partitionMock.findTabByIdAcrossWorkspaces?.mockReturnValue({
+        tab: { ...background, sessionBudget: null }, workspacePath: '/background',
+      });
+      service.markStreaming(id);
+      expect(activity().hasTurnActivity(SESS_123)).toBe(true);
+    });
+
+    it('exposes a tracked read and does not invalidate it for repeated activity', () => {
+      let reads = 0;
+      const seen = computed(() => {
+        reads++;
+        return activity().hasTurnActivity(SESS_123);
+      });
+      expect(seen()).toBe(false);
+      activity().recordTurnActivity(SESS_123);
+      expect(seen()).toBe(true);
+      activity().recordTurnActivity(SESS_123);
+      expect(seen()).toBe(true);
+      expect(reads).toBe(2);
+    });
   });
 
   describe('status transitions', () => {
@@ -633,9 +791,8 @@ describe('TabManagerService — intent-named mutators', () => {
       const state = createEmptyStreamingState();
       service.setStreamingStateAndCurrentMessage(id, state, 'msg');
       service.applyFinalizedTurn(id, [makeMessage('a', 'done')]);
-      // applyFinalizedTurn splits the commit across two writes to prevent
-      // a scroll-vs-FLIP race during finalize: messages + currentMessageId
-      // land synchronously while status and streamingState flip together
+      // applyFinalizedTurn splits the commit across two writes: messages +
+      // currentMessageId land synchronously while status and streamingState flip together
       // one microtask later, so every streaming-derived signal flips on a
       // single coherent boundary AFTER the DOM commits the finalized
       // messages.
@@ -700,6 +857,48 @@ describe('TabManagerService — intent-named mutators', () => {
     });
   });
 
+  it('retains only verified same-model capacity after compaction and never changes the snapshot', () => {
+    const id = service.createTab('capacity');
+    const snapshot = sessionSnapshot(SESS_X, 4, 1);
+    service.attachSession(id, SESS_X);
+    service.installSessionStats(id, snapshot);
+    const contextCapacity = {
+      tokens: 2000,
+      source: 'provider-catalog' as const,
+      providerId: 'openai-codex',
+      model: 'm',
+    };
+    service.setLiveModelStats(id, {
+      model: 'm',
+      contextUsed: 1000,
+      contextKnown: true,
+      contextWindow: 2000,
+      contextPercent: 50,
+      contextCapacity,
+    });
+    service.seedPostCompactionContext(id, 600);
+    expect(service.tabs().find((t) => t.id === id)?.liveModelStats).toEqual(
+      expect.objectContaining({
+        contextCapacity,
+        contextKnown: true,
+        contextUsed: 600,
+        contextPercent: 30,
+      }),
+    );
+    service.setLiveModelStats(id, {
+      model: 'other',
+      contextUsed: 0,
+      contextKnown: false,
+      contextWindow: 2000,
+      contextPercent: 0,
+      contextCapacity,
+    });
+    service.seedPostCompactionContext(id, 400);
+    const tab = service.tabs().find((t) => t.id === id);
+    expect(tab?.liveModelStats?.contextWindow).toBe(0);
+    expect(tab?.sessionStats).toBe(snapshot);
+  });
+
   describe('compaction', () => {
     it('applyCompactionTimeoutReset clears state machine', () => {
       const id = service.createTab('timeout');
@@ -710,21 +909,18 @@ describe('TabManagerService — intent-named mutators', () => {
       expect(tab?.status).toBe('loaded');
     });
 
-    it('applyCompactionComplete resets messages + bumps count', () => {
+    it('applyCompactionComplete resets messages, bumps count and keeps the backend snapshot', () => {
       const id = service.createTab('done');
+      const snapshot = sessionSnapshot(SESS_X, 4, 1);
+      service.attachSession(id, SESS_X);
+      service.installSessionStats(id, snapshot);
       service.setMessages(id, [makeMessage('a', 'old')]);
-      service.applyCompactionComplete(id, {
-        preloadedStats: {
-          totalCost: 1,
-          tokens: { input: 1, output: 1, cacheRead: 0, cacheCreation: 0 },
-          messageCount: 1,
-        },
-        compactionCount: 2,
-      });
+      service.applyCompactionComplete(id, { compactionCount: 2 });
       const tab = service.tabs().find((t) => t.id === id);
       expect(tab?.messages).toEqual([]);
       expect(tab?.compactionCount).toBe(2);
-      expect(tab?.preloadedStats?.totalCost).toBe(1);
+      // Lifetime accounting survives compaction untouched.
+      expect(tab?.sessionStats).toBe(snapshot);
     });
   });
 
@@ -810,58 +1006,482 @@ describe('TabManagerService — intent-named mutators', () => {
       ).toBe('claude');
     });
 
-    it('setLiveModelStatsAndUsageList writes both', () => {
-      const id = service.createTab('combo');
-      service.setLiveModelStatsAndUsageList(
-        id,
-        {
-          model: 'claude',
-          contextUsed: 1,
-          contextWindow: 2,
-          contextPercent: 50,
-        },
-        [
-          {
-            model: 'claude',
-            inputTokens: 1,
-            outputTokens: 1,
-            costUSD: 0,
-            contextWindow: 2,
-          },
-        ],
-      );
-      const tab = service.tabs().find((t) => t.id === id);
-      expect(tab?.modelUsageList?.length).toBe(1);
-      expect(tab?.liveModelStats?.contextWindow).toBe(2);
+    // TASK_2026_533: the tab installs the backend snapshot. It never adds.
+    it('installSessionStats assigns snapshots and ignores an older revision', () => {
+      const id = service.createTab('install');
+      service.attachSession(id, SESS_X);
+      const s10 = sessionSnapshot(SESS_X, 10, 10);
+      const s15 = sessionSnapshot(SESS_X, 15, 15);
+      const stats = (): SessionStatsEntry | null | undefined =>
+        service.tabs().find((t) => t.id === id)?.sessionStats;
+
+      service.installSessionStats(id, s10);
+      expect(stats()).toBe(s10);
+      service.installSessionStats(id, s15);
+      service.installSessionStats(id, s15);
+      expect(stats()).toBe(s15);
+      // A stale (older) snapshot within this backend lifetime cannot regress.
+      service.installSessionStats(id, s10);
+      expect(stats()).toBe(s15);
+      expect(stats()?.totalCost).toBe(15);
     });
 
-    it('setPreloadedStats and applyLoadedSessionStats install the snapshot', () => {
-      const id = service.createTab('preload');
-      const stats = {
-        totalCost: 0.5,
-        tokens: { input: 1, output: 2, cacheRead: 0, cacheCreation: 0 },
-        messageCount: 3,
-      };
-      service.setPreloadedStats(id, stats);
-      expect(service.tabs().find((t) => t.id === id)?.preloadedStats).toBe(
-        stats,
+    // Revision 1 of the review (Defect 1): an unrevisioned history aggregate
+    // must never replace a live snapshot once one has been accepted.
+    describe('revision floor', () => {
+      const unrevised = (cost: number): SessionStatsEntry => ({
+        ...sessionSnapshot(SESS_X, 0, cost),
+        revision: undefined,
+      });
+      const shown = (id: string): SessionStatsEntry | null | undefined =>
+        service.tabs().find((t) => t.id === id)?.sessionStats;
+
+      it('ignores an unrevisioned snapshot after a revisioned one: 15/$15 then $2 stays $15', () => {
+        const id = service.createTab('floor');
+        service.attachSession(id, SESS_X);
+        const live = sessionSnapshot(SESS_X, 15, 15);
+        service.installSessionStats(id, live);
+
+        service.installSessionStats(id, unrevised(2));
+
+        expect(shown(id)).toBe(live);
+      });
+
+      it('a delayed resume reply cannot overwrite a newer live snapshot', () => {
+        const id = service.createTab('resume race');
+        service.attachSession(id, SESS_X);
+        const live = sessionSnapshot(SESS_X, 15, 15);
+        service.installSessionStats(id, live);
+
+        service.applyLoadedSessionStats(id, unrevised(2), 'claude-opus-4-7');
+
+        expect(shown(id)).toBe(live);
+        expect(shown(id)?.totalCost).toBe(15);
+      });
+
+      it('installs unrevisioned history first, then the live snapshot: $2 then 1/$3 shows $3', () => {
+        const id = service.createTab('history first');
+        service.attachSession(id, SESS_X);
+        const history = unrevised(2);
+        service.installSessionStats(id, history);
+        expect(shown(id)).toBe(history);
+
+        const live = sessionSnapshot(SESS_X, 1, 3);
+        service.installSessionStats(id, live);
+
+        expect(shown(id)).toBe(live);
+      });
+
+      it('one broadcast reaches every tab bound to the session', () => {
+        const a = service.createTab('tile a');
+        const b = service.createTab('tile b');
+        service.attachSession(a, SESS_X);
+        service.attachSession(b, SESS_X);
+        const live = sessionSnapshot(SESS_X, 5, 5);
+
+        service.installSessionStats(a, live);
+        service.installSessionStats(b, live);
+
+        expect(shown(a)).toBe(live);
+        expect(shown(b)).toBe(live);
+      });
+
+      // The floor is per session but the display is per tab: a fresh tab that
+      // shows nothing yet must still accept the transcript aggregate after a
+      // live snapshot was accepted on another tab for the same session.
+      it('a fresh tab on the same session shows an unrevisioned resume snapshot after another tab accepted revision 15', () => {
+        const a = service.createTab('tab a');
+        service.attachSession(a, SESS_X);
+        service.installSessionStats(a, sessionSnapshot(SESS_X, 15, 15));
+
+        const b = service.createTab('tab b');
+        service.attachSession(b, SESS_X);
+        const history = unrevised(12);
+        service.applyLoadedSessionStats(b, history, 'claude-opus-4-7');
+
+        expect(shown(b)).toBe(history);
+        // The accepted floor still guards tab B afterwards.
+        service.installSessionStats(b, sessionSnapshot(SESS_X, 14, 14));
+        expect(shown(b)).toBe(history);
+        const newer = sessionSnapshot(SESS_X, 16, 16);
+        service.installSessionStats(b, newer);
+        expect(shown(b)).toBe(newer);
+      });
+    });
+
+    // Revision 1 of the review (Defect 3): malformed input is rejected
+    // atomically, never read as "no revision".
+    describe('malformed snapshots', () => {
+      it('rejects a string revision: 16/$16 then revision "9"/$9 stays $16', () => {
+        const id = service.createTab('string revision');
+        service.attachSession(id, SESS_X);
+        const accepted = sessionSnapshot(SESS_X, 16, 16);
+        service.installSessionStats(id, accepted);
+
+        service.installSessionStats(id, {
+          ...sessionSnapshot(SESS_X, 0, 9),
+          revision: '9',
+        } as unknown as SessionStatsEntry);
+
+        expect(service.tabs().find((t) => t.id === id)?.sessionStats).toBe(
+          accepted,
+        );
+      });
+
+      it('rejects malformed tokens even with no snapshot installed yet', () => {
+        const id = service.createTab('bad tokens');
+        service.attachSession(id, SESS_X);
+
+        service.installSessionStats(id, {
+          ...sessionSnapshot(SESS_X, 3, 3),
+          tokens: { input: 1, output: 'many', cacheRead: 0 },
+        } as unknown as SessionStatsEntry);
+
+        expect(
+          service.tabs().find((t) => t.id === id)?.sessionStats ?? null,
+        ).toBeNull();
+      });
+
+      it.each([
+        ['a non-string model', { model: 42, contextTokens: 10 }],
+        ['a non-numeric contextTokens', { model: 'm', contextTokens: 'many' }],
+        ['a negative contextTokens', { model: 'm', contextTokens: -1 }],
+        [
+          'a non-numeric contextWindow',
+          { model: 'm', contextTokens: 10, contextWindow: 'big' },
+        ],
+        ['a non-object', 'context'],
+      ])(
+        'rejects a malformed contextSnapshot (%s) and keeps the accepted snapshot',
+        (_label, contextSnapshot) => {
+          const id = service.createTab('bad context snapshot');
+          service.attachSession(id, SESS_X);
+          const accepted = sessionSnapshot(SESS_X, 4, 4);
+          service.installSessionStats(id, accepted);
+
+          service.installSessionStats(id, {
+            ...sessionSnapshot(SESS_X, 5, 5),
+            contextSnapshot,
+          } as unknown as SessionStatsEntry);
+
+          expect(service.tabs().find((t) => t.id === id)?.sessionStats).toBe(
+            accepted,
+          );
+        },
       );
-      service.applyLoadedSessionStats(id, stats, 'claude-3-5-sonnet');
+
+      it('accepts a well-formed contextSnapshot', () => {
+        const id = service.createTab('good context snapshot');
+        service.attachSession(id, SESS_X);
+        const snapshot: SessionStatsEntry = {
+          ...sessionSnapshot(SESS_X, 6, 6),
+          contextSnapshot: {
+            model: 'claude-opus-4-7',
+            contextTokens: 1200,
+            contextWindow: 200_000,
+          },
+        };
+
+        service.installSessionStats(id, snapshot);
+
+        expect(service.tabs().find((t) => t.id === id)?.sessionStats).toBe(
+          snapshot,
+        );
+      });
+    });
+
+    it('installSessionStats rejects a snapshot for a different session', () => {
+      const id = service.createTab('mismatch');
+      service.attachSession(id, SESS_X);
+      const own = sessionSnapshot(SESS_X, 1, 1);
+      service.installSessionStats(id, own);
+
+      service.installSessionStats(id, sessionSnapshot('other-session', 99, 99));
+
+      expect(service.tabs().find((t) => t.id === id)?.sessionStats).toBe(own);
+    });
+
+    it('never compares a restored snapshot revision with the restarted backend counter', () => {
+      // A tab restored from storage still carries the old process's snapshot
+      // (revision 50). The backend counter restarted with the process, so its
+      // first snapshot (revision 1) must install, not be dropped as stale.
+      const tabId = TabId.create();
+      localStorage.setItem(
+        'ptah.tabs',
+        JSON.stringify({
+          version: 2,
+          activeTabId: tabId,
+          tabs: [
+            {
+              id: tabId,
+              claudeSessionId: SESS_X,
+              name: 'restored',
+              title: 'restored',
+              order: 0,
+              status: 'loaded',
+              isDirty: false,
+              lastActivityAt: 0,
+              messages: [],
+              streamingState: null,
+              sessionStats: sessionSnapshot(SESS_X, 50, 5),
+            },
+          ],
+        }),
+      );
+      service.loadTabState();
+      expect(service.tabs()[0]?.sessionStats?.revision).toBe(50);
+
+      const fresh = sessionSnapshot(SESS_X, 1, 6);
+      service.installSessionStats(tabId, fresh);
+
+      expect(service.tabs()[0]?.sessionStats).toBe(fresh);
+      localStorage.clear();
+    });
+
+    it('applyLoadedSessionStats installs the snapshot with its session model', () => {
+      const id = service.createTab('preload');
+      const snapshot = sessionSnapshot(SESS_X, 3, 0.5);
+      service.applyLoadedSessionStats(id, snapshot, 'claude-3-5-sonnet');
       const tab = service.tabs().find((t) => t.id === id);
+      expect(tab?.sessionStats).toBe(snapshot);
       expect(tab?.sessionModel).toBe('claude-3-5-sonnet');
     });
 
-    // `applyLoadedSessionStats` synthesizes a best-effort liveModelStats so
-    // the header renders the model name and context window immediately on
-    // resume, instead of staying empty until the first live SESSION_STATS
-    // arrives.
-    it('N6 — synthesizes liveModelStats from sessionModel on session resume', () => {
+    // TASK_2026_597 N7: the budget rides with the snapshot it was computed from.
+    describe('session budget', () => {
+      const budgetOf = (id: string): SessionBudgetState | null | undefined =>
+        service.tabs().find((t) => t.id === id)?.sessionBudget;
+
+      it('installs the budget in the same update as the snapshot', () => {
+        const id = service.createTab('budget live');
+        service.attachSession(id, SESS_X);
+        const snapshot = sessionSnapshot(SESS_X, 3, 3);
+        const budget = budgetState(SESS_X, 3, 300);
+
+        service.installSessionStats(id, snapshot, budget);
+
+        const tab = service.tabs().find((t) => t.id === id);
+        expect(tab?.sessionStats).toBe(snapshot);
+        expect(tab?.sessionBudget).toBe(budget);
+      });
+
+      it('drops the budget with a snapshot of a lower revision', () => {
+        const id = service.createTab('budget stale');
+        service.attachSession(id, SESS_X);
+        const current = budgetState(SESS_X, 10, 500);
+        service.installSessionStats(
+          id,
+          sessionSnapshot(SESS_X, 10, 10),
+          current,
+        );
+
+        service.installSessionStats(
+          id,
+          sessionSnapshot(SESS_X, 9, 9),
+          budgetState(SESS_X, 9, 400),
+        );
+
+        expect(budgetOf(id)).toBe(current);
+      });
+
+      it('drops the budget with a snapshot for another session', () => {
+        const id = service.createTab('budget other session');
+        service.attachSession(id, SESS_X);
+        const current = budgetState(SESS_X, 1, 100);
+        service.installSessionStats(id, sessionSnapshot(SESS_X, 1, 1), current);
+
+        service.installSessionStats(
+          id,
+          sessionSnapshot('other-session', 99, 99),
+          budgetState('other-session', 99, 900),
+        );
+
+        expect(budgetOf(id)).toBe(current);
+      });
+
+      it('keeps the last budget when an accepted snapshot has no budget update', () => {
+        const id = service.createTab('budget absent');
+        service.attachSession(id, SESS_X);
+        const current = budgetState(SESS_X, 1, 100);
+        service.installSessionStats(id, sessionSnapshot(SESS_X, 1, 1), current);
+
+        const next = sessionSnapshot(SESS_X, 2, 2);
+        service.installSessionStats(id, next);
+
+        const tab = service.tabs().find((t) => t.id === id);
+        expect(tab?.sessionStats).toBe(next);
+        expect(tab?.sessionBudget).toBe(current);
+      });
+
+      it('clears the last budget when an accepted snapshot explicitly has no state', () => {
+        const id = service.createTab('budget explicitly absent');
+        service.attachSession(id, SESS_X);
+        const current = budgetState(SESS_X, 1, 100);
+        service.installSessionStats(id, sessionSnapshot(SESS_X, 1, 1), current);
+
+        service.installSessionStats(id, sessionSnapshot(SESS_X, 2, 2), null);
+
+        expect(budgetOf(id)).toBeNull();
+      });
+
+      it('clears a restored stale budget only for the explicit no-state marker', () => {
+        const id = TabId.create();
+        const restored = budgetState(SESS_X, 50, 5_000);
+        localStorage.setItem(
+          'ptah.tabs',
+          JSON.stringify({
+            version: 2,
+            activeTabId: id,
+            tabs: [
+              {
+                id,
+                claudeSessionId: SESS_X,
+                name: 'restored budget',
+                title: 'restored budget',
+                order: 0,
+                status: 'loaded',
+                isDirty: false,
+                lastActivityAt: 0,
+                messages: [],
+                streamingState: null,
+                sessionStats: sessionSnapshot(SESS_X, 50, 50),
+                sessionBudget: restored,
+              },
+            ],
+          }),
+        );
+        service.loadTabState();
+
+        service.installSessionStats(id, sessionSnapshot(SESS_X, 1, 1), null);
+
+        expect(budgetOf(id)).toBeNull();
+        localStorage.clear();
+      });
+
+      it('ignores a budget keyed to another session than its snapshot', () => {
+        const id = service.createTab('budget mismatch');
+        service.attachSession(id, SESS_X);
+        const next = sessionSnapshot(SESS_X, 1, 1);
+
+        service.installSessionStats(
+          id,
+          next,
+          budgetState('other-session', 1, 100),
+        );
+
+        expect(service.tabs().find((t) => t.id === id)?.sessionStats).toBe(
+          next,
+        );
+        expect(budgetOf(id) ?? null).toBeNull();
+      });
+
+      it('applyLoadedSessionStats installs the resume budget with its snapshot', () => {
+        const id = service.createTab('budget resume');
+        const budget = budgetState(SESS_X, 4, 200);
+
+        service.applyLoadedSessionStats(
+          id,
+          sessionSnapshot(SESS_X, 4, 4),
+          'claude-opus-4-7',
+          budget,
+        );
+
+        expect(budgetOf(id)).toBe(budget);
+      });
+
+      it('a delayed resume reply cannot replace the budget of a newer live snapshot', () => {
+        const id = service.createTab('budget resume race');
+        service.attachSession(id, SESS_X);
+        const live = budgetState(SESS_X, 15, 900);
+        service.installSessionStats(id, sessionSnapshot(SESS_X, 15, 15), live);
+
+        service.applyLoadedSessionStats(
+          id,
+          sessionSnapshot(SESS_X, 12, 12),
+          'claude-opus-4-7',
+          budgetState(SESS_X, 12, 700),
+        );
+
+        expect(budgetOf(id)).toBe(live);
+      });
+
+      // TASK_2026_614 F.4 / F-D: turning the budget off clears every banner.
+      it('clearSessionBudgets drops the budget from every tab and keeps the stats', () => {
+        const first = service.createTab('budget off 1');
+        const second = service.createTab('budget off 2');
+        const plain = service.createTab('no budget');
+        service.attachSession(first, SESS_X);
+        const other = '22222222-2222-4222-8222-222222222222';
+        service.attachSession(second, other);
+        service.installSessionStats(
+          first,
+          sessionSnapshot(SESS_X, 2, 2),
+          budgetState(SESS_X, 2, 200),
+        );
+        service.installSessionStats(
+          second,
+          sessionSnapshot(other, 3, 3),
+          budgetState(other, 3, 300),
+        );
+        service.setLiveBudgetStage(first, SESS_X, 'handoff');
+        expect(budgetOf(second)).not.toBeNull();
+        const plainBefore = service.tabs().find((t) => t.id === plain);
+        partitionMock.findBackgroundTabIds?.mockReturnValue(['background-tab']);
+
+        service.clearSessionBudgets();
+
+        // D25: the live stage goes with the budget it only counts beside.
+        expect(partitionMock.updateBackgroundTab).toHaveBeenCalledWith(
+          'background-tab',
+          { sessionBudget: null, liveBudgetStage: null },
+        );
+        expect(budgetOf(first)).toBeNull();
+        expect(budgetOf(second)).toBeNull();
+        expect(
+          service.tabs().find((t) => t.id === first)?.liveBudgetStage,
+        ).toBeNull();
+        expect(
+          service.tabs().find((t) => t.id === first)?.sessionStats,
+        ).toBeTruthy();
+        expect(service.tabs().find((t) => t.id === plain)).toBe(plainBefore);
+      });
+
+      it('resetTabToFresh clears the budget with the snapshot', () => {
+        const id = service.createTab('budget reset');
+        service.attachSession(id, SESS_X);
+        service.installSessionStats(
+          id,
+          sessionSnapshot(SESS_X, 1, 1),
+          budgetState(SESS_X, 1, 100),
+        );
+
+        service.resetTabToFresh(id);
+
+        const tab = service.tabs().find((t) => t.id === id);
+        expect(tab?.sessionStats).toBeNull();
+        expect(tab?.sessionBudget).toBeNull();
+      });
+
+      it('rebindTabSession clears the budget with the snapshot', () => {
+        const id = service.createTab('budget rebind');
+        service.attachSession(id, SESS_X);
+        service.installSessionStats(
+          id,
+          sessionSnapshot(SESS_X, 1, 1),
+          budgetState(SESS_X, 1, 100),
+        );
+
+        service.rebindTabSession(id, SESS_R, 'forked');
+
+        const tab = service.tabs().find((t) => t.id === id);
+        expect(tab?.sessionStats).toBeNull();
+        expect(tab?.sessionBudget).toBeNull();
+      });
+    });
+
+    it('N6 - resumes a model badge with unknown context until a main frame arrives', () => {
       const id = service.createTab('resume');
-      const stats = {
-        totalCost: 1.25,
-        tokens: { input: 100, output: 50, cacheRead: 10, cacheCreation: 0 },
-        messageCount: 8,
-      };
+      const stats = sessionSnapshot(SESS_X, 2, 1.25);
       // claude-opus-4-7 is a known model in the shared pricing registry
       // (1_000_000 token window — see pricing.utils.spec.ts).
       service.applyLoadedSessionStats(id, stats, 'claude-opus-4-7');
@@ -872,18 +1492,14 @@ describe('TabManagerService — intent-named mutators', () => {
       expect(tab?.liveModelStats?.model).toBe('claude-opus-4-7');
       expect(tab?.liveModelStats?.contextUsed).toBe(0);
       expect(tab?.liveModelStats?.contextPercent).toBe(0);
-      // Window populated from the shared getModelContextWindow lookup.
-      expect(tab?.liveModelStats?.contextWindow).toBeGreaterThan(0);
+      // Legacy metadata is not evidence for capacity.
+      expect(tab?.liveModelStats?.contextWindow).toBe(0);
+      expect(tab?.liveModelStats?.contextKnown).toBe(false);
     });
 
     it('N6 — leaves liveModelStats null when sessionModel is null', () => {
       const id = service.createTab('resume-null-model');
-      const stats = {
-        totalCost: 0,
-        tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
-        messageCount: 0,
-      };
-      service.applyLoadedSessionStats(id, stats, null);
+      service.applyLoadedSessionStats(id, sessionSnapshot(SESS_X, 2, 0), null);
 
       const tab = service.tabs().find((t) => t.id === id);
       expect(tab?.sessionModel).toBeNull();
@@ -946,6 +1562,21 @@ describe('TabManagerService — intent-named mutators', () => {
       expect(tab?.streamingState).toBe(state);
     });
 
+    it('clears a budget owned by the previously bound session', () => {
+      const id = service.createTab('resume budget');
+      service.attachSession(id, SESS_X);
+      service.installSessionStats(id, sessionSnapshot(SESS_X, 1, 1), budgetState(SESS_X, 1, 100));
+
+      service.applyResumingSession(id, {
+        sessionId: SESS_R,
+        name: 'name',
+        title: 'title',
+        streamingState: createEmptyStreamingState(),
+      });
+
+      expect(service.tabs().find((tab) => tab.id === id)?.sessionBudget).toBeNull();
+    });
+
     it('applyResumeFailure clears streamingState', () => {
       const id = service.createTab('failure');
       service.setStreamingState(id, createEmptyStreamingState());
@@ -957,7 +1588,7 @@ describe('TabManagerService — intent-named mutators', () => {
   });
 
   describe('view mode + draft helpers', () => {
-    it('toggleTabViewMode flips between full and compact', () => {
+    it('toggleTabViewMode is binary: full to compact and straight back', () => {
       const id = service.createTab('view');
       expect(service.getTabViewMode(id)).toBe('full');
       service.toggleTabViewMode(id);

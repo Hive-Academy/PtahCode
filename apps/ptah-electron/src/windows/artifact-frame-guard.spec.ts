@@ -1,0 +1,43 @@
+import {
+  isAllowedArtifactFrameUrl,
+  isAllowedRendererBlobFrameUrl,
+} from './artifact-frame-guard';
+
+describe('isAllowedRendererBlobFrameUrl', () => {
+  it('allows a blob the renderer file: document created', () => {
+    expect(
+      isAllowedRendererBlobFrameUrl('blob:file:///123e4567-e89b-12d3-a456-426614174000'),
+    ).toBe(true);
+  });
+
+  it.each([
+    'blob:ptah-artifact://123e4567-e89b-12d3-a456-426614174000/abc',
+    'blob:https://unauthorized-attacker.example.com/abc',
+    'blob:null/abc',
+    'blob:file://remote-host/abc',
+    'blob:file:///abc#frag',
+    'file:///tmp/secrets',
+    'not a url',
+  ])('blocks subframe navigation to %s', (target) => {
+    expect(isAllowedRendererBlobFrameUrl(target)).toBe(false);
+  });
+});
+
+describe('isAllowedArtifactFrameUrl', () => {
+  const artifact = 'ptah-artifact://123e4567-e89b-12d3-a456-426614174000/index.html';
+
+  it('allows the exact artifact document', () => {
+    expect(isAllowedArtifactFrameUrl(artifact)).toBe(true);
+  });
+
+  it.each([
+    'https://unauthorized-attacker.example.com/x?leak=1',
+    'file:///tmp/secrets',
+    'about:blank',
+    `${artifact}?leak=1`,
+    'ptah-artifact://short/index.html',
+    'ptah-artifact://123e4567-e89b-12d3-a456-426614174000/other.html',
+  ])('blocks subframe navigation to %s', (target) => {
+    expect(isAllowedArtifactFrameUrl(target)).toBe(false);
+  });
+});

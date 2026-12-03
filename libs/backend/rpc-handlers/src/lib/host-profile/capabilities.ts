@@ -23,6 +23,8 @@ export const RPC_CAPABILITIES = [
   'skillSynthesis',
   /** SQLite-backed cron scheduler. */
   'cron',
+  /** Repository review runs, findings, settings, and exports. */
+  'review',
   /** Telegram / Discord / Slack messaging gateway. */
   'gateway',
   /** Local + cloud speech providers. */
@@ -58,10 +60,49 @@ export const RPC_CAPABILITIES = [
    * legitimately want the viewer without granting raw access.
    */
   'fileViewer',
+  /**
+   * Host can save edited text back over an existing workspace file for the
+   * in-app spot editor (`file:saveContent`).
+   *
+   * Separate from `fileViewer` because writing is a wider grant than reading:
+   * a host may show contained content without letting the renderer change it.
+   * It is the same containment as the viewer, plus a sha256 conflict check and
+   * an atomic temp-file rename; it never creates a file.
+   */
+  'fileEditor',
   /** Host has a command palette / command executor. */
   'commandExecution',
   /** Host ships a self-updating application shell. */
   'appUpdater',
+  /**
+   * Host keeps per-workspace state and can ask the user for the opt-in
+   * `go vet` consent (`diagnostics:go-vet-consent-*`). Off in VS Code.
+   */
+  'goVetDiagnostics',
+  /**
+   * Host can read the per-lane plan-limit rows `ptah_agent_list` prints
+   * (`agent:getLanePlanLimits`, the `$limits` host source). Electron only.
+   */
+  'lanePlanLimits',
+  /**
+   * Host can list and manage named provider accounts (`provider:*Account*`):
+   * account metadata, scope selection and the release-held sign-in commands.
+   * Electron only.
+   */
+  'providerAccounts',
+  /**
+   * Host can run secondary per-root git watchers on renderer leases
+   * (`git:watchRoots`), so a session's worktree gets live status pushes.
+   * Electron only.
+   */
+  'gitRootWatch',
+  /**
+   * Host can drive Ptah workers on remote machines over SSH (`machines:*`,
+   * TASK_2026_858): pairing, readiness, and attaching to remote sessions.
+   * Electron only; the methods are served by Electron main, which owns the
+   * SSH transport and the pairing tokens.
+   */
+  'remoteMachines',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

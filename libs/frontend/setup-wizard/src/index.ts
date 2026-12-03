@@ -1,5 +1,31 @@
 export { SetupWizardStateService } from './lib/services/setup-wizard-state.service';
-export { WizardRpcService } from './lib/services/wizard-rpc.service';
+export {
+  WizardRpcError,
+  WizardRpcService,
+} from './lib/services/wizard-rpc.service';
+export type { BoundAgentDecisions } from './lib/services/wizard-rpc.service';
+export { WizardAnalysisRunner } from './lib/services/wizard-analysis-runner.service';
+export { SetupRunStore } from './lib/services/setup-run.store';
+export {
+  normalizeSetupWorkspacePath,
+  sameSetupWorkspacePath,
+} from './lib/services/setup-run-persistence';
+export type {
+  SetupRunStartOptions,
+  SetupRunReport,
+} from './lib/services/setup-run.store';
+export {
+  SETUP_RUN_STEPS,
+  isTerminalSetupRunStatus,
+} from './lib/services/setup-run.types';
+export type {
+  SetupRunRecord,
+  SetupRunStatus,
+  SetupRunStep,
+  SetupRunStepOf,
+  SetupRunWorkflow,
+} from './lib/services/setup-run.types';
+export { stepTarget, nextStep } from './lib/services/setup-run-steps';
 export { ToolOutputFormatterService } from './lib/services/tool-output-formatter.service';
 
 export {
@@ -7,17 +33,29 @@ export {
   type WizardInternalState,
 } from './lib/services/setup-wizard/wizard-internal-state';
 export { provideWizardInternalState } from './lib/services/wizard-internal-state.provider';
-export { WizardViewComponent } from './lib/components/wizard-view.component';
-export { WelcomeComponent } from './lib/components/welcome.component';
-export { ScanProgressComponent } from './lib/components/scan-progress.component';
-export { AnalysisResultsComponent } from './lib/components/analysis-results.component';
-export { AgentSelectionComponent } from './lib/components/agent-selection.component';
-export { PromptEnhancementComponent } from './lib/components/prompt-enhancement.component';
-export { GenerationProgressComponent } from './lib/components/generation-progress.component';
-export { CompletionComponent } from './lib/components/completion.component';
+export { GenerationSourceStatusComponent } from './lib/components/generation-source-status.component';
+export { GenerationModelPickerComponent } from './lib/components/generation-model-picker.component';
+export { AgentNextStepsComponent } from './lib/components/agent-next-steps.component';
+export { OutcomeSummaryComponent } from './lib/components/completion/outcome-summary.component';
+export { GradeExpectationComponent } from './lib/components/completion/grade-expectation.component';
+export { LibraryStaleNoticeComponent } from './lib/components/completion/library-stale-notice.component';
+export {
+  libraryReachable,
+  type OutcomeFileRow,
+} from './lib/components/completion/outcome-rows';
+export { GenerationErrorsComponent } from './lib/components/generation-errors.component';
+export { GenerationStopControlComponent } from './lib/components/generation-stop-control.component';
+export { AgentGenerationStore } from './lib/services/agent-generation.store';
+export { GenerationWorkflowStore } from './lib/services/generation-workflow.store';
+export type { GenerationViewState } from './lib/services/generation-workflow.store';
+export { safeFailureCopy } from './lib/utils/safe-failure-copy';
+export { GenerationHandoffStore } from './lib/services/generation-handoff.store';
+export { GuidanceGenerationStore } from './lib/services/guidance-generation.store';
+export { GuidanceResultPanelComponent } from './lib/components/guidance-result-panel.component';
+export { GenerationRunEventAdapter } from './lib/services/generation-run-event-adapter';
+export { SetupGenerationOpenHandler } from './lib/services/setup-generation-open.handler';
 export { ConfirmationModalComponent } from './lib/components/confirmation-modal.component';
 export { AnalysisTranscriptComponent } from './lib/components/analysis-transcript.component';
-export { AnalysisStatsDashboardComponent } from './lib/components/analysis-stats-dashboard.component';
 export { EnhancedPromptsSummaryCardComponent } from './lib/components/cards/enhanced-prompts-summary-card.component';
 export type {
   WizardStep,

@@ -71,14 +71,16 @@ test.describe('Config-change permission survival (TASK_2026_264, pins TASK_2026_
     // Disposing all active sessions..." appeared but neither ConfigWatcher log
     // line ever did. That is a real, if inert, gap in the watcher's own
     // reachability via that RPC — reported as a finding, not silently worked
-    // around.)
+    // around.) The key is the ACTIVE provider's (`anthropic` under the default
+    // API-key auth): a key change for a provider no session uses keeps every
+    // session and never reaches `disposeAllSessions()` (PR 720).
     const setKeyResponse = (await rpcBridge.sendRpc(
       'rpc',
       {
         type: 'rpc:call',
         payload: {
           method: 'auth:setApiKey',
-          params: { provider: 'lm-studio', apiKey: 'e2e-dummy-test-key' },
+          params: { provider: 'anthropic', apiKey: 'e2e-dummy-test-key' },
         },
       },
       15_000,
@@ -212,7 +214,7 @@ test.describe('Config-change permission survival (TASK_2026_264, pins TASK_2026_
     // own — not a fabrication this spec constructs — and it resolves through
     // the exact same `systemAbort` branch a real auth-change's
     // `cleanupPendingPermissions()` call does. This is fix 2 (mapping): the
-    // model must receive "system abort, retryable", never the hard-deny
+    // model must receive a Ptah-labeled, retryable denial, never the hard-deny
     // wording that reads as a deliberate user refusal.
     const response = (await rpcBridge.sendRpc(
       'rpc',
@@ -240,8 +242,10 @@ test.describe('Config-change permission survival (TASK_2026_264, pins TASK_2026_
     expect(response.data?.success).toBe(true);
     expect(response.data?.behavior).toBe('deny');
     expect(response.data?.interrupt).toBe(false);
-    expect(response.data?.message).toContain('SYSTEM ABORT');
-    expect(response.data?.message).toContain('NOT a user decision');
+    // P1 relabel: Ptah names itself as the actor and never claims a user
+    // decision. The unroutable timeout resolves as a host expiry.
+    expect(response.data?.message).toContain('Ptah host denied');
+    expect(response.data?.message).toContain('permission request expired');
     // The canned string a real CLI substitutes for a hard deny
     // (interrupt: true) — this must be a system-abort deny, not that one.
     expect(response.data?.message).not.toContain(

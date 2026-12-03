@@ -44,6 +44,7 @@ function buildCoordinator() {
     clearWorkspace: jest.fn(),
     removeWorkspaceState: jest.fn(),
     getStreamingSessionIds: jest.fn().mockReturnValue([]),
+    getSessionIds: jest.fn().mockReturnValue([]),
     confirm: jest.fn().mockResolvedValue(true),
   };
 }
@@ -231,6 +232,17 @@ describe('ElectronLayoutService', () => {
   // ── First launch (null stored state) ──────────────────────────────────────
 
   describe('restoreLayout — first launch (no stored state)', () => {
+    it('records the initial workspace resolution start during construction', () => {
+      setup(null);
+      const beforeConstruction = Date.now();
+      const service = createService();
+
+      expect(service.workspaceResolveStartedAt).toBeGreaterThanOrEqual(
+        beforeConstruction,
+      );
+      expect(service.workspaceResolveStartedAt).toBeLessThanOrEqual(Date.now());
+    });
+
     it('calls workspace:getInfo even when LAYOUT_STATE_KEY state is null', fakeAsync(() => {
       setup(null); // null = no stored state (first launch)
       createService();
@@ -559,6 +571,261 @@ describe('ElectronLayoutService', () => {
       // Should NOT call workspace:getInfo in non-Electron context
       expect(rpc.call).not.toHaveBeenCalled();
     }));
+  });
+});
+
+// ─── Workspace resolution (TASK_2026_721 D11) ────────────────────────────────
+
+describe('ElectronLayoutService — workspaceResolved and pendingWorkspaceName', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  function deferred<T>(): {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (error: unknown) => void;
+  } {
+    let resolve: (value: T) => void = () => undefined;
+    let reject: (error: unknown) => void = () => undefined;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function create(opts: {
+    isElectron?: boolean;
+    workspaceRoot?: string;
+    storedState?: unknown;
+    getInfo: () => Promise<RpcResult<unknown>>;
+    switchCall?: () => Promise<RpcResult<unknown>>;
+  }): ElectronLayoutService {
+    const isElectron = opts.isElectron ?? true;
+    const vscodeService = {
+      ...buildVscodeService(opts.storedState ?? null),
+      isElectron,
+      config: signal({
+        isElectron,
+        workspaceRoot: opts.workspaceRoot ?? '',
+        workspaceName: '',
+        isVSCode: !isElectron,
+        theme: 'dark' as const,
+        extensionUri: '',
+        baseUri: '',
+        iconUri: '',
+        userIconUri: '',
+      }).asReadonly(),
+    };
+    const rpc = buildRpc();
+    rpc.call = jest.fn(async (method: string) => {
+      if (method === 'workspace:getInfo') return opts.getInfo();
+      if (method === 'workspace:switch' && opts.switchCall) {
+        return opts.switchCall();
+      }
+      return DEFAULT_SWITCH_RESULT;
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        ElectronLayoutService,
+        { provide: VSCodeService, useValue: vscodeService },
+        { provide: AppStateManager, useValue: buildAppState() },
+        { provide: ClaudeRpcService, useValue: rpc },
+        { provide: WORKSPACE_COORDINATOR, useValue: buildCoordinator() },
+      ],
+    });
+    return TestBed.inject(ElectronLayoutService);
+  }
+
+  it('is resolved from the start outside Electron', () => {
+    const getInfo = jest.fn();
+    const service = create({ isElectron: false, getInfo });
+
+    expect(service.workspaceResolved()).toBe(true);
+    expect(getInfo).not.toHaveBeenCalled();
+  });
+
+  it('stays unresolved while workspace:getInfo is pending, then resolves on success', fakeAsync(() => {
+    const info = deferred<RpcResult<unknown>>();
+    const service = create({ getInfo: () => info.promise });
+    tick(0);
+    expect(service.workspaceResolved()).toBe(false);
+
+    info.resolve(DEFAULT_GET_INFO_RESULT);
+    tick(0);
+
+    expect(service.workspaceResolved()).toBe(true);
+    expect(service.workspaceFolders()).toEqual([
+      { path: '/projects/my-repo', name: 'my-repo' },
+    ]);
+  }));
+
+  it('resolves when workspace:getInfo answers unsuccessfully', fakeAsync(() => {
+    const service = create({
+      getInfo: async () =>
+        new RpcResult<unknown>(false, undefined, 'unavailable'),
+    });
+    tick(0);
+
+    expect(service.workspaceResolved()).toBe(true);
+  }));
+
+  it('resolves when workspace:getInfo throws, keeping the cached folders', fakeAsync(() => {
+    const service = create({
+      storedState: {
+        workspaceFolders: [{ path: '/cached/repo', name: 'repo' }],
+        activeWorkspaceIndex: 0,
+      },
+      getInfo: async () => {
+        throw new Error('RPC timeout: workspace:getInfo');
+      },
+    });
+    tick(0);
+
+    expect(service.workspaceResolved()).toBe(true);
+    expect(service.workspaceFolders()).toEqual([
+      { path: '/cached/repo', name: 'repo' },
+    ]);
+  }));
+
+  it('does not resolve early when a newer sync superseded the first one', fakeAsync(() => {
+    const first = deferred<RpcResult<unknown>>();
+    const second = deferred<RpcResult<unknown>>();
+    const answers = [first.promise, second.promise];
+    const service = create({
+      getInfo: () => answers.shift() ?? Promise.reject(new Error('extra')),
+    });
+
+    // WORKSPACE_CHANGED starts a second sync while the first is in flight.
+    service.handleMessage({ type: MESSAGE_TYPES.WORKSPACE_CHANGED });
+    first.resolve(DEFAULT_GET_INFO_RESULT);
+    tick(0);
+    expect(service.workspaceResolved()).toBe(false);
+
+    second.reject(new Error('lost'));
+    tick(0);
+    expect(service.workspaceResolved()).toBe(true);
+  }));
+
+  describe('cache fallback waits for its workspace:switch', () => {
+    const storedState = {
+      workspaceFolders: [{ path: '/cached/repo', name: 'repo' }],
+      activeWorkspaceIndex: 0,
+    };
+
+    it('stays unresolved until the cached switch succeeds', fakeAsync(() => {
+      const pendingSwitch = deferred<RpcResult<unknown>>();
+      const service = create({
+        storedState,
+        getInfo: async () => rpcSuccess({ folders: [] }),
+        switchCall: () => pendingSwitch.promise,
+      });
+      tick(0);
+
+      // The rail shows the cached folder, but the host has not switched yet.
+      expect(service.workspaceFolders()).toEqual(storedState.workspaceFolders);
+      expect(service.workspaceResolved()).toBe(false);
+
+      pendingSwitch.resolve(DEFAULT_SWITCH_RESULT);
+      tick(0);
+      expect(service.workspaceResolved()).toBe(true);
+    }));
+
+    it('logs and still resolves when the cached switch fails', fakeAsync(() => {
+      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const service = create({
+        storedState,
+        getInfo: async () => {
+          throw new Error('getInfo failed');
+        },
+        switchCall: async () =>
+          new RpcResult<unknown>(false, undefined, 'switch rejected'),
+      });
+      tick(0);
+
+      expect(service.workspaceResolved()).toBe(true);
+      expect(error).toHaveBeenCalledWith(
+        '[ElectronLayout] Fallback workspace:switch failed:',
+        expect.anything(),
+      );
+      error.mockRestore();
+    }));
+
+    it('still resolves when the cached switch throws', fakeAsync(() => {
+      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const service = create({
+        storedState,
+        getInfo: async () => new RpcResult<unknown>(false, undefined, 'no'),
+        switchCall: async () => {
+          throw new Error('ipc gone');
+        },
+      });
+      tick(0);
+
+      expect(service.workspaceResolved()).toBe(true);
+      expect(error).toHaveBeenCalled();
+      error.mockRestore();
+    }));
+  });
+
+  it('resolves after a user switch that superseded the first sync', fakeAsync(() => {
+    const info = deferred<RpcResult<unknown>>();
+    const service = create({ getInfo: () => info.promise });
+    tick(0);
+
+    service.setWorkspaceFolders([{ path: '/projects/picked', name: 'picked' }]);
+    service.switchWorkspace(0);
+    tick(100); // switch debounce
+    expect(service.workspaceResolved()).toBe(false);
+
+    // The stale sync bails, but its `finally` still settles resolution.
+    info.resolve(DEFAULT_GET_INFO_RESULT);
+    tick(0);
+
+    expect(service.workspaceResolved()).toBe(true);
+    expect(service.workspaceFolders()).toEqual([
+      { path: '/projects/picked', name: 'picked' },
+    ]);
+  }));
+
+  it('names the pending workspace from the host startup root first', () => {
+    const service = create({
+      workspaceRoot: 'D:\\projects\\host-repo\\',
+      storedState: {
+        workspaceFolders: [{ path: '/cached/cached-repo', name: 'cached' }],
+        activeWorkspaceIndex: 0,
+      },
+      getInfo: () => new Promise(() => undefined),
+    });
+
+    expect(service.pendingWorkspaceName()).toBe('host-repo');
+  });
+
+  it('falls back to the active folder of the cached layout', () => {
+    const service = create({
+      storedState: {
+        workspaceFolders: [
+          { path: '/cached/first', name: 'first' },
+          { bogus: true },
+          { path: '/cached/second', name: 'second' },
+        ],
+        activeWorkspaceIndex: 7,
+      },
+      getInfo: () => new Promise(() => undefined),
+    });
+
+    // Index 7 clamps to the last valid entry, as the cache restore does.
+    expect(service.pendingWorkspaceName()).toBe('second');
+  });
+
+  it('has no pending name without a host root or a cached folder', () => {
+    const service = create({
+      storedState: { workspaceFolders: [], activeWorkspaceIndex: 0 },
+      getInfo: () => new Promise(() => undefined),
+    });
+
+    expect(service.pendingWorkspaceName()).toBeNull();
   });
 });
 
@@ -1167,6 +1434,77 @@ describe('ElectronLayoutService — sidebar and editor panel controls', () => {
     });
   });
 
+  describe('Apps page splitter width (TASK_2026_494 B20)', () => {
+    it('defaults to the prototype 360px conversation column', () => {
+      setup();
+      expect(service.appsSplitWidth()).toBe(360);
+    });
+
+    it('clamps drag frames to [240, 1200] and never persists them', () => {
+      setup();
+      vscodeService.setState.mockClear();
+      service.setAppsSplitWidth(100);
+      expect(service.appsSplitWidth()).toBe(240);
+      service.setAppsSplitWidth(5000);
+      expect(service.appsSplitWidth()).toBe(1200);
+      service.setAppsSplitWidth(420);
+      expect(service.appsSplitWidth()).toBe(420);
+      expect(vscodeService.setState).not.toHaveBeenCalled();
+    });
+
+    it('rounds to whole pixels after clamping', () => {
+      setup();
+      service.setAppsSplitWidth(360.75);
+      expect(service.appsSplitWidth()).toBe(361);
+      service.setAppsSplitWidth(420.4);
+      expect(service.appsSplitWidth()).toBe(420);
+      service.setAppsSplitWidth(239.6);
+      expect(service.appsSplitWidth()).toBe(240);
+    });
+
+    it('rejects non-finite widths and keeps the last value', () => {
+      setup();
+      service.setAppsSplitWidth(500);
+      service.setAppsSplitWidth(Number.NaN);
+      service.setAppsSplitWidth(Number.POSITIVE_INFINITY);
+      service.setAppsSplitWidth(Number.NEGATIVE_INFINITY);
+      expect(service.appsSplitWidth()).toBe(500);
+    });
+
+    it('persists on commit in the same object as every other panel field', () => {
+      setup();
+      service.setWorkspaceSidebarWidth(250);
+      service.setGitRailWidth(300);
+      service.setAppsSplitWidth(512);
+      vscodeService.setState.mockClear();
+      service.commitAppsSplitWidth();
+      expect(vscodeService.setState).toHaveBeenCalledTimes(1);
+      expect(vscodeService.setState).toHaveBeenCalledWith('electron-layout', {
+        sidebarWidth: 250,
+        sidebarVisible: false,
+        editorWidth: service.editorPanelWidth(),
+        editorVisible: false,
+        gitRailWidth: 300,
+        gitRailCollapsed: false,
+        appsSplitWidth: 512,
+      });
+    });
+
+    it('is kept when another layout writer persists afterwards', () => {
+      setup();
+      service.setAppsSplitWidth(480);
+      service.commitAppsSplitWidth();
+      vscodeService.setState.mockClear();
+      service.toggleGitRail();
+      service.setSidebarDragging(false);
+      for (const [key, value] of vscodeService.setState.mock.calls) {
+        expect(key).toBe('electron-layout');
+        expect(value).toEqual(expect.objectContaining({ appsSplitWidth: 480 }));
+      }
+      expect(vscodeService.setState).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('setWorkspaceFolders()', () => {
     it('directly sets the workspace folders signal', () => {
       setup();
@@ -1387,8 +1725,24 @@ describe('ElectronLayoutService — addFolder()', () => {
     });
     setup(rpc);
 
-    await service.addFolder();
+    expect(await service.addFolder()).toBe('cancelled');
+    expect(rpc.call).toHaveBeenCalledWith('workspace:addFolder', {}, { timeout: 300_000 });
     expect(service.workspaceFolders()).toHaveLength(0);
+  });
+
+  it('forwards the requested dialog mode to the workspace RPC', async () => {
+    rpc = buildRpc();
+    rpc.call = jest.fn(async () => rpcSuccess({ path: null }));
+    setup(rpc);
+
+    expect(await service.addFolder('open')).toBe('cancelled');
+    expect(await service.addFolder('create')).toBe('cancelled');
+    expect(rpc.call).toHaveBeenCalledWith(
+      'workspace:addFolder', { mode: 'open' }, { timeout: 300_000 },
+    );
+    expect(rpc.call).toHaveBeenCalledWith(
+      'workspace:addFolder', { mode: 'create' }, { timeout: 300_000 },
+    );
   });
 
   it('appends folder and auto-switches when addFolder succeeds', async () => {
@@ -1403,9 +1757,11 @@ describe('ElectronLayoutService — addFolder()', () => {
     setup(rpc);
 
     const addPromise = service.addFolder();
-    await addPromise;
+    expect(await addPromise).toBe('added');
+    expect(service.workspaceSwitchPending()).toBe(true);
     jest.advanceTimersByTime(150);
     await Promise.resolve();
+    expect(service.workspaceSwitchPending()).toBe(false);
     jest.useRealTimers();
 
     expect(service.workspaceFolders()).toEqual(
@@ -1445,8 +1801,18 @@ describe('ElectronLayoutService — addFolder()', () => {
     });
     setup(rpc);
 
-    await service.addFolder();
+    expect(await service.addFolder()).toBe('failed');
     expect(service.workspaceFolders()).toHaveLength(0);
+  });
+  it('reports an explicit picker failure separately from cancellation', async () => {
+    rpc = buildRpc();
+    rpc.call = jest.fn(async (method: string) =>
+      method === 'workspace:addFolder'
+        ? rpcSuccess({ path: null, name: null, error: 'picker failed' })
+        : rpcSuccess(undefined),
+    );
+    setup(rpc);
+    expect(await service.addFolder()).toBe('failed');
   });
 });
 
@@ -1727,6 +2093,277 @@ describe('ElectronLayoutService — removeFolder()', () => {
 
     expect(service.workspaceFolders()).toHaveLength(1);
   });
+
+  // TASK_2026_592: removing a folder ends EVERY session of that workspace
+  // (idle ones too), only after the backend accepted the removal; switching
+  // never ends a session.
+  describe('ends the sessions of the removed workspace', () => {
+    /** Session ids per workspace path, served by `getSessionIds`. */
+    function serveSessionIds(byPath: Record<string, string[]>): void {
+      coordinator.getSessionIds = jest.fn((path: string) => byPath[path] ?? []);
+    }
+
+    const callsOf = (method: string): unknown[][] =>
+      (rpc.call as jest.Mock).mock.calls.filter(
+        (c: unknown[]) => c[0] === method,
+      );
+    const abortedIds = (): string[] =>
+      callsOf('chat:abort').map(
+        (c) => (c[1] as { sessionId: string }).sessionId,
+      );
+    /** Index of the first call to `method` (and session) in call order. */
+    const orderOf = (method: string, sessionId?: string): number =>
+      (rpc.call as jest.Mock).mock.calls.findIndex(
+        (c: unknown[]) =>
+          c[0] === method &&
+          (sessionId === undefined ||
+            (c[1] as { sessionId?: string }).sessionId === sessionId),
+      );
+
+    function seedFolders(paths: string[], active = 0): void {
+      (service as never)['_workspaceFolders'].set(
+        paths.map((path) => ({ path, name: path.slice(1) })),
+      );
+      (service as never)['_activeWorkspaceIndex'].set(active);
+    }
+
+    it('idle-only removal sends one chat:abort per idle session, after workspace:removeFolder', async () => {
+      setup(rpcThatRemoves());
+      serveSessionIds({ '/a': ['s-1', 's-2'], '/b': [] });
+      seedFolders(['/a', '/b']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+
+      expect(coordinator.confirm).not.toHaveBeenCalled();
+      expect(abortedIds()).toEqual(['s-1', 's-2']);
+      expect(callsOf('chat:abort').map((c) => c[1])).toEqual([
+        { sessionId: 's-1', source: 'workspace-remove' },
+        { sessionId: 's-2', source: 'workspace-remove' },
+      ]);
+      const removeAt = orderOf('workspace:removeFolder');
+      expect(removeAt).toBeGreaterThanOrEqual(0);
+      expect(orderOf('chat:abort', 's-1')).toBeGreaterThan(removeAt);
+      expect(orderOf('chat:abort', 's-2')).toBeGreaterThan(removeAt);
+    });
+
+    it('reads the session ids before cleanup destroys the tabs', async () => {
+      setup(rpcThatRemoves());
+      const tabsByPath: Record<string, string[]> = { '/a': ['s-1'] };
+      coordinator.getSessionIds = jest.fn(
+        (path: string) => tabsByPath[path] ?? [],
+      );
+      coordinator.removeWorkspaceState = jest.fn((path: string) => {
+        delete tabsByPath[path];
+      });
+      seedFolders(['/a', '/b']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+
+      expect(coordinator.removeWorkspaceState).toHaveBeenCalledWith('/a');
+      expect(abortedIds()).toEqual(['s-1']);
+    });
+
+    it('mixed streaming + idle sends each session exactly once', async () => {
+      setup(rpcThatRemoves());
+      coordinator.getStreamingSessionIds = jest.fn().mockReturnValue(['s-1']);
+      serveSessionIds({ '/a': ['s-1', 's-2'], '/b': [] });
+      seedFolders(['/a', '/b']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+
+      expect(coordinator.confirm).toHaveBeenCalledTimes(1);
+      expect([...abortedIds()].sort()).toEqual(['s-1', 's-2']);
+      // The streaming abort precedes the removal; the idle one follows it.
+      const removeAt = orderOf('workspace:removeFolder');
+      expect(orderOf('chat:abort', 's-1')).toBeLessThan(removeAt);
+      expect(orderOf('chat:abort', 's-2')).toBeGreaterThan(removeAt);
+    });
+
+    it('sends nothing when the streaming confirm is cancelled', async () => {
+      setup(rpcThatRemoves());
+      coordinator.getStreamingSessionIds = jest.fn().mockReturnValue(['s-1']);
+      coordinator.confirm = jest.fn().mockResolvedValue(false);
+      serveSessionIds({ '/a': ['s-1', 's-2'] });
+      seedFolders(['/a', '/b']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(false);
+
+      expect(callsOf('chat:abort')).toHaveLength(0);
+      expect(callsOf('workspace:removeFolder')).toHaveLength(0);
+    });
+
+    it('sends no idle chat:abort when the backend rejects the removal', async () => {
+      const rejecting = buildRpc();
+      rejecting.call = jest.fn(async (method: string) => {
+        if (method === 'workspace:removeFolder')
+          return new RpcResult(false, undefined, 'error');
+        return rpcSuccess(undefined);
+      });
+      setup(rejecting);
+      serveSessionIds({ '/a': ['s-1'] });
+      seedFolders(['/a', '/b']);
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+
+      await expect(service.removeFolder(0)).resolves.toBe(false);
+
+      expect(callsOf('chat:abort')).toHaveLength(0);
+      expect(coordinator.removeWorkspaceState).not.toHaveBeenCalled();
+      consoleError.mockRestore();
+    });
+
+    it('sends no idle chat:abort when the removal RPC throws', async () => {
+      const throwing = buildRpc();
+      throwing.call = jest.fn(async (method: string) => {
+        if (method === 'workspace:removeFolder') throw new Error('ipc down');
+        return rpcSuccess(undefined);
+      });
+      setup(throwing);
+      serveSessionIds({ '/a': ['s-1'] });
+      seedFolders(['/a', '/b']);
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+
+      await expect(service.removeFolder(0)).resolves.toBe(false);
+
+      expect(callsOf('chat:abort')).toHaveLength(0);
+      consoleError.mockRestore();
+    });
+
+    it('removing the only workspace still ends its sessions', async () => {
+      setup(rpcThatRemoves());
+      serveSessionIds({ '/only': ['s-1'] });
+      seedFolders(['/only']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+
+      expect(abortedIds()).toEqual(['s-1']);
+      expect(coordinator.clearWorkspace).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a session that is also open in a workspace that stays', async () => {
+      setup(rpcThatRemoves());
+      serveSessionIds({ '/a': ['s-1', 's-shared'], '/b': ['s-shared'] });
+      seedFolders(['/a', '/b']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+
+      expect(abortedIds()).toEqual(['s-1']);
+    });
+
+    it('a failing idle chat:abort is logged and never blocks the removal', async () => {
+      const abortFails = rpcThatRemoves();
+      const base = abortFails.call;
+      abortFails.call = jest.fn(async (method: string) => {
+        if (method === 'chat:abort') throw new Error('backend down');
+        return base(method);
+      });
+      setup(abortFails);
+      serveSessionIds({ '/a': ['s-1'] });
+      seedFolders(['/a', '/b']);
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+      await Promise.resolve();
+
+      expect(service.workspaceFolders().map((f) => f.path)).toEqual(['/b']);
+      expect(coordinator.removeWorkspaceState).toHaveBeenCalledWith('/a');
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to abort session s-1'),
+        expect.any(Error),
+      );
+      consoleError.mockRestore();
+    });
+
+    it('keeps a streaming session also open in a staying workspace; ends one only the removed workspace streams', async () => {
+      setup(rpcThatRemoves());
+      coordinator.getStreamingSessionIds = jest
+        .fn()
+        .mockReturnValue(['s-shared', 's-only']);
+      serveSessionIds({ '/a': ['s-shared'], '/b': ['s-shared', 's-only'] });
+      seedFolders(['/a', '/b'], 1);
+
+      await expect(service.removeFolder(1)).resolves.toBe(true);
+
+      expect(coordinator.confirm).toHaveBeenCalledTimes(1);
+      // The confirm counts only the session that will actually be aborted.
+      expect(coordinator.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('has 1 active streaming session.'),
+        }),
+      );
+      expect(abortedIds()).toEqual(['s-only']);
+      // The streaming abort still runs before the removal call.
+      expect(orderOf('chat:abort', 's-only')).toBeLessThan(
+        orderOf('workspace:removeFolder'),
+      );
+    });
+
+    it('shows no confirm and aborts nothing when every streaming session is open in a staying workspace', async () => {
+      setup(rpcThatRemoves());
+      coordinator.getStreamingSessionIds = jest
+        .fn()
+        .mockReturnValue(['s-shared']);
+      serveSessionIds({ '/a': ['s-shared'], '/b': ['s-shared'] });
+      seedFolders(['/a', '/b'], 1);
+
+      await expect(service.removeFolder(1)).resolves.toBe(true);
+
+      expect(coordinator.confirm).not.toHaveBeenCalled();
+      expect(callsOf('chat:abort')).toHaveLength(0);
+      expect(service.workspaceFolders().map((f) => f.path)).toEqual(['/a']);
+    });
+
+    it('logs a failed chat:abort result with console.warn and still completes the removal', async () => {
+      const abortRefused = rpcThatRemoves();
+      const base = abortRefused.call;
+      const refused = new RpcResult(false, undefined, 'session busy');
+      abortRefused.call = jest.fn(async (method: string) => {
+        if (method === 'chat:abort') return refused;
+        return base(method);
+      });
+      setup(abortRefused);
+      coordinator.getStreamingSessionIds = jest.fn().mockReturnValue(['s-1']);
+      serveSessionIds({ '/a': ['s-1', 's-2'], '/b': [] });
+      seedFolders(['/a', '/b']);
+      const consoleWarn = jest.spyOn(console, 'warn').mockImplementation();
+
+      await expect(service.removeFolder(0)).resolves.toBe(true);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(consoleWarn).toHaveBeenCalledWith(
+        expect.stringContaining('did not abort session s-1'),
+        refused,
+      );
+      expect(consoleWarn).toHaveBeenCalledWith(
+        expect.stringContaining('did not abort session s-2'),
+        refused,
+      );
+      expect(service.workspaceFolders().map((f) => f.path)).toEqual(['/b']);
+      consoleWarn.mockRestore();
+    });
+
+    it('switchWorkspace sends no chat:abort and reads no session ids', async () => {
+      jest.useFakeTimers();
+      setup(rpcThatRemoves());
+      serveSessionIds({ '/a': ['s-1'], '/b': ['s-2'] });
+      seedFolders(['/a', '/b']);
+
+      service.switchWorkspace(1);
+      jest.advanceTimersByTime(150);
+      await Promise.resolve();
+      await Promise.resolve();
+      service.switchWorkspace(0);
+      jest.advanceTimersByTime(150);
+      await Promise.resolve();
+      await Promise.resolve();
+      jest.useRealTimers();
+
+      expect(coordinator.switchWorkspace).toHaveBeenCalled();
+      expect(callsOf('chat:abort')).toHaveLength(0);
+      expect(coordinator.getSessionIds).not.toHaveBeenCalled();
+      expect(coordinator.removeWorkspaceState).not.toHaveBeenCalled();
+    });
+  });
 });
 
 // ─── Priority C: syncFromBackend fallback paths ───────────────────────────────
@@ -1758,6 +2395,67 @@ describe('ElectronLayoutService — syncFromBackend fallback paths', () => {
       ],
     });
   }
+
+  it('settles pending when backend sync supersedes an in-flight user switch', fakeAsync(() => {
+    let finishUserSwitch!: (result: RpcResult<{ success: boolean }>) => void;
+    const userSwitch = new Promise<RpcResult<{ success: boolean }>>((resolve) => {
+      finishUserSwitch = resolve;
+    });
+    const syncRpc = buildRpc();
+    syncRpc.call = jest.fn(async (method: string, params?: { path?: string }) => {
+      if (method === 'workspace:switch' && params?.path === '/two')
+        return userSwitch;
+      if (method === 'workspace:getInfo') return DEFAULT_GET_INFO_RESULT;
+      if (method === 'workspace:switch') return DEFAULT_SWITCH_RESULT;
+      return rpcSuccess(undefined);
+    });
+    setupWithRpc(syncRpc);
+    const service = TestBed.inject(ElectronLayoutService);
+    tick(0);
+    (service as never)['_workspaceFolders'].set([
+      { path: '/projects/my-repo', name: 'my-repo' },
+      { path: '/two', name: 'two' },
+    ]);
+
+    service.switchWorkspace(1);
+    tick(100);
+    expect(service.workspaceSwitchPending()).toBe(true);
+
+    void (service as never)['syncFromBackend'](null);
+    // The sync keeps the shell mounted and reports itself as pending.
+    expect(service.workspaceResolved()).toBe(true);
+    expect(service.workspaceSwitchPending()).toBe(true);
+    tick(0);
+    expect(service.workspaceResolved()).toBe(true);
+    expect(service.workspaceSwitchPending()).toBe(false);
+    expect(service.activeWorkspace()?.path).toBe('/projects/my-repo');
+
+    finishUserSwitch(DEFAULT_SWITCH_RESULT);
+    tick(0);
+    expect(service.workspaceSwitchPending()).toBe(false);
+    expect(service.activeWorkspace()?.path).toBe('/projects/my-repo');
+  }));
+
+  it('settles pending when a cached-folder fallback supersedes a user switch', fakeAsync(() => {
+    setupWithRpc(buildRpc());
+    const service = TestBed.inject(ElectronLayoutService);
+    tick(0);
+    (service as never)['_workspaceFolders'].set([
+      { path: '/projects/my-repo', name: 'my-repo' },
+      { path: '/two', name: 'two' },
+    ]);
+    service.switchWorkspace(1);
+    expect(service.workspaceSwitchPending()).toBe(true);
+
+    void (service as never)['fallBackToPersistedFolders']({
+      workspaceFolders: [{ path: '/cached', name: 'cached' }],
+      activeWorkspaceIndex: 0,
+    });
+    expect(service.workspaceSwitchPending()).toBe(false);
+    tick(100);
+    expect(service.workspaceSwitchPending()).toBe(false);
+    expect(service.activeWorkspace()?.path).toBe('/cached');
+  }));
 
   it('falls back to cachedState when getInfo returns empty folders and cachedState is available', fakeAsync(() => {
     const emptyRpc = buildRpc(
@@ -1960,8 +2658,8 @@ describe('ElectronLayoutService — restoreLayout with stored state', () => {
     const service = TestBed.inject(ElectronLayoutService);
     tick(0);
 
-    // sidebarVisible should remain at default (true) since 'yes' is not a boolean
-    expect(service.workspaceSidebarVisible()).toBe(true);
+    // sidebarVisible should remain at default (false) since 'yes' is not a boolean
+    expect(service.workspaceSidebarVisible()).toBe(false);
     // sidebarWidth = 250 should be applied (valid number)
     expect(service.workspaceSidebarWidth()).toBe(250);
   }));
@@ -2008,6 +2706,61 @@ describe('ElectronLayoutService — restoreLayout with stored state', () => {
 
     expect(service.gitRailWidth()).toBe(256);
     expect(service.gitRailCollapsed()).toBe(false);
+  }));
+
+  function restoreFrom(stored: unknown): ElectronLayoutService {
+    TestBed.configureTestingModule({
+      providers: [
+        ElectronLayoutService,
+        { provide: VSCodeService, useValue: buildVscodeService(stored) },
+        { provide: AppStateManager, useValue: buildAppState() },
+        { provide: ClaudeRpcService, useValue: buildRpc() },
+        { provide: WORKSPACE_COORDINATOR, useValue: buildCoordinator() },
+      ],
+    });
+    return TestBed.inject(ElectronLayoutService);
+  }
+
+  it('round-trips the Apps split width through the persisted layout object', fakeAsync(() => {
+    const first = restoreFrom(null);
+    tick(0);
+    const firstVscode = TestBed.inject(VSCodeService) as unknown as ReturnType<
+      typeof buildVscodeService
+    >;
+    first.setAppsSplitWidth(430);
+    first.setGitRailWidth(210);
+    firstVscode.setState.mockClear();
+    first.commitAppsSplitWidth();
+    const [[key, persisted]] = firstVscode.setState.mock.calls;
+    expect(key).toBe('electron-layout');
+    TestBed.resetTestingModule();
+
+    const second = restoreFrom(persisted);
+    tick(0);
+
+    expect(second.appsSplitWidth()).toBe(430);
+    expect(second.gitRailWidth()).toBe(210);
+  }));
+
+  it.each([
+    ['missing', { gitRailWidth: 300 }],
+    ['a string', { appsSplitWidth: '500' }],
+    ['NaN', { appsSplitWidth: Number.NaN }],
+    ['Infinity', { appsSplitWidth: Number.POSITIVE_INFINITY }],
+    ['null', { appsSplitWidth: null }],
+  ])(
+    'falls back to the 360px default when appsSplitWidth is %s',
+    fakeAsync((_label: string, stored: unknown) => {
+      const service = restoreFrom(stored);
+      tick(0);
+      expect(service.appsSplitWidth()).toBe(360);
+    }),
+  );
+
+  it('clamps a restored Apps split width that is out of range', fakeAsync(() => {
+    const service = restoreFrom({ appsSplitWidth: 40 });
+    tick(0);
+    expect(service.appsSplitWidth()).toBe(240);
   }));
 });
 

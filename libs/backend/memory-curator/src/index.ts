@@ -17,6 +17,8 @@ export type {
   MemorySearchHit,
   MemorySearchResponse,
   MemoryListResponse,
+  QuarantinedMemoryRow,
+  QuarantinedMemoryPage,
   MemoryStatsResponse,
 } from './lib/memory.types';
 export { memoryId, chunkId } from './lib/memory.types';
@@ -59,7 +61,10 @@ export {
   salienceRankOrderBy,
 } from './lib/salience-ranking';
 export type { SalienceRankRow } from './lib/salience-ranking';
-export { MemoryTriggerService } from './lib/triggers/memory-trigger.service';
+export {
+  MemoryTriggerService,
+  type TaskEndCurateOutcome,
+} from './lib/triggers/memory-trigger.service';
 export {
   DEFAULT_CUE_LIST,
   MEMORY_TRIGGER_DEFAULTS,
@@ -96,6 +101,11 @@ export type {
   CuratorRunStats,
   MemoryCuratorEventListener,
 } from './lib/memory-curator.service';
+export { curatorRunMessage } from './lib/curator-llm/curator-activity-log';
+export type {
+  CuratorDeferralReason,
+  CuratorRunReason,
+} from './lib/curator-llm/curator-activity-log';
 export type {
   ICuratorLLM,
   CuratorExtraction,
@@ -108,7 +118,23 @@ export {
   CURATOR_TRANSCRIPT_MAX_CHARS,
 } from './lib/curator-llm/clamp-transcript';
 export type { ClampedTranscript } from './lib/curator-llm/clamp-transcript';
+export {
+  planCuratorWindows,
+  CURATOR_MAX_WINDOWS,
+} from './lib/curator-llm/transcript-windows';
+export type {
+  CuratorWindow,
+  CuratorWindowPlan,
+} from './lib/curator-llm/transcript-windows';
 export { EmbedderWorkerClient } from './lib/embedder/embedder-worker-client';
+export { SearchWorkerClient } from './lib/search-worker.client';
+export type { SearchWorkerClientOptions } from './lib/search-worker.client';
+export type {
+  ISearchWorkerFactory,
+  ISearchWorkerProcess,
+  ISqliteSearchWorker,
+  SearchWorkerDatabaseConfig,
+} from './lib/search-worker.port';
 export type {
   Disposable,
   PipelineProgressInfo,
@@ -158,9 +184,11 @@ export {
 } from './lib/retention/memory-lifecycle-config';
 export type { MemoryLifecycleSettings } from './lib/retention/memory-lifecycle-config';
 export {
+  DAY_MS,
   MEMORY_RETENTION_DEFAULTS,
   MEMORY_RETENTION_KEYS,
   MEMORY_RETENTION_LIMITS,
+  RETENTION_CAP_EVICTION_GRACE_MS,
 } from './lib/retention/memory-retention-config';
 export type {
   MemoryRetentionLimits,
@@ -215,3 +243,9 @@ export type {
   IndexingPipeline,
   IndexingRunDeps,
 } from './lib/control/indexing-control.service';
+
+export { resolveMemoryGraphParams, buildMemoryGraph } from './lib/memory-graph';
+export type {
+  ResolvedMemoryGraphParams,
+  BuildMemoryGraphOptions,
+} from './lib/memory-graph';

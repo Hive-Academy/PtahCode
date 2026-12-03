@@ -40,13 +40,19 @@ import {
   type CuratorRunStats,
 } from '../memory-curator.service';
 import {
+  curatorRunMessage,
+  type CuratorRunReason,
+} from '../curator-llm/curator-activity-log';
+import {
   ObservationQueueStore,
   type ObservationDraftRow,
 } from '../observation-queue.store';
 import { deriveWorkspaceFingerprint } from '../workspace-fingerprint';
 import { BootScanRunner } from './boot-scan-runner';
+import { BootScanFailureLedger } from './boot-scan-failure-ledger';
 import { BootScanScheduler } from './boot-scan-scheduler';
 import { EpisodeTracker, type EpisodeBuffer } from './episode-tracker';
+import { redactSecrets } from './redact-secrets';
 import {
   MEMORY_TRIGGER_DEFAULTS,
   MEMORY_TRIGGER_KEYS,
@@ -57,7 +63,19 @@ const COMMIT_PATTERN = /^\s*git\s+commit(?:\s|$)/;
 const RATE_LIMIT_KEY = 'memory.curate';
 const MAX_CUE_PATTERN_LENGTH = 200;
 const COALESCE_WINDOW_MS = 5000;
+/** The curate rate limiter's window, as `CuratorRateLimitService` buckets it. */
+const HOUR_MS = 60 * 60 * 1000;
 const TOOL_FAILURE_SNIPPET = 140;
+/** Raw failure text scanned for secrets before the snippet is cut (bounds regex work). */
+const TOOL_FAILURE_REDACT_SCAN = 4096;
+/**
+ * Consecutive `'failed'` passes per session whose drained observations are
+ * kept unprocessed for a retry (TASK_2026_621). The pass after the last retry
+ * marks them processed with a warning: a transcript that fails the same way
+ * every time must not be re-fed forever. Retries are paced by the triggers
+ * themselves (next turn, idle, session end) and the hourly curate limiter.
+ */
+export const MAX_FAILED_PASS_RETRIES = 3;
 
 type CurateSource =
   | 'idle'
@@ -67,7 +85,83 @@ type CurateSource =
   | 'commit-detect'
   | 'session-end'
   | 'boot'
-  | 'user-cue';
+  | 'user-cue'
+  | 'task-end';
+
+/** Whether the pass read the session transcript; a failed read curates without it. */
+type CurateTranscriptRead = 'read' | 'read-failed';
+
+/**
+ * How one curation pass ended: one member per exit of {@link
+ * MemoryTriggerService.runCuratePass}. `threw` is the drain, compose or
+ * `curate` exception the pass already logs; it carries no error text.
+ */
+type CuratePassExit =
+  | {
+      readonly exit: 'ran';
+      readonly counts: TaskEndCurateCounts;
+      readonly transcript: CurateTranscriptRead;
+    }
+  | {
+      readonly exit: 'stalled';
+      readonly reason: CuratorRunReason | null;
+      readonly transcript: CurateTranscriptRead;
+    }
+  | {
+      readonly exit: 'failed';
+      readonly reason: CuratorRunReason | null;
+      readonly observations: 'kept' | 'marked-uncurated';
+      readonly transcript: CurateTranscriptRead;
+    }
+  | { readonly exit: 'threw' };
+
+interface TaskEndCurateCounts {
+  readonly extracted: number;
+  readonly merged: number;
+  readonly created: number;
+}
+
+/**
+ * The closed result of {@link MemoryTriggerService.curateSessionForTaskEnd}.
+ *
+ * Same shape as the task-end hook's shared `TaskEndCurationResult`, with the
+ * engine's own `CuratorRunReason`; the host adapter converts the reason. Codes
+ * and counts only: no error text, path or provider output.
+ */
+export type TaskEndCurateOutcome =
+  | {
+      readonly kind: 'ran';
+      readonly counts: TaskEndCurateCounts;
+      readonly transcript: CurateTranscriptRead;
+    }
+  | {
+      readonly kind: 'gated';
+      readonly gate:
+        | 'memory-disabled'
+        | 'session-end-disabled'
+        | 'in-flight'
+        | 'hourly-limit';
+    }
+  | {
+      readonly kind: 'stalled';
+      readonly reason: CuratorRunReason | null;
+      readonly transcript: CurateTranscriptRead | 'not-read';
+    }
+  | {
+      readonly kind: 'failed';
+      readonly reason: CuratorRunReason | null;
+      readonly observations: 'kept' | 'marked-uncurated';
+      readonly transcript: CurateTranscriptRead;
+    }
+  | { readonly kind: 'threw'; readonly stage: 'pass' | 'unexpected' };
+
+type CurateEventKind =
+  | 'idle-trigger'
+  | 'turn-trigger'
+  | 'turn-complete-trigger'
+  | 'episode-trigger'
+  | 'commit-detect'
+  | 'session-end-trigger';
 
 interface SessionState {
   readonly workspaceRoot: string;
@@ -99,6 +193,10 @@ export class MemoryTriggerService {
   private readonly episodes = new EpisodeTracker();
   private readonly inFlightCurates = new Set<string>();
   private readonly lastCurateAt = new Map<string, number>();
+  /** Consecutive failed passes per session; cleared by a pass that ran. */
+  private readonly failedPasses = new Map<string, number>();
+  /** End-pass identities follow a rekey until their detached pass settles. */
+  private readonly endingSessions = new Map<string, { sessionId: string }>();
   private bootScanController: AbortController | null = null;
   /**
    * The arming gate in front of {@link runBootScan}. Created only on the path
@@ -106,6 +204,14 @@ export class MemoryTriggerService {
    * {@link BootScanScheduler} for why the scan is armed rather than run.
    */
   private bootScanScheduler: BootScanScheduler | null = null;
+  private bootScanOwed = false;
+  private bootScanArmed = false;
+  /** The last observed master-switch state; used to detect a real resume edge. */
+  private memoryWasEnabled = true;
+  /** Identifies the armed scan whose completion is allowed to release it. */
+  private bootScanGeneration = 0;
+  private activeBootScanGeneration: number | null = null;
+  private configurationDisposer: { dispose(): void } | null = null;
   /**
    * When the last chat turn was observed, or `null` when none has been in this
    * process. `null` — not `0` — because the boot-scan deferral reads "more
@@ -212,11 +318,22 @@ export class MemoryTriggerService {
       },
     );
 
-    if (this.readMemoryEnabled() && this.readBootScanFlag()) {
-      this.bootScanController = new AbortController();
-      this.bootScanScheduler = this.createBootScanScheduler();
-      this.bootScanScheduler.schedule(this.bootScanController.signal);
-    }
+    this.memoryWasEnabled = this.readMemoryEnabled();
+    this.bootScanOwed = this.readBootScanFlag();
+    this.configurationDisposer = this.workspace.onDidChangeConfiguration(
+      (event) => {
+        if (!event.affectsConfiguration('ptah.memory.enabled')) return;
+        const memory = this.observeMemoryEnabled();
+        if (memory.enabled) {
+          if (memory.resumed) this.rearmIdleTimers();
+          this.maybeRearmBootScan();
+          return;
+        }
+        this.clearIdleTimers();
+        this.cancelBootScan(true);
+      },
+    );
+    this.maybeRearmBootScan();
 
     this.logger.info('[memory-curator] trigger service started');
   }
@@ -232,6 +349,7 @@ export class MemoryTriggerService {
     this.sessionEndHookDisposer?.();
     this.sessionStartDisposer?.();
     this.sessionIdResolvedDisposer?.();
+    this.configurationDisposer?.dispose();
     this.activityDisposer = null;
     this.sessionEndDisposer = null;
     this.userPromptSubmitDisposer = null;
@@ -241,6 +359,7 @@ export class MemoryTriggerService {
     this.sessionEndHookDisposer = null;
     this.sessionStartDisposer = null;
     this.sessionIdResolvedDisposer = null;
+    this.configurationDisposer = null;
     for (const state of this.sessions.values()) {
       if (state.idleTimer) clearTimeout(state.idleTimer);
     }
@@ -248,10 +367,10 @@ export class MemoryTriggerService {
     this.episodes.clear();
     this.inFlightCurates.clear();
     this.lastCurateAt.clear();
-    this.bootScanScheduler?.cancel();
-    this.bootScanScheduler = null;
-    this.bootScanController?.abort();
-    this.bootScanController = null;
+    this.failedPasses.clear();
+    this.clearIdleTimers();
+    this.cancelBootScan(false);
+    this.bootScanOwed = false;
     this.lastActivityAt = null;
     // Writes are batched now, so a stop with observations still pending would
     // lose them. The store is a shared singleton (`MemorySearchService` reads
@@ -273,7 +392,10 @@ export class MemoryTriggerService {
    * first's timer, and only one of them is ever curated.
    */
   private onActivity(payload: SessionActivityPayload): void {
-    if (!this.readMemoryEnabled()) return;
+    const memory = this.observeMemoryEnabled();
+    if (!memory.enabled) return;
+    if (memory.resumed) this.rearmIdleTimers();
+    this.maybeRearmBootScan();
     if (blankToUndefined(payload.sessionId) === undefined) return;
 
     // Stamped ABOVE the `idleMs` guard, because this is the only foreground
@@ -349,6 +471,17 @@ export class MemoryTriggerService {
     if (lastCurate !== undefined && !this.lastCurateAt.has(to)) {
       this.lastCurateAt.set(to, lastCurate);
     }
+    const failed = this.failedPasses.get(from);
+    this.failedPasses.delete(from);
+    if (failed !== undefined && !this.failedPasses.has(to)) {
+      this.failedPasses.set(to, failed);
+    }
+    const ending = this.endingSessions.get(from);
+    if (ending) {
+      this.endingSessions.delete(from);
+      ending.sessionId = to;
+      this.endingSessions.set(to, ending);
+    }
     this.curator.rekeySession(from, to);
 
     // 2 — the episode buffer (refuse-overwrite lives in the tracker).
@@ -410,7 +543,7 @@ export class MemoryTriggerService {
     if (payload.hasBackgroundWork) return;
     const threshold = this.readTurnThreshold();
     if (threshold > 0 && turnCount >= threshold) {
-      this.tryEpisodeCurate(
+      this.dispatchEpisodeCurate(
         payload.sessionId,
         payload.workspaceRoot,
         'turn-complete',
@@ -436,13 +569,23 @@ export class MemoryTriggerService {
       payload.toolName,
       payload.error,
     );
+    // The raw failure text goes to the log only; the UI event carries a
+    // redacted one-line snippet (tool output can hold tokens or URLs).
+    this.logger.debug('[memory-trigger] tool failure', {
+      sessionId: payload.sessionId,
+      tool: payload.toolName,
+      error: payload.error,
+    });
     this.curator.pushEvent({
       kind: 'tool-failure',
       timestamp: payload.timestamp,
       sessionId: payload.sessionId,
       stats: {
         tool: payload.toolName,
-        error: snippetOneLine(payload.error, TOOL_FAILURE_SNIPPET),
+        error: snippetOneLine(
+          redactSecrets((payload.error ?? '').slice(0, TOOL_FAILURE_REDACT_SCAN)),
+          TOOL_FAILURE_SNIPPET,
+        ),
       },
     });
   }
@@ -464,17 +607,132 @@ export class MemoryTriggerService {
     // below must still run for state armed while memory was enabled. Only the
     // curate is gated.
     if (this.readMemoryEnabled() && this.readSessionEndEnabled()) {
-      this.tryEpisodeCurate(
+      const ending = { sessionId };
+      const pass = this.tryEpisodeCurate(
         sessionId,
         workspaceRoot,
         'session-end',
         'session-end-trigger',
+        ending,
       );
+      if (pass) {
+        void pass.then(
+          () => this.clearEndedSessionFailures(sessionId, ending),
+          () => this.clearEndedSessionFailures(sessionId, ending),
+        );
+      }
     }
     this.episodes.reset(sessionId);
     const state = this.sessions.get(sessionId);
     if (state?.idleTimer) clearTimeout(state.idleTimer);
     this.sessions.delete(sessionId);
+    this.curator.forgetSession(sessionId);
+  }
+
+  /**
+   * Curate one ended session for the task-end hook, through the same pass as
+   * every trigger: the session's observation queue plus its transcript.
+   *
+   * Gates, in order, return without starting a pass: memory off, the
+   * session-end trigger off, a pass already in flight for the session, the
+   * network back-off (checked before the hourly slot, so none is spent), then
+   * the hourly limit. Recency coalescing and the empty-episode gate do not
+   * apply: this pass does not read the episode buffer, and it does not touch
+   * episodes or session teardown (`flushSessionEnd` owns those).
+   *
+   * The promise never rejects. An unexpected exception returns
+   * `threw/unexpected`; its message goes to the log only.
+   */
+  async curateSessionForTaskEnd(
+    sessionId: string,
+    workspaceRoot: string,
+  ): Promise<TaskEndCurateOutcome> {
+    let claimed = false;
+    try {
+      if (!this.readMemoryEnabled()) {
+        return { kind: 'gated', gate: 'memory-disabled' };
+      }
+      if (!this.readSessionEndEnabled()) {
+        return { kind: 'gated', gate: 'session-end-disabled' };
+      }
+      if (this.inFlightCurates.has(sessionId)) {
+        return { kind: 'gated', gate: 'in-flight' };
+      }
+      if (this.heldByNetworkBackoff(sessionId, 'task-end')) {
+        return {
+          kind: 'stalled',
+          reason: 'network-backoff',
+          transcript: 'not-read',
+        };
+      }
+      const decision = this.rateLimiter.tryAcquire(
+        RATE_LIMIT_KEY,
+        this.readMaxCuratesPerHour(),
+      );
+      if (!decision.allowed) {
+        this.curator.pushEvent({
+          kind: 'rate-limited',
+          timestamp: Date.now(),
+          sessionId,
+          stats: {
+            source: 'task-end',
+            limit: decision.limit,
+            resetAt: decision.resetAt,
+            usedThisWindow: decision.usedThisWindow,
+          },
+        });
+        return { kind: 'gated', gate: 'hourly-limit' };
+      }
+      this.inFlightCurates.add(sessionId);
+      claimed = true;
+      const passExit = await this.runCuratePass(
+        sessionId,
+        workspaceRoot,
+        'task-end',
+      );
+      // The pass resolved, so its own `finally` already released the claim;
+      // releasing again could drop a claim a newer pass took meanwhile.
+      claimed = false;
+      switch (passExit.exit) {
+        case 'ran':
+          return {
+            kind: 'ran',
+            counts: passExit.counts,
+            transcript: passExit.transcript,
+          };
+        case 'stalled':
+          return {
+            kind: 'stalled',
+            reason: passExit.reason,
+            transcript: passExit.transcript,
+          };
+        case 'failed':
+          return {
+            kind: 'failed',
+            reason: passExit.reason,
+            observations: passExit.observations,
+            transcript: passExit.transcript,
+          };
+        case 'threw':
+          return { kind: 'threw', stage: 'pass' };
+        default: {
+          const unreachable: never = passExit;
+          return unreachable;
+        }
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the closed `threw`
+      // result tells the hook, which records a failed step without the text.
+      this.logger.warn('[memory-curator] task-end curate failed unexpectedly', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { kind: 'threw', stage: 'unexpected' };
+    } finally {
+      // A pass that rejected before its own `try` (the settings read) never
+      // released the claim; release it so the session is not left in flight.
+      if (claimed) this.inFlightCurates.delete(sessionId);
+    }
   }
 
   private onUserPromptSubmit(payload: UserPromptSubmitPayload): void {
@@ -580,7 +838,7 @@ export class MemoryTriggerService {
       if (recovered && this.readEpisodeEnabled()) {
         const snap = this.episodes.snapshot(payload.sessionId);
         if (snap.hasCriticalLearning && snap.turnCount > 0) {
-          this.tryEpisodeCurate(
+          this.dispatchEpisodeCurate(
             payload.sessionId,
             payload.workspaceRoot,
             'episode',
@@ -604,7 +862,7 @@ export class MemoryTriggerService {
       kind: 'commit',
     });
     this.episodes.recordCommit(payload.sessionId);
-    this.tryEpisodeCurate(
+    this.dispatchEpisodeCurate(
       payload.sessionId,
       payload.workspaceRoot,
       'commit-detect',
@@ -613,7 +871,10 @@ export class MemoryTriggerService {
   }
 
   private onSessionStart(_payload: SessionStartPayload): void {
-    return;
+    const memory = this.observeMemoryEnabled();
+    if (!memory.enabled) return;
+    if (memory.resumed) this.rearmIdleTimers();
+    this.maybeRearmBootScan();
   }
 
   private extractBashCommand(toolInput: unknown): string | null {
@@ -662,7 +923,8 @@ export class MemoryTriggerService {
     if (!state) return;
     state.idleTimer = null;
     state.idleDueAt = null;
-    this.tryEpisodeCurate(
+    if (!this.observeMemoryEnabled().enabled) return;
+    this.dispatchEpisodeCurate(
       sessionId,
       state.workspaceRoot,
       'idle',
@@ -680,30 +942,26 @@ export class MemoryTriggerService {
     sessionId: string,
     workspaceRoot: string,
     source: CurateSource,
-    eventKind:
-      | 'idle-trigger'
-      | 'turn-trigger'
-      | 'turn-complete-trigger'
-      | 'episode-trigger'
-      | 'commit-detect'
-      | 'session-end-trigger',
-  ): void {
+    eventKind: CurateEventKind,
+    ending?: { sessionId: string },
+  ): Promise<void> | null {
+    if (!this.readMemoryEnabled()) return null;
     if (this.shouldCoalesce(sessionId)) {
       this.logger.debug(
         '[memory-curator] curate trigger coalesced (in-flight or recent)',
         { sessionId, source },
       );
-      return;
+      return null;
     }
 
     const snap = this.episodes.snapshot(sessionId);
     if (snap.isEmpty) {
       this.episodes.reset(sessionId);
-      return;
+      return null;
     }
     // Before the slot is spent and before the buffer is detached: the episode
     // stays where it is and the next boundary tries again.
-    if (this.heldByNetworkBackoff(sessionId, source)) return;
+    if (this.heldByNetworkBackoff(sessionId, source)) return null;
 
     const decision = this.rateLimiter.tryAcquire(
       RATE_LIMIT_KEY,
@@ -721,7 +979,7 @@ export class MemoryTriggerService {
           usedThisWindow: decision.usedThisWindow,
         },
       });
-      return;
+      return null;
     }
 
     const salienceBoost = this.episodes.salienceBoost(sessionId);
@@ -752,7 +1010,8 @@ export class MemoryTriggerService {
     const detached = this.episodes.detach(sessionId);
     this.inFlightCurates.add(sessionId);
     this.lastCurateAt.set(sessionId, Date.now());
-    void this.invokeCurate(
+    if (ending) this.endingSessions.set(sessionId, ending);
+    return this.invokeCurate(
       sessionId,
       workspaceRoot,
       source,
@@ -760,6 +1019,44 @@ export class MemoryTriggerService {
       episodeSnap,
       detached,
     );
+  }
+
+  /**
+   * Start a background pass from an event callback without letting an
+   * unexpected rejection become an unhandled promise rejection. The trigger
+   * must remain synchronous: awaiting here would delay the SDK event path.
+   */
+  private dispatchEpisodeCurate(
+    sessionId: string,
+    workspaceRoot: string,
+    source: CurateSource,
+    eventKind: CurateEventKind,
+  ): void {
+    const pass = this.tryEpisodeCurate(
+      sessionId,
+      workspaceRoot,
+      source,
+      eventKind,
+    );
+    if (!pass) return;
+    void pass.catch((error: unknown): void => {
+      this.logger.error('[memory-curator] asynchronous curate trigger failed', {
+        sessionId,
+        source,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+
+  private clearEndedSessionFailures(
+    sessionId: string,
+    ending: { sessionId: string },
+  ): void {
+    this.failedPasses.delete(sessionId);
+    this.failedPasses.delete(ending.sessionId);
+    if (this.endingSessions.get(ending.sessionId) === ending) {
+      this.endingSessions.delete(ending.sessionId);
+    }
   }
 
   /**
@@ -781,9 +1078,31 @@ export class MemoryTriggerService {
     return true;
   }
 
-  /** Give back the hourly slot of a pass the network back-off deferred at dispatch. */
-  private refundIfNetworkDeferred(stats: CuratorRunStats): void {
-    if (stats.deferral === 'network-backoff') {
+  /**
+   * Curate slots left in the current hourly window; `Infinity` when the limit
+   * is off (`maxCuratesPerHour <= 0`, which `tryAcquire` treats as allow-all).
+   */
+  private curateSlotsLeft(): number {
+    const limit = this.readMaxCuratesPerHour();
+    if (!Number.isFinite(limit) || limit <= 0) return Number.POSITIVE_INFINITY;
+    const snap = this.rateLimiter.snapshot(RATE_LIMIT_KEY);
+    const windowStart = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    const used = snap?.windowStartMs === windowStart ? snap.count : 0;
+    return Math.max(0, limit - used);
+  }
+
+  /**
+   * Give back the hourly slot of a pass that sent no query: the network
+   * back-off deferred it at dispatch, or the configured curator provider can
+   * never run it (`provider-unsupported`). Charging the unsupported passes
+   * would leave no slots for real curation once the user picks a provider
+   * that works.
+   */
+  private refundUndispatched(stats: CuratorRunStats): void {
+    if (
+      stats.deferral === 'network-backoff' ||
+      stats.reason === 'provider-unsupported'
+    ) {
       this.rateLimiter.refund(RATE_LIMIT_KEY);
     }
   }
@@ -818,6 +1137,11 @@ export class MemoryTriggerService {
    * A pass that RAN and found nothing keeps its old behaviour exactly: rows
    * marked, buffer gone. Turning "found nothing" into a retry would be F1
    * inverted — an episode that can never be curated, re-fed forever.
+   *
+   * A pass that FAILED curated nothing, so its rows and episode are kept like a
+   * stall's — but only for {@link MAX_FAILED_PASS_RETRIES} consecutive failures
+   * of the session; the next one marks them processed with a warning, for the
+   * same never-re-fed-forever reason (TASK_2026_621).
    */
   private async invokeCurate(
     sessionId: string,
@@ -827,8 +1151,33 @@ export class MemoryTriggerService {
     episodeSnap?: EpisodeSummaryInput,
     detachedEpisode?: EpisodeBuffer | null,
   ): Promise<void> {
+    await this.runCuratePass(
+      sessionId,
+      workspaceRoot,
+      source,
+      salienceBoost,
+      episodeSnap,
+      detachedEpisode,
+    );
+  }
+
+  /**
+   * The body of {@link invokeCurate}, reporting how it ended. Every exit of
+   * the original body maps to exactly one {@link CuratePassExit}; the state
+   * each exit advances (rows, episode, failure counter, hourly refund) is
+   * unchanged.
+   */
+  private async runCuratePass(
+    sessionId: string,
+    workspaceRoot: string,
+    source: CurateSource,
+    salienceBoost?: number,
+    episodeSnap?: EpisodeSummaryInput,
+    detachedEpisode?: EpisodeBuffer | null,
+  ): Promise<CuratePassExit> {
     const limit = this.readMaxObservationsPerCurate();
-    let jsonlText = '';
+    let jsonlText: string;
+    let transcriptRead: CurateTranscriptRead = 'read';
     try {
       jsonlText = await this.transcriptReader.read(sessionId, workspaceRoot, {
         tailBytes: TRANSCRIPT_TAIL_BYTES,
@@ -841,10 +1190,14 @@ export class MemoryTriggerService {
         error: message,
       });
       jsonlText = '';
+      transcriptRead = 'read-failed';
     }
-    const drainedRows = this.observationQueue.drainForSession(sessionId, limit);
-    const transcript = composeTranscript(jsonlText, drainedRows, episodeSnap);
     try {
+      const drainedRows = this.observationQueue.drainForSession(
+        sessionId,
+        limit,
+      );
+      const transcript = composeTranscript(jsonlText, drainedRows, episodeSnap);
       const stats = await this.curator.curate({
         sessionId,
         workspaceRoot,
@@ -852,31 +1205,90 @@ export class MemoryTriggerService {
         salienceBoost,
       });
       if (stats.outcome === 'stalled') {
-        this.refundIfNetworkDeferred(stats);
-        if (detachedEpisode) {
+        this.refundUndispatched(stats);
+        if (detachedEpisode && source !== 'session-end') {
           this.episodes.reattach(sessionId, detachedEpisode);
         }
         this.logger.info(
           '[memory-curator] curation pass stalled; observations kept for the next pass',
           { sessionId, source, observations: drainedRows.length },
         );
-        return;
+        return {
+          exit: 'stalled',
+          reason: stats.reason ?? null,
+          transcript: transcriptRead,
+        };
       }
+      if (stats.outcome === 'failed') {
+        const failures = (this.failedPasses.get(sessionId) ?? 0) + 1;
+        if (failures <= MAX_FAILED_PASS_RETRIES) {
+          this.failedPasses.set(sessionId, failures);
+          if (detachedEpisode && source !== 'session-end') {
+            this.episodes.reattach(sessionId, detachedEpisode);
+          }
+          this.logger.warn(
+            '[memory-curator] curation pass failed; observations kept for a retry',
+            {
+              sessionId,
+              source,
+              observations: drainedRows.length,
+              failures,
+              maxRetries: MAX_FAILED_PASS_RETRIES,
+            },
+          );
+          return {
+            exit: 'failed',
+            reason: stats.reason ?? null,
+            observations: 'kept',
+            transcript: transcriptRead,
+          };
+        }
+        this.logger.warn(
+          '[memory-curator] curation pass failed after every retry; observations marked processed uncurated',
+          {
+            sessionId,
+            source,
+            observations: drainedRows.length,
+            failures,
+          },
+        );
+      }
+      this.failedPasses.delete(sessionId);
       const ids = drainedRows.map((r) => r.id);
       if (ids.length > 0) this.observationQueue.markProcessed(ids);
+      if (stats.outcome === 'failed') {
+        return {
+          exit: 'failed',
+          reason: stats.reason ?? null,
+          observations: 'marked-uncurated',
+          transcript: transcriptRead,
+        };
+      }
+      return {
+        exit: 'ran',
+        counts: {
+          extracted: stats.extracted,
+          merged: stats.merged,
+          created: stats.created,
+        },
+        transcript: transcriptRead,
+      };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
+      // Fixed sentence on the event; the raw message, which can carry
+      // provider text, stays in the log line below (TASK_2026_878).
       this.curator.pushEvent({
         kind: 'error',
         timestamp: Date.now(),
         sessionId,
-        error: message,
+        error: curatorRunMessage('curator-error'),
       });
       this.logger.warn('[memory-curator] trigger curate failed', {
         source,
         sessionId,
         error: message,
       });
+      return { exit: 'threw' };
     } finally {
       this.inFlightCurates.delete(sessionId);
     }
@@ -894,7 +1306,7 @@ export class MemoryTriggerService {
    * 122 s and 156 s on the same boot (`tmp/logs/log.log:676,678,1095,1453`).
    * The delay/backoff reasoning lives on the scheduler.
    */
-  private createBootScanScheduler(): BootScanScheduler {
+  private createBootScanScheduler(generation: number): BootScanScheduler {
     return new BootScanScheduler({
       logPrefix: '[memory-curator]',
       logger: this.logger,
@@ -906,15 +1318,21 @@ export class MemoryTriggerService {
       idleBackoffMsDefault: MEMORY_TRIGGER_DEFAULTS.bootScanIdleBackoffMs,
       lastActivityAt: () => this.lastActivityAt,
       run: (signal) => {
-        void this.runBootScan(signal);
+        void this.runBootScan(signal, generation);
       },
     });
   }
 
-  private async runBootScan(signal: AbortSignal): Promise<void> {
-    const root = this.workspace.getWorkspaceRoot();
-    if (!root) return;
+  private async runBootScan(
+    signal: AbortSignal,
+    generation: number,
+  ): Promise<void> {
     try {
+      const root = this.workspace.getWorkspaceRoot();
+      if (!root) {
+        this.bootScanOwed = true;
+        return;
+      }
       const { fp } = await deriveWorkspaceFingerprint(root, this.fs);
       const sessionsDir = await this.jsonl.findSessionsDirectory(root);
       const runner = new BootScanRunner();
@@ -926,7 +1344,15 @@ export class MemoryTriggerService {
         sqlite: this.sqlite,
         logger: this.logger,
         signal,
+        failures: new BootScanFailureLedger(this.sqlite, this.logger),
+        // A ledger retry may spend a slot only if one is still left for the
+        // normal scan afterwards (TASK_2026_621).
+        retryAllowed: () => this.curateSlotsLeft() >= 2,
         run: async (scanSessionId, scanWorkspaceRoot, runSignal) => {
+          if (!this.readMemoryEnabled()) {
+            this.bootScanOwed = true;
+            return 'stalled';
+          }
           // The boot scan draws from the SAME hourly budget as the cue path
           // (`onUserPromptSubmit`) and the episode path (`tryEpisodeCurate`).
           // It did not until TASK_2026_319: this callback calls
@@ -1005,10 +1431,12 @@ export class MemoryTriggerService {
           // curated nothing from it, so recording it as scanned would lose it
           // the moment the next boot filters on `mtime > watermark`.
           if (stats.outcome === 'stalled') {
-            this.refundIfNetworkDeferred(stats);
+            this.refundUndispatched(stats);
             return 'stalled';
           }
-          return 'ran';
+          // A failed pass curated nothing either; the runner records it in
+          // the failure ledger and retries it on later boots (TASK_2026_621).
+          return stats.outcome;
         },
       });
       this.curator.pushEvent({
@@ -1019,16 +1447,31 @@ export class MemoryTriggerService {
           succeeded: result.succeeded,
           skipped: result.skipped,
           stalled: result.stalled,
+          failed: result.failed,
+          retried: result.retried,
+          recovered: result.recovered,
+          givenUp: result.givenUp,
+          retriesDeferred: result.retriesDeferred,
         },
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
+      // Fixed sentence on the event; the raw message stays in the log.
       this.curator.pushEvent({
         kind: 'error',
         timestamp: Date.now(),
-        error: message,
+        error: curatorRunMessage('curator-error'),
       });
       this.logger.warn('[memory-curator] boot-scan failed', { error: message });
+    } finally {
+      // A cancelled older scan can settle after a resumed scan has armed. Its
+      // completion must not release the newer scan's ownership gate.
+      if (this.activeBootScanGeneration === generation) {
+        this.bootScanArmed = false;
+        this.activeBootScanGeneration = null;
+        this.bootScanScheduler = null;
+        this.bootScanController = null;
+      }
     }
   }
 
@@ -1048,6 +1491,79 @@ export class MemoryTriggerService {
       MEMORY_TRIGGER_DEFAULTS.enabled,
     );
     return typeof v === 'boolean' ? v : MEMORY_TRIGGER_DEFAULTS.enabled;
+  }
+
+  /** Read the live master switch and record whether this call observed a resume. */
+  private observeMemoryEnabled(): { enabled: boolean; resumed: boolean } {
+    const enabled = this.readMemoryEnabled();
+    const resumed = enabled && !this.memoryWasEnabled;
+    this.memoryWasEnabled = enabled;
+    return { enabled, resumed };
+  }
+
+  private clearIdleTimers(): void {
+    for (const state of this.sessions.values()) {
+      if (state.idleTimer) clearTimeout(state.idleTimer);
+      state.idleTimer = null;
+      state.idleDueAt = null;
+    }
+  }
+
+  /** Recreate idle boundaries whose buffered episode survived a master pause. */
+  private rearmIdleTimers(): void {
+    const idleMs = this.readIdleMs();
+    if (idleMs <= 0 || !this.idleRetryAdmissionOpen()) return;
+    for (const [sessionId, state] of this.sessions) {
+      if (state.idleTimer || this.episodes.snapshot(sessionId).isEmpty)
+        continue;
+      state.idleDueAt = Date.now() + idleMs;
+      state.idleTimer = setTimeout(() => {
+        this.fireIdle(sessionId);
+      }, idleMs);
+    }
+  }
+
+  /**
+   * Resume must not turn a quiet paused episode into an unsolicited retry when
+   * the shared curate budget or provider back-off had already deferred it.
+   */
+  private idleRetryAdmissionOpen(): boolean {
+    if (this.curator.networkDeferralMs() > 0) return false;
+    const limit = this.readMaxCuratesPerHour();
+    if (!Number.isFinite(limit) || limit <= 0) return true;
+    const bucket = this.rateLimiter.snapshot(RATE_LIMIT_KEY);
+    if (!bucket) return true;
+    const windowStart = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    return bucket.windowStartMs !== windowStart || bucket.count < limit;
+  }
+
+  private cancelBootScan(owed: boolean): void {
+    ++this.bootScanGeneration;
+    this.bootScanScheduler?.cancel();
+    this.bootScanScheduler = null;
+    this.bootScanController?.abort();
+    this.bootScanController = null;
+    this.bootScanArmed = false;
+    this.activeBootScanGeneration = null;
+    this.bootScanOwed ||= owed;
+  }
+
+  private maybeRearmBootScan(): void {
+    if (
+      !this.started ||
+      !this.bootScanOwed ||
+      this.bootScanArmed ||
+      !this.readMemoryEnabled() ||
+      !this.readBootScanFlag()
+    )
+      return;
+    const generation = ++this.bootScanGeneration;
+    this.bootScanArmed = true;
+    this.activeBootScanGeneration = generation;
+    this.bootScanOwed = false;
+    this.bootScanController = new AbortController();
+    this.bootScanScheduler = this.createBootScanScheduler(generation);
+    this.bootScanScheduler.schedule(this.bootScanController.signal);
   }
 
   private readIdleMs(): number {
@@ -1204,6 +1720,9 @@ function safeStringify(value: unknown): string | null {
   try {
     return JSON.stringify(value);
   } catch {
+    // degradation-audit: optional-capability - pure helper on a hot hook
+    // path; a value JSON cannot encode (cycle, BigInt) is stored as a null
+    // tool input/output column, the same as an absent one.
     return null;
   }
 }

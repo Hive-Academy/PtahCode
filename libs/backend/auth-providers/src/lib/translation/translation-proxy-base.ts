@@ -3,9 +3,9 @@
  *
  * Abstract base class for local HTTP proxy servers that translate between
  * the Anthropic Messages API (used by Claude Agent SDK) and the OpenAI
- * Chat Completions API (used by Copilot, Codex, and other providers).
+ * Chat Completions and Responses APIs, or relay native Messages unchanged.
  *
- * The SDK sends Anthropic-format requests to this proxy, which:
+ * For translated lanes, the SDK sends Anthropic-format requests and the proxy:
  * 1. Translates the request to OpenAI format
  * 2. Forwards to the upstream API with proper auth headers
  * 3. Translates the OpenAI streaming response back to Anthropic format
@@ -20,11 +20,18 @@
  * Uses Node's built-in `http` module (no express dependency).
  * Listens on port 0 (OS-assigned) to avoid port conflicts.
  *
- * Extracted from CopilotTranslationProxy to enable reuse across providers.
+ * Shared transport for providers that use a translation proxy.
+ *
+ * Path A (translation proxy, host-managed Claude Agent SDK loop); see
+ * `.ptah/specs/TASK_2026_408/ownership.md` for how it differs from the native
+ * Codex adapter and the CLI workspace proxy. Main limit: stateless upstream
+ * turns (`store: false`, no reasoning carry-over; `thinking` is stripped).
  */
 
 import * as http from 'http';
 import * as https from 'https';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { Logger } from '@ptah-extension/vscode-core';
 import type {
   ITranslationProxy,
@@ -38,7 +45,21 @@ import {
   type OpenAIResponsesRequest,
 } from './responses-request-translator';
 import { ResponsesStreamTranslator } from './responses-stream-translator';
-import { collectResponsesStream, ResponsesStreamError } from './responses-stream-collector';
+import {
+  guardResponsesToolNames,
+  ResponsesToolNameCollisionError,
+  type GuardedResponsesRequest,
+} from './responses-tool-names';
+import { downgradeToolOutputImages } from './responses-tool-output-images';
+import {
+  collectResponsesStream,
+  ResponsesStreamError,
+} from './responses-stream-collector';
+import {
+  classifyResponsesTerminal,
+  classifyUpstreamHttpError,
+  type ResponsesTerminalOutcome,
+} from './responses-error-mapping';
 import {
   readBody,
   sendJson,
@@ -47,18 +68,92 @@ import {
   safeJsonParse,
   translateResponsesUsage,
 } from './translation-proxy-helpers';
-import { providerQuotaStore } from '../auth/provider-quota.store';
+import {
+  providerQuotaStore,
+  type ProviderQuotaContext,
+} from '../auth/provider-quota.store';
+import {
+  credentialFromHeaders,
+  credentialOwnerKey,
+} from '../quota/provider-owner.resolver';
 
 /** Configuration for a translation proxy instance */
 export interface TranslationProxyConfig {
-  /** Display name for logging (e.g., 'Copilot', 'Codex') */
+  /** Display name for logging (e.g., 'OpenRouter') */
   name: string;
-  /** Model prefix to add during translation (e.g., 'capi:' for Copilot, '' for Codex) */
+  /** Model prefix to add during translation */
   modelPrefix: string;
   /** Path for the upstream chat completions endpoint (e.g., '/chat/completions', '/v1/chat/completions') */
   completionsPath: string;
   /** Path for the upstream responses endpoint (e.g., '/responses', '/v1/responses'). Defaults to '/responses'. */
   responsesPath?: string;
+  /** Native providers retain their versioned base when this suffix is appended. */
+  messagesPath?: string;
+}
+
+// Native providers can add fields and block types without a translator release.
+const messagesEnvelopeSchema = z
+  .object({
+    model: z.string().refine((model) => model.trim().length > 0),
+    max_tokens: z.number().int().positive(),
+    messages: z.array(
+      z
+        .object({
+          // Claude Code 2.1.278 emits api_system turns inside messages, including
+          // on the first SDK request. These are separate from the top-level system.
+          role: z.enum(['user', 'assistant', 'system']),
+          content: z.union([
+            z.string(),
+            z.array(z.object({ type: z.string() }).passthrough()),
+          ]),
+        })
+        .passthrough()
+        .superRefine((message, context) => {
+          if (message.role !== 'system' || !Array.isArray(message.content))
+            return;
+          // BetaMessageParam allows non-text blocks (including tool directives).
+          // Only text blocks require text; keep other roles and extensions open.
+          message.content.forEach((block, index) => {
+            if (block.type === 'text' && typeof block['text'] !== 'string') {
+              context.addIssue({
+                code: 'custom',
+                path: ['content', index, 'text'],
+                message: 'System text blocks require string text',
+              });
+            }
+          });
+        }),
+    ),
+    stream: z.boolean().optional(),
+  })
+  .passthrough();
+
+/**
+ * Terminal decision for a parsed Responses JSON body, shared with the stream
+ * and forced-SSE paths through `classifyResponsesTerminal`. `undefined` keeps
+ * the existing success handling (status `completed` or missing).
+ */
+function classifyResponsesJsonTerminal(
+  body: unknown,
+): ResponsesTerminalOutcome | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const { status, output } = body as { status?: unknown; output?: unknown };
+  if (status === 'failed') {
+    return classifyResponsesTerminal('response.failed', body, {
+      hadToolUse: false,
+    });
+  }
+  if (status !== 'incomplete') return undefined;
+  const calls = (Array.isArray(output) ? output : []).filter(
+    (item: unknown): item is { arguments?: unknown } =>
+      typeof item === 'object' &&
+      item !== null &&
+      (item as { type?: unknown }).type === 'function_call',
+  );
+  return classifyResponsesTerminal('response.incomplete', body, {
+    hadToolUse: calls.length > 0,
+    toolArgs: calls.map((call) => call.arguments),
+  });
 }
 
 export interface ProxyPhaseTimingRecord {
@@ -76,8 +171,16 @@ export interface ProxyPhaseTimingRecord {
   upstreamResponseAt?: number;
   firstByteAt?: number;
   finishedAt: number;
-  status: 'success' | 'retry' | 'authentication-error' | 'rate-limited' |
-    'upstream-error' | 'invalid-response' | 'timeout' | 'network-error' | 'cancelled';
+  status:
+    | 'success'
+    | 'retry'
+    | 'authentication-error'
+    | 'rate-limited'
+    | 'upstream-error'
+    | 'invalid-response'
+    | 'timeout'
+    | 'network-error'
+    | 'cancelled';
   requestBytes: number;
   responseBytes: number;
   terminalInputTokens?: number;
@@ -96,14 +199,20 @@ interface RequestTimingContext {
   requestParsedAt: number;
 }
 
+/** Why a per-request protocol lookup refused a model. */
+export type UnroutedModelOutcome = 'not-listed' | 'catalog-unavailable';
+
 export abstract class TranslationProxyBase implements ITranslationProxy {
   private server: http.Server | null = null;
   private port: number | null = null;
   private requestCounter = 0;
   private inFlightAttempts = 0;
 
-  /** Log prefix derived from config name, e.g. '[CopilotProxy]' */
+  /** Log prefix derived from config name, e.g. '[OpenRouterProxy]' */
   private readonly logPrefix: string;
+
+  /** Opaque per-instance id for quota observations (`ProviderQuotaContext.sourceId`). */
+  private readonly quotaSourceId = randomUUID();
 
   constructor(
     protected readonly logger: Logger,
@@ -117,7 +226,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   }
 
   /**
-   * Get the upstream API base URL (e.g., 'https://api.githubcopilot.com').
+   * Get the upstream API base URL.
    * Called on each request to allow dynamic endpoint resolution.
    */
   protected abstract getApiEndpoint(): Promise<string>;
@@ -136,10 +245,14 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   protected abstract onAuthFailure(): Promise<boolean>;
 
   /**
-   * Get the static list of models supported by this provider.
-   * Used for the /v1/models endpoint response.
+   * Models this proxy itself lists on `GET /v1/models`. Empty by default: the
+   * model picker reads each vendor's live list, never this route. Only a
+   * proxy whose list is user configuration (custom OpenAI-compatible entries)
+   * overrides it.
    */
-  protected abstract getStaticModels(): Array<{ id: string }>;
+  protected getListedModels(): Array<{ id: string }> {
+    return [];
+  }
 
   /** Kept overridable only so timing tests do not wait ten minutes. */
   protected getUpstreamTimeoutMs(): number {
@@ -166,6 +279,46 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   protected abstract getProviderId(): string;
 
   /**
+   * The quota owner whose credential serves this request, given the headers
+   * `getHeaders()` returned for it; `null` when the identity is unavailable.
+   *
+   * The default owns the credential the request carries, through the shared
+   * resolver functions (no parsing or hashing here). A subclass whose bearer
+   * is not an identity (an OAuth token that rotates) overrides this.
+   */
+  protected resolveQuotaOwnerKey(
+    headers: Record<string, string>,
+  ): Promise<string | null> {
+    const credential = credentialFromHeaders(headers);
+    return Promise.resolve(
+      credential === null
+        ? null
+        : credentialOwnerKey(this.getProviderId(), credential),
+    );
+  }
+
+  /**
+   * {@link resolveQuotaOwnerKey} for the response path: a throw or rejection
+   * becomes `null`, so the evidence is unattributed and the response unchanged.
+   */
+  private async quotaOwnerKeyFor(
+    headers: Record<string, string>,
+  ): Promise<string | null> {
+    try {
+      return await this.resolveQuotaOwnerKey(headers);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at debug; the owner key is unknown
+      // (null) and the request still goes through.
+      this.logger.debug(
+        `${this.logPrefix} Could not resolve the quota owner: ${
+          error instanceof Error ? error.name : typeof error
+        }`,
+      );
+      return null;
+    }
+  }
+
+  /**
    * Record the upstream's verdict against {@link providerQuotaStore}.
    *
    * Wrapped because it is a pure SIDE EFFECT on the response path: a subclass
@@ -176,14 +329,20 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   private noteUpstreamQuota(
     rateLimited: boolean,
     retryAfter?: string | string[],
+    ctx?: ProviderQuotaContext,
   ): void {
     try {
       const providerId = this.getProviderId();
       if (!providerId) return;
       if (rateLimited) {
-        providerQuotaStore.recordRateLimit(providerId, retryAfter);
+        providerQuotaStore.recordRateLimit(
+          providerId,
+          retryAfter,
+          undefined,
+          ctx,
+        );
       } else {
-        providerQuotaStore.recordSuccess(providerId);
+        providerQuotaStore.recordSuccess(providerId, ctx);
       }
     } catch (error: unknown) {
       this.logger.debug(
@@ -311,7 +470,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       return;
     }
     if (url === '/v1/models' && method === 'GET') {
-      const models = this.getStaticModels().map((m) => ({
+      const models = this.getListedModels().map((m) => ({
         id: m.id,
         object: 'model' as const,
         created: 0,
@@ -332,25 +491,44 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     );
   }
 
-  /**
-   * Handle POST /v1/messages:
-   * 1. Parse Anthropic request body
-   * 2. Determine API endpoint (Chat Completions vs Responses API)
-   * 3. Translate to appropriate OpenAI format
-   * 4. Forward to upstream API with auth headers
-   * 5. Translate response back to Anthropic format
-   */
+  /** Native messages branch before translation so provider-specific fields survive. */
   private async handleMessages(
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
     const requestReceivedAt = this.timing.now();
     const requestId = this.generateRequestId();
-    let anthropicRequest: AnthropicMessagesRequest;
+    let body: string;
+    let envelope: z.infer<typeof messagesEnvelopeSchema>;
     try {
-      const body = await readBody(req);
-      anthropicRequest = JSON.parse(body);
-    } catch (err) {
+      body = await readBody(req);
+      const parsed: unknown = JSON.parse(body);
+      const result = messagesEnvelopeSchema.safeParse(parsed);
+      if (!result.success) {
+        // Only schema field names leave this boundary, never issue messages,
+        // received values, or request content. Omit array indices as well.
+        const fields = [
+          ...new Set(
+            result.error.issues.map(
+              (issue) =>
+                issue.path
+                  .filter((part) => typeof part === 'string')
+                  .join('.') || 'body',
+            ),
+          ),
+        ];
+        sendErrorResponse(
+          res,
+          400,
+          'invalid_request_error',
+          `Invalid Messages request: invalid fields: ${fields.join(', ')}`,
+        );
+        return;
+      }
+      envelope = result.data;
+    } catch (err: unknown) {
+      // degradation-audit: reported - returned to the HTTP client as a 400
+      // (invalid JSON) or 413 (body too large) invalid_request_error.
       const message =
         err instanceof Error && err.message.includes('exceeds')
           ? err.message
@@ -360,36 +538,120 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       sendErrorResponse(res, status, 'invalid_request_error', message);
       return;
     }
-    anthropicRequest.model = this.normalizeModelId(anthropicRequest.model);
+    const suppliedModel = envelope.model;
+    envelope.model = await this.resolveRequestModelId(suppliedModel);
     const requestTiming: RequestTimingContext = {
       requestReceivedAt,
       requestParsedAt: this.timing.now(),
     };
 
-    const useResponsesApi = this.shouldUseResponsesApi(anthropicRequest.model);
+    const resolution = await this.resolveUpstreamProtocolForRequest(
+      envelope.model,
+    );
+    if (
+      resolution === undefined ||
+      resolution === 'not-listed' ||
+      resolution === 'catalog-unavailable'
+    ) {
+      sendErrorResponse(
+        res,
+        400,
+        'invalid_request_error',
+        this.getUnsupportedModelMessage(envelope.model, resolution),
+      );
+      return;
+    }
+    const protocol = resolution;
 
     this.logger.debug(
-      `${this.logPrefix} [${requestId}] Translating request for model: ${anthropicRequest.model}, ` +
-        `stream: ${!!anthropicRequest.stream}, messages: ${
-          anthropicRequest.messages?.length ?? 0
-        }, api: ${useResponsesApi ? 'responses' : 'completions'}`,
+      `${this.logPrefix} [${requestId}] Forwarding request for model: ${envelope.model}, ` +
+        `stream: ${!!envelope.stream}, messages: ${envelope.messages.length}, api: ${protocol}`,
     );
 
-    if (useResponsesApi) {
-      const responsesRequest = translateAnthropicToResponses(anthropicRequest, {
-        modelPrefix: this.config.modelPrefix,
-      });
+    if (protocol === 'messages') {
+      const version = req.headers['anthropic-version'];
+      if (typeof version !== 'string' || !version.trim()) {
+        sendErrorResponse(
+          res,
+          400,
+          'invalid_request_error',
+          'Native Messages requires the anthropic-version header',
+        );
+        return;
+      }
+      const protocolHeaders: Record<string, string> = {
+        'anthropic-version': version,
+      };
+      const beta = req.headers['anthropic-beta'];
+      if (typeof beta === 'string') protocolHeaders['anthropic-beta'] = beta;
+      // Keep concrete-model bytes intact; alias normalization changes only model.
+      const nativeBody =
+        suppliedModel === envelope.model
+          ? body
+          : JSON.stringify({
+              ...(JSON.parse(body) as Record<string, unknown>),
+              model: envelope.model,
+            });
+      try {
+        await this.forwardToMessagesApi(
+          nativeBody,
+          envelope,
+          protocolHeaders,
+          res,
+          requestId,
+          false,
+          requestTiming,
+        );
+      } catch (error: unknown) {
+        this.logger.error(
+          `${this.logPrefix} [${requestId}] Native forwarding failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        if (!res.headersSent) {
+          sendErrorResponse(
+            res,
+            500,
+            'api_error',
+            `Failed to communicate with ${this.config.name} API`,
+          );
+        } else {
+          res.destroy();
+        }
+      }
+      return;
+    }
+
+    const anthropicRequest = envelope as AnthropicMessagesRequest;
+    if (protocol === 'responses') {
+      let guarded: GuardedResponsesRequest;
+      try {
+        guarded = guardResponsesToolNames(
+          translateAnthropicToResponses(anthropicRequest, {
+            modelPrefix: this.config.modelPrefix,
+          }),
+        );
+      } catch (error: unknown) {
+        if (!(error instanceof ResponsesToolNameCollisionError)) throw error;
+        // Two tools would reach the upstream under one name: reject before
+        // any upstream call rather than route a call to the wrong tool.
+        sendErrorResponse(res, 400, 'invalid_request_error', error.message);
+        return;
+      }
+      // Decided once here, so the 401 retry resends this same request.
+      const responsesRequest = this.supportsResponsesToolOutputImages()
+        ? guarded.request
+        : downgradeToolOutputImages(guarded.request);
 
       try {
         await this.forwardToResponsesApi(
           responsesRequest,
+          guarded.toOriginalName,
           anthropicRequest,
           res,
           requestId,
           false,
           requestTiming,
         );
-      } catch (error) {
+      } catch (error: unknown) {
         if (!res.headersSent) {
           this.logger.error(
             `${
@@ -420,7 +682,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           false,
           requestTiming,
         );
-      } catch (error) {
+      } catch (error: unknown) {
         if (!res.headersSent) {
           this.logger.error(
             `${this.logPrefix} [${requestId}] Forward failed: ${
@@ -448,17 +710,127 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   }
 
   /**
-   * Determine whether a model should use the Responses API (/responses)
-   * instead of Chat Completions (/chat/completions).
-   *
-   * Default: returns false (Chat Completions only).
-   * Subclasses that support dual-endpoint routing should override.
+   * A provider can refuse a model without opening an upstream connection.
+   * Existing OpenAI-compatible gateways default to Chat Completions.
    */
-  protected shouldUseResponsesApi(_modelId: string): boolean {
-    return false;
+  protected resolveUpstreamProtocol(
+    _modelId: string,
+  ): 'messages' | 'chat/completions' | 'responses' | undefined {
+    return 'chat/completions';
+  }
+
+  /**
+   * The model id forwarded upstream for the id the client sent. Async so a
+   * provider can resolve tier aliases against its live catalog. Default: the
+   * synchronous {@link normalizeModelId}.
+   */
+  protected async resolveRequestModelId(modelId: string): Promise<string> {
+    return this.normalizeModelId(modelId);
+  }
+
+  /**
+   * Per-request protocol. `undefined`, `'not-listed'` and
+   * `'catalog-unavailable'` refuse the request with a 400 worded by
+   * {@link getUnsupportedModelMessage}; the last two say why.
+   */
+  protected async resolveUpstreamProtocolForRequest(
+    modelId: string,
+  ): Promise<
+    | 'messages'
+    | 'chat/completions'
+    | 'responses'
+    | UnroutedModelOutcome
+    | undefined
+  > {
+    return this.resolveUpstreamProtocol(modelId);
+  }
+
+  /** The 400 text for a model this proxy will not route. */
+  protected getUnsupportedModelMessage(
+    modelId: string,
+    _outcome?: UnroutedModelOutcome,
+  ): string {
+    return `Model '${modelId}' is not supported by ${this.config.name}.`;
+  }
+
+  protected getAuthFailureMessage(): string {
+    return `${this.config.name} token refresh failed. Please re-authenticate.`;
+  }
+
+  protected getUpstreamErrorMessage(status: number, body: string): string {
+    return `${this.config.name} API error (${status}): ${body.substring(0, 200)}`;
+  }
+
+  private async forwardToMessagesApi(
+    requestBody: string,
+    originalRequest: Pick<AnthropicMessagesRequest, 'model' | 'stream'>,
+    protocolHeaders: Record<string, string>,
+    res: http.ServerResponse,
+    requestId: string,
+    isRetry: boolean,
+    timing: RequestTimingContext,
+  ): Promise<void> {
+    return this.forwardToApi({
+      requestBody,
+      originalRequest,
+      protocolHeaders,
+      path: this.config.messagesPath ?? '/messages',
+      res,
+      requestId,
+      isRetry,
+      timing,
+      apiLabel: 'Messages API',
+      onStreamingSuccess: (upstream, client) =>
+        this.relayNativeResponse(upstream, client),
+      onNonStreamingSuccess: (upstream, client) =>
+        this.relayNativeResponse(upstream, client),
+      retryFn: (retry) =>
+        this.forwardToMessagesApi(
+          requestBody,
+          originalRequest,
+          protocolHeaders,
+          res,
+          requestId,
+          retry,
+          timing,
+        ),
+    });
+  }
+
+  /** pipe preserves bytes and applies backpressure to both JSON and SSE. */
+  private relayNativeResponse(
+    upstream: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const headers: http.OutgoingHttpHeaders = {};
+      for (const name of ['content-type', 'cache-control', 'request-id']) {
+        const value = upstream.headers[name];
+        if (value !== undefined) headers[name] = value;
+      }
+      upstream.once('error', reject);
+      upstream.once('close', () => {
+        if (!upstream.complete)
+          reject(
+            new Error('Native upstream response closed before completion'),
+          );
+      });
+      upstream.once('end', resolve);
+      res.writeHead(upstream.statusCode ?? 200, headers);
+      upstream.pipe(res);
+    });
   }
 
   protected requiresResponsesStream(_target: URL): boolean {
+    return false;
+  }
+
+  /**
+   * Whether the upstream accepts an array `function_call_output.output` with
+   * `input_image` parts. Default `false`: images become text placeholders
+   * until a provider opts in with wire-format evidence.
+   */
+  protected supportsResponsesToolOutputImages(): boolean {
     return false;
   }
 
@@ -502,9 +874,13 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   /**
    * Forward a Responses API request to the upstream API.
    * Delegates to the shared `forwardToApi()` with responses-specific handlers.
+   *
+   * @param toOriginalName - Reverse map of `guardResponsesToolNames`; every
+   *   handler applies it so upstream aliases never reach the SDK.
    */
   private async forwardToResponsesApi(
     responsesRequest: OpenAIResponsesRequest,
+    toOriginalName: (upstream: string) => string,
     originalRequest: AnthropicMessagesRequest,
     res: http.ServerResponse,
     requestId: string,
@@ -513,11 +889,15 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   ): Promise<void> {
     const responsesPath = this.config.responsesPath ?? '/responses';
     const endpoint = await this.getApiEndpoint();
-    const forceStream = this.requiresResponsesStream(buildUpstreamUrl(endpoint, responsesPath));
+    const forceStream = this.requiresResponsesStream(
+      buildUpstreamUrl(endpoint, responsesPath),
+    );
 
     return this.forwardToApi({
       endpoint,
-      requestBody: JSON.stringify(forceStream ? { ...responsesRequest, stream: true } : responsesRequest),
+      requestBody: JSON.stringify(
+        forceStream ? { ...responsesRequest, stream: true } : responsesRequest,
+      ),
       path: responsesPath,
       originalRequest,
       res,
@@ -525,7 +905,15 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       isRetry,
       timing,
       apiLabel: 'Responses API',
-      onStreamingSuccess: (proxyRes, clientRes, model, reqId, onUsage, onTranslationError) =>
+      streamingOwnsUpstreamFailure: true,
+      onStreamingSuccess: (
+        proxyRes,
+        clientRes,
+        model,
+        reqId,
+        onUsage,
+        onTranslationError,
+      ) =>
         this.handleResponsesStreamingResponse(
           proxyRes,
           clientRes,
@@ -533,30 +921,66 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           reqId,
           onUsage,
           onTranslationError,
+          toOriginalName,
         ),
-      onNonStreamingSuccess: async (proxyRes, clientRes, model, reqId, onUsage, onTranslationError) => {
+      onNonStreamingSuccess: async (
+        proxyRes,
+        clientRes,
+        model,
+        reqId,
+        onUsage,
+        onTranslationError,
+      ) => {
         if (forceStream) {
           try {
             const response = await collectResponsesStream(
-              proxyRes, clientRes, model, reqId, onUsage,
+              proxyRes,
+              clientRes,
+              model,
+              reqId,
+              onUsage,
+              toOriginalName,
             );
             if (!clientRes.destroyed) sendJson(clientRes, 200, response);
           } catch (error: unknown) {
             onTranslationError();
             if (!(error instanceof ResponsesStreamError)) throw error;
             if (!clientRes.destroyed) {
-              sendErrorResponse(clientRes, 502, 'api_error', `${error.code}: ${error.message}`);
+              // Classified upstream terminals carry their own status/type
+              // (e.g. 400 prompt-too-long); everything else stays 502.
+              if (error.mapping) {
+                sendErrorResponse(
+                  clientRes,
+                  error.mapping.status,
+                  error.mapping.type,
+                  error.mapping.message,
+                );
+              } else {
+                sendErrorResponse(
+                  clientRes,
+                  502,
+                  'api_error',
+                  `${error.code}: ${error.message}`,
+                );
+              }
             }
           }
         } else {
           await this.handleResponsesNonStreamingResponse(
-            proxyRes, clientRes, model, reqId, onUsage, onTranslationError,
+            proxyRes,
+            clientRes,
+            model,
+            reqId,
+            onUsage,
+            onTranslationError,
+            toOriginalName,
           );
         }
       },
       retryFn: (retry) =>
         this.forwardToResponsesApi(
           responsesRequest,
+          toOriginalName,
           originalRequest,
           res,
           requestId,
@@ -567,15 +991,16 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   }
 
   /**
-   * Shared forwarding logic for both Chat Completions and Responses API paths.
+   * Shared forwarding lifecycle for native Messages, Chat and Responses.
    * Handles auth, 401 retry, 429 rate limit, error status codes, timeout,
    * and dispatches to the appropriate streaming/non-streaming success handler.
    */
   private async forwardToApi(params: {
     requestBody: string;
+    protocolHeaders?: Record<string, string>;
     endpoint?: string;
     path: string;
-    originalRequest: AnthropicMessagesRequest;
+    originalRequest: Pick<AnthropicMessagesRequest, 'model' | 'stream'>;
     res: http.ServerResponse;
     requestId: string;
     isRetry: boolean;
@@ -587,7 +1012,14 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       requestId: string,
       onUsage: (usage: ReturnType<typeof translateResponsesUsage>) => void,
       onTranslationError: () => void,
-    ) => void;
+    ) => void | Promise<void>;
+    /**
+     * The streaming handler writes its own terminal on upstream failure
+     * (socket error, abort, timeout) and resolves once `res` is ended, so the
+     * shared lifecycle must not destroy an already-open downstream. Before
+     * the handler has sent headers, that terminal is a plain HTTP error.
+     */
+    streamingOwnsUpstreamFailure?: boolean;
     onNonStreamingSuccess: (
       proxyRes: http.IncomingMessage,
       res: http.ServerResponse,
@@ -613,22 +1045,23 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       timing,
     } = params;
     const retryOrdinal = isRetry ? 1 : 0;
-    const timingRecord: Omit<ProxyPhaseTimingRecord, 'finishedAt' | 'status'> = {
-      requestId,
-      attemptId: `${requestId}:${retryOrdinal}`,
-      providerId: this.getProviderId(),
-      modelId: originalRequest.model,
-      retryOrdinal,
-      stream: !!originalRequest.stream,
-      requestCorrelation: 'exact',
-      compactionCorrelation: 'inexact',
-      requestReceivedAt: timing.requestReceivedAt,
-      requestParsedAt: timing.requestParsedAt,
-      attemptStartedAt: this.timing.now(),
-      requestBytes: Buffer.byteLength(requestBody),
-      responseBytes: 0,
-      overlapCount: this.inFlightAttempts,
-    };
+    const timingRecord: Omit<ProxyPhaseTimingRecord, 'finishedAt' | 'status'> =
+      {
+        requestId,
+        attemptId: `${requestId}:${retryOrdinal}`,
+        providerId: this.getProviderId(),
+        modelId: originalRequest.model,
+        retryOrdinal,
+        stream: !!originalRequest.stream,
+        requestCorrelation: 'exact',
+        compactionCorrelation: 'inexact',
+        requestReceivedAt: timing.requestReceivedAt,
+        requestParsedAt: timing.requestParsedAt,
+        attemptStartedAt: this.timing.now(),
+        requestBytes: Buffer.byteLength(requestBody),
+        responseBytes: 0,
+        overlapCount: this.inFlightAttempts,
+      };
     this.inFlightAttempts++;
     let timingFinished = false;
     const finishTiming = (status: ProxyPhaseTimingRecord['status']) => {
@@ -639,7 +1072,9 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       this.timing.record(record);
       this.logger.debug(`${this.logPrefix} proxy phase timing`, record);
     };
-    const captureUsage = (usage: ReturnType<typeof translateResponsesUsage>) => {
+    const captureUsage = (
+      usage: ReturnType<typeof translateResponsesUsage>,
+    ) => {
       timingRecord.terminalInputTokens = usage.input_tokens;
       timingRecord.terminalOutputTokens = usage.output_tokens;
       if (usage.cache_read_input_tokens !== undefined) {
@@ -650,6 +1085,8 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     try {
       headers = await this.getHeaders();
     } catch (error) {
+      // degradation-audit: reported - returned to the HTTP client as a 401
+      // authentication_error and recorded in the phase timing.
       finishTiming('authentication-error');
       sendErrorResponse(
         res,
@@ -661,9 +1098,11 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       );
       return;
     }
+    // Resolved once per attempt from the headers actually sent; never throws.
+    const quotaOwnerKey = await this.quotaOwnerKeyFor(headers);
     let apiEndpoint: string;
     try {
-      apiEndpoint = params.endpoint ?? await this.getApiEndpoint();
+      apiEndpoint = params.endpoint ?? (await this.getApiEndpoint());
     } catch (error: unknown) {
       finishTiming('network-error');
       throw error;
@@ -675,6 +1114,37 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     );
 
     return new Promise<void>((resolve, reject) => {
+      // Set once a streaming handler that owns upstream-failure termination
+      // is running (see `streamingOwnsUpstreamFailure`).
+      let streamingHandlerOwnsFailure = false;
+      // Time-to-headers bound for an owning streaming handler. It reuses the
+      // upstream timeout budget (production 10 min, enough for long reasoning)
+      // and answers exactly like the socket-idle timeout below.
+      let headerDeadline: ReturnType<typeof setTimeout> | undefined;
+      const clearHeaderDeadline = () => {
+        if (headerDeadline !== undefined) clearTimeout(headerDeadline);
+        headerDeadline = undefined;
+      };
+      const armHeaderDeadline = () => {
+        headerDeadline = setTimeout(() => {
+          headerDeadline = undefined;
+          if (res.headersSent || res.writableEnded || res.destroyed) return;
+          finishTiming('timeout');
+          this.logger.error(
+            `${this.logPrefix} [${requestId}] ${apiLabel} sent no client-visible output before the header deadline`,
+          );
+          sendErrorResponse(
+            res,
+            504,
+            'api_error',
+            `${this.config.name} API request timed out`,
+          );
+          // The handler sees the destroyed upstream; `res` is already ended,
+          // so it writes nothing more and settles.
+          proxyReq.destroy();
+          resolve();
+        }, this.getUpstreamTimeoutMs());
+      };
       const requestFn =
         targetUrl.protocol === 'http:' ? http.request : https.request;
       const proxyReq = requestFn(
@@ -683,11 +1153,29 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           method: 'POST',
           timeout: this.getUpstreamTimeoutMs(), // production default remains 10 minutes
           headers: {
+            ...params.protocolHeaders,
             ...headers,
             'Content-Length': Buffer.byteLength(requestBody).toString(),
           },
         },
         (proxyRes) => {
+          const failResponse = (error: unknown) => {
+            // An owning streaming handler ends `res` with its own terminal and
+            // then settles this promise through `complete`.
+            if (streamingHandlerOwnsFailure) return;
+            clearHeaderDeadline();
+            finishTiming('invalid-response');
+            if (res.headersSent) res.destroy();
+            proxyRes.destroy();
+            reject(error);
+          };
+          proxyRes.once('error', failResponse);
+          proxyRes.once('close', () => {
+            if (!proxyRes.complete)
+              failResponse(
+                new Error('Upstream response closed before completion'),
+              );
+          });
           timingRecord.upstreamResponseAt = this.timing.now();
           proxyRes.on('data', (chunk: Buffer | string) => {
             timingRecord.firstByteAt ??= this.timing.now();
@@ -705,13 +1193,15 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             this.onAuthFailure()
               .then((success) => {
                 if (success) {
+                  // degradation-audit: reported - the rejection goes to the outer
+                  // promise's reject, so the awaiting proxy request fails with it.
                   retryFn(true).then(resolve).catch(reject);
                 } else {
                   sendErrorResponse(
                     res,
                     401,
                     'authentication_error',
-                    `${this.config.name} token refresh failed. Please re-authenticate.`,
+                    this.getAuthFailureMessage(),
                   );
                   resolve();
                 }
@@ -744,7 +1234,12 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             // resolver gates on. The response below is untouched: status,
             // headers, body and message are byte-identical to before this call
             // existed — this is a side effect and nothing else.
-            this.noteUpstreamQuota(true, retryAfter);
+            this.noteUpstreamQuota(true, retryAfter, {
+              ownerKey: quotaOwnerKey,
+              model: originalRequest.model,
+              statusCode,
+              sourceId: this.quotaSourceId,
+            });
             const headers: Record<string, string> = {};
             if (retryAfter) {
               headers['retry-after'] = retryAfter;
@@ -766,22 +1261,31 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             proxyRes.on('end', () => {
               finishTiming('upstream-error');
               const errorBody = Buffer.concat(chunks).toString('utf8');
-              this.logger.error(
-                `${this.logPrefix} [${requestId}] ${
-                  this.config.name
-                } ${apiLabel} error ${statusCode}: ${errorBody.substring(
-                  0,
-                  500,
-                )}`,
-              );
-              sendErrorResponse(
-                res,
+              // Context overflow becomes the prompt-too-long contract the
+              // SDK CLI compacts and retries on. The mapping and this log
+              // line carry no upstream text; other bodies keep the legacy path.
+              const overflow = classifyUpstreamHttpError(statusCode, errorBody);
+              if (overflow) {
+                this.logger.warn(
+                  `${this.logPrefix} [${requestId}] upstream ${statusCode} classified as context overflow`,
+                );
+                sendErrorResponse(
+                  res,
+                  overflow.status,
+                  overflow.type,
+                  overflow.message,
+                );
+                resolve();
+                return;
+              }
+              const errorMessage = this.getUpstreamErrorMessage(
                 statusCode,
-                'api_error',
-                `${
-                  this.config.name
-                } API error (${statusCode}): ${errorBody.substring(0, 200)}`,
+                errorBody,
               );
+              this.logger.error(
+                `${this.logPrefix} [${requestId}] ${errorMessage}`,
+              );
+              sendErrorResponse(res, statusCode, 'api_error', errorMessage);
               resolve();
             });
             return;
@@ -790,44 +1294,65 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           // this provider is stale. Clearing HERE rather than only on expiry is
           // what lets a subscription that refilled early be used immediately;
           // waiting out the full cooldown would gate a provider that works.
-          this.noteUpstreamQuota(false);
-          if (originalRequest.stream) {
-            let translationFailed = false;
-            onStreamingSuccess(
-              proxyRes, res, originalRequest.model, requestId, captureUsage,
-              () => { translationFailed = true; },
-            );
-            proxyRes.on('end', () => {
-              finishTiming(translationFailed ? 'invalid-response' : 'success');
-              resolve();
-            });
-            proxyRes.on('error', (err) => {
-              finishTiming('network-error');
-              reject(err);
-            });
-          } else {
-            let translationFailed = false;
-            onNonStreamingSuccess(
+          this.noteUpstreamQuota(false, undefined, {
+            ownerKey: quotaOwnerKey,
+            model: originalRequest.model,
+            statusCode,
+            sourceId: this.quotaSourceId,
+          });
+          let translationFailed = false;
+          const complete = () => {
+            clearHeaderDeadline();
+            finishTiming(translationFailed ? 'invalid-response' : 'success');
+            // An owning streaming handler can settle before upstream EOF (an
+            // error-first HTTP answer). Timing is recorded above; release the
+            // upstream now so no answered attempt keeps a connection open.
+            if (streamingHandlerOwnsFailure && !proxyRes.complete) {
+              proxyRes.destroy();
+            }
+            resolve();
+          };
+          try {
+            const handler = originalRequest.stream
+              ? onStreamingSuccess
+              : onNonStreamingSuccess;
+            const completion = handler(
               proxyRes,
               res,
               originalRequest.model,
               requestId,
               captureUsage,
-              () => { translationFailed = true; },
-            )
-              .then(() => {
-                finishTiming(translationFailed ? 'invalid-response' : 'success');
-                resolve();
-              })
-              .catch((error: unknown) => {
-                finishTiming('invalid-response');
-                reject(error);
+              () => {
+                translationFailed = true;
+              },
+            );
+            if (completion) {
+              // Taken only once the handler is running, so failures before it
+              // keep the shared path. An owning handler answers a failure
+              // before its headers with an HTTP error, never a destroyed socket.
+              streamingHandlerOwnsFailure =
+                !!originalRequest.stream &&
+                !!params.streamingOwnsUpstreamFailure;
+              // The owning handler defers its headers until client-visible
+              // output. Upstream heartbeats keep the socket-idle timeout
+              // alive, so bound the wait for headers separately.
+              if (streamingHandlerOwnsFailure) armHeaderDeadline();
+              // degradation-audit: reported - failResponse destroys the streams and rejects the enclosing request promise; the forwarding boundary logs and sends an error response.
+              completion.then(complete).catch((error: unknown) => {
+                streamingHandlerOwnsFailure = false;
+                failResponse(error);
               });
+            } else {
+              proxyRes.once('end', complete);
+            }
+          } catch (error: unknown) {
+            failResponse(error);
           }
         },
       );
 
       proxyReq.on('timeout', () => {
+        clearHeaderDeadline();
         finishTiming('timeout');
         this.logger.error(
           `${this.logPrefix} [${requestId}] ${apiLabel} request timed out after 600s`,
@@ -840,6 +1365,10 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             'api_error',
             `${this.config.name} API request timed out`,
           );
+        } else if (!streamingHandlerOwnsFailure) {
+          // An owning streaming handler sees the destroyed upstream and ends
+          // `res` with its terminal error instead.
+          res.destroy();
         }
         resolve();
       });
@@ -853,12 +1382,21 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       });
 
       const cancel = () => {
+        // A close after the proxy's own `res.end()` is not a cancellation:
+        // Node emits it on the next tick, possibly before the ending path's
+        // promise job records its terminal. Every path that ends `res`
+        // records its own status and settles this promise.
+        if (res.writableEnded) return;
+        clearHeaderDeadline();
         finishTiming('cancelled');
-        if (!res.writableEnded) proxyReq.destroy();
+        proxyReq.destroy();
         resolve();
       };
       res.once('close', cancel);
-      proxyReq.once('close', () => res.off('close', cancel));
+      proxyReq.once('close', () => {
+        clearHeaderDeadline();
+        res.off('close', cancel);
+      });
       if (res.destroyed) {
         finishTiming('cancelled');
         proxyReq.destroy();
@@ -873,6 +1411,19 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   /**
    * Handle a streaming response from the upstream Responses API.
    * Reads Responses SSE events, translates to Anthropic SSE, and writes to client.
+   *
+   * The 200 SSE headers and `message_start` wait for the first client-visible
+   * output (a content block or a successful terminal). An error terminal that
+   * comes first (failed, standalone error, incomplete-as-error, truncation,
+   * upstream socket error) is answered as a plain HTTP error with the same
+   * status, type and message as the non-streaming paths: the SDK CLI compacts
+   * on an HTTP 400 prompt-too-long but retries an SSE `error`. Once output
+   * was sent, a later error is the stream's single SSE `error` terminal.
+   *
+   * Owns the response's terminal: clean EOF, upstream socket error, abort and
+   * timeout all end `res` after exactly one terminal (unless the client
+   * already disconnected, or the shared lifecycle already answered with its
+   * pre-header timeout). Resolves once `res` is ended; never rejects.
    */
   private handleResponsesStreamingResponse(
     proxyRes: http.IncomingMessage,
@@ -881,41 +1432,87 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     requestId: string,
     onUsage: (usage: ReturnType<typeof translateResponsesUsage>) => void,
     onTranslationError: () => void,
-  ): void {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'Transfer-Encoding': 'chunked',
-    });
-
+    toOriginalName: (upstream: string) => string,
+  ): Promise<void> {
     const translator = new ResponsesStreamTranslator(
-      model, requestId, onUsage, onTranslationError,
+      model,
+      requestId,
+      onUsage,
+      onTranslationError,
+      toOriginalName,
     );
-    res.write(translator.getInitialEvents());
+    let streamStarted = false;
 
-    proxyRes.setEncoding('utf8');
-
-    proxyRes.on('data', (chunk: string) => {
-      const events = translator.processChunk(chunk);
+    // A client that went away, or a response already answered, must not be
+    // written to.
+    const writeEvents = (events: readonly string[]) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!streamStarted) {
+        if (!translator.hasClientOutput()) {
+          // Nothing visible yet; the only possible event is an error-first
+          // terminal, which becomes the HTTP error response.
+          const error = translator.getTerminalError();
+          if (error && !res.headersSent) {
+            sendErrorResponse(res, error.status, error.type, error.message);
+          }
+          return;
+        }
+        streamStarted = true;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+          'Transfer-Encoding': 'chunked',
+        });
+        res.write(translator.getInitialEvents());
+      }
       for (const event of events) {
         res.write(event);
       }
-    });
+    };
 
-    proxyRes.on('end', () => {
-      if (!translator.isFinalized()) onTranslationError();
-      res.end();
-      this.logger.debug(
-        `${this.logPrefix} [${requestId}] Responses API streaming response complete`,
-      );
-    });
+    proxyRes.setEncoding('utf8');
 
-    proxyRes.on('error', (err) => {
-      this.logger.error(
-        `${this.logPrefix} [${requestId}] Responses API stream error: ${err.message}`,
-      );
-      res.end();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      // Both terminal writers are idempotent and flag the translation error
+      // for timing when they have to synthesise the terminal.
+      const finish = (events: readonly string[]) => {
+        if (settled) return;
+        settled = true;
+        writeEvents(events);
+        if (!res.writableEnded) res.end();
+        resolve();
+      };
+
+      proxyRes.on('data', (chunk: string) => {
+        writeEvents(translator.processChunk(chunk));
+        // An error-first HTTP answer ends `res` while the upstream may still
+        // be open: settle now so timing records the failure, not the close.
+        if (!streamStarted && res.writableEnded) finish([]);
+      });
+
+      proxyRes.once('end', () => {
+        // Clean EOF: flush a completed final frame, else one SSE error.
+        finish(translator.endOfStream());
+        this.logger.debug(
+          `${this.logPrefix} [${requestId}] Responses API streaming response complete`,
+        );
+      });
+
+      proxyRes.once('error', (err) => {
+        // After settling, the only upstream error is our own release of it.
+        if (settled) return;
+        this.logger.error(
+          `${this.logPrefix} [${requestId}] Responses API stream error: ${err.message}`,
+        );
+        finish(translator.terminateTruncated());
+      });
+
+      // Socket abort or timeout teardown: Node may close without an error.
+      proxyRes.once('close', () => {
+        if (!proxyRes.complete) finish(translator.terminateTruncated());
+      });
     });
   }
 
@@ -930,6 +1527,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     requestId: string,
     onUsage: (usage: ReturnType<typeof translateResponsesUsage>) => void,
     onTranslationError: () => void,
+    toOriginalName: (upstream: string) => string,
   ): Promise<void> {
     const chunks: Buffer[] = [];
 
@@ -939,6 +1537,20 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
         try {
           const body = Buffer.concat(chunks).toString('utf8');
           const responsesResponse = JSON.parse(body);
+          // Same terminal table as the stream and forced-SSE paths, decided
+          // before any content translation (no `{}` fabrication on truncation).
+          const terminal = classifyResponsesJsonTerminal(responsesResponse);
+          if (terminal?.kind === 'error') {
+            onTranslationError();
+            sendErrorResponse(
+              res,
+              terminal.mapping.status,
+              terminal.mapping.type,
+              terminal.mapping.message,
+            );
+            resolve();
+            return;
+          }
           const content: Array<Record<string, unknown>> = [];
           let stopReason = 'end_turn';
 
@@ -960,12 +1572,17 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
                   id:
                     outputItem.call_id ??
                     `toolu_${requestId}_${content.length}`,
-                  name: outputItem.name ?? '',
-                  input: safeJsonParse(outputItem.arguments ?? '{}'),
+                  name: toOriginalName(outputItem.name ?? ''),
+                  input: safeJsonParse(
+                    outputItem.arguments ?? '{}',
+                    this.logger,
+                  ),
                 });
               }
             }
           }
+
+          if (terminal) stopReason = terminal.stopReason;
 
           const usage = translateResponsesUsage(responsesResponse.usage);
           onUsage(usage);
@@ -1137,7 +1754,10 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
                 type: 'tool_use',
                 id: toolCall.id ?? `toolu_${requestId}_${content.length}`,
                 name: toolCall.function?.name ?? '',
-                input: safeJsonParse(toolCall.function?.arguments ?? '{}'),
+                input: safeJsonParse(
+                  toolCall.function?.arguments ?? '{}',
+                  this.logger,
+                ),
               });
             }
           }

@@ -1,16 +1,29 @@
 /**
- * Unit tests for SkillsSynthesisRpcHandlers — diagnostics + analyzeNow +
- * setTriggers + getTriggers (Batch B6, TASK_2026_126).
- *
- * Each new method covers: happy path, Zod invalid params, service throw.
- * Plus a dual-registration smoke test against ALLOWED_METHOD_PREFIXES.
+ * Unit tests for the retained Skill Synthesis RPC surface.
  */
 
 import 'reflect-metadata';
+
+// The provenance resolver injects the agent-generation origin store token; the
+// agent-generation barrel reaches workspace-intelligence, whose tree-sitter
+// loader evaluates `import.meta.url` at load time (unparseable under ts-jest's
+// CJS transform).
+jest.mock('@ptah-extension/workspace-intelligence', () => ({
+  ProjectType: { Node: 'node', General: 'general', Unknown: 'unknown' },
+  Framework: {},
+  MonorepoType: {},
+  FileType: {},
+  TreeSitterParserService: class TreeSitterParserServiceStub {},
+  WorkspaceAnalyzerService: class WorkspaceAnalyzerServiceStub {},
+  ProjectDetectorService: class ProjectDetectorServiceStub {},
+  FrameworkDetectorService: class FrameworkDetectorServiceStub {},
+  MonorepoDetectorService: class MonorepoDetectorServiceStub {},
+}));
+
 import * as fs from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { container } from 'tsyringe';
+import { container, type DependencyContainer } from 'tsyringe';
 import {
   TOKENS,
   RpcUserError,
@@ -18,26 +31,52 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   SKILL_SYNTHESIS_TOKENS,
+  SKILL_REPROPAGATION_TOKEN,
   USER_LAYER_MIRROR_SERVICE_TOKEN,
   ProposalNotFoundError,
-  SKILL_LANE_IDS,
-  SKILL_LANE_FIELDS,
-  SKILL_LANE_KEYS,
-  SKILL_LANE_DEFAULTS,
   SKILLS_ROOT_KEY,
   resolveSkillsRoot,
 } from '@ptah-extension/skill-synthesis';
-import {
-  PLATFORM_TOKENS,
-  FILE_BASED_SETTINGS_KEYS,
-  FILE_BASED_SETTINGS_DEFAULTS,
-  isFileBasedSettingKey,
-} from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   createMockWorkspaceProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
+import {
+  AgentSyncGate,
+  HARNESS_SYNC_TOKENS,
+  HarnessStateStore,
+  ManagedManifestStore,
+  harnessStatePath,
+  resolveHarnessWorkspaceRoot,
+  type AgentConsentReader,
+} from '@ptah-extension/harness-sync';
+import type {
+  QuarantinedAgentsListing,
+  QuarantineRestoreResult,
+} from '@ptah-extension/agent-generation';
+import {
+  AGENT_MODEL_SETTINGS_KEY,
+  AgentModelSettings,
+  SETTINGS_TOKENS,
+  WorkspaceScopeResolver,
+  type ISettingsStore,
+} from '@ptah-extension/settings-core';
+import type {
+  AgentModelEntry,
+  AgentModelProvider,
+} from '@ptah-extension/shared';
+import { CliModelListService } from '../services/cli-model-list.service';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { AGENT_GENERATION_TOKENS } from '@ptah-extension/agent-generation';
 import { SkillsSynthesisRpcHandlers } from './skills-synthesis-rpc.handlers';
+
+/**
+ * The agent scope the handler addresses for the default folder: the harness
+ * root of `/workspace/project` (B13, 2.5). Absolute, so on Windows it carries
+ * the drive letter.
+ */
+const SCOPE = resolveHarnessWorkspaceRoot('/workspace/project');
 
 function makeLogger() {
   return {
@@ -69,25 +108,19 @@ function makeSentry() {
   return { captureException: jest.fn() };
 }
 
-function makeSynthesis() {
-  return {
-    analyzeSession: jest.fn(),
-    readSettings: jest.fn().mockReturnValue({}),
-    promote: jest.fn(),
-    promoteBulk: jest.fn().mockResolvedValue([]),
-    reject: jest.fn(),
-  };
-}
-
 function makeStore() {
   return {
     findById: jest.fn(),
     listByStatus: jest.fn().mockReturnValue([]),
-    listInvocations: jest.fn().mockReturnValue([]),
+    listInvocationEvents: jest.fn().mockReturnValue([]),
     getStats: jest.fn().mockReturnValue({
       candidates: 4,
       promoted: 2,
       rejected: 1,
+      active: 2,
+      dormant: 0,
+      merged: 0,
+      retired: 0,
       invocations: 7,
     }),
     getInvocationStats: jest.fn().mockReturnValue({
@@ -136,6 +169,8 @@ function makeEnhancer() {
       judgeReason: null,
       historyTs: null,
     }),
+    // U-D13 (1): `false` is a host without the phase-file write port.
+    supportsPhaseFileWrites: jest.fn().mockReturnValue(false),
   };
 }
 
@@ -145,6 +180,7 @@ function makeRegistry() {
     getBySlug: jest.fn().mockReturnValue(null),
     setDiverged: jest.fn(),
     setPending: jest.fn(),
+    markEnhanced: jest.fn(),
   };
 }
 
@@ -165,6 +201,9 @@ function makeMirror() {
     // answer the happy path and the failure path is asserted explicitly.
     listClones: jest.fn().mockResolvedValue([]),
     readCloneOrigin: jest.fn().mockResolvedValue(null),
+    // B13: per-row source identity for provenance and the rebase's sourceRef
+    // lookup. `null` = no sidecar, the plugin-less default.
+    readCloneEditState: jest.fn().mockResolvedValue(null),
   };
 }
 
@@ -194,80 +233,40 @@ function emptyScorecard(slug: string) {
 
 function makeScorecard() {
   return {
+    getInvocationStats: jest.fn().mockReturnValue({
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      distinctContexts: 0,
+      invocationCount: 0,
+      successRate: null,
+    }),
     getScorecards: jest.fn().mockReturnValue({}),
     // B4.4.3: `skillSynthesis:getScorecards` now merges the win-rate pass into
     // the aggregate, so the double has to answer both calls.
     getWinRates: jest.fn().mockReturnValue({}),
+    getPhaseScorecards: jest.fn().mockReturnValue([]),
     getScorecardDetail: jest
       .fn()
       .mockResolvedValue({ slug: '', rows: [], findingsExcerpt: null }),
   };
 }
 
-/**
- * The queue store is injected non-optionally (it ships with the same
- * `registerSkillSynthesisServices` call as the candidate store), so every
- * container that resolves the handler class must provide it. The queue method
- * itself is exercised in `skills-synthesis-rpc.queue.spec.ts`.
- */
-function makeQueueStore() {
-  return {
-    listRecent: jest.fn().mockReturnValue([]),
-  };
-}
-
-/**
- * The budget store is injected non-optionally for the same reason as the queue
- * store, so it too must be present in EVERY container in this file — including
- * the two deliberately-sparse ones. There are four construction sites here plus
- * one in `skills-synthesis-rpc.queue.spec.ts`; a new constructor parameter
- * breaks all five, which is a known cost and a filed follow-up, not something
- * to fix by consolidating them inside a feature batch.
- */
-function makeBudgetStore() {
-  return {
-    todayStageUsage: jest.fn().mockReturnValue([]),
-  };
-}
-
-function makeDiagnostics() {
-  return {
-    getSnapshot: jest.fn().mockResolvedValue({
-      lastAnalyzeRunAt: null,
-      lastCuratorPassAt: null,
-      eligibilityHistogram: {
-        prefilterTooThin: 0,
-        prefilterRejected: 0,
-        accepted: 0,
-      },
-      byStatus: { candidate: 0, promoted: 0, rejected: 0, invocations: 0 },
-      recentEvents: [],
-      triggers: {
-        sessionEnd: true,
-        idleMs: 600000,
-        bootScan: true,
-        subagentStop: { enabled: true },
-        postToolUse: { enabled: true, minEditCount: 3 },
-        turnComplete: { enabled: true },
-        maxAnalyzesPerHour: 6,
-      },
-    }),
-  };
-}
-
-function buildHandlers(workspaceFolders: string[] = ['/workspace/project']) {
+function buildHandlers(
+  workspaceFolders: string[] = ['/workspace/project'],
+  withScorecard = true,
+  configure?: (child: DependencyContainer) => void,
+) {
   const logger = makeLogger();
   const rpcHandler = makeRpcHandler();
   const sentry = makeSentry();
-  const synthesis = makeSynthesis();
   const store = makeStore();
-  const diagnostics = makeDiagnostics();
   const enhancer = makeEnhancer();
   const registry = makeRegistry();
   const mirror = makeMirror();
   const contentDownload = makeContentDownload();
   const scorecard = makeScorecard();
-  const queueStore = makeQueueStore();
+  const repropagation = { repropagate: jest.fn().mockResolvedValue(undefined) };
   const workspaceProvider: MockWorkspaceProvider = createMockWorkspaceProvider({
     folders: workspaceFolders,
   });
@@ -277,31 +276,21 @@ function buildHandlers(workspaceFolders: string[] = ['/workspace/project']) {
   child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
   child.registerInstance(TOKENS.SENTRY_SERVICE, sentry);
   child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-    synthesis,
-  );
-  child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_CANDIDATE_STORE, store);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_DIAGNOSTICS_SERVICE,
-    diagnostics,
-  );
-  child.registerInstance(
     SKILL_SYNTHESIS_TOKENS.SKILL_ENHANCER_SERVICE,
     enhancer,
   );
   child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_REGISTRY_STORE, registry);
   child.registerInstance(USER_LAYER_MIRROR_SERVICE_TOKEN, mirror);
   child.registerInstance(PLATFORM_TOKENS.CONTENT_DOWNLOAD, contentDownload);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_SCORECARD_SERVICE,
-    scorecard,
-  );
-  child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_QUEUE_STORE, queueStore);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_BUDGET_STORE,
-    makeBudgetStore(),
-  );
+  if (withScorecard) {
+    child.registerInstance(
+      SKILL_SYNTHESIS_TOKENS.SKILL_SCORECARD_SERVICE,
+      scorecard,
+    );
+  }
   child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspaceProvider);
+  child.registerInstance(SKILL_REPROPAGATION_TOKEN, repropagation);
+  configure?.(child);
   child.register(SkillsSynthesisRpcHandlers, {
     useClass: SkillsSynthesisRpcHandlers,
   });
@@ -313,398 +302,17 @@ function buildHandlers(workspaceFolders: string[] = ['/workspace/project']) {
     handlers,
     rpcHandler,
     sentry,
-    synthesis,
     store,
-    diagnostics,
     enhancer,
     registry,
     mirror,
     contentDownload,
     scorecard,
-    queueStore,
     workspaceProvider,
     logger,
+    repropagation,
   };
 }
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:diagnostics', () => {
-  it('returns wire-shaped snapshot from diagnostics + store stats', async () => {
-    const { rpcHandler, diagnostics, store } = buildHandlers();
-    diagnostics.getSnapshot.mockResolvedValue({
-      lastAnalyzeRunAt: 1700000000000,
-      lastCuratorPassAt: 1699000000000,
-      eligibilityHistogram: {
-        prefilterTooThin: 1,
-        prefilterRejected: 5,
-        accepted: 4,
-      },
-      byStatus: { candidate: 10, promoted: 3, rejected: 2, invocations: 12 },
-      recentEvents: [
-        { kind: 'analyze-run', timestamp: 1700000000000, sessionId: 's-1' },
-      ],
-      triggers: {
-        sessionEnd: true,
-        idleMs: 300000,
-        bootScan: false,
-        subagentStop: { enabled: true },
-        postToolUse: { enabled: true, minEditCount: 3 },
-        turnComplete: { enabled: true },
-        maxAnalyzesPerHour: 6,
-      },
-    });
-    store.getStats.mockReturnValue({
-      candidates: 10,
-      promoted: 3,
-      rejected: 2,
-      invocations: 12,
-    });
-
-    const result = await rpcHandler.call('skillSynthesis:diagnostics', {
-      workspaceRoot: '/workspace/project',
-    });
-
-    expect(diagnostics.getSnapshot).toHaveBeenCalledWith(
-      '/workspace/project',
-      undefined,
-    );
-    expect(result).toMatchObject({
-      lastAnalyzeRunAt: 1700000000000,
-      lastCuratorPassAt: 1699000000000,
-      totalCandidates: 10,
-      totalPromoted: 3,
-      totalRejected: 2,
-      totalInvocations: 12,
-      activeSkills: 3,
-      eligibilityHistogram: { accepted: 4 },
-      triggers: { sessionEnd: true, idleMs: 300000, bootScan: false },
-    });
-  });
-
-  it('rejects invalid workspaceRoot with INVALID_PARAMS', async () => {
-    const { rpcHandler, diagnostics } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:diagnostics', { workspaceRoot: '' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(diagnostics.getSnapshot).not.toHaveBeenCalled();
-  });
-
-  it('wraps diagnostics throw in PERSISTENCE_UNAVAILABLE without leaking', async () => {
-    const { rpcHandler, diagnostics } = buildHandlers();
-    diagnostics.getSnapshot.mockRejectedValue(
-      new Error('SQLITE_CORRUPT: malformed disk image'),
-    );
-    let thrown: unknown;
-    try {
-      await rpcHandler.call('skillSynthesis:diagnostics', {});
-    } catch (err) {
-      thrown = err;
-    }
-    expect(thrown).toBeInstanceOf(RpcUserError);
-    const rpcErr = thrown as RpcUserError;
-    expect(rpcErr.errorCode).toBe('PERSISTENCE_UNAVAILABLE');
-    expect(rpcErr.message).not.toContain('SQLITE_CORRUPT');
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:analyzeNow', () => {
-  it('passes force=true through to synthesis.analyzeSession', async () => {
-    const { rpcHandler, synthesis } = buildHandlers();
-    synthesis.analyzeSession.mockResolvedValue({
-      candidate: { id: 'cand-1' },
-      reused: false,
-    });
-
-    const result = await rpcHandler.call('skillSynthesis:analyzeNow', {
-      sessionId: 'sess-1',
-      workspaceRoot: '/workspace/project',
-      force: true,
-    });
-
-    expect(synthesis.analyzeSession).toHaveBeenCalledWith(
-      'sess-1',
-      '/workspace/project',
-      { force: true },
-    );
-    expect(result).toMatchObject({
-      success: true,
-      candidateId: 'cand-1',
-      reason: null,
-    });
-  });
-
-  it('defaults force=false when omitted', async () => {
-    const { rpcHandler, synthesis } = buildHandlers();
-    synthesis.analyzeSession.mockResolvedValue(null);
-
-    const result = await rpcHandler.call('skillSynthesis:analyzeNow', {
-      sessionId: 'sess-2',
-      workspaceRoot: '/workspace/project',
-    });
-
-    expect(synthesis.analyzeSession).toHaveBeenCalledWith(
-      'sess-2',
-      '/workspace/project',
-      { force: false },
-    );
-    expect(result).toMatchObject({
-      success: false,
-      candidateId: null,
-      reason: 'ineligible',
-    });
-  });
-
-  it('rejects empty sessionId with INVALID_PARAMS', async () => {
-    const { rpcHandler, synthesis } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:analyzeNow', {
-        sessionId: '',
-        workspaceRoot: '/workspace/project',
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(synthesis.analyzeSession).not.toHaveBeenCalled();
-  });
-
-  it('rejects reserved sessionId "manual" with INVALID_PARAMS (Critical-1 guard)', async () => {
-    const { rpcHandler, synthesis } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:analyzeNow', {
-        sessionId: 'manual',
-        workspaceRoot: '/workspace/project',
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(synthesis.analyzeSession).not.toHaveBeenCalled();
-  });
-
-  it('returns error envelope when synthesis throws (no leak as raw throw)', async () => {
-    const { rpcHandler, synthesis } = buildHandlers();
-    synthesis.analyzeSession.mockRejectedValue(new Error('JSONL read failed'));
-
-    const result = await rpcHandler.call('skillSynthesis:analyzeNow', {
-      sessionId: 'sess-3',
-      workspaceRoot: '/workspace/project',
-    });
-
-    expect(result).toMatchObject({
-      success: false,
-      candidateId: null,
-      error: 'JSONL read failed',
-    });
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:setTriggers', () => {
-  it('persists each provided field and returns the read-back triggers', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-
-    const result = await rpcHandler.call('skillSynthesis:setTriggers', {
-      triggers: { sessionEnd: false, idleMs: 120000, bootScan: false },
-    });
-
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.sessionEnd',
-      false,
-    );
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.idleMs',
-      120000,
-    );
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.bootScan',
-      false,
-    );
-    expect(result).toMatchObject({
-      triggers: { sessionEnd: false, idleMs: 120000, bootScan: false },
-    });
-  });
-
-  it('rejects negative idleMs with INVALID_PARAMS', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-    await expect(
-      rpcHandler.call('skillSynthesis:setTriggers', {
-        triggers: { idleMs: -1 },
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(setSpy).not.toHaveBeenCalled();
-  });
-
-  it('rejects degenerate idleMs (1ms) with INVALID_PARAMS (Moderate-1)', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-    await expect(
-      rpcHandler.call('skillSynthesis:setTriggers', {
-        triggers: { idleMs: 1 },
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(setSpy).not.toHaveBeenCalled();
-  });
-
-  it('accepts idleMs = 0 (disabled)', async () => {
-    const { rpcHandler } = buildHandlers();
-    const result = await rpcHandler.call('skillSynthesis:setTriggers', {
-      triggers: { idleMs: 0 },
-    });
-    expect(result).toMatchObject({ triggers: { idleMs: 0 } });
-  });
-
-  it('returns PERSISTENCE_UNAVAILABLE without leaking when setConfiguration throws', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    jest
-      .spyOn(workspaceProvider, 'setConfiguration')
-      .mockRejectedValue(new Error('EACCES: ~/.ptah/settings.json'));
-    let thrown: unknown;
-    try {
-      await rpcHandler.call('skillSynthesis:setTriggers', {
-        triggers: { sessionEnd: false },
-      });
-    } catch (err) {
-      thrown = err;
-    }
-    expect(thrown).toBeInstanceOf(RpcUserError);
-    const rpcErr = thrown as RpcUserError;
-    expect(rpcErr.errorCode).toBe('PERSISTENCE_UNAVAILABLE');
-    expect(rpcErr.message).not.toContain('EACCES');
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:getTriggers', () => {
-  it('returns defaults when no settings present', async () => {
-    const { rpcHandler } = buildHandlers();
-    const result = await rpcHandler.call('skillSynthesis:getTriggers', {});
-    expect(result).toMatchObject({
-      triggers: {
-        sessionEnd: true,
-        idleMs: 600000,
-        bootScan: true,
-        subagentStop: { enabled: true },
-        postToolUse: { enabled: true, minEditCount: 3 },
-        maxAnalyzesPerHour: 6,
-      },
-    });
-  });
-
-  it('returns persisted values after setTriggers', async () => {
-    const { rpcHandler } = buildHandlers();
-    await rpcHandler.call('skillSynthesis:setTriggers', {
-      triggers: { idleMs: 90000, bootScan: false },
-    });
-    const result = await rpcHandler.call('skillSynthesis:getTriggers', {});
-    expect(result).toMatchObject({
-      triggers: { idleMs: 90000, bootScan: false },
-    });
-  });
-
-  it('rejects unknown fields when params is non-empty object with extras', async () => {
-    const { rpcHandler } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:getTriggers', {
-        junk: 'value',
-      } as unknown),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — nested triggers (subagentStop / postToolUse / maxAnalyzesPerHour)', () => {
-  it('persists nested subagentStop via flat dotted keys and round-trips', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-
-    const result = await rpcHandler.call('skillSynthesis:setTriggers', {
-      triggers: { subagentStop: { enabled: false } },
-    });
-
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.subagentStop.enabled',
-      false,
-    );
-    expect(result).toMatchObject({
-      triggers: { subagentStop: { enabled: false } },
-    });
-
-    const getResult = await rpcHandler.call('skillSynthesis:getTriggers', {});
-    expect(getResult).toMatchObject({
-      triggers: { subagentStop: { enabled: false } },
-    });
-  });
-
-  it('persists nested postToolUse via 2 flat dotted keys', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-
-    await rpcHandler.call('skillSynthesis:setTriggers', {
-      triggers: { postToolUse: { enabled: false, minEditCount: 5 } },
-    });
-
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.postToolUse.enabled',
-      false,
-    );
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.postToolUse.minEditCount',
-      5,
-    );
-  });
-
-  it('persists maxAnalyzesPerHour as top-level flat key', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-
-    await rpcHandler.call('skillSynthesis:setTriggers', {
-      triggers: { maxAnalyzesPerHour: 24 },
-    });
-
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'skillSynthesis.triggers.maxAnalyzesPerHour',
-      24,
-    );
-
-    const getResult = await rpcHandler.call('skillSynthesis:getTriggers', {});
-    expect(getResult).toMatchObject({
-      triggers: { maxAnalyzesPerHour: 24 },
-    });
-  });
-
-  it('rejects minEditCount=0 (below min) via Zod refinement', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-    await expect(
-      rpcHandler.call('skillSynthesis:setTriggers', {
-        triggers: { postToolUse: { enabled: true, minEditCount: 0 } },
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(setSpy).not.toHaveBeenCalled();
-  });
-
-  it('rejects minEditCount=21 (above max) via Zod refinement', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-    await expect(
-      rpcHandler.call('skillSynthesis:setTriggers', {
-        triggers: { postToolUse: { enabled: true, minEditCount: 21 } },
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(setSpy).not.toHaveBeenCalled();
-  });
-
-  it('rejects maxAnalyzesPerHour > 1000 via Zod refinement', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-    await expect(
-      rpcHandler.call('skillSynthesis:setTriggers', {
-        triggers: { maxAnalyzesPerHour: 1001 },
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(setSpy).not.toHaveBeenCalled();
-  });
-});
 
 describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
   const sampleRow = {
@@ -724,14 +332,16 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
     updatedAt: 1700000000000,
   };
 
-  it('listClones joins registry rows with invocation stats + history count', async () => {
-    const { rpcHandler, registry, store, mirror } = buildHandlers();
+  it('listClones joins grade rates with telemetry counts and history', async () => {
+    const { rpcHandler, registry, store, scorecard, mirror } = buildHandlers();
     registry.listAll.mockReturnValue([sampleRow]);
-    store.getInvocationStats.mockReturnValue({
-      total: 10,
-      succeeded: 7,
-      failed: 3,
+    scorecard.getInvocationStats.mockReturnValue({
+      total: 5,
+      succeeded: 3,
+      failed: 2,
       distinctContexts: 4,
+      invocationCount: 10,
+      successRate: 0.6,
     });
     mirror.listHistory.mockResolvedValue([
       { ts: 't1', path: '/p/t1', hasSkillMd: true },
@@ -748,13 +358,158 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       kind: 'skill',
       cloneStatus: 'clone',
       invocationCount: 10,
-      successRate: 0.7,
+      successRate: 0.6,
       historyCount: 2,
       lastEnhancedAt: 1700000000000,
       enhanceMinInvocations: 5,
       enhanceCooldownUntil: 1700000000000 + 24 * 60 * 60 * 1000,
     });
+    expect(scorecard.getInvocationStats).toHaveBeenCalledWith(
+      'skill',
+      'deep-research',
+      '/workspace/project',
+    );
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
   });
+
+  it('listClones returns a null success rate without grades', async () => {
+    const { rpcHandler, registry, scorecard, store } = buildHandlers();
+    registry.listAll.mockReturnValue([sampleRow]);
+    scorecard.getInvocationStats.mockReturnValue({
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      distinctContexts: 3,
+      invocationCount: 8,
+      successRate: null,
+    });
+
+    const result = (await rpcHandler.call('skillSynthesis:listClones', {})) as {
+      clones: Array<{ invocationCount: number; successRate: number | null }>;
+    };
+
+    expect(result.clones[0].successRate).toBeNull();
+    expect(result.clones[0].invocationCount).toBe(8);
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
+  });
+
+  it('keeps every clone when one invocation lookup throws', async () => {
+    const { rpcHandler, registry, scorecard, logger } = buildHandlers();
+    registry.listAll.mockReturnValue([
+      sampleRow,
+      { ...sampleRow, slug: 'other' },
+    ]);
+    const failure = new Error('telemetry unavailable');
+    scorecard.getInvocationStats.mockImplementation(
+      (_kind: string, slug: string) => {
+        if (slug === 'deep-research') throw failure;
+        return {
+          total: 1,
+          succeeded: 1,
+          failed: 0,
+          distinctContexts: 1,
+          invocationCount: 3,
+          successRate: 1,
+        };
+      },
+    );
+    const result = (await rpcHandler.call('skillSynthesis:listClones', {})) as {
+      clones: Array<{
+        slug: string;
+        invocationCount: number;
+        successRate: number | null;
+      }>;
+    };
+    expect(result.clones).toHaveLength(2);
+    expect(result.clones[0]).toMatchObject({
+      invocationCount: 0,
+      successRate: null,
+    });
+    expect(result.clones[1]).toMatchObject({
+      invocationCount: 3,
+      successRate: 1,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[skill-synthesis] clone invocation stats unavailable',
+      expect.objectContaining({ slug: 'deep-research', error: failure }),
+    );
+  });
+
+  it('listClones keeps rows available when the optional scorecard is absent', async () => {
+    const { rpcHandler, registry, store, scorecard } = buildHandlers(
+      ['/workspace/project'],
+      false,
+    );
+    registry.listAll.mockReturnValue([sampleRow]);
+
+    const result = (await rpcHandler.call('skillSynthesis:listClones', {})) as {
+      clones: Array<{ invocationCount: number; successRate: number | null }>;
+    };
+
+    expect(result.clones).toHaveLength(1);
+    expect(result.clones[0]).toMatchObject({
+      invocationCount: 0,
+      successRate: null,
+    });
+    expect(scorecard.getInvocationStats).not.toHaveBeenCalled();
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
+  });
+
+  it('listClones uses graded rate even with ungraded invocations', async () => {
+    const { rpcHandler, registry, scorecard, store } = buildHandlers();
+    registry.listAll.mockReturnValue([sampleRow]);
+    scorecard.getInvocationStats.mockReturnValue({
+      total: 2,
+      succeeded: 1,
+      failed: 1,
+      distinctContexts: 1,
+      invocationCount: 3,
+      successRate: 0.5,
+    });
+
+    const result = (await rpcHandler.call('skillSynthesis:listClones', {})) as {
+      clones: Array<{ successRate: number | null }>;
+    };
+
+    expect(result.clones[0].successRate).toBe(0.5);
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
+  });
+
+  it.each(['agent', 'command'] as const)(
+    'listClones reads %s grades using the clone kind',
+    async (kind) => {
+      const { rpcHandler, registry, scorecard, store, mirror } =
+        buildHandlers();
+      registry.listAll.mockReturnValue([{ ...sampleRow, kind }]);
+      // An agent row is listed only when its clone is in the scoped Library.
+      mirror.listClones.mockResolvedValue([
+        { kind, slug: 'deep-research', orphaned: false },
+      ]);
+      scorecard.getInvocationStats.mockReturnValue({
+        total: 2,
+        succeeded: 1,
+        failed: 1,
+        distinctContexts: 1,
+        invocationCount: 3,
+        successRate: 0.5,
+      });
+
+      const result = (await rpcHandler.call(
+        'skillSynthesis:listClones',
+        {},
+      )) as {
+        clones: Array<{ successRate: number | null }>;
+      };
+
+      expect(scorecard.getInvocationStats).toHaveBeenCalledWith(
+        kind,
+        'deep-research',
+        '/workspace/project',
+      );
+      expect(result.clones[0].successRate).toBe(0.5);
+      expect(store.getInvocationStats).not.toHaveBeenCalled();
+    },
+  );
 
   it('listClones returns PERSISTENCE_UNAVAILABLE when registry unbound (VS Code)', async () => {
     const logger = makeLogger();
@@ -764,32 +519,10 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
     child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
     child.registerInstance(TOKENS.SENTRY_SERVICE, makeSentry());
     child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-      makeSynthesis(),
-    );
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_CANDIDATE_STORE,
-      makeStore(),
-    );
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_DIAGNOSTICS_SERVICE,
-      makeDiagnostics(),
-    );
-    child.registerInstance(
       PLATFORM_TOKENS.WORKSPACE_PROVIDER,
       createMockWorkspaceProvider({ folders: ['/workspace/project'] }),
     );
-    // The registry is what this test leaves unbound; the queue and budget
-    // stores are not optional, so both must be present even in a
-    // deliberately-sparse container.
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_QUEUE_STORE,
-      makeQueueStore(),
-    );
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_BUDGET_STORE,
-      makeBudgetStore(),
-    );
+    // The registry is deliberately unbound in this container.
     child.register(SkillsSynthesisRpcHandlers, {
       useClass: SkillsSynthesisRpcHandlers,
     });
@@ -837,37 +570,6 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
   });
 
-  it('enhanceNow reads settings and calls enhancer with manual flag + kind', async () => {
-    const { rpcHandler, registry, enhancer, synthesis } = buildHandlers();
-    synthesis.readSettings.mockReturnValue({ minJudgeScore: 6 });
-    registry.getBySlug.mockReturnValue(sampleRow);
-    enhancer.enhance.mockResolvedValue({
-      changed: true,
-      slug: 'deep-research',
-      kind: 'skill',
-      judgeScore: 8,
-      judgeReason: 'judge-verdict',
-      historyTs: '20260101T000000',
-    });
-
-    const result = await rpcHandler.call('skillSynthesis:enhanceNow', {
-      kind: 'skill',
-      slug: 'deep-research',
-    });
-
-    expect(enhancer.enhance).toHaveBeenCalledWith(
-      'deep-research',
-      { minJudgeScore: 6 },
-      { manual: true, kind: 'skill', userInitiated: true },
-    );
-    expect(result).toMatchObject({
-      changed: true,
-      slug: 'deep-research',
-      judgeScore: 8,
-      skipReason: null,
-    });
-  });
-
   it('revertEnhancement delegates to enhancer.revert with kind', async () => {
     const { rpcHandler, enhancer } = buildHandlers();
     enhancer.revert.mockResolvedValue({
@@ -889,6 +591,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       '1717848000000',
       'skill',
       { userInitiated: true },
+      'SKILL.md',
     );
     expect(result).toMatchObject({ reverted: true });
   });
@@ -913,6 +616,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       '1717848000000',
       'agent',
       { userInitiated: true },
+      'SKILL.md',
     );
   });
 
@@ -926,106 +630,6 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       }),
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
     expect(enhancer.revert).not.toHaveBeenCalled();
-  });
-
-  it('enhanceNow enhances an agent-kind clone with kind agent', async () => {
-    const { rpcHandler, registry, enhancer, synthesis } = buildHandlers();
-    synthesis.readSettings.mockReturnValue({ minJudgeScore: 6 });
-    registry.getBySlug.mockImplementation((kind: string) =>
-      kind === 'agent'
-        ? { ...sampleRow, kind: 'agent', slug: 'my-agent' }
-        : null,
-    );
-    enhancer.enhance.mockResolvedValue({
-      changed: true,
-      slug: 'my-agent',
-      kind: 'agent',
-      judgeScore: 8,
-      judgeReason: 'judge-verdict',
-      historyTs: '1717848000000',
-    });
-
-    const result = await rpcHandler.call('skillSynthesis:enhanceNow', {
-      kind: 'agent',
-      slug: 'my-agent',
-    });
-
-    expect(enhancer.enhance).toHaveBeenCalledWith(
-      'my-agent',
-      { minJudgeScore: 6 },
-      { manual: true, kind: 'agent', userInitiated: true },
-    );
-    expect(result).toMatchObject({ changed: true, kind: 'agent' });
-  });
-
-  it('enhanceNow enhances a command-kind clone with kind command', async () => {
-    const { rpcHandler, registry, enhancer, synthesis } = buildHandlers();
-    synthesis.readSettings.mockReturnValue({ minJudgeScore: 6 });
-    registry.getBySlug.mockImplementation((kind: string) =>
-      kind === 'command'
-        ? { ...sampleRow, kind: 'command', slug: 'my-cmd' }
-        : null,
-    );
-    enhancer.enhance.mockResolvedValue({
-      changed: false,
-      slug: 'my-cmd',
-      kind: 'command',
-      judgeScore: null,
-      judgeReason: null,
-      historyTs: null,
-    });
-
-    await rpcHandler.call('skillSynthesis:enhanceNow', {
-      kind: 'command',
-      slug: 'my-cmd',
-    });
-
-    expect(enhancer.enhance).toHaveBeenCalledWith(
-      'my-cmd',
-      { minJudgeScore: 6 },
-      { manual: true, kind: 'command', userInitiated: true },
-    );
-  });
-
-  it('enhanceNow rejects with INVALID_PARAMS when no clone exists for (kind, slug); enhancer untouched', async () => {
-    const { rpcHandler, registry, enhancer } = buildHandlers();
-    registry.getBySlug.mockReturnValue(null);
-
-    await expect(
-      rpcHandler.call('skillSynthesis:enhanceNow', {
-        kind: 'agent',
-        slug: 'missing',
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(enhancer.enhance).not.toHaveBeenCalled();
-  });
-
-  it('enhanceNow proceeds to enhancer when the slug is a skill clone', async () => {
-    const { rpcHandler, registry, enhancer, synthesis } = buildHandlers();
-    synthesis.readSettings.mockReturnValue({ minJudgeScore: 6 });
-    registry.getBySlug.mockImplementation((kind: string) =>
-      kind === 'skill' ? sampleRow : null,
-    );
-    enhancer.enhance.mockResolvedValue({
-      changed: true,
-      slug: 'deep-research',
-      kind: 'skill',
-      judgeScore: 8,
-      judgeReason: 'judge-verdict',
-      historyTs: '1717848000000',
-    });
-
-    const result = await rpcHandler.call('skillSynthesis:enhanceNow', {
-      kind: 'skill',
-      slug: 'deep-research',
-    });
-
-    expect(enhancer.enhance).toHaveBeenCalledWith(
-      'deep-research',
-      { minJudgeScore: 6 },
-      { manual: true, kind: 'skill', userInitiated: true },
-    );
-    expect(result).toMatchObject({ changed: true, skipReason: null });
   });
 
   it('rebaseClone returns PERSISTENCE_UNAVAILABLE for a poisoned originPluginId (no path join)', async () => {
@@ -1071,7 +675,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         'skills',
         'deep-research',
       ),
-      workspaceRoot: '/workspace/project',
+      workspaceRoot: SCOPE,
     });
     expect(registry.setDiverged).toHaveBeenCalledWith(
       'skill',
@@ -1108,7 +712,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
     expect(mirror.keepClone).toHaveBeenCalledWith({
       kind: 'skill',
       slug: 'deep-research',
-      workspaceRoot: '/workspace/project',
+      workspaceRoot: SCOPE,
     });
     expect(registry.setDiverged).toHaveBeenCalledWith(
       'skill',
@@ -1118,9 +722,158 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
     expect(result).toMatchObject({ sourceHash: 'sha256:ccc' });
   });
 
+  describe('phase files and provider re-sync (U-D13 (1))', () => {
+    let phaseRoot: string;
+    beforeEach(() => {
+      phaseRoot = fs.mkdtempSync(join(tmpdir(), 'ptah-phase-rpc-'));
+      fs.mkdirSync(join(phaseRoot, 'deep-research'));
+    });
+    afterEach(() => fs.rmSync(phaseRoot, { recursive: true, force: true }));
+
+    function usePhaseRoot(mirror: ReturnType<typeof makeMirror>): void {
+      mirror.getUserLayerRoots.mockReturnValue({
+        skills: phaseRoot,
+        agents: join(phaseRoot, 'agents'),
+        commands: join(phaseRoot, 'commands'),
+      });
+    }
+
+    it('revertEnhancement restores one phase file when the host can write it', async () => {
+      const { rpcHandler, enhancer, mirror } = buildHandlers();
+      usePhaseRoot(mirror);
+      enhancer.supportsPhaseFileWrites.mockReturnValue(true);
+      enhancer.revert.mockResolvedValue({
+        reverted: true,
+        slug: 'deep-research',
+        revertedFrom: '1717848000000',
+        newHistoryTs: '1717848000001',
+      });
+
+      await rpcHandler.call('skillSynthesis:revertEnhancement', {
+        kind: 'skill',
+        slug: 'deep-research',
+        historyTs: '1717848000000',
+        file: 'phases/plan.md',
+      });
+
+      expect(enhancer.revert).toHaveBeenCalledWith(
+        'deep-research',
+        '1717848000000',
+        'skill',
+        { userInitiated: true },
+        'phases/plan.md',
+      );
+    });
+
+    it('revertEnhancement refuses a phase file without the write port', async () => {
+      const { rpcHandler, enhancer, mirror } = buildHandlers();
+      usePhaseRoot(mirror);
+      await expect(
+        rpcHandler.call('skillSynthesis:revertEnhancement', {
+          kind: 'skill',
+          slug: 'deep-research',
+          historyTs: '1717848000000',
+          file: 'phases/plan.md',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+      expect(enhancer.revert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a file on kind agent', 'agent', 'phases/plan.md'],
+      ['a path escape', 'skill', '../SKILL.md'],
+      ['an unknown phase kind', 'skill', 'phases/unknown.md'],
+    ])(
+      'revertEnhancement refuses %s with INVALID_PARAMS',
+      async (_label, kind, file) => {
+        const { rpcHandler, enhancer } = buildHandlers();
+        enhancer.supportsPhaseFileWrites.mockReturnValue(true);
+        await expect(
+          rpcHandler.call('skillSynthesis:revertEnhancement', {
+            kind,
+            slug: 'deep-research',
+            historyTs: '1717848000000',
+            file,
+          }),
+        ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+        expect(enhancer.revert).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rebaseClone re-syncs the providers after a successful rebase', async () => {
+      const { rpcHandler, registry, mirror, repropagation } = buildHandlers();
+      registry.getBySlug.mockReturnValue(sampleRow);
+      mirror.rebaseClone.mockResolvedValue({
+        kind: 'skill',
+        slug: 'deep-research',
+        sourceHash: 'sha256:bbb',
+        snapshotPath: '/snap',
+        failed: false,
+      });
+
+      await rpcHandler.call('skillSynthesis:rebaseClone', {
+        kind: 'skill',
+        slug: 'deep-research',
+      });
+
+      expect(repropagation.repropagate).toHaveBeenCalledWith(
+        'skill',
+        'deep-research',
+        expect.any(String),
+        { userInitiated: true },
+      );
+    });
+
+    it('rebaseClone does not re-sync the providers after a failed rebase', async () => {
+      const { rpcHandler, registry, mirror, repropagation } = buildHandlers();
+      registry.getBySlug.mockReturnValue(sampleRow);
+      mirror.rebaseClone.mockResolvedValue({
+        kind: 'skill',
+        slug: 'deep-research',
+        sourceHash: 'sha256:aaa',
+        snapshotPath: '/snap',
+        failed: true,
+      });
+
+      await rpcHandler.call('skillSynthesis:rebaseClone', {
+        kind: 'skill',
+        slug: 'deep-research',
+      });
+
+      expect(repropagation.repropagate).not.toHaveBeenCalled();
+    });
+
+    it('keepClone re-syncs the providers, and a re-sync failure does not fail the keep', async () => {
+      const { rpcHandler, mirror, repropagation, logger } = buildHandlers();
+      mirror.keepClone.mockResolvedValue({
+        kind: 'skill',
+        slug: 'deep-research',
+        sourceHash: 'sha256:ccc',
+      });
+      repropagation.repropagate.mockRejectedValue(new Error('provider down'));
+
+      const result = await rpcHandler.call('skillSynthesis:keepClone', {
+        kind: 'skill',
+        slug: 'deep-research',
+      });
+
+      expect(repropagation.repropagate).toHaveBeenCalledWith(
+        'skill',
+        'deep-research',
+        expect.any(String),
+        { userInitiated: true },
+      );
+      expect(result).toMatchObject({ sourceHash: 'sha256:ccc' });
+      expect(logger.error).toHaveBeenCalledWith(
+        'RPC SkillsSynthesisRpcHandlers.resyncProviders failed',
+        expect.any(Error),
+      );
+    });
+  });
+
   describe('saveCloneBody', () => {
-    it('delegates to the mirror with exactly kind, slug, body and workspaceRoot', async () => {
-      const { rpcHandler, registry, mirror } = buildHandlers();
+    it('keeps the existing save behavior when expectedSourceHash is absent', async () => {
+      const { rpcHandler, registry, mirror, repropagation } = buildHandlers();
       registry.getBySlug.mockReturnValue(sampleRow);
       mirror.saveCloneBody.mockResolvedValue({
         kind: 'skill',
@@ -1128,6 +881,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         historyTs: '1700000000001',
         written: true,
         reason: null,
+        currentContentHash: 'sha256:saved',
         metadataIncomplete: false,
         reconcileProtected: true,
       });
@@ -1142,7 +896,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         kind: 'skill',
         slug: 'deep-research',
         body: '# edited by the user',
-        workspaceRoot: '/workspace/project',
+        workspaceRoot: SCOPE,
       });
       expect(result).toEqual({
         kind: 'skill',
@@ -1151,7 +905,144 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         metadataIncomplete: false,
         reconcileProtected: true,
       });
+      expect(registry.markEnhanced).not.toHaveBeenCalled();
+      expect(repropagation.repropagate).not.toHaveBeenCalled();
     });
+
+    it('stamps and repropagates a committed enhancement save', async () => {
+      const { rpcHandler, registry, mirror, repropagation } = buildHandlers();
+      registry.getBySlug.mockReturnValue(sampleRow);
+      const savedHash = `sha256:${'b'.repeat(64)}`;
+      mirror.saveCloneBody.mockResolvedValue({
+        kind: 'skill',
+        slug: 'deep-research',
+        historyTs: '1700000000001',
+        written: true,
+        reason: null,
+        currentContentHash: savedHash,
+        metadataIncomplete: false,
+        reconcileProtected: true,
+      });
+      const result = await rpcHandler.call('skillSynthesis:saveCloneBody', {
+        kind: 'skill',
+        slug: 'deep-research',
+        body: '# enhanced',
+        origin: 'enhancement',
+        expectedSourceHash: `sha256:${'a'.repeat(64)}`,
+      });
+      expect(result).toMatchObject({ metadataIncomplete: false });
+      expect(registry.markEnhanced).toHaveBeenCalledWith(
+        'skill',
+        'deep-research',
+        expect.any(Number),
+        savedHash,
+      );
+      expect(repropagation.repropagate).toHaveBeenCalledWith(
+        'skill',
+        'deep-research',
+        '/workspace/project',
+        { userInitiated: true },
+      );
+    });
+
+    it('skips the enhancement stamp and flags incomplete metadata when no hash is returned', async () => {
+      const { rpcHandler, registry, mirror, repropagation } = buildHandlers();
+      registry.getBySlug.mockReturnValue(sampleRow);
+      mirror.saveCloneBody.mockResolvedValue({
+        kind: 'skill',
+        slug: 'deep-research',
+        historyTs: '1700000000001',
+        written: true,
+        reason: null,
+        currentContentHash: null,
+        metadataIncomplete: false,
+        reconcileProtected: true,
+      });
+
+      const result = await rpcHandler.call('skillSynthesis:saveCloneBody', {
+        kind: 'skill',
+        slug: 'deep-research',
+        body: '# enhanced',
+        origin: 'enhancement',
+      });
+
+      expect(result).toMatchObject({ metadataIncomplete: true });
+      expect(registry.markEnhanced).not.toHaveBeenCalled();
+      expect(repropagation.repropagate).toHaveBeenCalledWith(
+        'skill',
+        'deep-research',
+        '/workspace/project',
+        { userInitiated: true },
+      );
+    });
+
+    it('does not stamp or repropagate a stale enhancement draft', async () => {
+      const { rpcHandler, registry, mirror, repropagation } = buildHandlers();
+      registry.getBySlug.mockReturnValue(sampleRow);
+      mirror.saveCloneBody.mockResolvedValue({
+        kind: 'skill',
+        slug: 'deep-research',
+        historyTs: null,
+        written: false,
+        reason: 'stale-source',
+        currentContentHash: null,
+        metadataIncomplete: false,
+        reconcileProtected: true,
+      });
+      await expect(
+        rpcHandler.call('skillSynthesis:saveCloneBody', {
+          kind: 'skill',
+          slug: 'deep-research',
+          body: '# enhanced',
+          origin: 'enhancement',
+          expectedSourceHash: `sha256:${'a'.repeat(64)}`,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      expect(registry.markEnhanced).not.toHaveBeenCalled();
+      expect(repropagation.repropagate).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      'passes the hash to the mirror and maps its result (stale=%s)',
+      async (stale) => {
+        const expectedSourceHash = `sha256:${'a'.repeat(64)}`;
+        const { rpcHandler, registry, mirror } = buildHandlers();
+        registry.getBySlug.mockReturnValue(sampleRow);
+        mirror.saveCloneBody.mockResolvedValue({
+          kind: 'skill',
+          slug: 'deep-research',
+          historyTs: stale ? null : '1700000000001',
+          written: !stale,
+          reason: stale ? 'stale-source' : null,
+          currentContentHash: stale ? null : 'sha256:saved',
+          metadataIncomplete: false,
+          reconcileProtected: !stale,
+        });
+        const save = rpcHandler.call('skillSynthesis:saveCloneBody', {
+          kind: 'skill',
+          slug: 'deep-research',
+          body: 'AFTER',
+          expectedSourceHash,
+        });
+        if (stale) {
+          await expect(save).rejects.toMatchObject({
+            errorCode: 'INVALID_PARAMS',
+            message: expect.stringContaining('changed since the draft'),
+          });
+        } else {
+          await expect(save).resolves.toMatchObject({
+            historyTs: '1700000000001',
+          });
+        }
+        expect(mirror.saveCloneBody).toHaveBeenCalledWith({
+          kind: 'skill',
+          slug: 'deep-research',
+          body: 'AFTER',
+          workspaceRoot: SCOPE,
+          expectedSourceHash,
+        });
+      },
+    );
 
     /**
      * The body write is the commit point. A bookkeeping failure after it is a
@@ -1167,6 +1058,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         historyTs: '1700000000001',
         written: true,
         reason: null,
+        currentContentHash: null,
         metadataIncomplete: true,
         reconcileProtected: false,
       });
@@ -1201,6 +1093,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         historyTs: '1700000000002',
         written: true,
         reason: null,
+        currentContentHash: 'sha256:saved',
         metadataIncomplete: false,
         reconcileProtected: false,
       });
@@ -1237,6 +1130,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         historyTs: '1700000000001',
         written: true,
         reason: null,
+        currentContentHash: 'sha256:saved',
         metadataIncomplete: false,
         reconcileProtected: true,
       });
@@ -1291,6 +1185,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         historyTs: null,
         written: false,
         reason: 'clone-missing',
+        currentContentHash: null,
         metadataIncomplete: false,
         reconcileProtected: false,
       });
@@ -1375,7 +1270,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         kind: 'skill',
         slug: 'synthesized-thing',
         sourceDir: join('/data/ptah-skills', 'synthesized-thing'),
-        workspaceRoot: '/workspace/project',
+        workspaceRoot: SCOPE,
       });
     });
 
@@ -1399,7 +1294,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
         kind: 'skill',
         slug: 'synthesized-thing',
         sourceDir: join(resolveSkillsRoot(null), 'synthesized-thing'),
-        workspaceRoot: '/workspace/project',
+        workspaceRoot: SCOPE,
       });
     });
 
@@ -1408,28 +1303,21 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       registry.getBySlug.mockReturnValue({
         ...sampleRow,
         kind: 'agent' as const,
-        slug: 'backend-developer',
+        slug: 'custom-agent',
         originPluginId: null,
       });
-      mirror.rebaseClone.mockResolvedValue(
-        okRebase('agent', 'backend-developer'),
-      );
+      mirror.rebaseClone.mockResolvedValue(okRebase('agent', 'custom-agent'));
 
       await rpcHandler.call('skillSynthesis:rebaseClone', {
         kind: 'agent',
-        slug: 'backend-developer',
+        slug: 'custom-agent',
       });
 
       expect(mirror.rebaseClone).toHaveBeenCalledWith({
         kind: 'agent',
-        slug: 'backend-developer',
-        sourceDir: join(
-          '/workspace/project',
-          '.claude',
-          'agents',
-          'backend-developer.md',
-        ),
-        workspaceRoot: '/workspace/project',
+        slug: 'custom-agent',
+        sourceDir: join(SCOPE, '.claude', 'agents', 'custom-agent.md'),
+        workspaceRoot: SCOPE,
       });
     });
 
@@ -1438,14 +1326,14 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       registry.getBySlug.mockReturnValue({
         ...sampleRow,
         kind: 'agent' as const,
-        slug: 'backend-developer',
+        slug: 'custom-agent',
         originPluginId: null,
       });
 
       await expect(
         rpcHandler.call('skillSynthesis:rebaseClone', {
           kind: 'agent',
-          slug: 'backend-developer',
+          slug: 'custom-agent',
         }),
       ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
       expect(mirror.rebaseClone).not.toHaveBeenCalled();
@@ -1475,7 +1363,7 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
           'commands',
           'orchestrate.md',
         ),
-        workspaceRoot: '/workspace/project',
+        workspaceRoot: SCOPE,
       });
     });
 
@@ -1484,26 +1372,26 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       registry.getBySlug.mockReturnValue({
         ...sampleRow,
         kind: 'agent' as const,
-        slug: 'senior-tester',
+        slug: 'reviewer',
         originPluginId: 'ptah-core',
       });
-      mirror.rebaseClone.mockResolvedValue(okRebase('agent', 'senior-tester'));
+      mirror.rebaseClone.mockResolvedValue(okRebase('agent', 'reviewer'));
 
       await rpcHandler.call('skillSynthesis:rebaseClone', {
         kind: 'agent',
-        slug: 'senior-tester',
+        slug: 'reviewer',
       });
 
       expect(mirror.rebaseClone).toHaveBeenCalledWith({
         kind: 'agent',
-        slug: 'senior-tester',
+        slug: 'reviewer',
         sourceDir: join(
           '/home/.ptah/plugins',
           'ptah-core',
           'agents',
-          'senior-tester.md',
+          'reviewer.md',
         ),
-        workspaceRoot: '/workspace/project',
+        workspaceRoot: SCOPE,
       });
     });
 
@@ -1621,31 +1509,130 @@ describe('SkillsSynthesisRpcHandlers — clone/enhance RPC (P3-3)', () => {
       expect(mirror.readCloneOrigin).toHaveBeenCalledWith(
         'skill',
         'deep-research',
-        '/workspace/project',
+        SCOPE,
       );
       expect(mirror.listClones).not.toHaveBeenCalled();
       expect(result.clone?.['orphaned']).toBe(true);
     });
   });
 
-  it('invocationStats returns slug-keyed counts from the candidate store', async () => {
-    const { rpcHandler, store } = buildHandlers();
-    store.getInvocationStats.mockReturnValue({
+  it('invocationStats returns grade counts and telemetry contexts', async () => {
+    const { rpcHandler, store, scorecard } = buildHandlers();
+    scorecard.getInvocationStats.mockReturnValue({
       total: 5,
-      succeeded: 4,
-      failed: 1,
+      succeeded: 3,
+      failed: 2,
       distinctContexts: 2,
+      invocationCount: 9,
+      successRate: 0.6,
     });
 
     const result = await rpcHandler.call('skillSynthesis:invocationStats', {
       slug: 'deep-research',
     });
 
-    expect(store.getInvocationStats).toHaveBeenCalledWith('deep-research');
+    expect(scorecard.getInvocationStats).toHaveBeenCalledWith(
+      'skill',
+      'deep-research',
+      '/workspace/project',
+    );
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       slug: 'deep-research',
-      stats: { total: 5, succeeded: 4, failed: 1, distinctContexts: 2 },
+      stats: {
+        total: 9,
+        succeeded: 3,
+        failed: 2,
+        distinctContexts: 2,
+        graded: 5,
+        passed: 3,
+        successRate: 0.6,
+      },
     });
+    expect(result).toEqual({
+      slug: 'deep-research',
+      stats: {
+        total: 9,
+        succeeded: 3,
+        failed: 2,
+        distinctContexts: 2,
+        graded: 5,
+        passed: 3,
+        successRate: 0.6,
+      },
+    });
+  });
+
+  it('invocationStats reports no graded tasks even when telemetry exists', async () => {
+    const { rpcHandler, store, scorecard } = buildHandlers();
+    scorecard.getInvocationStats.mockReturnValue({
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      distinctContexts: 2,
+      invocationCount: 9,
+      successRate: null,
+    });
+
+    expect(
+      await rpcHandler.call('skillSynthesis:invocationStats', {
+        slug: 'deep-research',
+      }),
+    ).toEqual({
+      slug: 'deep-research',
+      stats: {
+        total: 9,
+        succeeded: 0,
+        failed: 0,
+        distinctContexts: 2,
+        graded: 0,
+        passed: 0,
+        successRate: null,
+      },
+    });
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
+  });
+
+  it('invocationStats accepts an agent kind', async () => {
+    const { rpcHandler, scorecard } = buildHandlers();
+    const result = await rpcHandler.call('skillSynthesis:invocationStats', {
+      slug: 'reviewer',
+      kind: 'agent',
+    });
+    expect(scorecard.getInvocationStats).toHaveBeenCalledWith(
+      'agent',
+      'reviewer',
+      '/workspace/project',
+    );
+    expect(result).toMatchObject({
+      stats: { total: 0, graded: 0, successRate: null },
+    });
+  });
+
+  it('invocationStats returns zeros when the optional scorecard is absent', async () => {
+    const { rpcHandler, scorecard, store } = buildHandlers(
+      ['/workspace/project'],
+      false,
+    );
+
+    expect(
+      await rpcHandler.call('skillSynthesis:invocationStats', {
+        slug: 'deep-research',
+      }),
+    ).toEqual({
+      slug: 'deep-research',
+      stats: {
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        distinctContexts: 0,
+        graded: 0,
+        passed: 0,
+        successRate: null,
+      },
+    });
+    expect(scorecard.getInvocationStats).not.toHaveBeenCalled();
+    expect(store.getInvocationStats).not.toHaveBeenCalled();
   });
 
   it('invocationStats rejects empty slug with INVALID_PARAMS', async () => {
@@ -1670,8 +1657,28 @@ describe('SkillsSynthesisRpcHandlers — skillSynthesis:getScorecards', () => {
       slugs: ['backend-developer'],
     })) as { scorecards: Record<string, { totalInvocations: number }> };
 
-    expect(scorecard.getScorecards).toHaveBeenCalledWith(['backend-developer']);
+    expect(scorecard.getScorecards).toHaveBeenCalledWith(
+      ['backend-developer'],
+      '/workspace/project',
+    );
     expect(result.scorecards['backend-developer'].totalInvocations).toBe(12);
+  });
+
+  it('passes the active workspace root to both scorecard reads', async () => {
+    const { rpcHandler, scorecard } = buildHandlers(['/workspace/active']);
+
+    await rpcHandler.call('skillSynthesis:getScorecards', {
+      slugs: ['backend-developer'],
+    });
+
+    expect(scorecard.getScorecards).toHaveBeenCalledWith(
+      ['backend-developer'],
+      '/workspace/active',
+    );
+    expect(scorecard.getWinRates).toHaveBeenCalledWith(
+      ['backend-developer'],
+      '/workspace/active',
+    );
   });
 
   it('returns a typed empty scorecard for a no-data slug', async () => {
@@ -1733,11 +1740,10 @@ describe('SkillsSynthesisRpcHandlers — skillSynthesis:getScorecards', () => {
     expect(result.scorecards['measured-loser'].winRate).toBe(0);
     expect(result.scorecards['never-settled'].winRate).toBeNull();
     expect(result.scorecards['no-events-at-all'].winRate).toBeNull();
-    expect(scorecard.getWinRates).toHaveBeenCalledWith([
-      'measured-loser',
-      'never-settled',
-      'no-events-at-all',
-    ]);
+    expect(scorecard.getWinRates).toHaveBeenCalledWith(
+      ['measured-loser', 'never-settled', 'no-events-at-all'],
+      '/workspace/project',
+    );
   });
 
   it('returns {} scorecards when the scorecard service is unbound', async () => {
@@ -1748,32 +1754,10 @@ describe('SkillsSynthesisRpcHandlers — skillSynthesis:getScorecards', () => {
     child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
     child.registerInstance(TOKENS.SENTRY_SERVICE, makeSentry());
     child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-      makeSynthesis(),
-    );
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_CANDIDATE_STORE,
-      makeStore(),
-    );
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_DIAGNOSTICS_SERVICE,
-      makeDiagnostics(),
-    );
-    child.registerInstance(
       PLATFORM_TOKENS.WORKSPACE_PROVIDER,
       createMockWorkspaceProvider({ folders: ['/workspace/project'] }),
     );
-    // The scorecard service is what this test leaves unbound; the queue and
-    // budget stores are not optional, so both must be present even in a sparse
-    // container.
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_QUEUE_STORE,
-      makeQueueStore(),
-    );
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_BUDGET_STORE,
-      makeBudgetStore(),
-    );
+    // The scorecard service is deliberately unbound in this container.
     child.register(SkillsSynthesisRpcHandlers, {
       useClass: SkillsSynthesisRpcHandlers,
     });
@@ -1782,7 +1766,39 @@ describe('SkillsSynthesisRpcHandlers — skillSynthesis:getScorecards', () => {
     const result = await rpcHandler.call('skillSynthesis:getScorecards', {
       slugs: ['a'],
     });
-    expect(result).toEqual({ scorecards: {} });
+    expect(result).toEqual({ scorecards: {}, phaseScorecards: [] });
+  });
+
+  it('returns the phase scorecards from the service with legacy rows apart', async () => {
+    const { rpcHandler, scorecard } = buildHandlers(['/workspace/active']);
+    const phaseRow = {
+      phaseKind: 'implement',
+      source: 'phase',
+      legacy: false,
+      aliasedRoles: [],
+      gradedCount: 4,
+      passedCount: 3,
+      gradedSuccessRate: 0.75,
+    };
+    const legacyRow = {
+      phaseKind: 'implement',
+      source: 'role-alias',
+      legacy: true,
+      aliasedRoles: ['backend-developer'],
+      gradedCount: 2,
+      passedCount: 1,
+      gradedSuccessRate: 0.5,
+    };
+    scorecard.getPhaseScorecards.mockReturnValue([phaseRow, legacyRow]);
+
+    const result = (await rpcHandler.call('skillSynthesis:getScorecards', {
+      slugs: ['a'],
+    })) as { phaseScorecards: unknown[] };
+
+    expect(scorecard.getPhaseScorecards).toHaveBeenCalledWith(
+      '/workspace/active',
+    );
+    expect(result.phaseScorecards).toEqual([phaseRow, legacyRow]);
   });
 
   it('rejects a non-array slugs param with INVALID_PARAMS', async () => {
@@ -1854,6 +1870,7 @@ describe('SkillsSynthesisRpcHandlers — skillSynthesis:getScorecardDetail', () 
 
     expect(scorecard.getScorecardDetail).toHaveBeenCalledWith(
       'backend-developer',
+      '/workspace/project',
       10,
     );
     expect(result.rows).toHaveLength(1);
@@ -1934,11 +1951,6 @@ describe('SkillsSynthesisRpcHandlers — dual-registration smoke', () => {
     }
   });
 
-  // Correction C11. `skillSynthesis:` was already allowed before this batch,
-  // and the runtime guard is per PREFIX, not per method. A `getLanes` /
-  // `setLanes` entry appearing in that list would be a second, redundant way to
-  // say the same thing — and the next person to add a method would reasonably
-  // conclude they had to add one too.
   it('adds no per-method entry to the runtime prefix guard', () => {
     const perMethod = ALLOWED_METHOD_PREFIXES.filter(
       (p) => p.startsWith('skillSynthesis:') && p !== 'skillSynthesis:',
@@ -1946,1292 +1958,6 @@ describe('SkillsSynthesisRpcHandlers — dual-registration smoke', () => {
     expect(perMethod).toEqual([]);
   });
 });
-
-describe('SkillsSynthesisRpcHandlers — lane settings keys (B1.8.1)', () => {
-  // `platform-core` cannot import `skill-synthesis` (it is the leaf that
-  // `skill-synthesis` depends on), so its lane key list and defaults are a
-  // literal restatement. `rpc-handlers` imports BOTH, which makes this the one
-  // place the restatement can be checked mechanically instead of by comment.
-  const laneEntries = SKILL_LANE_IDS.flatMap((id) =>
-    SKILL_LANE_FIELDS.map(
-      (field) =>
-        [id, field, SKILL_LANE_KEYS[id][field]] as [
-          (typeof SKILL_LANE_IDS)[number],
-          (typeof SKILL_LANE_FIELDS)[number],
-          string,
-        ],
-    ),
-  );
-
-  it('derives 32 dotted keys — four lanes × eight fields', () => {
-    expect(laneEntries).toHaveLength(32);
-  });
-
-  it.each(laneEntries)(
-    '%s.%s → routes %s to ~/.ptah/settings.json',
-    (_id, _field, key) => {
-      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
-      expect(isFileBasedSettingKey(key)).toBe(true);
-    },
-  );
-
-  it.each(laneEntries)(
-    '%s.%s → platform-core default for %s equals SKILL_LANE_DEFAULTS',
-    (id, field, key) => {
-      expect(
-        Object.prototype.hasOwnProperty.call(FILE_BASED_SETTINGS_DEFAULTS, key),
-      ).toBe(true);
-      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(
-        SKILL_LANE_DEFAULTS[id][field],
-      );
-    },
-  );
-
-  it('registers no lane key platform-core knows about and SKILL_LANE_KEYS does not', () => {
-    const declared = new Set(laneEntries.map(([, , key]) => key));
-    const stray = [...FILE_BASED_SETTINGS_KEYS].filter(
-      (key) =>
-        /^skillSynthesis\.(archaeologist|synthesis|judge|replay)\./.test(key) &&
-        !declared.has(key),
-    );
-    expect(stray).toEqual([]);
-  });
-
-  it('defaults every lane to inherit — provider and model both empty', () => {
-    for (const id of SKILL_LANE_IDS) {
-      expect(SKILL_LANE_DEFAULTS[id].provider).toBe('');
-      expect(SKILL_LANE_DEFAULTS[id].model).toBe('');
-      expect(FILE_BASED_SETTINGS_DEFAULTS[SKILL_LANE_KEYS[id].provider]).toBe(
-        '',
-      );
-      expect(FILE_BASED_SETTINGS_DEFAULTS[SKILL_LANE_KEYS[id].model]).toBe('');
-    }
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:getLanes / setLanes (B1.8.2)', () => {
-  it('returns the four inherit-by-default lanes when nothing is persisted', async () => {
-    const { rpcHandler } = buildHandlers();
-    const result = (await rpcHandler.call('skillSynthesis:getLanes', {})) as {
-      lanes: Record<string, Record<string, unknown>>;
-    };
-
-    expect(Object.keys(result.lanes).sort()).toEqual(
-      [...SKILL_LANE_IDS].sort(),
-    );
-    for (const id of SKILL_LANE_IDS) {
-      expect(result.lanes[id]).toEqual(SKILL_LANE_DEFAULTS[id]);
-    }
-  });
-
-  it('round-trips all 32 lane keys through setLanes → getLanes', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-
-    // Deliberately no provider-id literal: `provider` is an opaque registry id
-    // and this spec must not become the place a vendor name leaks into a lane
-    // code path (global invariant 1).
-    const patch = {
-      archaeologist: {
-        provider: 'lane-provider-a',
-        model: 'lane-model-a',
-        defaultTier: 'opus' as const,
-        structuredOutput: 'parse' as const,
-        toolUse: 'none' as const,
-        timeoutMs: 111000,
-        maxInputChars: 11100,
-        maxPasses: 7,
-      },
-      synthesis: {
-        provider: 'lane-provider-b',
-        model: 'lane-model-b',
-        defaultTier: 'sonnet' as const,
-        structuredOutput: 'parse' as const,
-        toolUse: 'required' as const,
-        timeoutMs: 222000,
-        maxInputChars: 22200,
-        maxPasses: 2,
-      },
-      judge: {
-        provider: 'lane-provider-c',
-        model: 'lane-model-c',
-        defaultTier: 'haiku' as const,
-        structuredOutput: 'sdk' as const,
-        toolUse: 'required' as const,
-        timeoutMs: 33000,
-        maxInputChars: 3300,
-        maxPasses: 3,
-      },
-      replay: {
-        provider: 'lane-provider-d',
-        model: 'lane-model-d',
-        defaultTier: 'opus' as const,
-        structuredOutput: 'parse' as const,
-        toolUse: 'none' as const,
-        timeoutMs: 44000,
-        maxInputChars: 4400,
-        maxPasses: 4,
-      },
-    };
-
-    const setResult = (await rpcHandler.call('skillSynthesis:setLanes', {
-      lanes: patch,
-    })) as { lanes: Record<string, Record<string, unknown>> };
-
-    // Every one of the 32 dotted keys reached setConfiguration individually —
-    // per-key routing is what makes file-based settings work at all.
-    for (const id of SKILL_LANE_IDS) {
-      for (const field of SKILL_LANE_FIELDS) {
-        expect(setSpy).toHaveBeenCalledWith(
-          'ptah',
-          SKILL_LANE_KEYS[id][field],
-          patch[id][field],
-        );
-      }
-    }
-    expect(setSpy).toHaveBeenCalledTimes(32);
-
-    const getResult = (await rpcHandler.call(
-      'skillSynthesis:getLanes',
-      {},
-    )) as { lanes: Record<string, Record<string, unknown>> };
-
-    for (const id of SKILL_LANE_IDS) {
-      const expected = { id, ...patch[id] };
-      expect(setResult.lanes[id]).toEqual(expected);
-      expect(getResult.lanes[id]).toEqual(expected);
-    }
-  });
-
-  it('writes only the fields named in a sparse patch and leaves the rest alone', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-
-    const result = (await rpcHandler.call('skillSynthesis:setLanes', {
-      lanes: { judge: { timeoutMs: 60000 } },
-    })) as { lanes: Record<string, Record<string, unknown>> };
-
-    expect(setSpy).toHaveBeenCalledTimes(1);
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      SKILL_LANE_KEYS.judge.timeoutMs,
-      60000,
-    );
-    expect(result.lanes['judge']).toEqual({
-      ...SKILL_LANE_DEFAULTS.judge,
-      timeoutMs: 60000,
-    });
-    expect(result.lanes['synthesis']).toEqual(SKILL_LANE_DEFAULTS.synthesis);
-  });
-
-  it('returns the READ-BACK state, not an echo of the patch', async () => {
-    // `readSkillLane` serves the default when a persisted value is unusable.
-    // Echoing the request would report a write that did not take effect.
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    await workspaceProvider.setConfiguration(
-      'ptah',
-      SKILL_LANE_KEYS.judge.timeoutMs,
-      -5,
-    );
-    const result = (await rpcHandler.call('skillSynthesis:getLanes', {})) as {
-      lanes: Record<string, Record<string, unknown>>;
-    };
-    expect(result.lanes['judge']['timeoutMs']).toBe(
-      SKILL_LANE_DEFAULTS.judge.timeoutMs,
-    );
-  });
-
-  it('rejects a non-positive timeoutMs with INVALID_PARAMS and writes nothing', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
-    await expect(
-      rpcHandler.call('skillSynthesis:setLanes', {
-        lanes: { judge: { timeoutMs: 0 } },
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(setSpy).not.toHaveBeenCalled();
-  });
-
-  it('rejects an unknown lane id with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:setLanes', {
-        lanes: { curator: { timeoutMs: 1000 } },
-      } as unknown),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('rejects an unknown lane FIELD with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:setLanes', {
-        lanes: { judge: { temperature: 0.7 } },
-      } as unknown),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('rejects an out-of-vocabulary structuredOutput mode', async () => {
-    const { rpcHandler } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:setLanes', {
-        lanes: { judge: { structuredOutput: 'yaml' } },
-      } as unknown),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('rejects an empty patch that names no lane', async () => {
-    const { rpcHandler } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:setLanes', { lanes: {} }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('rejects unknown params on getLanes', async () => {
-    const { rpcHandler } = buildHandlers();
-    await expect(
-      rpcHandler.call('skillSynthesis:getLanes', { junk: 'value' } as unknown),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('surfaces PERSISTENCE_UNAVAILABLE without leaking the underlying message', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
-    jest
-      .spyOn(workspaceProvider, 'setConfiguration')
-      .mockRejectedValue(new Error('EACCES: ~/.ptah/settings.json'));
-    let thrown: unknown;
-    try {
-      await rpcHandler.call('skillSynthesis:setLanes', {
-        lanes: { judge: { timeoutMs: 60000 } },
-      });
-    } catch (err) {
-      thrown = err;
-    }
-    expect(thrown).toBeInstanceOf(RpcUserError);
-    const rpcErr = thrown as RpcUserError;
-    expect(rpcErr.errorCode).toBe('PERSISTENCE_UNAVAILABLE');
-    expect(rpcErr.message).not.toContain('EACCES');
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — candidate summary judge fields (B1.8.3)', () => {
-  function candidateRow(overrides: Record<string, unknown> = {}) {
-    return {
-      id: 'cand-1',
-      name: 'refactor-jest-configs',
-      description: 'Refactor jest configs into a shared preset',
-      bodyPath: '/tmp/cand-1/SKILL.md',
-      sourceSessionIds: ['s-1'],
-      trajectoryHash: 'hash-1',
-      embeddingRowid: null,
-      status: 'candidate' as const,
-      successCount: 3,
-      failureCount: 1,
-      createdAt: 1700000000000,
-      promotedAt: null,
-      rejectedAt: null,
-      rejectedReason: null,
-      pinned: false,
-      residency: 'resident' as const,
-      judgeStatus: null,
-      judgeScore: null,
-      judgeReason: null,
-      judgeCriteria: {
-        novelty: null,
-        actionability: null,
-        scope: null,
-        generalization: null,
-        triggerClarity: null,
-      },
-      judgePanelRationales: null,
-      judgedAt: null,
-      displayName: null,
-      // ── 0040 origin ────────────────────────────────────────────────────────
-      workspaceRoot: null,
-      // ── 0036 empirical gates ───────────────────────────────────────────────
-      replayConfidence: null,
-      replayHoldoutSessionId: null,
-      replayAt: null,
-      triggerScore: null,
-      triggerPrecision: null,
-      triggerRecall: null,
-      triggerEvalAt: null,
-      ...overrides,
-    };
-  }
-
-  async function listOne(row: Record<string, unknown>) {
-    const { rpcHandler, store } = buildHandlers();
-    store.listByStatus.mockReturnValue([row]);
-    const result = (await rpcHandler.call('skillSynthesis:listCandidates', {
-      status: 'candidate',
-    })) as { candidates: Array<Record<string, unknown>> };
-    return result.candidates[0];
-  }
-
-  it('rejects an unknown status instead of returning an empty list', async () => {
-    // The gap this closes: `status` reached the handler unvalidated and
-    // `collectByStatus` cast it, so a malformed value produced a
-    // `WHERE status = ?` that matched nothing. An empty review queue that is
-    // really a rejected request is indistinguishable from the feature working.
-    const { rpcHandler, store } = buildHandlers();
-    store.listByStatus.mockReturnValue([]);
-    await expect(
-      rpcHandler.call('skillSynthesis:listCandidates', { status: 'pending' }),
-    ).rejects.toThrow();
-    expect(store.listByStatus).not.toHaveBeenCalled();
-  });
-
-  it('rejects an unknown scope rather than silently narrowing', async () => {
-    // Without the schema this fell into the `else` branch and quietly became
-    // the workspace-scoped read — safe, but it answered a question nobody
-    // asked.
-    const { rpcHandler, store } = buildHandlers();
-    store.listByStatus.mockReturnValue([]);
-    await expect(
-      rpcHandler.call('skillSynthesis:listCandidates', {
-        status: 'candidate',
-        scope: 'global',
-      }),
-    ).rejects.toThrow();
-    expect(store.listByStatus).not.toHaveBeenCalled();
-  });
-
-  it('still accepts no params at all', async () => {
-    // The method has no required parameter and every caller may send
-    // `undefined`; `.nullish()` is what keeps that true.
-    const { rpcHandler, store } = buildHandlers();
-    store.listByStatus.mockReturnValue([]);
-    await expect(
-      rpcHandler.call('skillSynthesis:listCandidates', undefined),
-    ).resolves.toEqual({ candidates: [] });
-    expect(store.listByStatus).toHaveBeenCalledWith(
-      'candidate',
-      '/workspace/project',
-    );
-  });
-
-  it('leaves limit clamping to clampLimit rather than rejecting', async () => {
-    // `limit` is typed at the boundary but NOT range-checked: `clampLimit`
-    // owns the range, and rejecting `limit: 0` would be a behaviour change
-    // wearing validation's clothes.
-    const { rpcHandler, store } = buildHandlers();
-    store.listByStatus.mockReturnValue([]);
-    await expect(
-      rpcHandler.call('skillSynthesis:listCandidates', {
-        status: 'candidate',
-        limit: 0,
-      }),
-    ).resolves.toEqual({ candidates: [] });
-  });
-
-  it('scopes the list to the open workspace by DEFAULT', async () => {
-    // The reported defect: a brand-new project's review queue was every other
-    // project's backlog, because this read never named a workspace. The
-    // default is the NARROW one, so a caller that says nothing gets the
-    // scoped read.
-    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
-    store.listByStatus.mockReturnValue([]);
-    await rpcHandler.call('skillSynthesis:listCandidates', {
-      status: 'candidate',
-    });
-    expect(store.listByStatus).toHaveBeenCalledWith(
-      'candidate',
-      '/workspace/project',
-    );
-  });
-
-  it("scope: 'all' passes no root, so the store reads every project", async () => {
-    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
-    store.listByStatus.mockReturnValue([]);
-    await rpcHandler.call('skillSynthesis:listCandidates', {
-      status: 'candidate',
-      scope: 'all',
-    });
-    // `undefined`, NOT `''`. An empty string is a real value meaning
-    // "deliberately cross-project" and would match almost nothing.
-    expect(store.listByStatus).toHaveBeenCalledWith('candidate', undefined);
-  });
-
-  it("status: 'all' scopes each of the three status reads", async () => {
-    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
-    store.listByStatus.mockReturnValue([]);
-    await rpcHandler.call('skillSynthesis:listCandidates', { status: 'all' });
-    expect(store.listByStatus).toHaveBeenCalledTimes(3);
-    for (const status of ['candidate', 'promoted', 'rejected']) {
-      expect(store.listByStatus).toHaveBeenCalledWith(
-        status,
-        '/workspace/project',
-      );
-    }
-  });
-
-  it('a host with no workspace open reads every project rather than nothing', async () => {
-    // There is nothing to scope to, and scoping to `''` would match only rows
-    // explicitly marked cross-project — which the capture path never writes —
-    // so the list would be permanently empty.
-    const { rpcHandler, store } = buildHandlers([]);
-    store.listByStatus.mockReturnValue([]);
-    await rpcHandler.call('skillSynthesis:listCandidates', {
-      status: 'candidate',
-    });
-    expect(store.listByStatus).toHaveBeenCalledWith('candidate', undefined);
-  });
-
-  it('carries the originating workspace onto the summary', async () => {
-    const summary = await listOne(
-      candidateRow({ workspaceRoot: 'D:\\projects\\alpha' }),
-    );
-    expect(summary['workspaceRoot']).toBe('D:\\projects\\alpha');
-  });
-
-  it('projects an unknown origin as null, never an empty string', async () => {
-    // `null` is "we do not know which project this came from"; `''` is the
-    // distinct claim "deliberately cross-project". The UI renders them
-    // differently and must be able to tell them apart.
-    const summary = await listOne(candidateRow({ workspaceRoot: null }));
-    expect(summary['workspaceRoot']).toBeNull();
-    expect(summary['workspaceRoot']).not.toBe('');
-  });
-
-  it('projects a never-judged candidate as all-null, never zero', async () => {
-    const summary = await listOne(candidateRow());
-    expect(summary['judgeStatus']).toBeNull();
-    expect(summary['judgeScore']).toBeNull();
-    expect(summary['judgeScore']).not.toBe(0);
-    expect(summary['judgeReason']).toBeNull();
-    expect(summary['judgeCriteria']).toBeNull();
-    expect(summary['displayName']).toBeNull();
-  });
-
-  it('carries an unscored verdict as status + reason with a NULL score', async () => {
-    // The defect this replaces: a failed judge call used to fabricate
-    // `{passed: true, score: 10}`, which the UI rendered as a genuine verdict.
-    const summary = await listOne(
-      candidateRow({
-        judgeStatus: 'unscored',
-        judgeScore: null,
-        judgeReason: 'judge-call-threw',
-      }),
-    );
-    expect(summary['judgeStatus']).toBe('unscored');
-    expect(summary['judgeScore']).toBeNull();
-    expect(summary['judgeReason']).toBe('judge-call-threw');
-  });
-
-  it('carries a genuine zero score as 0, distinct from unscored', async () => {
-    const summary = await listOne(
-      candidateRow({
-        judgeStatus: 'scored',
-        judgeScore: 0,
-        judgeReason: 'no reusable workflow',
-        judgeCriteria: {
-          novelty: 0,
-          actionability: 0,
-          scope: 0,
-          generalization: 0,
-          triggerClarity: 0,
-        },
-      }),
-    );
-    expect(summary['judgeScore']).toBe(0);
-    expect(summary['judgeScore']).not.toBeNull();
-    expect(summary['judgeCriteria']).toEqual({
-      novelty: 0,
-      actionability: 0,
-      scope: 0,
-      generalization: 0,
-      triggerClarity: 0,
-    });
-  });
-
-  it('forwards a scored verdict with its five criteria and display name', async () => {
-    const summary = await listOne(
-      candidateRow({
-        displayName: 'Share one Jest preset across libs',
-        judgeStatus: 'scored',
-        judgeScore: 7.4,
-        judgeReason: 'reusable and well triggered',
-        judgeCriteria: {
-          novelty: 7,
-          actionability: 8,
-          scope: 7,
-          generalization: 7,
-          triggerClarity: 8,
-        },
-      }),
-    );
-    expect(summary['displayName']).toBe('Share one Jest preset across libs');
-    expect(summary['judgeStatus']).toBe('scored');
-    expect(summary['judgeScore']).toBe(7.4);
-    expect(summary['judgeCriteria']).toEqual({
-      novelty: 7,
-      actionability: 8,
-      scope: 7,
-      generalization: 7,
-      triggerClarity: 8,
-    });
-  });
-
-  it('reports a disabled gate as a status, not as an absent verdict', async () => {
-    const summary = await listOne(
-      candidateRow({ judgeStatus: 'disabled', judgeReason: 'judge gate off' }),
-    );
-    expect(summary['judgeStatus']).toBe('disabled');
-    expect(summary['judgeScore']).toBeNull();
-  });
-
-  it('collapses an all-null criteria block to null rather than five blanks', async () => {
-    const summary = await listOne(candidateRow({ judgeStatus: 'unscored' }));
-    expect(summary['judgeCriteria']).toBeNull();
-  });
-
-  // ── B3.5.3: the empirical gate block ──────────────────────────────────────
-
-  describe('empirical gate fields (B3.5.3)', () => {
-    function panelEntry(overrides: Record<string, unknown> = {}) {
-      return {
-        role: 'panellist-a',
-        status: 'scored',
-        score: 7,
-        criteria: {
-          novelty: 7,
-          actionability: 8,
-          scope: 6,
-          generalization: 7,
-          triggerClarity: 9,
-        },
-        reason: 'reusable and well triggered',
-        summary: 'panellist A read the body and the triggers',
-        ...overrides,
-      };
-    }
-
-    it('projects an ungated candidate as all-null, never zero', async () => {
-      const summary = await listOne(candidateRow());
-      expect(summary['replayConfidence']).toBeNull();
-      expect(summary['replayConfidence']).not.toBe(0);
-      expect(summary['triggerScore']).toBeNull();
-      expect(summary['triggerScore']).not.toBe(0);
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('carries a measured zero as 0, distinct from never-measured', async () => {
-      // `0` here is EVIDENCE — a replay that aligned with nothing, a
-      // description that retrieved nothing. `null` is the absence of evidence,
-      // and only the second leaves the candidate owed a retry.
-      const summary = await listOne(
-        candidateRow({ replayConfidence: 0, triggerScore: 0 }),
-      );
-      expect(summary['replayConfidence']).toBe(0);
-      expect(summary['replayConfidence']).not.toBeNull();
-      expect(summary['triggerScore']).toBe(0);
-      expect(summary['triggerScore']).not.toBeNull();
-    });
-
-    it('forwards measured gate values unchanged', async () => {
-      const summary = await listOne(
-        candidateRow({ replayConfidence: 0.82, triggerScore: 7.5 }),
-      );
-      expect(summary['replayConfidence']).toBe(0.82);
-      expect(summary['triggerScore']).toBe(7.5);
-    });
-
-    it('leaves the gate values alone when only one gate has run', async () => {
-      const summary = await listOne(candidateRow({ replayConfidence: 0.4 }));
-      expect(summary['replayConfidence']).toBe(0.4);
-      expect(summary['triggerScore']).toBeNull();
-    });
-
-    it('does not put the raw JSON string of the panel on the wire', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([panelEntry()]),
-        }),
-      );
-      expect(typeof summary['judgePanelRationales']).not.toBe('string');
-      expect(Array.isArray(summary['judgePanelRationales'])).toBe(true);
-    });
-
-    it('parses the whole panel, escalation included, in stored order', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({ role: 'panellist-a', score: 8 }),
-            panelEntry({ role: 'panellist-b', score: 3 }),
-            panelEntry({
-              role: 'escalation',
-              score: 6,
-              reason: 'panellists disagreed on scope',
-              summary: 'escalation read both panellists',
-            }),
-          ]),
-        }),
-      );
-      const panel = summary['judgePanelRationales'] as Array<
-        Record<string, unknown>
-      >;
-      expect(panel).toHaveLength(3);
-      expect(panel.map((entry) => entry['role'])).toEqual([
-        'panellist-a',
-        'panellist-b',
-        'escalation',
-      ]);
-      expect(panel[2]).toEqual({
-        role: 'escalation',
-        status: 'scored',
-        score: 6,
-        criteria: {
-          novelty: 7,
-          actionability: 8,
-          scope: 6,
-          generalization: 7,
-          triggerClarity: 9,
-        },
-        reason: 'panellists disagreed on scope',
-        summary: 'escalation read both panellists',
-      });
-    });
-
-    it('carries an unscored panellist with a NULL score', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({
-              status: 'unscored',
-              score: null,
-              criteria: null,
-              reason: 'lane timed out',
-            }),
-          ]),
-        }),
-      );
-      const panel = summary['judgePanelRationales'] as Array<
-        Record<string, unknown>
-      >;
-      expect(panel[0]['status']).toBe('unscored');
-      expect(panel[0]['score']).toBeNull();
-      expect(panel[0]['criteria']).toBeNull();
-    });
-
-    it('voids the whole panel when one entry fabricates a score', async () => {
-      // `{status:'unscored', score:10}` is the exact defect phase 1 removed,
-      // stored one column to the left. A panel holding it is not a record to
-      // forward in part.
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({ role: 'panellist-a' }),
-            panelEntry({ role: 'panellist-b', status: 'unscored', score: 10 }),
-          ]),
-        }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('voids the whole panel on an out-of-vocabulary role', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({ role: 'panellist-c' }),
-          ]),
-        }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('voids the whole panel on an out-of-vocabulary status', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({ status: 'passed' }),
-          ]),
-        }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('voids a scored entry whose score is not a finite number', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([panelEntry({ score: 'high' })]),
-        }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('reads unparseable panel JSON as null, not as an empty panel', async () => {
-      const summary = await listOne(
-        candidateRow({ judgePanelRationales: '{not json' }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-      expect(summary['judgePanelRationales']).not.toEqual([]);
-    });
-
-    it('reads a stored empty array as null — the store never writes one', async () => {
-      const summary = await listOne(
-        candidateRow({ judgePanelRationales: '[]' }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('reads a non-array panel payload as null', async () => {
-      const summary = await listOne(
-        candidateRow({ judgePanelRationales: JSON.stringify(panelEntry()) }),
-      );
-      expect(summary['judgePanelRationales']).toBeNull();
-    });
-
-    it('collapses an all-null panellist scorecard to null', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({
-              criteria: {
-                novelty: null,
-                actionability: null,
-                scope: null,
-                generalization: null,
-                triggerClarity: null,
-              },
-            }),
-          ]),
-        }),
-      );
-      const panel = summary['judgePanelRationales'] as Array<
-        Record<string, unknown>
-      >;
-      expect(panel[0]['criteria']).toBeNull();
-    });
-
-    it('keeps a genuine zero criterion inside a panellist scorecard', async () => {
-      const summary = await listOne(
-        candidateRow({
-          judgePanelRationales: JSON.stringify([
-            panelEntry({
-              score: 0,
-              criteria: {
-                novelty: 0,
-                actionability: 0,
-                scope: 0,
-                generalization: 0,
-                triggerClarity: 0,
-              },
-            }),
-          ]),
-        }),
-      );
-      const panel = summary['judgePanelRationales'] as Array<
-        Record<string, unknown>
-      >;
-      expect(panel[0]['score']).toBe(0);
-      expect(panel[0]['criteria']).toEqual({
-        novelty: 0,
-        actionability: 0,
-        scope: 0,
-        generalization: 0,
-        triggerClarity: 0,
-      });
-    });
-
-    it('carries the gate block onto the candidate DETAIL as well', async () => {
-      const { rpcHandler, store } = buildHandlers();
-      const row = candidateRow({
-        replayConfidence: 0,
-        triggerScore: 0.25,
-        judgePanelRationales: JSON.stringify([panelEntry()]),
-      });
-      store.findById.mockReturnValue(row);
-      const result = (await rpcHandler.call('skillSynthesis:getCandidate', {
-        id: 'cand-1',
-      })) as { candidate: Record<string, unknown> | null };
-
-      expect(result.candidate?.['replayConfidence']).toBe(0);
-      expect(result.candidate?.['triggerScore']).toBe(0.25);
-      expect(
-        (result.candidate?.['judgePanelRationales'] as unknown[]).length,
-      ).toBe(1);
-    });
-  });
-});
-
-const fakeSuggestionRow = {
-  id: 'sug-1',
-  name: 'My Skill',
-  description: 'does things',
-  body: '## Body\nStep 1.',
-  memberSessionIds: ['s-1'],
-  memberCandidateIds: ['c-1'],
-  clusterSize: 3,
-  technologyFingerprint: 'fp-abc',
-  judgeScore: 7.5,
-  status: 'pending' as const,
-  createdAt: 1700000000000,
-  decidedAt: null,
-};
-
-function makeSuggestionStore() {
-  return {
-    listByStatus: jest.fn().mockReturnValue([]),
-    hasExistingForCluster: jest.fn().mockReturnValue(false),
-    insertPending: jest.fn(),
-    findById: jest.fn().mockReturnValue(fakeSuggestionRow),
-    updatePending: jest.fn().mockReturnValue(fakeSuggestionRow),
-  };
-}
-
-function makeCurator() {
-  return {
-    runManual: jest.fn().mockResolvedValue({
-      reportPath: '/tmp/report.md',
-      changesQueued: 0,
-      skippedPinned: 0,
-    }),
-    start: jest.fn(),
-    stop: jest.fn(),
-    acceptSuggestion: jest.fn().mockResolvedValue({
-      accepted: true,
-      filePath: '/home/.ptah/user/skills/my-skill/SKILL.md',
-    }),
-    dismissSuggestion: jest.fn().mockReturnValue({ dismissed: true }),
-  };
-}
-
-function buildHandlersWithSuggestions(
-  workspaceFolders: string[] = ['/workspace/project'],
-  gapCurator: { runDigest: jest.Mock } | null = null,
-) {
-  const logger = makeLogger();
-  const rpcHandler = makeRpcHandler();
-  const sentry = makeSentry();
-  const synthesis = makeSynthesis();
-  const store = makeStore();
-  const diagnostics = makeDiagnostics();
-  const enhancer = makeEnhancer();
-  const registry = makeRegistry();
-  const mirror = makeMirror();
-  const contentDownload = makeContentDownload();
-  const suggestionStore = makeSuggestionStore();
-  const curator = makeCurator();
-  const queueStore = makeQueueStore();
-  const workspaceProvider: MockWorkspaceProvider = createMockWorkspaceProvider({
-    folders: workspaceFolders,
-  });
-
-  const child = container.createChildContainer();
-  child.registerInstance(TOKENS.LOGGER, logger);
-  child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
-  child.registerInstance(TOKENS.SENTRY_SERVICE, sentry);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-    synthesis,
-  );
-  child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_CANDIDATE_STORE, store);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_DIAGNOSTICS_SERVICE,
-    diagnostics,
-  );
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_ENHANCER_SERVICE,
-    enhancer,
-  );
-  child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_REGISTRY_STORE, registry);
-  child.registerInstance(USER_LAYER_MIRROR_SERVICE_TOKEN, mirror);
-  child.registerInstance(PLATFORM_TOKENS.CONTENT_DOWNLOAD, contentDownload);
-  child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspaceProvider);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_SUGGESTION_STORE,
-    suggestionStore,
-  );
-  child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_CURATOR_SERVICE, curator);
-  child.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_QUEUE_STORE, queueStore);
-  child.registerInstance(
-    SKILL_SYNTHESIS_TOKENS.SKILL_BUDGET_STORE,
-    makeBudgetStore(),
-  );
-  if (gapCurator !== null) {
-    child.registerInstance(
-      SKILL_SYNTHESIS_TOKENS.SKILL_GAP_CURATOR_SERVICE,
-      gapCurator,
-    );
-  }
-  child.register(SkillsSynthesisRpcHandlers, {
-    useClass: SkillsSynthesisRpcHandlers,
-  });
-
-  const handlers = child.resolve(SkillsSynthesisRpcHandlers);
-  handlers.register();
-
-  return {
-    handlers,
-    rpcHandler,
-    sentry,
-    synthesis,
-    store,
-    diagnostics,
-    enhancer,
-    registry,
-    mirror,
-    contentDownload,
-    workspaceProvider,
-    logger,
-    suggestionStore,
-    curator,
-    queueStore,
-  };
-}
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:listSuggestions', () => {
-  it('happy path: calls suggestionStore.listByStatus with pending default and returns mapped suggestions', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    const fakeRow = {
-      id: 'sug-1',
-      name: 'My Skill',
-      description: 'does things',
-      body: '## Description\nx',
-      memberSessionIds: ['s-1'],
-      memberCandidateIds: ['c-1'],
-      clusterSize: 3,
-      technologyFingerprint: 'fp-abc',
-      judgeScore: 7.5,
-      status: 'pending' as const,
-      createdAt: 1700000000000,
-      decidedAt: null,
-    };
-    suggestionStore.listByStatus.mockReturnValue([fakeRow]);
-
-    const result = await rpcHandler.call('skillSynthesis:listSuggestions', {});
-
-    expect(suggestionStore.listByStatus).toHaveBeenCalledWith('pending');
-    expect(result).toMatchObject({
-      suggestions: [
-        {
-          id: 'sug-1',
-          name: 'My Skill',
-          description: 'does things',
-          clusterSize: 3,
-          technologyFingerprint: 'fp-abc',
-          judgeScore: 7.5,
-          memberSessionIds: ['s-1'],
-          status: 'pending',
-          createdAt: 1700000000000,
-        },
-      ],
-    });
-  });
-
-  it('happy path: forwards explicit status=accepted to listByStatus', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    suggestionStore.listByStatus.mockReturnValue([]);
-
-    const result = await rpcHandler.call('skillSynthesis:listSuggestions', {
-      status: 'accepted',
-    });
-
-    expect(suggestionStore.listByStatus).toHaveBeenCalledWith('accepted');
-    expect(result).toMatchObject({ suggestions: [] });
-  });
-
-  it('desktop guard: throws PERSISTENCE_UNAVAILABLE when suggestionStore is absent (VS Code)', async () => {
-    const { rpcHandler } = buildHandlers();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:listSuggestions', {}),
-    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
-  });
-
-  it('param validation: invalid status value rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:listSuggestions', { status: 'bogus' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:acceptSuggestion', () => {
-  it('happy path: calls curator.acceptSuggestion with id + settings and returns accepted + filePath', async () => {
-    const { rpcHandler, curator, synthesis } = buildHandlersWithSuggestions();
-    const fakeSettings = {
-      enabled: true,
-      successesToPromote: 3,
-      dedupCosineThreshold: 0.85,
-      maxActiveSkills: 50,
-      candidatesDir: '',
-      evictionDecayRate: 0.95,
-      generalizationContextThreshold: 3,
-      dedupClusterThreshold: 0.78,
-      prefilterMinEdits: 1,
-      prefilterMinToolUses: 2,
-      judgeEnabled: true,
-      minJudgeScore: 6.0,
-      judgeModel: 'inherit',
-      maxPinnedSkills: 10,
-      curatorEnabled: true,
-      curatorIntervalHours: 24,
-      suggestionMinClusterSize: 2,
-      suggestionMaxCandidates: 200,
-    };
-    synthesis.readSettings.mockReturnValue(fakeSettings);
-    curator.acceptSuggestion.mockResolvedValue({
-      accepted: true,
-      filePath: '/home/.ptah/user/skills/my-skill/SKILL.md',
-    });
-
-    const result = await rpcHandler.call('skillSynthesis:acceptSuggestion', {
-      id: 'sug-42',
-    });
-
-    expect(synthesis.readSettings).toHaveBeenCalled();
-    // A click: the harness refresh after the accept never waits (FU-17b).
-    expect(curator.acceptSuggestion).toHaveBeenCalledWith(
-      'sug-42',
-      fakeSettings,
-      { userInitiated: true },
-    );
-    expect(result).toMatchObject({
-      accepted: true,
-      filePath: '/home/.ptah/user/skills/my-skill/SKILL.md',
-    });
-  });
-
-  it('desktop guard: throws PERSISTENCE_UNAVAILABLE when curator is absent (VS Code)', async () => {
-    const { rpcHandler } = buildHandlers();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:acceptSuggestion', { id: 'sug-1' }),
-    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
-  });
-
-  it('param validation: missing id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:acceptSuggestion', {}),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('param validation: empty id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:acceptSuggestion', { id: '' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:dismissSuggestion', () => {
-  it('happy path: calls curator.dismissSuggestion with id and returns dismissed', async () => {
-    const { rpcHandler, curator } = buildHandlersWithSuggestions();
-    curator.dismissSuggestion.mockReturnValue({ dismissed: true });
-
-    const result = await rpcHandler.call('skillSynthesis:dismissSuggestion', {
-      id: 'sug-99',
-    });
-
-    expect(curator.dismissSuggestion).toHaveBeenCalledWith('sug-99');
-    expect(result).toMatchObject({ dismissed: true });
-  });
-
-  it('happy path: optional reason field is accepted and does not break dispatch', async () => {
-    const { rpcHandler, curator } = buildHandlersWithSuggestions();
-    curator.dismissSuggestion.mockReturnValue({ dismissed: true });
-
-    const result = await rpcHandler.call('skillSynthesis:dismissSuggestion', {
-      id: 'sug-99',
-      reason: 'not useful',
-    });
-
-    expect(curator.dismissSuggestion).toHaveBeenCalledWith('sug-99');
-    expect(result).toMatchObject({ dismissed: true });
-  });
-
-  it('desktop guard: throws PERSISTENCE_UNAVAILABLE when curator is absent (VS Code)', async () => {
-    const { rpcHandler } = buildHandlers();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:dismissSuggestion', { id: 'sug-1' }),
-    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
-  });
-
-  it('param validation: missing id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:dismissSuggestion', {}),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('param validation: empty id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:dismissSuggestion', { id: '' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('param validation: reason exceeding 500 chars rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:dismissSuggestion', {
-        id: 'sug-1',
-        reason: 'x'.repeat(501),
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:getSuggestion', () => {
-  it('happy path: calls suggestionStore.findById and returns suggestion with body', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    suggestionStore.findById.mockReturnValue(fakeSuggestionRow);
-
-    const result = await rpcHandler.call('skillSynthesis:getSuggestion', {
-      id: 'sug-1',
-    });
-
-    expect(suggestionStore.findById).toHaveBeenCalledWith('sug-1');
-    expect(result).toMatchObject({
-      suggestion: {
-        id: 'sug-1',
-        name: 'My Skill',
-        description: 'does things',
-        body: '## Body\nStep 1.',
-        status: 'pending',
-      },
-    });
-  });
-
-  it('returns suggestion:null when findById returns null (not found)', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    suggestionStore.findById.mockReturnValue(null);
-
-    const result = (await rpcHandler.call('skillSynthesis:getSuggestion', {
-      id: 'missing',
-    })) as { suggestion: null };
-
-    expect(result.suggestion).toBeNull();
-  });
-
-  it('desktop guard: throws PERSISTENCE_UNAVAILABLE when suggestionStore is absent (VS Code)', async () => {
-    const { rpcHandler } = buildHandlers();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:getSuggestion', { id: 'sug-1' }),
-    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
-  });
-
-  it('param validation: missing id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:getSuggestion', {}),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('param validation: empty id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:getSuggestion', { id: '' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-});
-
-describe('SkillsSynthesisRpcHandlers — skillSynthesis:updateSuggestion', () => {
-  it('happy path: calls updatePending with fields and returns updated=true when still pending', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    const updatedRow = {
-      ...fakeSuggestionRow,
-      name: 'New Name',
-      status: 'pending' as const,
-    };
-    suggestionStore.updatePending.mockReturnValue(updatedRow);
-
-    const result = await rpcHandler.call('skillSynthesis:updateSuggestion', {
-      id: 'sug-1',
-      name: 'New Name',
-    });
-
-    expect(suggestionStore.updatePending).toHaveBeenCalledWith('sug-1', {
-      name: 'New Name',
-      description: undefined,
-      body: undefined,
-    });
-    expect(result).toMatchObject({
-      updated: true,
-      suggestion: expect.objectContaining({ name: 'New Name' }),
-    });
-  });
-
-  it('returns updated=false when the row is accepted (immutable)', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    // Store returns the accepted row unchanged (it was already accepted)
-    const acceptedRow = { ...fakeSuggestionRow, status: 'accepted' as const };
-    suggestionStore.updatePending.mockReturnValue(acceptedRow);
-
-    const result = (await rpcHandler.call('skillSynthesis:updateSuggestion', {
-      id: 'sug-1',
-      name: 'ignored',
-    })) as { updated: boolean; suggestion: unknown };
-
-    expect(result.updated).toBe(false);
-    expect(result.suggestion).not.toBeNull();
-  });
-
-  it('returns updated=false and suggestion=null when id not found', async () => {
-    const { rpcHandler, suggestionStore } = buildHandlersWithSuggestions();
-    suggestionStore.updatePending.mockReturnValue(null);
-
-    const result = (await rpcHandler.call('skillSynthesis:updateSuggestion', {
-      id: 'missing',
-      name: 'x',
-    })) as { updated: boolean; suggestion: null };
-
-    expect(result.updated).toBe(false);
-    expect(result.suggestion).toBeNull();
-  });
-
-  it('desktop guard: throws PERSISTENCE_UNAVAILABLE when suggestionStore is absent (VS Code)', async () => {
-    const { rpcHandler } = buildHandlers();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:updateSuggestion', {
-        id: 'sug-1',
-        name: 'x',
-      }),
-    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
-  });
-
-  it('param validation: missing id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:updateSuggestion', { name: 'x' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('param validation: empty id rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:updateSuggestion', { id: '' }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-
-  it('param validation: name longer than 200 chars rejected with INVALID_PARAMS', async () => {
-    const { rpcHandler } = buildHandlersWithSuggestions();
-
-    await expect(
-      rpcHandler.call('skillSynthesis:updateSuggestion', {
-        id: 'sug-1',
-        name: 'x'.repeat(201),
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-  });
-});
-
-// ─── Preview-before-apply RPC surface ──────────────────────────────────────
 
 describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', () => {
   const PROPOSAL_ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
@@ -3254,9 +1980,8 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
   };
 
   it('previewEnhancement returns both bodies, judge verdict, and a proposalId', async () => {
-    const { rpcHandler, registry, enhancer, synthesis } = buildHandlers();
+    const { rpcHandler, registry, enhancer } = buildHandlers();
     registry.getBySlug.mockReturnValue(cloneRow);
-    synthesis.readSettings.mockReturnValue({ minJudgeScore: 6 });
     enhancer.generateProposal.mockResolvedValue({
       proposed: true,
       slug: 'deep-research',
@@ -3266,6 +1991,14 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
       judgeScore: 8,
       judgeReason: 'judge-verdict',
       proposalId: PROPOSAL_ID,
+      draft: {
+        before: 'OLD',
+        after: 'NEW',
+        diff: '@@ -1 +1 @@\n-OLD\n+NEW',
+        evidence: { trajectory: '', findings: '', scorecard: '' },
+        model: 'claude-haiku-4-5-20251001',
+        sourceHash: 'sha256:abc',
+      },
     });
 
     const result = await rpcHandler.call('skillSynthesis:previewEnhancement', {
@@ -3275,7 +2008,7 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
 
     expect(enhancer.generateProposal).toHaveBeenCalledWith(
       'deep-research',
-      { minJudgeScore: 6 },
+      { judgeEnabled: true, minJudgeScore: 6 },
       { manual: true, kind: 'skill', userInitiated: true },
     );
     expect(result).toEqual({
@@ -3286,11 +2019,19 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
       judgeScore: 8,
       judgeReason: 'judge-verdict',
       proposalId: PROPOSAL_ID,
+      draft: {
+        before: 'OLD',
+        after: 'NEW',
+        diff: '@@ -1 +1 @@\n-OLD\n+NEW',
+        evidence: { trajectory: '', findings: '', scorecard: '' },
+        model: 'claude-haiku-4-5-20251001',
+        sourceHash: 'sha256:abc',
+      },
     });
   });
 
   it('previewEnhancement never reaches the write path', async () => {
-    const { rpcHandler, registry, enhancer } = buildHandlers();
+    const { rpcHandler, registry, enhancer, mirror } = buildHandlers();
     registry.getBySlug.mockReturnValue(cloneRow);
 
     await rpcHandler.call('skillSynthesis:previewEnhancement', {
@@ -3300,7 +2041,75 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
 
     expect(enhancer.enhance).not.toHaveBeenCalled();
     expect(enhancer.applyProposal).not.toHaveBeenCalled();
+    expect(mirror.saveCloneBody).not.toHaveBeenCalled();
   });
+
+  it('previewEnhancement returns a provider skip without saving', async () => {
+    const { rpcHandler, registry, enhancer, mirror } = buildHandlers();
+    registry.getBySlug.mockReturnValue(cloneRow);
+    enhancer.generateProposal.mockResolvedValue({
+      proposed: false,
+      slug: 'deep-research',
+      kind: 'skill',
+      currentBody: 'OLD',
+      proposedBody: null,
+      judgeScore: null,
+      judgeReason: null,
+      proposalId: null,
+      skipReason: 'provider-unreachable',
+    });
+
+    const result = await rpcHandler.call('skillSynthesis:previewEnhancement', {
+      kind: 'skill',
+      slug: 'deep-research',
+    });
+
+    expect(result).toMatchObject({
+      proposed: false,
+      proposalId: null,
+      skipReason: 'provider-unreachable',
+    });
+    expect(mirror.saveCloneBody).not.toHaveBeenCalled();
+    expect(enhancer.applyProposal).not.toHaveBeenCalled();
+  });
+
+  it.each(['below-threshold', 'cooldown', 'judge-rejected'] as const)(
+    'previewEnhancement surfaces %s and still asks the enhancer for a manual proposal',
+    async (skipReason) => {
+      const { rpcHandler, registry, enhancer } = buildHandlers();
+      registry.getBySlug.mockReturnValue(cloneRow);
+      enhancer.generateProposal.mockResolvedValue({
+        proposed: false,
+        slug: 'deep-research',
+        kind: 'skill',
+        currentBody: 'OLD',
+        proposedBody: null,
+        judgeScore: null,
+        judgeReason: null,
+        proposalId: null,
+        skipReason,
+      });
+
+      const result = await rpcHandler.call(
+        'skillSynthesis:previewEnhancement',
+        {
+          kind: 'skill',
+          slug: 'deep-research',
+        },
+      );
+
+      expect(enhancer.generateProposal).toHaveBeenCalledWith(
+        'deep-research',
+        { judgeEnabled: true, minJudgeScore: 6 },
+        { manual: true, kind: 'skill', userInitiated: true },
+      );
+      expect(result).toMatchObject({
+        proposed: false,
+        skipReason,
+        proposalId: null,
+      });
+    },
+  );
 
   it('previewEnhancement surfaces a skip verdict with a null proposalId', async () => {
     const { rpcHandler, registry, enhancer } = buildHandlers();
@@ -3399,7 +2208,30 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
       PROPOSAL_ID,
       { userInitiated: true },
     );
-    expect(result).toEqual({ applied: true, historyTs: '1700000000000' });
+    expect(result).toEqual({
+      applied: true,
+      historyTs: '1700000000000',
+      skipReason: null,
+    });
+  });
+
+  it('returns the refusal reason when a proposal is not applied', async () => {
+    const { rpcHandler, enhancer } = buildHandlers();
+    enhancer.applyProposal.mockResolvedValue({
+      applied: false,
+      historyTs: null,
+      skipReason: 'cooldown',
+    });
+    const result = await rpcHandler.call('skillSynthesis:applyProposal', {
+      kind: 'skill',
+      slug: 'deep-research',
+      proposalId: PROPOSAL_ID,
+    });
+    expect(result).toEqual({
+      applied: false,
+      historyTs: null,
+      skipReason: 'cooldown',
+    });
   });
 
   it('applyProposal maps an unknown proposalId to a clean INVALID_PARAMS', async () => {
@@ -3509,7 +2341,7 @@ describe('SkillsSynthesisRpcHandlers — getHistoryBody', () => {
     expect(mirror.listHistory).toHaveBeenCalledWith(
       'skill',
       'deep-research',
-      '/workspace/project',
+      SCOPE,
     );
     expect(result).toEqual({ body: 'SNAPSHOT BODY', ts: TS });
   });
@@ -3541,6 +2373,20 @@ describe('SkillsSynthesisRpcHandlers — getHistoryBody', () => {
       ts: TS,
     });
 
+    expect(result).toEqual({ body: null, ts: TS });
+  });
+
+  it('returns null for a phase absent from a snapshot without phases folder', async () => {
+    const { rpcHandler, mirror } = withRealRoots();
+    mirror.listHistory.mockResolvedValue([
+      { ts: TS, path: snapshotDir, hasSkillMd: true },
+    ]);
+    const result = await rpcHandler.call('skillSynthesis:getHistoryBody', {
+      kind: 'skill',
+      slug: 'deep-research',
+      ts: TS,
+      file: 'phases/plan.md',
+    });
     expect(result).toEqual({ body: null, ts: TS });
   });
 
@@ -3649,59 +2495,1275 @@ describe('SkillsSynthesisRpcHandlers — getHistoryBody', () => {
   });
 });
 
+describe('SkillsSynthesisRpcHandlers — quarantine list / restore (C2)', () => {
+  let tempRoot: string;
+  let ws: string;
+
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(join(tmpdir(), 'ptah-quarantine-rpc-'));
+    ws = join(tempRoot, 'project');
+    // `.ptah` is a harness workspace-root marker, so `ws` is its own resolved
+    // root and a sub-folder of it resolves back to `ws`.
+    fs.mkdirSync(join(ws, '.ptah', 'harness'), { recursive: true });
+    fs.mkdirSync(join(ws, 'packages', 'app'), { recursive: true });
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  /**
+   * Stateful double of the two mirror facade methods: Restore brings the
+   * source back, and a later listing then reports the item as
+   * `source-restored`, which is what the real derivation does while no clone
+   * has been re-created (gate off).
+   */
+  function makeQuarantineMirror() {
+    let sourceRestored = false;
+    return {
+      listQuarantinedAgents: jest.fn(
+        async (root: string): Promise<QuarantinedAgentsListing> => ({
+          recordUnreadable: false,
+          quarantined: [
+            {
+              slug: 'reviewer',
+              state: sourceRestored ? 'source-restored' : 'quarantined',
+              quarantinedAt: '2026-10-01T08:00:00.000Z',
+              hasSnapshot: true,
+              sourcePath: join(root, '.claude', 'agents', 'reviewer.md'),
+            },
+          ],
+          notOwned: ['kept-local'],
+        }),
+      ),
+      restoreQuarantinedAgent: jest.fn(
+        async (
+          root: string,
+          slug: string,
+        ): Promise<QuarantineRestoreResult> => {
+          sourceRestored = true;
+          return {
+            outcome: 'restored',
+            path: join(root, '.claude', 'agents', `${slug}.md`),
+          };
+        },
+      ),
+    };
+  }
+
+  function buildQuarantineHandlers(options: {
+    folders?: string[];
+    mirror?: ReturnType<typeof makeQuarantineMirror> | null;
+    gate?: AgentConsentReader | null;
+  }) {
+    const rpcHandler = makeRpcHandler();
+    const sentry = makeSentry();
+    const logger = makeLogger();
+    const child = container.createChildContainer();
+    child.registerInstance(TOKENS.LOGGER, logger);
+    child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
+    child.registerInstance(TOKENS.SENTRY_SERVICE, sentry);
+    child.registerInstance(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      createMockWorkspaceProvider({ folders: options.folders ?? [ws] }),
+    );
+    if (options.mirror) {
+      child.registerInstance(USER_LAYER_MIRROR_SERVICE_TOKEN, options.mirror);
+    }
+    if (options.gate) {
+      child.registerInstance(HARNESS_SYNC_TOKENS.AGENT_SYNC_GATE, options.gate);
+    }
+    child.register(SkillsSynthesisRpcHandlers, {
+      useClass: SkillsSynthesisRpcHandlers,
+    });
+    child.resolve(SkillsSynthesisRpcHandlers).register();
+    return { rpcHandler, sentry, logger };
+  }
+
+  function writeGateState(enabled: boolean): string {
+    expect(
+      new HarnessStateStore().save(ws, {
+        version: 1,
+        agentSyncEnabled: enabled,
+      }),
+    ).toBe(true);
+    return harnessStatePath(ws);
+  }
+
+  it('gate disabled: restore is `restored` with agentSync disabled, consent untouched, item then `source-restored`', async () => {
+    const statePath = writeGateState(false);
+    const stateBefore = fs.readFileSync(statePath);
+    const gate = new AgentSyncGate(new ManagedManifestStore());
+    const enableSpy = jest.spyOn(gate, 'enable');
+    const mirror = makeQuarantineMirror();
+    const { rpcHandler } = buildQuarantineHandlers({ mirror, gate });
+
+    const restore = await rpcHandler.call(
+      'skillSynthesis:restoreQuarantinedAgent',
+      { slug: 'reviewer' },
+    );
+
+    expect(restore).toEqual({
+      outcome: 'restored',
+      path: join(ws, '.claude', 'agents', 'reviewer.md'),
+      agentSync: 'disabled',
+    });
+    expect(mirror.restoreQuarantinedAgent).toHaveBeenCalledWith(ws, 'reviewer');
+    // PR5: Restore never grants agent-sync consent.
+    expect(enableSpy).not.toHaveBeenCalled();
+    expect(fs.readFileSync(statePath).equals(stateBefore)).toBe(true);
+    expect(gate.resolve(ws)).toEqual({ enabled: false, derived: false });
+
+    const listing = await rpcHandler.call(
+      'skillSynthesis:listQuarantinedAgents',
+      {},
+    );
+    expect(listing).toEqual({
+      workspaceRoot: ws,
+      agentSync: 'disabled',
+      quarantined: [
+        {
+          slug: 'reviewer',
+          state: 'source-restored',
+          quarantinedAt: '2026-10-01T08:00:00.000Z',
+          hasSnapshot: true,
+          sourcePath: join(ws, '.claude', 'agents', 'reviewer.md'),
+        },
+      ],
+      notOwned: ['kept-local'],
+    });
+    expect(fs.readFileSync(statePath).equals(stateBefore)).toBe(true);
+  });
+
+  it('gate enabled: reports `enabled`', async () => {
+    writeGateState(true);
+    const { rpcHandler } = buildQuarantineHandlers({
+      mirror: makeQuarantineMirror(),
+      gate: new AgentSyncGate(new ManagedManifestStore()),
+    });
+
+    const listing = (await rpcHandler.call(
+      'skillSynthesis:listQuarantinedAgents',
+      undefined,
+    )) as { agentSync: string };
+
+    expect(listing.agentSync).toBe('enabled');
+  });
+
+  it('gate unregistered: agentSync is `unknown` on list and restore', async () => {
+    const { rpcHandler } = buildQuarantineHandlers({
+      mirror: makeQuarantineMirror(),
+      gate: null,
+    });
+
+    const listing = (await rpcHandler.call(
+      'skillSynthesis:listQuarantinedAgents',
+      {},
+    )) as { agentSync: string };
+    const restore = await rpcHandler.call(
+      'skillSynthesis:restoreQuarantinedAgent',
+      { slug: 'reviewer' },
+    );
+
+    expect(listing.agentSync).toBe('unknown');
+    expect(restore).toMatchObject({
+      outcome: 'restored',
+      agentSync: 'unknown',
+    });
+  });
+
+  it('gate resolve throws: agentSync is `unknown`, the restore result still stands', async () => {
+    const gate: AgentConsentReader = {
+      resolve: jest.fn(() => {
+        throw new Error('state unreadable');
+      }),
+    };
+    const { rpcHandler, logger } = buildQuarantineHandlers({
+      mirror: makeQuarantineMirror(),
+      gate,
+    });
+
+    const restore = await rpcHandler.call(
+      'skillSynthesis:restoreQuarantinedAgent',
+      { slug: 'reviewer' },
+    );
+
+    expect(restore).toMatchObject({
+      outcome: 'restored',
+      agentSync: 'unknown',
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[skill-synthesis] could not read agent-sync consent',
+      { error: 'state unreadable' },
+    );
+  });
+
+  it('passes the harness-resolved absolute root, not the raw sub-folder', async () => {
+    const mirror = makeQuarantineMirror();
+    const { rpcHandler } = buildQuarantineHandlers({
+      folders: [join(ws, 'packages', 'app')],
+      mirror,
+    });
+
+    const listing = (await rpcHandler.call(
+      'skillSynthesis:listQuarantinedAgents',
+      {},
+    )) as { workspaceRoot: string };
+    await rpcHandler.call('skillSynthesis:restoreQuarantinedAgent', {
+      slug: 'reviewer',
+    });
+
+    expect(listing.workspaceRoot).toBe(ws);
+    expect(mirror.listQuarantinedAgents).toHaveBeenCalledWith(ws);
+    expect(mirror.restoreQuarantinedAgent).toHaveBeenCalledWith(ws, 'reviewer');
+  });
+
+  it('maps an unreadable record to `recordUnreadable: true` and omits it otherwise', async () => {
+    const mirror = makeQuarantineMirror();
+    mirror.listQuarantinedAgents.mockResolvedValueOnce({
+      recordUnreadable: true,
+      quarantined: [],
+      notOwned: [],
+    });
+    const { rpcHandler } = buildQuarantineHandlers({ mirror });
+
+    const unreadable = await rpcHandler.call(
+      'skillSynthesis:listQuarantinedAgents',
+      {},
+    );
+    const readable = await rpcHandler.call(
+      'skillSynthesis:listQuarantinedAgents',
+      {},
+    );
+
+    expect(unreadable).toMatchObject({ recordUnreadable: true });
+    expect(readable).not.toHaveProperty('recordUnreadable');
+  });
+
+  it('carries a refusal outcome and its reason through as a result', async () => {
+    const mirror = makeQuarantineMirror();
+    mirror.restoreQuarantinedAgent.mockResolvedValueOnce({
+      outcome: 'conflict',
+      path: join(ws, '.claude', 'agents', 'reviewer.md'),
+      reason: 'source differs from the snapshot',
+    });
+    const { rpcHandler } = buildQuarantineHandlers({ mirror });
+
+    await expect(
+      rpcHandler.call('skillSynthesis:restoreQuarantinedAgent', {
+        slug: 'reviewer',
+      }),
+    ).resolves.toEqual({
+      outcome: 'conflict',
+      path: join(ws, '.claude', 'agents', 'reviewer.md'),
+      reason: 'source differs from the snapshot',
+      agentSync: 'unknown',
+    });
+  });
+
+  it.each(['../evil', '..', 'a/b', 'a\\b', ''])(
+    'rejects traversal slug %p before the mirror is called (PR4)',
+    async (slug) => {
+      const mirror = makeQuarantineMirror();
+      const { rpcHandler } = buildQuarantineHandlers({ mirror });
+
+      await expect(
+        rpcHandler.call('skillSynthesis:restoreQuarantinedAgent', { slug }),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      expect(mirror.restoreQuarantinedAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('mirror service absent: both methods fail with an explicit error, not an empty list', async () => {
+    const { rpcHandler } = buildQuarantineHandlers({ mirror: null });
+
+    await expect(
+      rpcHandler.call('skillSynthesis:listQuarantinedAgents', {}),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+    await expect(
+      rpcHandler.call('skillSynthesis:restoreQuarantinedAgent', {
+        slug: 'reviewer',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+  });
+
+  it('a thrown facade error becomes an RPC error, never a success', async () => {
+    const mirror = makeQuarantineMirror();
+    mirror.listQuarantinedAgents.mockRejectedValueOnce(
+      new Error(
+        '[UserLayerMirror] quarantine needs an absolute workspace root',
+      ),
+    );
+    mirror.restoreQuarantinedAgent.mockRejectedValueOnce(new Error('EIO'));
+    const { rpcHandler, sentry } = buildQuarantineHandlers({ mirror });
+
+    const listErr = await rpcHandler
+      .call('skillSynthesis:listQuarantinedAgents', {})
+      .catch((e: unknown) => e);
+    const restoreErr = await rpcHandler
+      .call('skillSynthesis:restoreQuarantinedAgent', { slug: 'reviewer' })
+      .catch((e: unknown) => e);
+
+    expect(listErr).toBeInstanceOf(RpcUserError);
+    expect((listErr as RpcUserError).errorCode).toBe('PERSISTENCE_UNAVAILABLE');
+    expect((listErr as Error).message).not.toContain('absolute');
+    expect(restoreErr).toBeInstanceOf(RpcUserError);
+    expect(sentry.captureException).toHaveBeenCalledTimes(2);
+  });
+
+  it('no open folder: list is empty with a null root; restore is refused', async () => {
+    const mirror = makeQuarantineMirror();
+    const { rpcHandler } = buildQuarantineHandlers({ folders: [], mirror });
+
+    await expect(
+      rpcHandler.call('skillSynthesis:listQuarantinedAgents', {}),
+    ).resolves.toEqual({
+      workspaceRoot: null,
+      agentSync: 'unknown',
+      quarantined: [],
+      notOwned: [],
+    });
+    await expect(
+      rpcHandler.call('skillSynthesis:restoreQuarantinedAgent', {
+        slug: 'reviewer',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(mirror.listQuarantinedAgents).not.toHaveBeenCalled();
+    expect(mirror.restoreQuarantinedAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('SkillsSynthesisRpcHandlers — agent models get / set (C6)', () => {
+  type Lists = Record<AgentModelProvider, AgentModelEntry[]>;
+
+  let tempRoot: string;
+  let ws: string;
+  let otherWs: string;
+
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(join(tmpdir(), 'ptah-agent-models-rpc-'));
+    ws = join(tempRoot, 'project');
+    otherWs = join(tempRoot, 'other');
+    // `.ptah` marks each folder as its own harness workspace root. The specs
+    // read and write nothing under the home directory: the settings store is
+    // in memory and the model list service is a double.
+    fs.mkdirSync(join(ws, '.ptah'), { recursive: true });
+    fs.mkdirSync(join(otherWs, '.ptah'), { recursive: true });
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  /** Live Codex list (provider-reported) and curated lists elsewhere. */
+  function defaultLists(): Lists {
+    return {
+      claude: [],
+      codex: [{ id: 'gpt-5-codex' }, { id: 'gpt 5 preview' }],
+      copilot: [{ id: 'gpt-4.1', isFallback: true }],
+      cursor: [{ id: 'cursor-small', isFallback: true }],
+      opencode: [{ id: 'anthropic/claude-sonnet', isFallback: true }],
+    };
+  }
+
+  /** In-memory settings store; values are JSON-copied like a real file. */
+  function makeMemoryStore() {
+    const data = new Map<string, unknown>();
+    let failWrites = false;
+    const writeGlobal = jest.fn(async (key: string, value: unknown) => {
+      if (failWrites) throw new Error('EACCES: settings file is read-only');
+      if (value === undefined) data.delete(key);
+      else data.set(key, JSON.parse(JSON.stringify(value)));
+    });
+    const store = {
+      readGlobal: <T>(key: string): T | undefined => data.get(key) as T,
+      writeGlobal,
+      readSecret: async () => undefined,
+      writeSecret: async () => undefined,
+      deleteSecret: async () => undefined,
+      watchGlobal: () => ({ dispose: () => undefined }),
+      watchSecret: () => ({ dispose: () => undefined }),
+      flushSync: () => undefined,
+    } as ISettingsStore;
+    return {
+      store,
+      data,
+      writeGlobal,
+      failWrites: (fail: boolean) => {
+        failWrites = fail;
+      },
+      snapshot: () => JSON.stringify([...data.entries()]),
+    };
+  }
+
+  function buildAgentModelHandlers(
+    options: {
+      folders?: string[];
+      registerSettings?: boolean;
+      registerContainer?: boolean;
+      listForClassification?: jest.Mock;
+    } = {},
+  ) {
+    const rpcHandler = makeRpcHandler();
+    const sentry = makeSentry();
+    const memory = makeMemoryStore();
+    const workspaceProvider = createMockWorkspaceProvider({
+      folders: options.folders ?? [ws],
+    });
+    const resolver = new WorkspaceScopeResolver(memory.store, {
+      getActivePath: () => workspaceProvider.getWorkspaceRoot(),
+      onDidChange: () => ({ dispose: () => undefined }),
+    });
+    const settings = new AgentModelSettings(memory.store, resolver);
+    const updateSpy = jest.spyOn(settings, 'update');
+    const listForClassification =
+      options.listForClassification ??
+      jest.fn(async (): Promise<Lists> => defaultLists());
+
+    const child = container.createChildContainer();
+    child.registerInstance(TOKENS.LOGGER, makeLogger());
+    child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
+    child.registerInstance(TOKENS.SENTRY_SERVICE, sentry);
+    child.registerInstance(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      workspaceProvider,
+    );
+    if (options.registerContainer !== false) {
+      child.registerInstance(PLATFORM_TOKENS.DI_CONTAINER, child);
+    }
+    if (options.registerSettings !== false) {
+      child.registerInstance(SETTINGS_TOKENS.AGENT_MODEL_SETTINGS, settings);
+    }
+    child.registerInstance(CliModelListService, {
+      listForClassification,
+    } as Pick<
+      CliModelListService,
+      'listForClassification'
+    > as CliModelListService);
+    child.register(SkillsSynthesisRpcHandlers, {
+      useClass: SkillsSynthesisRpcHandlers,
+    });
+    child.resolve(SkillsSynthesisRpcHandlers).register();
+
+    const workspaceKey = (root: string) =>
+      resolver.inspectForPath(AGENT_MODEL_SETTINGS_KEY, root).key;
+    return {
+      rpcHandler,
+      sentry,
+      memory,
+      settings,
+      updateSpy,
+      listForClassification,
+      workspaceProvider,
+      workspaceKey,
+    };
+  }
+
+  function setParams(overrides: Record<string, unknown> = {}) {
+    return {
+      workspaceRoot: ws,
+      slug: 'backend-developer',
+      provider: 'codex',
+      scope: 'workspace',
+      value: 'gpt-5-codex',
+      ...overrides,
+    };
+  }
+
+  it('getAgentModels: returns both layers, the lists and the server classification', async () => {
+    const h = buildAgentModelHandlers();
+    h.memory.data.set(AGENT_MODEL_SETTINGS_KEY, {
+      '*': { codex: 'gpt-5-codex', cursor: 'cursor-small' },
+      junk: 'not-an-object',
+    });
+    h.memory.data.set(h.workspaceKey(ws), {
+      'backend-developer': {
+        codex: 'my-private-model',
+        opencode: 'no-slash',
+        claude: 'opus',
+        bogus: 'x',
+        copilot: 42,
+      },
+    });
+
+    const result = await h.rpcHandler.call('skillSynthesis:getAgentModels', {});
+
+    expect(result).toEqual({
+      workspaceRoot: ws,
+      machine: { '*': { codex: 'gpt-5-codex', cursor: 'cursor-small' } },
+      workspace: {
+        'backend-developer': {
+          claude: 'opus',
+          codex: 'my-private-model',
+          opencode: 'no-slash',
+        },
+      },
+      lists: defaultLists(),
+      classification: {
+        machine: { '*': { codex: 'listed', cursor: 'unverifiable' } },
+        workspace: {
+          'backend-developer': {
+            claude: 'unverifiable',
+            codex: 'unlisted',
+            opencode: 'malformed',
+          },
+        },
+      },
+      unsupportedProviders: [],
+    });
+    expect(h.listForClassification).toHaveBeenCalledTimes(1);
+  });
+
+  it('getAgentModels: no open folder is a null root with nothing to edit', async () => {
+    const h = buildAgentModelHandlers({ folders: [] });
+
+    await expect(
+      h.rpcHandler.call('skillSynthesis:getAgentModels', undefined),
+    ).resolves.toEqual({
+      workspaceRoot: null,
+      machine: null,
+      workspace: null,
+      lists: null,
+      classification: { machine: {}, workspace: {} },
+      unsupportedProviders: [],
+    });
+    expect(h.listForClassification).not.toHaveBeenCalled();
+  });
+
+  it('getAgentModels: a workspaceRoot that is not the active workspace is refused', async () => {
+    const h = buildAgentModelHandlers();
+
+    await expect(
+      h.rpcHandler.call('skillSynthesis:getAgentModels', {
+        workspaceRoot: otherWs,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+  });
+
+  it('getAgentModels: unreadable lists degrade to null lists and unverifiable values', async () => {
+    const h = buildAgentModelHandlers({
+      listForClassification: jest.fn(async () => {
+        throw new Error('cli detection failed');
+      }),
+    });
+    h.memory.data.set(h.workspaceKey(ws), {
+      reviewer: { codex: 'gpt-5-codex' },
+    });
+
+    const result = await h.rpcHandler.call('skillSynthesis:getAgentModels', {
+      workspaceRoot: ws,
+    });
+
+    expect(result).toMatchObject({
+      lists: null,
+      classification: {
+        machine: {},
+        workspace: { reviewer: { codex: 'unverifiable' } },
+      },
+    });
+  });
+
+  it.each([
+    ['no AGENT_MODEL_SETTINGS registration', { registerSettings: false }],
+    ['no container at all', { registerContainer: false }],
+  ])(
+    'host with %s: both methods refuse with PERSISTENCE_UNAVAILABLE, nothing written',
+    async (_label, options) => {
+      const h = buildAgentModelHandlers(options);
+
+      await expect(
+        h.rpcHandler.call('skillSynthesis:getAgentModels', {}),
+      ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+      await expect(
+        h.rpcHandler.call('skillSynthesis:setAgentModel', setParams()),
+      ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+      expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['blank', '   '],
+  ])(
+    '%s workspaceRoot is refused even for machine scope; the global key is unchanged',
+    async (_label, workspaceRoot) => {
+      const h = buildAgentModelHandlers();
+      h.memory.data.set(AGENT_MODEL_SETTINGS_KEY, {
+        '*': { codex: 'gpt-5-codex' },
+      });
+      const before = h.memory.snapshot();
+      const params: Record<string, unknown> = setParams({
+        scope: 'machine',
+        value: 'gpt 5 preview',
+      });
+      if (workspaceRoot === undefined) delete params['workspaceRoot'];
+      else params['workspaceRoot'] = workspaceRoot;
+
+      await expect(
+        h.rpcHandler.call('skillSynthesis:setAgentModel', params),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      expect(h.updateSpy).not.toHaveBeenCalled();
+      expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+      expect(h.memory.snapshot()).toBe(before);
+    },
+  );
+
+  it('no open folder: setAgentModel is refused with WORKSPACE_NOT_OPEN', async () => {
+    const h = buildAgentModelHandlers({ folders: [] });
+
+    await expect(
+      h.rpcHandler.call('skillSynthesis:setAgentModel', setParams()),
+    ).rejects.toMatchObject({ errorCode: 'WORKSPACE_NOT_OPEN' });
+    expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+  });
+
+  it.each(['workspace', 'machine'])(
+    'workspace switched between load and save (%s scope): refused, neither workspace key nor the global key changed',
+    async (scope) => {
+      const h = buildAgentModelHandlers();
+      h.memory.data.set(h.workspaceKey(ws), {
+        reviewer: { codex: 'gpt-5-codex' },
+      });
+      h.memory.data.set(h.workspaceKey(otherWs), {
+        reviewer: { cursor: 'cursor-small' },
+      });
+      h.memory.data.set(AGENT_MODEL_SETTINGS_KEY, { '*': { codex: 'x-1' } });
+
+      const loaded = (await h.rpcHandler.call(
+        'skillSynthesis:getAgentModels',
+        {},
+      )) as { workspaceRoot: string };
+      const before = h.memory.snapshot();
+      h.workspaceProvider.__state.setFolders([otherWs]);
+
+      await expect(
+        h.rpcHandler.call(
+          'skillSynthesis:setAgentModel',
+          setParams({ workspaceRoot: loaded.workspaceRoot, scope }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(h.updateSpy).not.toHaveBeenCalled();
+      expect(h.memory.snapshot()).toBe(before);
+    },
+  );
+
+  it('workspace switched while the lists are read: refused before any write', async () => {
+    let switchFolders: () => void = () => undefined;
+    const h = buildAgentModelHandlers({
+      listForClassification: jest.fn(async () => {
+        switchFolders();
+        return defaultLists();
+      }),
+    });
+    switchFolders = () => h.workspaceProvider.__state.setFolders([otherWs]);
+
+    await expect(
+      h.rpcHandler.call('skillSynthesis:setAgentModel', setParams()),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(h.updateSpy).not.toHaveBeenCalled();
+    expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+  });
+
+  it('listed value: saved to the request workspace key with update(root, slug, provider, value, scope)', async () => {
+    const h = buildAgentModelHandlers();
+    h.memory.data.set(h.workspaceKey(ws), {
+      'backend-developer': { cursor: 'cursor-small' },
+      reviewer: { codex: 'gpt-5-codex' },
+    });
+
+    const result = await h.rpcHandler.call(
+      'skillSynthesis:setAgentModel',
+      setParams(),
+    );
+
+    expect(h.updateSpy).toHaveBeenCalledWith(
+      ws,
+      'backend-developer',
+      'codex',
+      'gpt-5-codex',
+      'workspace',
+    );
+    expect(result).toEqual({
+      classification: 'listed',
+      machine: null,
+      workspace: {
+        'backend-developer': { cursor: 'cursor-small', codex: 'gpt-5-codex' },
+        reviewer: { codex: 'gpt-5-codex' },
+      },
+    });
+    expect(h.memory.data.has(AGENT_MODEL_SETTINGS_KEY)).toBe(false);
+  });
+
+  it('machine scope writes the global key and leaves the workspace key alone', async () => {
+    const h = buildAgentModelHandlers();
+
+    await h.rpcHandler.call(
+      'skillSynthesis:setAgentModel',
+      setParams({ scope: 'machine', slug: '*' }),
+    );
+
+    expect(h.memory.data.get(AGENT_MODEL_SETTINGS_KEY)).toEqual({
+      '*': { codex: 'gpt-5-codex' },
+    });
+    expect(h.memory.data.has(h.workspaceKey(ws))).toBe(false);
+  });
+
+  it('Unlisted without confirmUnlisted: refused "needs confirmation", nothing written', async () => {
+    const h = buildAgentModelHandlers();
+
+    const error = await h.rpcHandler
+      .call(
+        'skillSynthesis:setAgentModel',
+        setParams({ value: 'my-private-model' }),
+      )
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(RpcUserError);
+    expect((error as RpcUserError).errorCode).toBe('MODEL_NOT_AVAILABLE');
+    expect((error as Error).message).toContain('needs confirmation');
+    expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+  });
+
+  it('Unlisted with confirmUnlisted: saved and reported as unlisted', async () => {
+    const h = buildAgentModelHandlers();
+
+    const result = await h.rpcHandler.call(
+      'skillSynthesis:setAgentModel',
+      setParams({ value: 'my-private-model', confirmUnlisted: true }),
+    );
+
+    expect(result).toMatchObject({ classification: 'unlisted' });
+    expect(h.memory.data.get(h.workspaceKey(ws))).toEqual({
+      'backend-developer': { codex: 'my-private-model' },
+    });
+  });
+
+  it('listed-but-syntax-failing Codex value is accepted and saved', async () => {
+    const h = buildAgentModelHandlers();
+
+    const result = await h.rpcHandler.call(
+      'skillSynthesis:setAgentModel',
+      setParams({ value: 'gpt 5 preview' }),
+    );
+
+    expect(result).toMatchObject({ classification: 'listed' });
+    expect(h.memory.data.get(h.workspaceKey(ws))).toEqual({
+      'backend-developer': { codex: 'gpt 5 preview' },
+    });
+  });
+
+  it('OpenCode listed-but-malformed is refused, even when provider-reported', async () => {
+    const lists = defaultLists();
+    lists.opencode = [{ id: 'no-slash' }];
+    const h = buildAgentModelHandlers({
+      listForClassification: jest.fn(async () => lists),
+    });
+
+    await expect(
+      h.rpcHandler.call(
+        'skillSynthesis:setAgentModel',
+        setParams({ provider: 'opencode', value: 'no-slash' }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+  });
+
+  it('a value with a control character is refused as malformed', async () => {
+    const h = buildAgentModelHandlers();
+
+    await expect(
+      h.rpcHandler.call(
+        'skillSynthesis:setAgentModel',
+        setParams({ value: 'gpt-5\nmodel: evil', confirmUnlisted: true }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(h.memory.writeGlobal).not.toHaveBeenCalled();
+  });
+
+  it('a fallback-only list never makes a value listed or unlisted: unverifiable, saved without confirmation', async () => {
+    const h = buildAgentModelHandlers();
+
+    const result = await h.rpcHandler.call(
+      'skillSynthesis:setAgentModel',
+      setParams({ provider: 'cursor', value: 'some-new-model' }),
+    );
+
+    expect(result).toMatchObject({ classification: 'unverifiable' });
+  });
+
+  it('null value clears one provider, keeps the others, and reads no list', async () => {
+    const h = buildAgentModelHandlers();
+    h.memory.data.set(h.workspaceKey(ws), {
+      'backend-developer': { codex: 'gpt-5-codex', cursor: 'cursor-small' },
+    });
+
+    const result = await h.rpcHandler.call(
+      'skillSynthesis:setAgentModel',
+      setParams({ value: null }),
+    );
+
+    expect(result).toMatchObject({
+      classification: 'empty',
+      workspace: { 'backend-developer': { cursor: 'cursor-small' } },
+    });
+    expect(h.listForClassification).not.toHaveBeenCalled();
+  });
+
+  it('save failure: refused with PERSISTENCE_UNAVAILABLE and the prior settings bytes kept', async () => {
+    const h = buildAgentModelHandlers();
+    h.memory.data.set(h.workspaceKey(ws), {
+      'backend-developer': { codex: 'gpt 5 preview' },
+    });
+    const before = h.memory.snapshot();
+    h.memory.failWrites(true);
+
+    await expect(
+      h.rpcHandler.call('skillSynthesis:setAgentModel', setParams()),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+    expect(h.memory.snapshot()).toBe(before);
+    expect(h.sentry.captureException).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TASK_2026_620 B-P — the skills pause switch and the curator restart
+// ---------------------------------------------------------------------------
+
+describe('SkillsSynthesisRpcHandlers — preview while skills are paused', () => {
+  it('refuses a paused preview before generating a proposal', async () => {
+    const { rpcHandler, enhancer, workspaceProvider } = buildHandlers();
+    workspaceProvider.__state.config.set('ptah.skillSynthesis.enabled', false);
+    await expect(
+      rpcHandler.call('skillSynthesis:previewEnhancement', {
+        kind: 'skill',
+        slug: 'deep-research',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'PAUSED' });
+    expect(enhancer.generateProposal).not.toHaveBeenCalled();
+  });
+});
+
 /**
- * TASK_2026_437 C14, Batch 16b. Every skill-synthesis RPC a user waits on
- * marks its work `userInitiated`, which is what routes its LLM calls to the
- * ungoverned default lane (the lane mapping itself is pinned in
- * skill-synthesis's `user-initiated-lane.spec.ts`). enhanceNow and
- * previewEnhancement are pinned by the exact-argument cases above.
+ * B13 (TASK_2026_701): Library provenance on the clone surface, and the agent
+ * scope moving to the harness root.
  */
-describe('SkillsSynthesisRpcHandlers — user-initiated work skips the governor', () => {
-  it('skillSynthesis:promote passes userInitiated', async () => {
-    const { rpcHandler, synthesis } = buildHandlersWithSuggestions();
-    synthesis.promote.mockResolvedValue({ promoted: true, filePath: '/x' });
+describe('SkillsSynthesisRpcHandlers — Library provenance and scope (B13)', () => {
+  const PLUGINS = resolve('/home/.ptah/plugins');
+  const ACME_PATH = join(PLUGINS, 'external', 'acme', 'toolkit', 'toolkit');
+  const BETA_PATH = join(PLUGINS, 'external', 'beta', 'plugins', 'toolkit');
+  const WIZARD_HASH = `sha256:${'a'.repeat(64)}`;
 
-    await rpcHandler.call('skillSynthesis:promote', { id: 'cand-1' });
+  function row(overrides: Record<string, unknown>) {
+    return {
+      slug: 'api-design',
+      kind: 'skill' as const,
+      userPath: '/home/.ptah/user/skills/api-design',
+      originPluginId: 'toolkit',
+      originVersion: '1.0.0',
+      sourceHash: 'sha256:aaa',
+      cloneStatus: 'clone' as const,
+      diverged: false,
+      historyDir: null,
+      lastEnhancedAt: null,
+      candidateId: null,
+      pendingSourceHash: null,
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    };
+  }
 
-    expect(synthesis.promote).toHaveBeenCalledWith('cand-1', {
-      userInitiated: true,
+  function withSources(options: {
+    descriptors?: Record<string, { sourceRef: string; label: string }>;
+    active?: string[];
+    wizardAgents?: Record<string, string>;
+    loaderThrows?: boolean;
+  }) {
+    const pluginLoader = {
+      getPluginSourceDescriptors: jest.fn(() => {
+        if (options.loaderThrows) throw new Error('loader exploded');
+        return options.descriptors ?? {};
+      }),
+      resolveCurrentPluginPaths: jest.fn(() => options.active ?? []),
+    };
+    const originStore = {
+      read: jest.fn(async () =>
+        Object.fromEntries(
+          Object.entries(options.wizardAgents ?? {}).map(([slug, hash]) => [
+            slug,
+            { hash, writtenAt: 1 },
+          ]),
+        ),
+      ),
+    };
+    return {
+      pluginLoader,
+      originStore,
+      configure: (child: DependencyContainer) => {
+        child.registerInstance(SDK_TOKENS.SDK_PLUGIN_LOADER, pluginLoader);
+        child.registerInstance(
+          AGENT_GENERATION_TOKENS.AGENT_ORIGIN_STORE,
+          originStore,
+        );
+      },
+    };
+  }
+
+  type ListResult = {
+    clones: Array<Record<string, unknown>>;
+    scopeRoot?: string;
+  };
+
+  it('two external plugins with the same basename show their own names', async () => {
+    const sources = withSources({
+      descriptors: {
+        [ACME_PATH]: {
+          sourceRef: 'external:acme/toolkit/toolkit',
+          label: 'Acme Toolkit',
+        },
+        [BETA_PATH]: {
+          sourceRef: 'external:beta/plugins/toolkit',
+          label: 'Beta Toolkit',
+        },
+      },
+      active: [ACME_PATH, BETA_PATH],
     });
-  });
-
-  it('skillSynthesis:promoteBulk passes userInitiated', async () => {
-    const { rpcHandler, synthesis } = buildHandlersWithSuggestions();
-
-    await rpcHandler.call('skillSynthesis:promoteBulk', {
-      ids: ['cand-1', 'cand-2'],
-    });
-
-    expect(synthesis.promoteBulk).toHaveBeenCalledWith(['cand-1', 'cand-2'], {
-      userInitiated: true,
-    });
-  });
-
-  it('skillSynthesis:runCurator passes userInitiated', async () => {
-    const { rpcHandler, curator } = buildHandlersWithSuggestions();
-
-    await rpcHandler.call('skillSynthesis:runCurator', {});
-
-    expect(curator.runManual).toHaveBeenCalledWith({ userInitiated: true });
-  });
-
-  it('skillSynthesis:digest passes userInitiated beside the caller allowRewrite', async () => {
-    const gapCurator = { runDigest: jest.fn().mockResolvedValue([]) };
-    const { rpcHandler } = buildHandlersWithSuggestions(
-      ['/workspace/project'],
-      gapCurator,
+    const { rpcHandler, registry, mirror } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
+    );
+    registry.listAll.mockReturnValue([
+      row({ slug: 'api-design' }),
+      row({ slug: 'schema-migrate' }),
+    ]);
+    mirror.readCloneEditState.mockImplementation(
+      async (_kind: string, slug: string) => ({
+        exists: true,
+        edited: false,
+        pluginId: 'toolkit',
+        sourceRef:
+          slug === 'api-design'
+            ? 'external:acme/toolkit/toolkit'
+            : 'external:beta/plugins/toolkit',
+        contentDigest: 'sha256:x',
+      }),
     );
 
-    await rpcHandler.call('skillSynthesis:digest', {
-      workspaceRoot: '/workspace/project',
-      allowRewrite: true,
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones.map((clone) => clone['provenance'])).toEqual([
+      {
+        kind: 'plugin',
+        pluginId: 'external:acme/toolkit/toolkit',
+        name: 'Acme Toolkit',
+        state: 'active',
+      },
+      {
+        kind: 'plugin',
+        pluginId: 'external:beta/plugins/toolkit',
+        name: 'Beta Toolkit',
+        state: 'active',
+      },
+    ]);
+  });
+
+  it('uninstall of a plugin whose display name differs from its id keeps the display name', async () => {
+    const sources = withSources({ descriptors: {} });
+    const { rpcHandler, registry, mirror } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
+    );
+    registry.listAll.mockReturnValue([
+      row({
+        kind: 'agent',
+        slug: 'legacy-linter',
+        originPluginId: 'former-helper-plugin',
+      }),
+    ]);
+    mirror.listClones.mockResolvedValue([
+      { kind: 'agent', slug: 'legacy-linter', orphaned: true },
+    ]);
+    mirror.readCloneEditState.mockResolvedValue({
+      exists: true,
+      edited: true,
+      pluginId: 'former-helper-plugin',
+      sourceRef: 'ptah:former-helper-plugin',
+      sourceLabel: 'Former Helper',
+      contentDigest: 'sha256:x',
     });
 
-    expect(gapCurator.runDigest).toHaveBeenCalledWith(
-      expect.objectContaining({ allowRewrite: true, userInitiated: true }),
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones[0]).toMatchObject({
+      orphaned: true,
+      provenance: {
+        kind: 'plugin',
+        pluginId: 'former-helper-plugin',
+        name: 'Former Helper',
+        state: 'uninstalled',
+      },
+    });
+  });
+
+  it('labels a wizard-written agent setup-wizard and names the wizard as the diverged reason', async () => {
+    const sources = withSources({
+      wizardAgents: { 'backend-developer': WIZARD_HASH },
+    });
+    const { rpcHandler, registry, mirror } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
     );
+    registry.listAll.mockReturnValue([
+      row({
+        kind: 'agent',
+        slug: 'backend-developer',
+        originPluginId: null,
+        diverged: true,
+        pendingSourceHash: WIZARD_HASH,
+      }),
+    ]);
+    mirror.listClones.mockResolvedValue([
+      { kind: 'agent', slug: 'backend-developer', orphaned: false },
+    ]);
+    mirror.readCloneEditState.mockResolvedValue({
+      exists: true,
+      edited: true,
+      pluginId: null,
+      contentDigest: 'sha256:x',
+    });
+
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones[0]).toMatchObject({
+      provenance: { kind: 'setup-wizard' },
+      divergedReason: { kind: 'setup-wizard' },
+    });
+    expect(sources.originStore.read).toHaveBeenCalledWith(SCOPE);
+  });
+
+  it('a plugin update names the plugin as the diverged reason', async () => {
+    const sources = withSources({
+      descriptors: {
+        [ACME_PATH]: {
+          sourceRef: 'external:acme/toolkit/toolkit',
+          label: 'Acme Toolkit',
+        },
+      },
+      active: [ACME_PATH],
+    });
+    const { rpcHandler, registry, mirror } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
+    );
+    registry.listAll.mockReturnValue([
+      row({
+        slug: 'api-design',
+        diverged: true,
+        pendingSourceHash: 'sha256:new',
+      }),
+    ]);
+    mirror.readCloneEditState.mockResolvedValue({
+      exists: true,
+      edited: true,
+      pluginId: 'toolkit',
+      sourceRef: 'external:acme/toolkit/toolkit',
+      contentDigest: 'sha256:x',
+    });
+
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones[0]['divergedReason']).toEqual({
+      kind: 'plugin',
+      pluginName: 'Acme Toolkit',
+    });
+  });
+
+  it('omits provenance when the resolver cannot read the sources; the listing still succeeds', async () => {
+    const sources = withSources({ loaderThrows: true });
+    const { rpcHandler, registry } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
+    );
+    registry.listAll.mockReturnValue([row({})]);
+
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones).toHaveLength(1);
+    expect(result.clones[0]).not.toHaveProperty('provenance');
+    expect(result.clones[0]).not.toHaveProperty('divergedReason');
+  });
+
+  it('omits provenance for one row whose sidecar is unreadable, not for the others', async () => {
+    const sources = withSources({});
+    const { rpcHandler, registry, mirror } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
+    );
+    registry.listAll.mockReturnValue([
+      row({ slug: 'broken', originPluginId: null }),
+      row({ slug: 'fine', originPluginId: null }),
+    ]);
+    mirror.readCloneEditState.mockImplementation(
+      async (_kind: string, slug: string) => {
+        if (slug === 'broken') throw new Error('EACCES');
+        return null;
+      },
+    );
+
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones[0]).not.toHaveProperty('provenance');
+    expect(result.clones[1]['provenance']).toEqual({ kind: 'workspace' });
+  });
+
+  it('getClone carries the same provenance as the list', async () => {
+    const sources = withSources({
+      wizardAgents: { 'backend-developer': WIZARD_HASH },
+    });
+    const { rpcHandler, registry } = buildHandlers(
+      undefined,
+      true,
+      sources.configure,
+    );
+    registry.getBySlug.mockReturnValue(
+      row({ kind: 'agent', slug: 'backend-developer', originPluginId: null }),
+    );
+
+    const result = (await rpcHandler.call('skillSynthesis:getClone', {
+      kind: 'agent',
+      slug: 'backend-developer',
+    })) as { clone: Record<string, unknown> | null };
+
+    expect(result.clone?.['provenance']).toEqual({ kind: 'setup-wizard' });
+  });
+
+  it('A-rows: lists only agent rows whose clone is in the scoped Library', async () => {
+    const { rpcHandler, registry, mirror } = buildHandlers();
+    registry.listAll.mockReturnValue([
+      row({ kind: 'agent', slug: 'mine', originPluginId: null }),
+      row({ kind: 'agent', slug: 'other-workspace', originPluginId: null }),
+      row({ kind: 'skill', slug: 'shared-skill' }),
+    ]);
+    mirror.listClones.mockResolvedValue([
+      { kind: 'agent', slug: 'mine', orphaned: false },
+    ]);
+
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones.map((clone) => clone['slug'])).toEqual([
+      'mine',
+      'shared-skill',
+    ]);
+  });
+
+  it('A-rows: keeps every row when the scoped listing cannot be read', async () => {
+    const { rpcHandler, registry, mirror } = buildHandlers();
+    registry.listAll.mockReturnValue([
+      row({ kind: 'agent', slug: 'mine', originPluginId: null }),
+    ]);
+    mirror.listClones.mockRejectedValue(new Error('sidecar read failed'));
+
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+
+    expect(result.clones.map((clone) => clone['slug'])).toEqual(['mine']);
+  });
+
+  describe('sub-folder workspace', () => {
+    let repo: string;
+    let subFolder: string;
+
+    beforeEach(() => {
+      repo = fs.mkdtempSync(join(tmpdir(), 'b13-scope-'));
+      fs.mkdirSync(join(repo, '.git'));
+      fs.mkdirSync(join(repo, '.ptah'));
+      subFolder = join(repo, 'packages', 'app');
+      fs.mkdirSync(subFolder, { recursive: true });
+    });
+
+    afterEach(() => {
+      fs.rmSync(repo, { recursive: true, force: true });
+    });
+
+    it('lists the harness-root agents and returns scopeRoot equal to the broadcast root', async () => {
+      const { rpcHandler, mirror } = buildHandlers([subFolder]);
+
+      const result = (await rpcHandler.call(
+        'skillSynthesis:listClones',
+        {},
+      )) as ListResult;
+
+      const harnessRoot = resolveHarnessWorkspaceRoot(subFolder);
+      expect(harnessRoot).toBe(resolve(repo));
+      // `library:changed` carries `resolveHarnessWorkspaceRoot(workspace)`.
+      expect(result.scopeRoot).toBe(harnessRoot);
+      expect(mirror.listClones).toHaveBeenCalledWith(harnessRoot);
+    });
+
+    it('rebases an agent clone from the harness-root agents folder', async () => {
+      const { rpcHandler, registry, mirror } = buildHandlers([subFolder]);
+      registry.getBySlug.mockReturnValue(
+        row({ kind: 'agent', slug: 'reviewer', originPluginId: null }),
+      );
+      mirror.rebaseClone.mockResolvedValue({
+        kind: 'agent',
+        slug: 'reviewer',
+        sourceHash: 'sha256:new',
+        snapshotPath: null,
+        failed: false,
+      });
+
+      await rpcHandler.call('skillSynthesis:rebaseClone', {
+        kind: 'agent',
+        slug: 'reviewer',
+      });
+
+      const harnessRoot = resolve(repo);
+      expect(mirror.rebaseClone).toHaveBeenCalledWith({
+        kind: 'agent',
+        slug: 'reviewer',
+        sourceDir: join(harnessRoot, '.claude', 'agents', 'reviewer.md'),
+        workspaceRoot: harnessRoot,
+      });
+    });
+  });
+
+  it('omits scopeRoot with no folder open', async () => {
+    const { rpcHandler } = buildHandlers([]);
+    const result = (await rpcHandler.call(
+      'skillSynthesis:listClones',
+      {},
+    )) as ListResult;
+    expect(result).not.toHaveProperty('scopeRoot');
   });
 });

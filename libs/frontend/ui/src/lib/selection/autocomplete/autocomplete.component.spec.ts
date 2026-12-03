@@ -1,7 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Component, TemplateRef, ViewChild, signal } from '@angular/core';
+import {
+  Component,
+  TemplateRef,
+  ViewChild,
+  signal,
+  ChangeDetectionStrategy,
+} from '@angular/core';
 import { AutocompleteComponent } from './autocomplete.component';
-import { OverlayModule } from '@angular/cdk/overlay';
+import { FlexibleConnectedPositionStrategy, OverlayModule } from '@angular/cdk/overlay';
 
 interface TestSuggestion {
   id: number;
@@ -12,6 +18,7 @@ interface TestSuggestion {
 @Component({
   standalone: true,
   imports: [AutocompleteComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <ptah-autocomplete
       [suggestions]="suggestions()"
@@ -117,6 +124,32 @@ describe('AutocompleteComponent', () => {
   });
 
   describe('Portal Rendering', () => {
+    it('positions the panel in the same turn as the attach', () => {
+      // The CDK defers its first position apply to `afterNextRender`, which in
+      // the zoneless renderer lands a frame after the pane is in the document.
+      // `PtahOverlayFirstPaintDirective` adds an apply during the attach itself.
+      // This spec runs under zone.js, where both land in one synchronous burst,
+      // so the guard is the count: two applies with the directive, one without.
+      const applied: string[] = [];
+      const real = FlexibleConnectedPositionStrategy.prototype.apply;
+      const spy = jest
+        .spyOn(FlexibleConnectedPositionStrategy.prototype, 'apply')
+        .mockImplementation(function (this: FlexibleConnectedPositionStrategy) {
+          applied.push(
+            document.querySelector('.suggestions-panel') ? 'rendered' : 'empty',
+          );
+          real.call(this);
+        });
+      try {
+        hostComponent.isOpen.set(true);
+        fixture.detectChanges();
+        expect(applied.length).toBeGreaterThanOrEqual(2);
+        expect(applied[0]).toBe('rendered');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('should NOT render dropdown when isOpen is false', () => {
       hostComponent.isOpen.set(false);
       fixture.detectChanges();

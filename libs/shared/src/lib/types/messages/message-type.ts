@@ -95,6 +95,7 @@ export type StrictMessageType =
   | 'switchView'
   | 'workspaceChanged'
   | 'setup-wizard:scan-progress'
+  | 'setup-generation:open'
   | 'agent-monitor:permission-request'
   | 'agent-monitor:permission-response'
   | 'agent-monitor:user-input-request'
@@ -102,6 +103,8 @@ export type StrictMessageType =
   | 'update:statusChanged'
   | 'indexing:progress'
   | 'indexing:complete'
+  | 'indexing:failed'
   | 'boot:readinessChanged'
+  | 'boot:progress'
   | 'activity:event'
   | string; // Allow extensibility for custom message types

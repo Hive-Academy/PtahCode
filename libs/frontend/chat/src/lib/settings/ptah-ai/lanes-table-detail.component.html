@@ -1,0 +1,239 @@
+<ng-content select="[laneHeader]" />
+<ptah-table-detail-layout mode="wide">
+  <ptah-description-list
+    ptahDetailFacts
+    density="compact"
+    [divided]="false"
+    [ariaLabel]="row().name + ' details'"
+    [attr.aria-label]="row().name + ' details'"
+    data-testid="cli-provider-facts"
+  >
+    <ng-content select="[laneFacts]" />
+    @if (systemRow(); as system) {
+      <dt>
+        <lucide-angular [img]="icons.provider" class="lane-detail-icon" aria-hidden="true" />
+        Provider
+      </dt>
+      <dd>{{ system.provider ?? 'CLI default' }}</dd>
+      @if (system.cli === 'claude' && system.installed) {
+        @if (accountCell.visible()) {
+          <dt>
+            <lucide-angular [img]="icons.account" class="lane-detail-icon" aria-hidden="true" />
+            Account
+          </dt>
+        }
+        <dd class="ptah-table-control-cell" [hidden]="!accountCell.visible()">
+          <ptah-claude-lane-account-cell #accountCell [showLabel]="false" />
+        </dd>
+      }
+      @if (system.codexStatusLine) {
+        <dt>
+          <lucide-angular [img]="icons.executable" class="lane-detail-icon" aria-hidden="true" />
+          Executable
+        </dt>
+        <dd class="lane-detail-mono" [title]="system.codexStatusLine">
+          {{ system.codexStatusLine }}
+        </dd>
+      }
+      <dt>
+        <lucide-angular [img]="icons.native" class="lane-detail-icon" aria-hidden="true" />
+        Native behavior
+      </dt>
+      <dd class="lane-detail-native">
+        <span
+          class="lane-detail-native-text"
+          [class.lane-detail-clamp]="
+            nativeIsLong(system.permission.detail) && !nativeExpanded()
+          "
+          [id]="'lane-native-' + row().id"
+          data-testid="lane-detail-native"
+          >{{ system.permission.detail }}</span
+        >
+        @if (nativeIsLong(system.permission.detail)) {
+          <button
+            type="button"
+            ptahButton
+            variant="link"
+            size="xs"
+            noPadding
+            data-testid="lane-detail-native-more"
+            [attr.aria-expanded]="nativeExpanded()"
+            [attr.aria-controls]="'lane-native-' + row().id"
+            (click)="nativeExpanded.set(!nativeExpanded())"
+          >
+            {{ nativeExpanded() ? 'Less' : 'More' }}
+          </button>
+        }
+      </dd>
+    } @else if (instanceRow(); as instance) {
+      @if (
+        instance.keyStatus?.kind !== 'missing' && instance.keyStatus;
+        as keyStatus
+      ) {
+        <dt>
+          <lucide-angular [img]="icons.key" class="lane-detail-icon" aria-hidden="true" />
+          Key status
+        </dt>
+        <dd data-testid="cli-matrix-key-status">{{ keyStatus.label }}</dd>
+      }
+      <dt>
+        <lucide-angular [img]="icons.tiers" class="lane-detail-icon" aria-hidden="true" />
+        Tier models
+      </dt>
+      <dd class="lane-detail-tiers">
+        <span data-testid="cli-matrix-tier-summary">
+          {{
+            instance.tiers === null
+              ? 'loading'
+              : instance.tiers.length + ' of 3 set'
+          }}
+        </span>
+        @for (tier of instance.tiers ?? []; track tier.tier) {
+          <span class="lane-detail-tier" [attr.data-tier]="tier.tier"
+            >{{ tier.label }}: {{ tier.model }}</span
+          >
+        }
+      </dd>
+    }
+  </ptah-description-list>
+  <div ptahDetailChips class="lane-detail-capabilities">
+    <dl data-testid="cli-capability-summary" [attr.aria-label]="row().name + ' capabilities'">
+      @for (fact of capabilityFacts(); track fact.key) {
+        <dt [attr.data-capability]="fact.key">
+          <lucide-angular [img]="fact.icon" class="lane-detail-icon" aria-hidden="true" />
+          {{ fact.label }}
+        </dt>
+        <dd>{{ fact.value }}</dd>
+      }
+    </dl>
+  </div>
+  <ptah-disclosure
+    data-lane-capabilities
+    class="lane-detail-disclosure"
+    label="All capabilities"
+    size="sm"
+    [(open)]="capabilitiesOpen"
+  >
+    <ptah-cli-capability-detail
+      class="lane-detail-all-capabilities"
+      [manifest]="row().manifest"
+    />
+  </ptah-disclosure>
+  <ng-content />
+  <div ptahDetailActions class="lane-detail-footer" data-testid="lane-detail-footer">
+    <span class="test-action">
+      <button
+        type="button"
+        ptahButton
+        variant="outline"
+        size="sm"
+        [disabled]="busy() || testing() || systemRow()?.installed === false"
+        (click)="test.emit()"
+      >
+        <lucide-angular [img]="icons.test" class="lane-detail-icon" aria-hidden="true" />
+        Test
+      </button>
+      <span
+        class="lane-detail-test-result"
+        role="status"
+        data-testid="cli-matrix-test-result"
+        >{{ testing() ? 'Running…' : testResult() || 'Not run yet' }}</span
+      >
+    </span>
+    <div class="quiet-actions" [class.system-actions]="systemRow() !== null">
+      @if (systemRow(); as system) {
+        @if (system.credentialAction) {
+          <ptah-native-popover
+            [isOpen]="isOpen('credentials')"
+            [keepInViewport]="true"
+            placement="bottom-start"
+            [hasBackdrop]="true"
+            backdropClass="transparent"
+            (opened)="focusCredentialKey()"
+            (closed)="popoverClosed.emit()"
+          >
+            <button
+              trigger
+              type="button"
+              ptahButton
+              variant="outline"
+              size="sm"
+              data-popover-kind="credentials"
+              [attr.aria-expanded]="isOpen('credentials')"
+              (click)="kindToggled.emit('credentials')"
+            >
+              <lucide-angular [img]="icons.key" class="lane-detail-icon" aria-hidden="true" />
+              Credentials
+            </button>
+            @if (isOpen('credentials')) {
+              <ptah-cursor-credential-popover
+                content
+                (closed)="popoverClosed.emit()"
+              />
+            }
+          </ptah-native-popover>
+        }
+        @if (!system.installed) {
+          <ptah-native-popover
+            [isOpen]="isOpen('install')"
+            [keepInViewport]="true"
+            placement="bottom-start"
+            [hasBackdrop]="true"
+            backdropClass="transparent"
+            (closed)="popoverClosed.emit()"
+          >
+            <button
+              trigger
+              type="button"
+              ptahButton
+              variant="outline"
+              size="sm"
+              data-popover-kind="install"
+              [attr.aria-expanded]="isOpen('install')"
+              (click)="kindToggled.emit('install')"
+            >
+              <lucide-angular [img]="icons.install" class="lane-detail-icon" aria-hidden="true" />
+              Install guide
+            </button>
+            @if (isOpen('install')) {
+              <ptah-cli-provider-card-popovers
+                content
+                [row]="system"
+                kind="install"
+                [guide]="guides()[system.cli]"
+                [busy]="busy() || detecting()"
+                (redetectRequested)="redetect.emit($event)"
+                (closed)="popoverClosed.emit()"
+              />
+            }
+          </ptah-native-popover>
+        }
+        @if (!system.credentialAction && system.cli === 'codex') {
+          <button
+            type="button"
+            ptahButton
+            variant="outline"
+            size="sm"
+            (click)="codexSettings.emit()"
+          >
+            <lucide-angular [img]="icons.codex" class="lane-detail-icon" aria-hidden="true" />
+            Codex settings
+          </button>
+        }
+      } @else if (instanceRow(); as instance) {
+        <button
+          type="button"
+          ptahButton
+          variant="outline"
+          size="sm"
+          [attr.data-testid]="'cli-matrix-tiers-' + instance.id"
+          (click)="tiers.emit(instance)"
+        >
+          <lucide-angular [img]="icons.tiers" class="lane-detail-icon" aria-hidden="true" />
+          Edit tiers
+        </button>
+      }
+      <ng-content select="[footer-actions]" />
+    </div>
+  </div>
+</ptah-table-detail-layout>

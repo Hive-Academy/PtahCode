@@ -8,14 +8,14 @@ import type {
   MemoryRetentionRunDto,
   MemoryStorageHealthDto,
 } from '@ptah-extension/shared';
-import { NativeCardComponent, type NativeCardTone } from '@ptah-extension/ui';
+import {
+  formatRelative,
+  NativeCardComponent,
+  PtahBadgeDirective,
+  type NativeCardTone,
+} from '@ptah-extension/ui';
 
 const NULL_TEXT = '—';
-
-const MS_PER_SECOND = 1_000;
-const MS_PER_MINUTE = 60_000;
-const MS_PER_HOUR = 3_600_000;
-const MS_PER_DAY = 86_400_000;
 
 /**
  * Format a byte count with binary (1024) steps. `null` means the backend could
@@ -48,24 +48,13 @@ export function formatCount(value: number | null): string {
   return value.toLocaleString('en-US');
 }
 
-function formatSpan(ms: number): string {
-  if (ms < MS_PER_MINUTE) {
-    return `${Math.max(1, Math.round(ms / MS_PER_SECOND))} s`;
-  }
-  if (ms < MS_PER_HOUR) return `${Math.round(ms / MS_PER_MINUTE)} min`;
-  if (ms < MS_PER_DAY) return `${Math.round(ms / MS_PER_HOUR)} h`;
-  return `${Math.round(ms / MS_PER_DAY)} days`;
-}
-
 /**
- * Format a timestamp relative to `now`, past or future ("3 days ago",
- * "in 40 min"). `null` → `—`.
+ * Format a timestamp relative to `now`, past or future ("3d ago",
+ * "in 40m"), through the shared owner. `null` → `—`.
  */
 export function formatRelativeTime(at: number | null, now: number): string {
   if (at === null) return NULL_TEXT;
-  const diff = now - at;
-  if (diff >= 0) return `${formatSpan(diff)} ago`;
-  return `in ${formatSpan(-diff)}`;
+  return formatRelative(at, now) || NULL_TEXT;
 }
 
 interface LastRunView {
@@ -85,6 +74,8 @@ interface StorageViewModel {
   readonly pendingRowsText: string;
   readonly pendingBytesText: string;
   readonly oldestPendingText: string;
+  readonly bootScanFailuresPendingText: string;
+  readonly bootScanFailuresGivenUpText: string;
   readonly stuckRowsText: string;
   readonly quarantineLedgerRowsText: string;
   readonly processedRowsText: string;
@@ -114,18 +105,23 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
   selector: 'ptah-storage-health-panel',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NativeCardComponent],
+  imports: [NativeCardComponent, PtahBadgeDirective],
   template: `
-    <section class="flex flex-col gap-2" aria-label="Storage and retention">
-      <header class="flex items-center justify-between gap-2">
-        <h3 class="text-sm font-semibold text-base-content">
-          Storage and Retention
+    <section
+      class="flex flex-col gap-[var(--ptah-gap-heading)]"
+      aria-label="Storage and retention"
+    >
+      <header
+        class="flex items-center justify-between gap-[var(--ptah-gap-controls)]"
+      >
+        <h3 class="text-base font-semibold text-base-content">
+          Storage and retention
         </h3>
         @if (vm(); as v) {
           <span
-            class="badge badge-sm"
-            [class.badge-success]="v.retentionEnabled"
-            [class.badge-ghost]="!v.retentionEnabled"
+            ptahBadge
+            size="sm"
+            [tone]="v.retentionEnabled ? 'ok' : 'neutral'"
             data-testid="storage-retention-badge"
           >
             {{ v.retentionEnabled ? 'retention on' : 'retention off' }}
@@ -134,7 +130,16 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
       </header>
 
       @if (vm(); as v) {
-        <div class="grid gap-2 sm:grid-cols-2">
+        @if (retentionWarning(); as warning) {
+          <div
+            class="rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-base-content"
+            role="status"
+            data-testid="storage-retention-warning"
+          >
+            {{ warning }}
+          </div>
+        }
+        <div class="grid gap-[var(--ptah-gap-field)] sm:grid-cols-2">
           <ptah-native-card [spine]="true" density="compact">
             <div card-header class="text-xs font-medium">Database size</div>
             <p class="text-sm tabular-nums" data-testid="storage-db-size">
@@ -161,6 +166,20 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
               <dt class="text-base-content-muted">Oldest pending</dt>
               <dd data-testid="storage-oldest-pending">
                 {{ v.oldestPendingText }}
+              </dd>
+              <dt class="text-base-content-muted">Boot-scan retries</dt>
+              <dd
+                class="tabular-nums"
+                data-testid="storage-boot-scan-failures-pending"
+              >
+                {{ v.bootScanFailuresPendingText }}
+              </dd>
+              <dt class="text-base-content-muted">Boot-scan given up</dt>
+              <dd
+                class="tabular-nums"
+                data-testid="storage-boot-scan-failures-given-up"
+              >
+                {{ v.bootScanFailuresGivenUpText }}
               </dd>
             </dl>
           </ptah-native-card>
@@ -203,10 +222,15 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
               <span class="text-xs font-medium">Last retention run</span>
               @if (v.lastRun; as run) {
                 <span
-                  class="badge badge-sm"
-                  [class.badge-success]="run.outcome === 'completed'"
-                  [class.badge-warning]="run.outcome === 'partial'"
-                  [class.badge-error]="run.outcome === 'failed'"
+                  ptahBadge
+                  size="sm"
+                  [tone]="
+                    run.outcome === 'completed'
+                      ? 'ok'
+                      : run.outcome === 'partial'
+                        ? 'warn'
+                        : 'err'
+                  "
                   data-testid="storage-run-badge"
                 >
                   {{ run.outcome }}
@@ -274,7 +298,7 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
 
         @if (v.readErrors.length > 0) {
           <div
-            class="rounded-xl border border-base-300 bg-base-200/40 px-3 py-2"
+            class="surface-2 rounded-xl px-3 py-2"
             data-testid="storage-read-errors"
           >
             <ul class="list-disc space-y-0.5 pl-5">
@@ -288,7 +312,7 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
         }
       } @else {
         <div
-          class="rounded-xl border border-base-300 bg-base-200/40 px-3 py-3 text-xs text-base-content-muted"
+          class="surface-2 rounded-xl px-3 py-3 text-xs text-base-content-muted"
           data-testid="storage-empty"
         >
           No storage data yet.
@@ -299,6 +323,17 @@ const RUN_TONE: Record<MemoryRetentionRunDto['outcome'], NativeCardTone> = {
 })
 export class StorageHealthPanelComponent {
   public readonly storage = input<MemoryStorageHealthDto | null>(null);
+
+  protected readonly retentionWarning = computed(() => {
+    switch (this.storage()?.retention.healthVerdict) {
+      case 'never-completed':
+        return 'Memory retention has never completed despite repeated attempts over more than three days.';
+      case 'stalled':
+        return 'Memory retention has stalled: no completed run in over seven days, and a backlog remains.';
+      default:
+        return null;
+    }
+  });
 
   /**
    * Clock for relative-time rendering, bound by the accordion's shared `now`
@@ -342,12 +377,24 @@ export class StorageHealthPanelComponent {
         s.observations.oldestPendingAt,
         now,
       ),
+      bootScanFailuresPendingText: formatCount(
+        s.observations.bootScanFailuresPending,
+      ),
+      bootScanFailuresGivenUpText: formatCount(
+        s.observations.bootScanFailuresGivenUp,
+      ),
       stuckRowsText: formatCount(s.observations.stuckEligibleRows),
       quarantineLedgerRowsText: formatCount(
         s.observations.quarantineLedgerRows,
       ),
-      processedRowsText: formatCount(s.observations.processedRows),
-      processedBytesText: formatBytes(s.observations.processedBytesEstimate),
+      processedRowsText:
+        s.observations.processedRows === null
+          ? 'Not measured'
+          : formatCount(s.observations.processedRows),
+      processedBytesText:
+        s.observations.processedBytesEstimate === null
+          ? 'Not measured'
+          : formatBytes(s.observations.processedBytesEstimate),
       retentionEnabled: s.retention.enabled,
       processedDaysText: formatCount(s.retention.processedDays),
       stuckDaysText: formatCount(s.retention.stuckDays),

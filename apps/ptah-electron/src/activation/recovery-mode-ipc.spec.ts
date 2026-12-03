@@ -81,7 +81,7 @@ describe('recovery-mode IPC responders', () => {
       { sender: { send, isDestroyed: () => false } },
       {
         type: 'rpc:call',
-        payload: { method: 'license:getStatus', correlationId: 'abc-1' },
+        payload: { method: 'auth:getAuthStatus', correlationId: 'abc-1' },
       },
     );
 
@@ -91,7 +91,7 @@ describe('recovery-mode IPC responders', () => {
       correlationId: 'abc-1',
       success: false,
       error:
-        'Ptah is in recovery mode and cannot serve requests (worker-unresponsive).',
+        'PtahCode is in recovery mode and cannot serve requests (worker-unresponsive).',
       errorCode: 'state-storage-recovery-required',
     });
   });

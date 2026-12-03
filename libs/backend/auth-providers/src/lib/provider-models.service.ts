@@ -4,10 +4,11 @@
  * Fetches available models from any Anthropic-compatible provider and manages
  * model tier mappings for Sonnet/Opus/Haiku overrides.
  *
- * Supports:
- * - Dynamic model listing via API (OpenRouter)
- * - Hybrid: dynamic with static fallback (Moonshot, Z.AI)
- * - Per-provider model cache and tier config persistence
+ * Every provider's list comes from one live route (the OpenCode gateway, a
+ * registered dynamic fetcher, or the provider's `/v1/models` endpoint). When
+ * the live fetch fails, the list saved from the last live success is used;
+ * otherwise the answer is an explicit `unavailable` with a closed failure
+ * reason. There is no repo-literal model list anywhere in this chain.
  *
  * Environment Variables Set:
  * - ANTHROPIC_DEFAULT_SONNET_MODEL
@@ -15,19 +16,30 @@
  * - ANTHROPIC_DEFAULT_HAIKU_MODEL
  */
 
+import { createHash } from 'crypto';
 import { injectable, inject } from 'tsyringe';
 import axios from 'axios';
 import { Logger, ConfigManager, TOKENS } from '@ptah-extension/vscode-core';
 import type {
   AuthEnv,
+  ModelCapability,
+  ModelListFailureReason,
   ProviderModelInfo,
+  ProviderModelListSource,
   ProviderModelTier,
   ProviderTierScope,
   ModelPricing,
 } from '@ptah-extension/shared';
 import {
-  registerModelContextWindows,
+  CREDENTIAL_FAILURE_REASONS,
+  closestLiveModel,
+  getAnthropicProvider,
+  getProviderLiveModelCapabilities,
+  getPtahCliLaneProvider,
+  isOpenCodeProviderId,
+  replaceProviderContextWindows,
   updatePricingMap,
+  type AnthropicProvider,
 } from '@ptah-extension/shared';
 import {
   SdkError,
@@ -35,60 +47,224 @@ import {
   TIER_METADATA_ENV_VAR_MAP,
   ALL_TIER_ENV_KEYS,
 } from '@ptah-extension/agent-sdk';
-import {
-  getAnthropicProvider,
-  type AnthropicProvider,
-} from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from './di/tokens';
+import { openCodeLiveRoutes } from './providers/opencode/opencode-live-routes';
 import { ActiveProviderResolver } from './auth/active-provider-resolver';
 import {
   deriveTiersFromCatalog,
   type DerivedTierMap,
 } from './model-tier-derivation';
-
-/**
- * Raw model response from OpenRouter-style /v1/models API
- * Both OpenRouter and Moonshot use a compatible format
- */
-interface ModelsApiModel {
-  id: string;
-  name?: string;
-  description?: string;
-  context_length?: number;
-  context_window?: number;
-  supported_parameters?: string[];
-  architecture?: {
-    input_modalities?: string[];
-    output_modalities?: string[];
-  };
-  pricing?: {
-    prompt?: string;
-    completion?: string;
-    input_cache_read?: string;
-    input_cache_write?: string;
-  };
-}
-
-interface ModelsApiResponse {
-  data: ModelsApiModel[];
-}
+import { ModelListError, classifyModelListFailure } from './model-list-error';
+import { parseModelsApiRows } from './models-api-parser';
 
 /** Per-provider cache entry */
 interface ProviderCache {
   models: ProviderModelInfo[];
   timestamp: number;
+  /** {@link credentialFingerprint} of the key the list was fetched with. */
+  credential?: string;
+  /**
+   * Monotonic write sequence (`ProviderModelsService.cacheRevision`). Unlike
+   * `timestamp`, two writes in the same millisecond still differ.
+   */
+  revision?: number;
+}
+
+/**
+ * A short, one-way fingerprint of the credential a list was fetched with:
+ * the first 16 hex digits of a SHA-256 over a fixed prefix and the key, or
+ * `''` without a key. A cached or saved list is served only to the same
+ * fingerprint, so two keys (two Ptah CLI agents, or a rotated key) never share
+ * a list. The raw key is never stored.
+ */
+export function credentialFingerprint(apiKey: string | null): string {
+  if (!apiKey) return '';
+  return createHash('sha256')
+    .update(`ptah-model-list:${apiKey}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/**
+ * The credential a synchronous catalog read is for: the key one run
+ * authenticates with (`null` without one). The read then answers only from a
+ * list fetched under that credential's fingerprint, not from whichever
+ * credential listed this provider last.
+ */
+export interface CatalogCredentialScope {
+  apiKey: string | null;
 }
 
 /** Callback type for dynamic model fetchers (e.g., Copilot SDK listModels) */
 export type DynamicModelFetcher = () => Promise<ProviderModelInfo[]>;
 
+/** Optional hooks a dynamic fetcher registers with its route. */
+export interface DynamicFetcherOptions {
+  /**
+   * The account's sign-in state, read before any list is served (also a
+   * cached one): `false` returns `unavailable` / `not-signed-in` and drops the
+   * cached list; `true` or `undefined` (unknown) lets the chain continue.
+   */
+  signedIn?: () => Promise<boolean | undefined>;
+}
+
+/**
+ * One provider's model list and how sure the service is about it.
+ *
+ * `failureReason` is set exactly when `source !== 'live'`. `savedAt` is set
+ * only for `source: 'persisted'`.
+ */
+export interface ProviderModelList {
+  /** After the `toolUseOnly` filter (rows with unknown tool support kept). */
+  models: ProviderModelInfo[];
+  /** Size of the full, unfiltered list. */
+  totalCount: number;
+  source: ProviderModelListSource;
+  /** Epoch ms at which a persisted list was fetched live. */
+  savedAt?: number;
+  failureReason?: ModelListFailureReason;
+}
+
+/** A persisted catalog read back: the saved rows and when they were fetched. */
+export interface PersistedModelCatalog {
+  models: ProviderModelInfo[];
+  savedAt: number;
+  /**
+   * Fingerprint of the key the list was fetched with (`''` without a key or
+   * for a record saved without one).
+   */
+  credential: string;
+}
+
+/**
+ * Version of the persisted `provider.<id>.modelCatalog` record. Records with
+ * any other version, or without `origin: 'live'`, predate live-only lists
+ * (they may hold the static rows of an older release) and are ignored.
+ */
+const PERSISTED_CATALOG_SCHEMA = 2;
+
+const UPSTREAM_PROTOCOLS: ReadonlySet<string> = new Set([
+  'messages',
+  'chat/completions',
+  'responses',
+]);
+
+/** Anthropic `/v1/models` pagination bound; one page at `limit=1000` today. */
+const MAX_MODELS_API_PAGES = 10;
+
+/** Every capability name; the compiler keeps it complete. */
+const MODEL_CAPABILITY_NAMES: Readonly<Record<ModelCapability, true>> = {
+  adaptive_thinking: true,
+  effort: true,
+  interleaved_thinking: true,
+  max_effort: true,
+  temperature: true,
+  thinking: true,
+  xhigh_effort: true,
+};
+
+function isModelCapability(value: unknown): value is ModelCapability {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(MODEL_CAPABILITY_NAMES, value)
+  );
+}
+
+/**
+ * These catalogues hide models for reasons other than availability, so a
+ * preference missing from them is not evidence that the model is retired.
+ */
+const FILTERED_TIER_CATALOG_PROVIDERS = new Set([
+  'openai-codex',
+]);
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function stripContextSuffix(id: string): string {
+  return id.replace(/\[[^\]]*\]$/, '');
+}
+
+/**
+ * Validate one persisted row. The record survives across releases, so every
+ * field that drives behaviour is re-checked: `upstreamProtocol` is kept only
+ * when it is one of the three routable literals, `toolUseUnknown` only when it
+ * is exactly `true`, `capabilities` only as an array of known capability
+ * names (otherwise dropped, so the provider's declared capabilities apply).
+ */
+function persistedRow(row: unknown): ProviderModelInfo | null {
+  if (!row || typeof row !== 'object') return null;
+  const candidate = row as Record<string, unknown>;
+  if (
+    typeof candidate['id'] !== 'string' ||
+    typeof candidate['name'] !== 'string'
+  )
+    return null;
+  const { upstreamProtocol, toolUseUnknown, capabilities, ...rest } =
+    candidate as unknown as ProviderModelInfo;
+  const savedCapabilities: unknown = capabilities;
+  return {
+    ...rest,
+    ...(typeof upstreamProtocol === 'string' &&
+      UPSTREAM_PROTOCOLS.has(upstreamProtocol) && { upstreamProtocol }),
+    ...(toolUseUnknown === true && { toolUseUnknown: true as const }),
+    ...(Array.isArray(savedCapabilities) &&
+      savedCapabilities.every(isModelCapability) && {
+        capabilities: [...savedCapabilities],
+      }),
+  };
+}
+
 @injectable()
 export class ProviderModelsService {
+  /** `${providerId}:${tier}` pairs whose preference replacement was logged. */
+  private static readonly loggedTierReplacements = new Set<string>();
+  /** Providers whose pre-version persisted record was reported, per process. */
+  private static readonly loggedIgnoredCatalogs = new Set<string>();
   private readonly modelCache = new Map<string, ProviderCache>();
+  /** Bumped on every `modelCache` write; see {@link ProviderCache.revision}. */
+  private cacheRevision = 0;
   private readonly CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+  /**
+   * A persisted catalog older than this is not used: vendors retire models
+   * within weeks, so an old saved answer would offer IDs that now fail. The
+   * list is then `unavailable` until the next live success.
+   */
+  private readonly PERSISTED_CATALOG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
   /** Per-provider dynamic model fetcher callbacks */
   private readonly dynamicFetchers = new Map<string, DynamicModelFetcher>();
+  /** Sign-in readers registered with a fetcher ({@link DynamicFetcherOptions}). */
+  private readonly fetcherSignIn = new Map<
+    string,
+    NonNullable<DynamicFetcherOptions['signedIn']>
+  >();
+
+  /**
+   * The credential fingerprint of each provider's latest list request, or
+   * `null` when that request failed for a credential reason. The synchronous
+   * catalog reads ({@link readLiveCatalog}) answer only from a list saved
+   * under this credential, and nothing after a credential failure. No entry
+   * (no request yet this boot) accepts the saved list as it is.
+   */
+  private readonly catalogCredential = new Map<string, string | null>();
+
+  /**
+   * Providers whose saved catalog {@link clearCache} invalidated. A saved
+   * record is not read for them until a new live list is saved, so neither
+   * the deferred deletion nor its failure lets the previous credential's
+   * list answer again in this process.
+   */
+  private readonly invalidatedCatalogs = new Set<string>();
+
+  /**
+   * Bumped by {@link clearCache} (per provider, or globally for a full
+   * clear). A list request started before a bump writes nothing when it
+   * completes: its answer belongs to the previous credential.
+   */
+  private readonly cacheGeneration = new Map<string, number>();
+  private globalCacheGeneration = 0;
 
   /**
    * Providers whose catalogue is being refreshed for tier derivation right now.
@@ -109,14 +285,23 @@ export class ProviderModelsService {
 
   /**
    * Register a dynamic model fetcher for a specific provider.
-   * When registered, fetchModels() will call this instead of using staticModels.
-   * Falls back to staticModels if the fetcher throws.
+   * When registered, it is that provider's live route in fetchModels(). A
+   * throw is classified into a failure reason; an empty result is `empty`.
+   * Capacity evidence must be declared by the fetcher at the provider
+   * response boundary; a positive selection hint alone does not establish
+   * provider provenance.
    */
   registerDynamicFetcher(
     providerId: string,
     fetcher: DynamicModelFetcher,
+    options: DynamicFetcherOptions = {},
   ): void {
     this.dynamicFetchers.set(providerId, fetcher);
+    if (options.signedIn) {
+      this.fetcherSignIn.set(providerId, options.signedIn);
+    } else {
+      this.fetcherSignIn.delete(providerId);
+    }
     this.logger.debug(
       '[ProviderModelsService] Registered dynamic model fetcher',
       { providerId },
@@ -127,8 +312,8 @@ export class ProviderModelsService {
    * Get the per-provider, per-scope config key for a tier.
    *
    * Key shape: `provider.<providerId>.<scope>.modelTier.<tier>`
-   * e.g.  `provider.moonshot.mainAgent.modelTier.haiku`
-   *       `provider.moonshot.cliAgent.modelTier.haiku`
+   * e.g.  `provider.z-ai.mainAgent.modelTier.haiku`
+   *       `provider.z-ai.cliAgent.modelTier.haiku`
    *
    * The legacy (pre-scope) key `provider.<providerId>.modelTier.<tier>` is
    * still honoured on read for the `mainAgent` scope via
@@ -148,65 +333,134 @@ export class ProviderModelsService {
   }
 
   /**
-   * Remember the catalog a provider just returned so a later fetch failure can
-   * fall back to real data instead of the hardcoded `staticModels` snapshot.
+   * Remember the full catalog a provider just returned live, as a versioned
+   * record, so a later fetch failure can show real data.
    *
    * Fire-and-forget: a failed write must never break the fetch that produced
-   * the data, so this swallows its own errors after logging.
+   * the data, so this swallows its own errors after logging. A successful
+   * write ends an invalidation ({@link invalidatedCatalogs}) unless another
+   * {@link clearCache} ran since `generation` was read.
    */
   private async persistCatalog(
     providerId: string,
     models: ProviderModelInfo[],
+    credential = '',
+    generation = this.generationOf(providerId),
   ): Promise<void> {
     try {
       await this.config.set(this.getCatalogConfigKey(providerId), {
+        schema: PERSISTED_CATALOG_SCHEMA,
+        origin: 'live',
         models,
         timestamp: Date.now(),
+        ...(credential ? { credential } : {}),
       });
+      if (this.generationOf(providerId) === generation) {
+        this.invalidatedCatalogs.delete(providerId);
+      }
     } catch (error: unknown) {
+      // degradation-audit: reported - logged below; only the offline copy is lost and the next live success writes it again.
       this.logger.debug(
         '[ProviderModelsService] Failed to persist model catalog',
-        {
-          providerId,
-          error: error instanceof Error ? error.message : String(error),
-        },
+        { providerId, error: errorMessage(error) },
       );
     }
   }
 
   /**
-   * Read the persisted catalog. Returns null when absent or malformed — the
-   * value survives across releases, so treat its shape as untrusted.
+   * Read the persisted catalog synchronously. Returns null when absent, not a
+   * `{schema: 2, origin: 'live'}` record, older than
+   * PERSISTED_CATALOG_MAX_AGE_MS (a missing timestamp counts as too old), or
+   * without one valid row: the value survives across releases, so treat it as
+   * untrusted. Never writes; the next live success overwrites an old record.
    */
-  private readPersistedCatalog(providerId: string): ProviderModelInfo[] | null {
-    const stored = this.config.get<{ models?: unknown }>(
+  private readPersistedCatalog(
+    providerId: string,
+  ): PersistedModelCatalog | null {
+    // Invalidated by clearCache: the record on disk (if its deletion has not
+    // run or failed) belongs to the previous credential.
+    if (this.invalidatedCatalogs.has(providerId)) return null;
+    const stored = this.config.get<unknown>(
       this.getCatalogConfigKey(providerId),
     );
-    const models = stored?.models;
-    if (!Array.isArray(models)) return null;
-    const valid = models.filter(
-      (m): m is ProviderModelInfo =>
-        !!m &&
-        typeof m === 'object' &&
-        typeof (m as ProviderModelInfo).id === 'string' &&
-        typeof (m as ProviderModelInfo).name === 'string',
-    );
-    if (valid.length === 0) return null;
-    this.recordContextWindows(valid);
-    return valid;
+    if (!stored || typeof stored !== 'object') return null;
+    const record = stored as Record<string, unknown>;
+    if (
+      record['schema'] !== PERSISTED_CATALOG_SCHEMA ||
+      record['origin'] !== 'live'
+    ) {
+      if (!ProviderModelsService.loggedIgnoredCatalogs.has(providerId)) {
+        ProviderModelsService.loggedIgnoredCatalogs.add(providerId);
+        this.logger.debug(
+          '[ProviderModelsService] Ignoring a catalog saved before live-only lists',
+          { providerId },
+        );
+      }
+      return null;
+    }
+    const savedAt = record['timestamp'];
+    if (
+      typeof savedAt !== 'number' ||
+      !Number.isFinite(savedAt) ||
+      Date.now() - savedAt > this.PERSISTED_CATALOG_MAX_AGE_MS
+    ) {
+      this.logger.debug(
+        '[ProviderModelsService] Ignoring a persisted model catalog that is too old',
+        { providerId, savedAt },
+      );
+      return null;
+    }
+    const rows = record['models'];
+    if (!Array.isArray(rows)) return null;
+    const models = rows
+      .map(persistedRow)
+      .filter((m): m is ProviderModelInfo => m !== null);
+    if (models.length === 0) return null;
+    const credential = record['credential'];
+    return {
+      models,
+      savedAt,
+      credential: typeof credential === 'string' ? credential : '',
+    };
+  }
+
+  /**
+   * The versioned persisted catalog, for OpenCode request routing (attached
+   * at DI registration). Same rules as the model-list chain's persisted rung.
+   */
+  getPersistedCatalog(providerId: string): PersistedModelCatalog | null {
+    const saved = this.readPersistedCatalog(providerId);
+    if (saved) this.recordContextWindows(saved.models, providerId);
+    return saved;
+  }
+
+  /**
+   * Save a live catalog fetched outside {@link fetchModels} (OpenCode
+   * request routing). Fire-and-forget, like every catalog write.
+   */
+  savePersistedCatalog(providerId: string, models: ProviderModelInfo[]): void {
+    void this.persistCatalog(providerId, models);
   }
 
   /**
    * Feed discovered context windows into the shared exact-match registry.
    * Unlike {@link feedPricingMap} this does not require a price: a provider
    * that reports `context_window` for an unpriced model (every Codex
-   * subscription model) is still the authority on that model's window. Never
-   * called for `staticModels` — those are release-time literals, not the
-   * provider's own answer.
+   * subscription model) is still the authority on that model's window.
+   *
+   * Every caller passes the provider's COMPLETE catalog, so this replaces that
+   * provider's evidence: a model the refreshed catalog drops, or now reports
+   * without provider evidence, stops being reported as known capacity.
    */
-  private recordContextWindows(models: readonly ProviderModelInfo[]): void {
-    registerModelContextWindows(
-      models.map((m) => ({ id: m.id, contextLength: m.contextLength })),
+  private recordContextWindows(
+    models: readonly ProviderModelInfo[],
+    providerId: string,
+  ): void {
+    replaceProviderContextWindows(
+      providerId,
+      models
+        .filter((m) => m.contextLengthSource === 'provider')
+        .map((m) => ({ id: m.id, contextLength: m.contextLength })),
     );
   }
 
@@ -222,285 +476,352 @@ export class ProviderModelsService {
   }
 
   /**
-   * Fetch models for a provider
+   * Fetch a provider's model list.
    *
-   * For providers with modelsEndpoint: fetches from API (with caching)
-   * For providers with staticModels: returns the static list
+   * Chain: memory cache younger than CACHE_TTL_MS -> the provider's one live
+   * route -> (unless the failure is a credential reason) the persisted live
+   * catalog -> `unavailable`. Never throws for a vendor failure; throws only
+   * for an unknown provider.
+   *
+   * For the `/v1/models` route, the memory cache and the persisted catalog
+   * are used only when their credential fingerprint matches `apiKey`'s: a
+   * deleted key no longer hits a list fetched with it (the live route then
+   * reports `no-key`), and agents with different keys never read each
+   * other's list.
+   *
+   * Persisted and unavailable answers are not memory-cached, so a Retry runs
+   * the live route again.
    *
    * @param providerId - Provider ID to fetch models for
-   * @param apiKey - Provider API key (not needed for static-model providers)
-   * @param toolUseOnly - Filter to only models supporting tool use
-   * @returns Array of model info with metadata
+   * @param apiKey - Provider API key (endpoint providers only)
+   * @param toolUseOnly - Keep only models that support tool use or do not
+   *   report it; applied to the returned copy only
    */
   async fetchModels(
     providerId: string,
     apiKey: string | null,
     toolUseOnly = false,
-  ): Promise<{
-    models: ProviderModelInfo[];
-    totalCount: number;
-    isStatic: boolean;
-  }> {
-    const dynamicFetcher = this.dynamicFetchers.get(providerId);
-    if (dynamicFetcher) {
-      try {
-        const cached = this.modelCache.get(providerId);
-        const now = Date.now();
-        if (
-          cached &&
-          cached.models.length > 0 &&
-          now - cached.timestamp < this.CACHE_TTL_MS
-        ) {
-          const filtered = toolUseOnly
-            ? cached.models.filter((m) => m.supportsToolUse)
-            : cached.models;
-          return {
-            models: filtered,
-            totalCount: cached.models.length,
-            isStatic: false,
-          };
-        }
-
-        const models = await dynamicFetcher();
-        if (models.length > 0) {
-          this.modelCache.set(providerId, { models, timestamp: now });
-          this.recordContextWindows(models);
-          void this.persistCatalog(providerId, models);
-
-          const filtered = toolUseOnly
-            ? models.filter((m) => m.supportsToolUse)
-            : models;
-          return {
-            models: filtered,
-            totalCount: models.length,
-            isStatic: false,
-          };
-        }
-      } catch (error) {
-        this.logger.warn(
-          '[ProviderModelsService] Dynamic fetcher failed, falling back to static models',
-          {
-            providerId,
-            error: error instanceof Error ? error.message : String(error),
-          },
-        );
-      }
-      if (!getAnthropicProvider(providerId)) {
-        return { models: [], totalCount: 0, isStatic: false };
-      }
-    }
-
-    const provider = getAnthropicProvider(providerId);
-    if (!provider) {
+  ): Promise<ProviderModelList> {
+    const provider = getPtahCliLaneProvider(providerId);
+    const fetcher = this.dynamicFetchers.get(providerId);
+    if (!provider && !fetcher) {
       throw new SdkError(`Unknown provider: ${providerId}`);
     }
-    if (provider.modelsEndpoint && apiKey) {
-      try {
-        const result = await this.fetchDynamicModels(
-          providerId,
-          provider,
-          apiKey,
-          toolUseOnly,
-        );
-        result.models = this.mergeStaticMetadata(result.models, provider);
-        if (result.models.length > 0) {
-          void this.persistCatalog(providerId, result.models);
-        }
-        return result;
-      } catch (error) {
-        this.logger.warn(
-          '[ProviderModelsService] Dynamic fetch failed, falling back to static models',
-          {
-            providerId,
-            error: error instanceof Error ? error.message : String(error),
-          },
-        );
+    const shape = (
+      models: ProviderModelInfo[],
+      source: ProviderModelListSource,
+      extra: Pick<ProviderModelList, 'savedAt' | 'failureReason'> = {},
+    ): ProviderModelList => ({
+      models: toolUseOnly
+        ? models.filter((m) => m.supportsToolUse || m.toolUseUnknown === true)
+        : models,
+      totalCount: models.length,
+      source,
+      ...extra,
+    });
+
+    const credential = this.catalogCredentialFor(providerId, apiKey);
+    // A clearCache() during any await below makes this request stale: it
+    // then writes nothing (memory, context windows, marker, saved catalog).
+    const generation = this.generationOf(providerId);
+    const isCurrent = (): boolean =>
+      this.generationOf(providerId) === generation;
+
+    const signedIn = this.fetcherSignIn.get(providerId);
+    const revisionAtStart = this.cacheRevision;
+    if (
+      signedIn &&
+      (await this.readFetcherSignIn(providerId, signedIn)) === false
+    ) {
+      // The sign-in read awaits: a clear or a newer request may have
+      // written state since. Only a current request may drop the list, and
+      // only one cached before this request started (by write sequence, not
+      // by clock, so a write in the same millisecond still counts as newer).
+      const cachedNow = this.modelCache.get(providerId);
+      if (
+        isCurrent() &&
+        (!cachedNow || (cachedNow.revision ?? 0) <= revisionAtStart)
+      ) {
+        this.modelCache.delete(providerId);
+        this.catalogCredential.set(providerId, null);
       }
-    }
-    // Prefer the last catalog this provider actually returned over the
-    // hardcoded one. `staticModels` is a snapshot frozen at release time and
-    // goes stale on every provider model launch; a persisted catalog is real
-    // provider data that merely isn't live.
-    const persisted = this.readPersistedCatalog(providerId);
-    if (persisted && persisted.length > 0) {
-      this.logger.info(
-        '[ProviderModelsService] Live fetch unavailable — using the last catalog this provider returned',
-        { providerId, count: persisted.length },
-      );
-      const filtered = toolUseOnly
-        ? persisted.filter((m) => m.supportsToolUse)
-        : persisted;
-      return {
-        models: filtered,
-        totalCount: persisted.length,
-        isStatic: false,
-      };
-    }
-
-    if (provider.staticModels && provider.staticModels.length > 0) {
-      const models: ProviderModelInfo[] = provider.staticModels.map((m) => ({
-        id: m.id,
-        name: m.name,
-        description: m.description,
-        contextLength: m.contextLength,
-        supportsToolUse: m.supportsToolUse,
-      }));
-
-      const filtered = toolUseOnly
-        ? models.filter((m) => m.supportsToolUse)
-        : models;
-
-      return { models: filtered, totalCount: models.length, isStatic: true };
-    }
-    this.logger.debug(
-      '[ProviderModelsService] No models available for provider',
-      {
+      this.logger.warn('[ProviderModelsService] No usable model list', {
         providerId,
-        hasEndpoint: !!provider.modelsEndpoint,
-        hasStatic: !!provider.staticModels?.length,
-        hasKey: !!apiKey,
-      },
-    );
-    return { models: [], totalCount: 0, isStatic: false };
-  }
+        source: 'unavailable',
+        failureReason: 'not-signed-in',
+      });
+      return shape([], 'unavailable', { failureReason: 'not-signed-in' });
+    }
 
-  /**
-   * Fetch models from a provider's /v1/models API endpoint
-   */
-  private async fetchDynamicModels(
-    providerId: string,
-    provider: AnthropicProvider,
-    apiKey: string | null,
-    toolUseOnly: boolean,
-  ): Promise<{
-    models: ProviderModelInfo[];
-    totalCount: number;
-    isStatic: boolean;
-  }> {
-    const now = Date.now();
     const cached = this.modelCache.get(providerId);
     if (
       cached &&
       cached.models.length > 0 &&
-      now - cached.timestamp < this.CACHE_TTL_MS
+      (cached.credential ?? '') === credential &&
+      Date.now() - cached.timestamp < this.CACHE_TTL_MS
     ) {
-      this.logger.debug(
-        `[ProviderModelsService] Returning cached models for ${providerId}`,
-        {
-          count: cached.models.length,
-        },
-      );
-      const filtered = toolUseOnly
-        ? cached.models.filter((m) => m.supportsToolUse)
-        : cached.models;
-      return {
-        models: filtered,
-        totalCount: cached.models.length,
-        isStatic: false,
-      };
+      return shape(cached.models, 'live');
     }
 
-    if (!apiKey) {
-      throw new SdkError(
-        `${provider.name} API key not configured. Please add your key in Settings.`,
-      );
-    }
-
+    let failureReason: ModelListFailureReason;
     try {
-      this.logger.info(
-        `[ProviderModelsService] Fetching models from ${provider.name} API`,
+      const models = this.withLiveCapabilities(
+        providerId,
+        await this.fetchLive(providerId, provider, fetcher, apiKey),
       );
-
-      const { data } = await axios.get<ModelsApiResponse>(
-        provider.modelsEndpoint as string,
-        {
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            'User-Agent': 'Ptah-Extension/1.0',
-          },
-          timeout: 10_000,
-        },
-      );
-
-      if (!data.data || !Array.isArray(data.data)) {
-        throw new SdkError(`Invalid response format from ${provider.name} API`);
-      }
-      const models = this.transformApiModels(data.data);
-      this.feedPricingMap(models);
-      this.recordContextWindows(models);
-      this.modelCache.set(providerId, { models, timestamp: now });
-
-      this.logger.info(
-        `[ProviderModelsService] Fetched models from ${provider.name}`,
-        {
-          total: models.length,
-          withToolUse: models.filter((m) => m.supportsToolUse).length,
-        },
-      );
-
-      const filtered = toolUseOnly
-        ? models.filter((m) => m.supportsToolUse)
-        : models;
-
-      return { models: filtered, totalCount: models.length, isStatic: false };
-    } catch (error) {
-      if (axios.isAxiosError(error) && error.response) {
-        if (error.response.status === 401 || error.response.status === 403) {
-          throw new SdkError(
-            `${provider.name} API key is invalid or expired. Please delete your key and re-enter a valid one.`,
+      if (models.length > 0) {
+        if (!isCurrent()) {
+          this.logger.debug(
+            '[ProviderModelsService] Not caching a model list requested before its credential changed',
+            { providerId },
           );
+          return shape(models, 'live');
         }
-        throw new SdkError(
-          `${provider.name} API error: ${error.response.status} ${error.response.statusText}`,
+        this.modelCache.set(providerId, {
+          models,
+          timestamp: Date.now(),
+          credential,
+          revision: ++this.cacheRevision,
+        });
+        this.catalogCredential.set(providerId, credential);
+        this.recordContextWindows(models, providerId);
+        // The OpenCode routes write their own refreshes through the attached
+        // store (DI), so a second write here would only repeat it.
+        if (!isOpenCodeProviderId(providerId)) {
+          void this.persistCatalog(providerId, models, credential, generation);
+        }
+        return shape(models, 'live');
+      }
+      failureReason = 'empty';
+    } catch (error: unknown) {
+      // degradation-audit: reported - classified into a closed failure reason that the returned list carries to the RPC caller; the raw message stays in the debug log.
+      failureReason = classifyModelListFailure(error);
+      this.logger.debug('[ProviderModelsService] Live model list failed', {
+        providerId,
+        failureReason,
+        error: errorMessage(error),
+      });
+    }
+
+    // A credential failure hides every list of this provider from the
+    // synchronous reads too; any other failure scopes them to this request's
+    // credential. A stale request (see `generation`) neither sets the marker
+    // nor answers from the saved catalog.
+    const current = isCurrent();
+    if (current) {
+      this.catalogCredential.set(
+        providerId,
+        CREDENTIAL_FAILURE_REASONS.has(failureReason) ? null : credential,
+      );
+    }
+    if (current && !CREDENTIAL_FAILURE_REASONS.has(failureReason)) {
+      const saved = this.readPersistedCatalog(providerId);
+      // A list saved under another key belongs to another account.
+      const persisted = saved?.credential === credential ? saved : null;
+      if (saved && !persisted) {
+        this.logger.debug(
+          '[ProviderModelsService] Ignoring a persisted catalog saved under another credential',
+          { providerId },
         );
       }
-      this.logger.error(
-        `[ProviderModelsService] Failed to fetch models from ${provider.name}`,
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      throw error;
+      if (persisted) {
+        this.recordContextWindows(persisted.models, providerId);
+        this.logger.info(
+          '[ProviderModelsService] Live fetch unavailable — using the last catalog this provider returned',
+          {
+            providerId,
+            source: 'persisted',
+            failureReason,
+            count: persisted.models.length,
+          },
+        );
+        return shape(persisted.models, 'persisted', {
+          savedAt: persisted.savedAt,
+          failureReason,
+        });
+      }
+    }
+    this.logger.warn('[ProviderModelsService] No usable model list', {
+      providerId,
+      source: 'unavailable',
+      failureReason,
+    });
+    return shape([], 'unavailable', { failureReason });
+  }
+
+  /**
+   * The fingerprint a provider's lists are scoped to. Only the `/v1/models`
+   * route sends `apiKey`. A fetcher reads its own credential and the OpenCode
+   * gateway catalog is credential-free, so their lists are scoped to no key
+   * (`''`).
+   */
+  private catalogCredentialFor(
+    providerId: string,
+    apiKey: string | null,
+  ): string {
+    const usesApiKey =
+      !this.dynamicFetchers.has(providerId) &&
+      !isOpenCodeProviderId(providerId) &&
+      !!getPtahCliLaneProvider(providerId)?.modelsEndpoint;
+    return usesApiKey ? credentialFingerprint(apiKey) : '';
+  }
+
+  /** The invalidation generation a request captures (see {@link clearCache}). */
+  private generationOf(providerId: string): number {
+    return (
+      this.globalCacheGeneration + (this.cacheGeneration.get(providerId) ?? 0)
+    );
+  }
+
+  /**
+   * A fetcher's sign-in state; `undefined` when the reader throws (the
+   * chain then decides from the fetch itself).
+   */
+  private async readFetcherSignIn(
+    providerId: string,
+    signedIn: NonNullable<DynamicFetcherOptions['signedIn']>,
+  ): Promise<boolean | undefined> {
+    try {
+      return await signedIn();
+    } catch (error: unknown) {
+      // degradation-audit: reported - an unreadable sign-in state proves nothing; the live route still reports its own classified failure.
+      this.logger.debug('[ProviderModelsService] Sign-in state unreadable', {
+        providerId,
+        error: errorMessage(error),
+      });
+      return undefined;
     }
   }
 
   /**
-   * Merge static model metadata (pricing, toolUse, descriptions) into
-   * dynamically fetched models. OpenAI-format /v1/models responses typically
-   * lack pricing and tool-use information, so we enrich them from the
-   * hardcoded static definitions when available.
+   * The provider's single live route. Throws `ModelListError('no-key')` for
+   * an endpoint provider without a key and `ModelListError('no-live-source')`
+   * when the provider has no route at all.
    */
-  private mergeStaticMetadata(
-    dynamicModels: ProviderModelInfo[],
-    provider: AnthropicProvider,
-  ): ProviderModelInfo[] {
-    if (!provider.staticModels?.length) return dynamicModels;
-
-    const staticMap = new Map(
-      provider.staticModels.map((m) => [m.id.toLowerCase(), m]),
-    );
-
-    return dynamicModels.map((model) => {
-      const staticInfo = staticMap.get(model.id.toLowerCase());
-      if (!staticInfo) return model;
-
-      return {
+  private async fetchLive(
+    providerId: string,
+    provider: AnthropicProvider | undefined,
+    fetcher: DynamicModelFetcher | undefined,
+    apiKey: string | null,
+  ): Promise<ProviderModelInfo[]> {
+    if (isOpenCodeProviderId(providerId)) {
+      return openCodeLiveRoutes.list(providerId, { force: true });
+    }
+    if (fetcher) {
+      return (await fetcher()).map(({ contextLengthSource, ...model }) => ({
         ...model,
-        supportsToolUse: model.supportsToolUse || staticInfo.supportsToolUse,
-        inputCostPerToken:
-          model.inputCostPerToken ?? staticInfo.inputCostPerToken,
-        outputCostPerToken:
-          model.outputCostPerToken ?? staticInfo.outputCostPerToken,
-        cacheReadCostPerToken:
-          model.cacheReadCostPerToken ?? staticInfo.cacheReadCostPerToken,
-        cacheCreationCostPerToken:
-          model.cacheCreationCostPerToken ??
-          staticInfo.cacheCreationCostPerToken,
-        name:
-          model.name !== model.id ? model.name : staticInfo.name || model.name,
-        description: model.description || staticInfo.description,
-        contextLength: model.contextLength || staticInfo.contextLength,
-      };
-    });
+        ...(contextLengthSource === 'provider' &&
+        typeof model.contextLength === 'number' &&
+        Number.isFinite(model.contextLength) &&
+        model.contextLength > 0
+          ? { contextLengthSource: 'provider' as const }
+          : {}),
+      }));
+    }
+    if (provider?.modelsEndpoint) {
+      if (!apiKey) throw new ModelListError('no-key');
+      return this.fetchDynamicModels(provider, provider.modelsEndpoint, apiKey);
+    }
+    throw new ModelListError('no-live-source');
+  }
+
+  /**
+   * Attach the capabilities a provider declares for every live model
+   * (`liveModelCapabilities`) to rows that report none.
+   */
+  private withLiveCapabilities(
+    providerId: string,
+    models: ProviderModelInfo[],
+  ): ProviderModelInfo[] {
+    const capabilities = getProviderLiveModelCapabilities(providerId);
+    if (!capabilities) return models;
+    return models.map((m) =>
+      m.capabilities ? m : { ...m, capabilities: [...capabilities] },
+    );
+  }
+
+  /**
+   * Request headers for a `modelsEndpoint` call. Absent or `'bearer'` scheme:
+   * `Authorization: Bearer` (every existing and custom provider).
+   * `'anthropic'`: `x-api-key` plus `anthropic-version`.
+   */
+  private modelsRequestHeaders(
+    provider: AnthropicProvider,
+    apiKey: string,
+  ): Record<string, string> {
+    const auth: Record<string, string> =
+      provider.modelsAuthScheme === 'anthropic'
+        ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+        : { Authorization: `Bearer ${apiKey}` };
+    return {
+      ...auth,
+      'Content-Type': 'application/json',
+      'User-Agent': 'Ptah-Extension/1.0',
+    };
+  }
+
+  /**
+   * Fetch models from a provider's `/v1/models` endpoint. An envelope without
+   * a `data` array, or a non-empty `data` with no valid row, is
+   * `bad-response`. Anthropic-scheme pages with `has_more` are followed by
+   * `after_id`; a missing `last_id` or more than MAX_MODELS_API_PAGES pages
+   * is `bad-response`, never a partial list.
+   */
+  private async fetchDynamicModels(
+    provider: AnthropicProvider,
+    endpoint: string,
+    apiKey: string,
+  ): Promise<ProviderModelInfo[]> {
+    this.logger.info(
+      `[ProviderModelsService] Fetching models from ${provider.name} API`,
+    );
+    const headers = this.modelsRequestHeaders(provider, apiKey);
+    const rows: unknown[] = [];
+    const followed = new Set<string>();
+    let url = endpoint;
+    for (let page = 1; ; page++) {
+      const { data } = await axios.get<unknown>(url, {
+        headers,
+        timeout: 10_000,
+      });
+      const envelope =
+        data && typeof data === 'object'
+          ? (data as Record<string, unknown>)
+          : undefined;
+      const pageRows = envelope?.['data'];
+      if (!Array.isArray(pageRows)) throw new ModelListError('bad-response');
+      rows.push(...pageRows);
+      if (
+        provider.modelsAuthScheme !== 'anthropic' ||
+        envelope?.['has_more'] !== true
+      )
+        break;
+      const lastId = envelope['last_id'];
+      // An empty or repeated cursor would restart the listing.
+      if (
+        typeof lastId !== 'string' ||
+        lastId.length === 0 ||
+        followed.has(lastId) ||
+        page >= MAX_MODELS_API_PAGES
+      )
+        throw new ModelListError('bad-response');
+      followed.add(lastId);
+      const next = new URL(endpoint);
+      next.searchParams.set('after_id', lastId);
+      url = next.toString();
+    }
+    const models = parseModelsApiRows(rows);
+    if (rows.length > 0 && models.length === 0)
+      throw new ModelListError('bad-response');
+    this.feedPricingMap(models);
+    this.logger.info(
+      `[ProviderModelsService] Fetched models from ${provider.name}`,
+      {
+        total: models.length,
+        withToolUse: models.filter((m) => m.supportsToolUse).length,
+      },
+    );
+    return models;
   }
 
   /**
@@ -508,8 +829,10 @@ export class ProviderModelsService {
    *
    * Always persists to the scoped config key.
    * Mutates `this.authEnv` and `process.env` ONLY when `scope === 'mainAgent'`
-   * so that CLI sub-agent configurations cannot poison the main agent's
-   * runtime environment.
+   * AND `providerId` is the active main-agent provider
+   * ({@link resolveActiveProviderId}), so neither CLI sub-agent tiers nor the
+   * saved tiers of a connected-but-inactive provider change the running main
+   * agent. Activation applies saved tiers via {@link switchActiveProvider}.
    *
    * @param providerId - Provider ID
    * @param tier - Sonnet, Opus, or Haiku
@@ -525,7 +848,12 @@ export class ProviderModelsService {
     const envVar = TIER_ENV_VAR_MAP[tier];
     const configKey = this.getTierConfigKey(providerId, tier, scope);
     await this.config.set(configKey, modelId);
-    if (scope === 'mainAgent') {
+    // The env is the RUNNING main agent's. A saved tier for a provider that is
+    // not the active one must not change it; it is applied by
+    // switchActiveProvider -> applyPersistedTiers when that provider is activated.
+    const appliesToRuntime =
+      scope === 'mainAgent' && providerId === this.resolveActiveProviderId();
+    if (appliesToRuntime) {
       this.authEnv[envVar as keyof AuthEnv] = modelId;
       process.env[envVar] = modelId;
       this.applyTierMetadata(providerId, tier, modelId);
@@ -536,7 +864,11 @@ export class ProviderModelsService {
       tier,
       modelId,
       scope,
-      envVar: scope === 'mainAgent' ? envVar : '(not set — cliAgent scope)',
+      envVar: appliesToRuntime
+        ? envVar
+        : scope === 'mainAgent'
+          ? '(not set — provider is not the active main-agent provider)'
+          : '(not set — cliAgent scope)',
     });
   }
 
@@ -570,7 +902,8 @@ export class ProviderModelsService {
   /**
    * Clear a model tier override for a specific provider and scope.
    *
-   * Always clears the scoped config key. Removes the global env var entry
+   * Always clears the scoped config key; for `mainAgent` also the legacy
+   * unscoped key that reads fall back to. Removes the global env var entry
    * ONLY when `scope === 'mainAgent'` to avoid clearing main-agent runtime
    * state when a CLI sub-agent tier is reset.
    *
@@ -586,8 +919,36 @@ export class ProviderModelsService {
     const envVar = TIER_ENV_VAR_MAP[tier];
     const configKey = this.getTierConfigKey(providerId, tier, scope);
     await this.config.set(configKey, undefined);
+    // mainAgent reads fall back to the legacy unscoped key
+    // (getPersistedTierValue), so a cleared tier would come back from it on the
+    // next applyPersistedTiers. Clear it too. cliAgent never reads it.
     if (scope === 'mainAgent') {
-      delete this.authEnv[envVar as keyof AuthEnv];
+      const legacyKey = this.getLegacyTierConfigKey(providerId, tier);
+      if (this.config.get<string>(legacyKey) !== undefined) {
+        await this.config.set(legacyKey, undefined);
+      }
+    }
+    if (
+      scope === 'mainAgent' &&
+      providerId === this.resolveActiveProviderId()
+    ) {
+      // Both env stores feed the next SDK launch (`process.env` is spread
+      // first), so fall back to the tier that `resolveEffectiveTiers` selects
+      // with no user tier (the rule applyPersistedTiers uses), or remove the
+      // tier and its metadata from both when none exists.
+      const fallback = this.resolveEffectiveTiers(providerId, {})[tier];
+      if (fallback) {
+        this.authEnv[envVar as keyof AuthEnv] = fallback;
+        process.env[envVar] = fallback;
+        this.applyTierMetadata(providerId, tier, fallback);
+      } else {
+        delete this.authEnv[envVar as keyof AuthEnv];
+        delete process.env[envVar];
+        for (const key of Object.values(TIER_METADATA_ENV_VAR_MAP[tier])) {
+          delete this.authEnv[key as keyof AuthEnv];
+          delete process.env[key];
+        }
+      }
     }
 
     this.logger.info('[ProviderModelsService] Cleared model tier', {
@@ -599,19 +960,39 @@ export class ProviderModelsService {
 
   /**
    * The most recent catalogue this provider itself returned, read
-   * SYNCHRONOUSLY. In-memory cache first, then the copy persisted by
-   * {@link persistCatalog}. Never the hardcoded `staticModels` snapshot: that
-   * is a repo literal frozen at release time, and the whole point of deriving
-   * tiers from a catalogue is that the provider vouched for the ids.
+   * SYNCHRONOUSLY. In-memory cache first, then the versioned copy persisted
+   * by {@link persistCatalog}. Both hold only lists the provider itself
+   * returned live: the whole point of deriving tiers from a catalogue is that
+   * the provider vouched for the ids.
    *
    * Synchronous by requirement, not by preference. `ModelResolver.resolve` is
    * `string`-returning and sits on per-message hot paths, so everything that
    * feeds it has to be readable without awaiting.
    */
-  private readLiveCatalog(providerId: string): ProviderModelInfo[] | null {
+  private readLiveCatalog(
+    providerId: string,
+    scope?: CatalogCredentialScope,
+  ): ProviderModelInfo[] | null {
+    // Only a list fetched under the provider's current credential counts,
+    // and none after a credential failure ({@link catalogCredential}). A
+    // scoped read requires the scope's own credential instead.
+    const active = this.catalogCredential.get(providerId);
+    if (active === null) return null;
+    const wanted = scope
+      ? this.catalogCredentialFor(providerId, scope.apiKey)
+      : active;
     const cached = this.modelCache.get(providerId);
-    if (cached && cached.models.length > 0) return cached.models;
-    return this.readPersistedCatalog(providerId);
+    if (
+      cached &&
+      cached.models.length > 0 &&
+      (wanted === undefined || (cached.credential ?? '') === wanted)
+    )
+      return cached.models;
+    const saved = this.readPersistedCatalog(providerId);
+    if (!saved || (wanted !== undefined && saved.credential !== wanted))
+      return null;
+    this.recordContextWindows(saved.models, providerId);
+    return saved.models;
   }
 
   /**
@@ -642,8 +1023,97 @@ export class ProviderModelsService {
    *
    * Returns `{}` — never a guess — when the provider has no catalogue on hand.
    */
-  getLiveDerivedTiers(providerId: string): DerivedTierMap {
-    return deriveTiersFromCatalog(this.readLiveCatalog(providerId));
+  /**
+   * Model ids of the most recent catalogue this provider returned (in-memory,
+   * then persisted), read synchronously. `null` when none is on hand — a
+   * caller must then not treat any model as unavailable. With `scope`, only
+   * a list fetched under that credential counts.
+   */
+  getCachedModelIds(
+    providerId: string,
+    scope?: CatalogCredentialScope,
+  ): string[] | null {
+    const catalog = this.readLiveCatalog(providerId, scope);
+    return catalog && catalog.length > 0 ? catalog.map((m) => m.id) : null;
+  }
+
+  getLiveDerivedTiers(
+    providerId: string,
+    scope?: CatalogCredentialScope,
+  ): DerivedTierMap {
+    return deriveTiersFromCatalog(this.readLiveCatalog(providerId, scope));
+  }
+
+  /**
+   * Resolve user tiers, registry tier preferences and live-derived tiers
+   * consistently for every runtime path.
+   *
+   * A user tier wins. Otherwise the registry preference, when no catalogue is
+   * on hand (it then only fills an SDK env slot, unverified) or when the
+   * catalogue lists it. A preference the catalogue lacks resolves to the
+   * closest same-family live id, else the live-derived tier, else stays; each
+   * replacement warns once per provider and tier.
+   */
+  resolveEffectiveTiers(
+    providerId: string,
+    userTiers: Partial<Record<ProviderModelTier, string | null | undefined>>,
+    scope?: CatalogCredentialScope,
+  ): Partial<Record<ProviderModelTier, string>> {
+    const defaults = getPtahCliLaneProvider(providerId)?.defaultTiers;
+    let knownIds: string[] | null = null;
+    let catalogRead = false;
+    const knownCatalog = (): string[] | null => {
+      if (!catalogRead) {
+        knownIds = FILTERED_TIER_CATALOG_PROVIDERS.has(providerId)
+          ? null
+          : this.getCachedModelIds(providerId, scope);
+        catalogRead = true;
+      }
+      return knownIds;
+    };
+    let derived: DerivedTierMap | undefined;
+    const derivedFor = (tier: ProviderModelTier): string | undefined => {
+      derived ??= this.getLiveDerivedTiers(providerId, scope);
+      return derived[tier];
+    };
+    const effective: Partial<Record<ProviderModelTier, string>> = {};
+    for (const tier of ['sonnet', 'opus', 'haiku'] as const) {
+      const override = userTiers[tier];
+      if (override) {
+        effective[tier] = override;
+        continue;
+      }
+      const fallback = defaults?.[tier];
+      if (!fallback) {
+        effective[tier] = derivedFor(tier);
+        continue;
+      }
+      const ids = knownCatalog();
+      const normalized = stripContextSuffix(fallback);
+      if (!ids || ids.some((id) => stripContextSuffix(id) === normalized)) {
+        effective[tier] = fallback;
+        continue;
+      }
+      const family = closestLiveModel(fallback, ids);
+      const live = family ? undefined : derivedFor(tier);
+      const resolved = family ?? live ?? fallback;
+      const key = `${providerId}:${tier}`;
+      if (!ProviderModelsService.loggedTierReplacements.has(key)) {
+        ProviderModelsService.loggedTierReplacements.add(key);
+        this.logger.warn(
+          '[provider-auth] tier preference not in live catalog',
+          {
+            providerId,
+            tier,
+            preferred: fallback,
+            resolved,
+            rule: family ? 'family' : live ? 'derived' : 'none',
+          },
+        );
+      }
+      effective[tier] = resolved;
+    }
+    return effective;
   }
 
   /**
@@ -653,7 +1123,7 @@ export class ProviderModelsService {
    * Always reads from the `mainAgent` scope — this method's job is to
    * populate the main agent's runtime env vars, not CLI sub-agent configs.
    *
-   * ## Precedence: user tier → registry `defaultTiers` → live catalogue
+   * ## Tier selection
    *
    * The third link is TASK_2026_262. `openrouter`, `lm-studio` and `requesty`
    * declare no `defaultTiers`, so before it this method ran and legitimately
@@ -664,10 +1134,10 @@ export class ProviderModelsService {
    * lane-alias path and the pinned-id path at once, because all three read
    * these same three env vars.
    *
-   * The order is deliberate and load-bearing: a tier the user picked, and a
-   * tier map the registry actually verified, both outrank a heuristic over a
-   * live list. The derivation is consulted only where the two of them left a
-   * hole.
+   * A non-empty user tier wins. A registry preference wins while no live
+   * catalogue is known or when that catalogue contains it. Otherwise the
+   * closest same-family live id, then a live-derived tier, replaces it
+   * ({@link resolveEffectiveTiers}).
    *
    * @param providerId provider whose tiers should populate the runtime env
    * @param options.apiKey the provider's API key, when the caller has it in
@@ -680,26 +1150,10 @@ export class ProviderModelsService {
     options: { apiKey?: string | null } = {},
   ): void {
     const userTiers = this.getModelTiers(providerId, 'mainAgent');
-    const providerDefaults =
-      getAnthropicProvider(providerId)?.defaultTiers ?? {};
-
-    let liveDerived: DerivedTierMap | undefined;
-    const derivedFor = (tier: ProviderModelTier): string | undefined => {
-      liveDerived ??= this.getLiveDerivedTiers(providerId);
-      return liveDerived[tier];
-    };
-
-    const effectiveTiers: Record<string, string | undefined> = {};
-    for (const tier of Object.keys(TIER_ENV_VAR_MAP)) {
-      const key = tier as keyof typeof TIER_ENV_VAR_MAP;
-      effectiveTiers[tier] =
-        userTiers[key as keyof typeof userTiers] ??
-        providerDefaults[key as keyof typeof providerDefaults] ??
-        derivedFor(key);
-    }
+    const effectiveTiers = this.resolveEffectiveTiers(providerId, userTiers);
 
     for (const [tier, envKey] of Object.entries(TIER_ENV_VAR_MAP)) {
-      const value = effectiveTiers[tier];
+      const value = effectiveTiers[tier as ProviderModelTier];
       if (value) {
         this.authEnv[envKey as keyof AuthEnv] = value;
         process.env[envKey] = value;
@@ -709,11 +1163,11 @@ export class ProviderModelsService {
 
     this.logger.debug(
       '[ProviderModelsService] Applied persisted tier mappings',
-      { providerId, userTiers, providerDefaults, liveDerived, effectiveTiers },
+      { providerId, userTiers, effectiveTiers },
     );
 
     const unresolved = Object.keys(TIER_ENV_VAR_MAP).filter(
-      (tier) => !effectiveTiers[tier],
+      (tier) => !effectiveTiers[tier as ProviderModelTier],
     );
     if (unresolved.length > 0) {
       void this.refreshTiersFromLiveCatalog(
@@ -746,8 +1200,8 @@ export class ProviderModelsService {
    * `switchActiveProvider` (`local-proxy.strategy.ts:101-102`,
    * `local-native.strategy.ts:153-161`), so looking for a fetcher in the same
    * synchronous turn would always miss it and LM Studio — the provider with no
-   * `modelsEndpoint` and no static models, i.e. the one with nowhere else to
-   * get a catalogue — would never resolve.
+   * `modelsEndpoint`, i.e. the one with nowhere else to get a catalogue —
+   * would never resolve.
    */
   private async refreshTiersFromLiveCatalog(
     providerId: string,
@@ -760,11 +1214,11 @@ export class ProviderModelsService {
       await Promise.resolve();
       const hasRoute =
         this.dynamicFetchers.has(providerId) ||
-        !!getAnthropicProvider(providerId)?.modelsEndpoint;
+        !!getPtahCliLaneProvider(providerId)?.modelsEndpoint;
       if (!hasRoute) return;
 
       this.logger.debug(
-        '[ProviderModelsService] Tiers unresolved from static data — refreshing the live catalog',
+        '[ProviderModelsService] Tiers unresolved from registry preferences — refreshing the live catalog',
         { providerId, unresolved },
       );
       const { models } = await this.fetchModels(providerId, apiKey);
@@ -816,12 +1270,17 @@ export class ProviderModelsService {
    *    carrier is about. A second writer on the fetch path used to have exactly
    *    this hazard and was deleted for it (TASK_2026_265); do not reintroduce a
    *    tier write that runs off a fetch without this guard.
-   * 2. **Only fill a hole.** Returns when every tier env var already has a
-   *    value. This is what makes the method incapable of disturbing a working
-   *    configuration; combined with `applyPersistedTiers`' own
-   *    `userTiers ?? providerDefaults ?? liveDerived` order, a user's explicit
-   *    pick is safe twice over — it is never reached, and it would win if it
-   *    were.
+   * 2. **Nothing stale to write.** Returns when every tier env var already
+   *    holds exactly what `resolveEffectiveTiers` would select now. A user's
+   *    explicit pick is safe twice over — the comparison does not count it
+   *    (the pick IS what the derivation selects), and `applyPersistedTiers`'
+   *    own `userTiers ?? providerDefaults ?? liveDerived` order would rank it
+   *    above the derivation anyway. Comparing against the derivation is what
+   *    lets a warmed catalogue retire a tier preference that activation wrote
+   *    while no catalogue was known. Tiers the derivation still cannot
+   *    resolve are excluded from the comparison: `applyPersistedTiers`
+   *    writes only resolved tiers, so re-applying for them could neither fix
+   *    nor finish anything.
    * 3. **Something new to derive from.** Returns when the catalogue on hand
    *    still implies no tiers. Without it, a picker open against a provider
    *    with no catalogue would reach `applyPersistedTiers`, find the same hole
@@ -840,17 +1299,22 @@ export class ProviderModelsService {
     try {
       if (providerId !== this.resolveActiveProviderId()) return;
 
-      const unresolved = Object.values(TIER_ENV_VAR_MAP).filter(
-        (envKey) => !this.authEnv[envKey as keyof AuthEnv],
+      const userTiers = this.getModelTiers(providerId, 'mainAgent');
+      const effectiveTiers = this.resolveEffectiveTiers(providerId, userTiers);
+      const stale = Object.entries(TIER_ENV_VAR_MAP).filter(
+        ([tier, envKey]) =>
+          effectiveTiers[tier as ProviderModelTier] !== undefined &&
+          this.authEnv[envKey as keyof AuthEnv] !==
+            effectiveTiers[tier as ProviderModelTier],
       );
-      if (unresolved.length === 0) return;
+      if (stale.length === 0) return;
 
       if (Object.keys(this.getLiveDerivedTiers(providerId)).length === 0)
         return;
 
       this.logger.debug(
         '[ProviderModelsService] Catalog warmed out of band — re-applying tiers',
-        { providerId, unresolved },
+        { providerId, effectiveTiers },
       );
       this.applyPersistedTiers(providerId);
     } catch (error: unknown) {
@@ -871,7 +1335,10 @@ export class ProviderModelsService {
    * model id and shows Claude's own description. Resolved from the provider's
    * last known model list, so it is only available for models we've actually
    * listed — a tier pointing at a hand-typed custom id keeps the bare id.
-   * That lookup reads the same cache-then-persisted catalogue the tier
+   * Capabilities alone also fall back to the capabilities the provider
+   * declares for every live model (`liveModelCapabilities`), so
+   * effort reaches the runtime even while the catalogue is cold. That lookup
+   * reads the same cache-then-persisted catalogue the tier
    * derivation does: a live-derived tier is by construction an id from that
    * catalogue, so it must not lose its label just because the in-memory cache
    * is cold on this run.
@@ -890,6 +1357,8 @@ export class ProviderModelsService {
     const model = this.readLiveCatalog(providerId)?.find(
       (m) => m.id === modelId,
     );
+    const capabilities =
+      model?.capabilities ?? getProviderLiveModelCapabilities(providerId);
 
     const write = (key: keyof AuthEnv, value: string | undefined): void => {
       if (value) {
@@ -903,7 +1372,7 @@ export class ProviderModelsService {
 
     write(keys.name, model?.name);
     write(keys.description, model?.description);
-    write(keys.capabilities, model?.capabilities?.join(','));
+    write(keys.capabilities, capabilities?.join(','));
   }
 
   /**
@@ -955,19 +1424,43 @@ export class ProviderModelsService {
    *
    * Mapping:
    *  - apiKey / claudeCli     → ANTHROPIC_DIRECT_PROVIDER_ID (Anthropic native)
-   *  - thirdParty             → saved anthropicProviderId (OpenRouter, Moonshot, etc.)
+   *  - thirdParty             → saved anthropicProviderId (OpenRouter, Z.AI, etc.)
    */
   resolveActiveProviderId(): string {
     return this.activeProviderResolver.resolveActiveAuth().providerId;
   }
 
   /**
-   * Clear cache for a specific provider (or all if no ID provided)
+   * Clear cache for a specific provider (or all if no ID provided).
+   *
+   * For one provider (its key or connection changed) the saved catalog goes
+   * too: a list fetched with the previous credential must not answer for the
+   * new one, in the chain or in the synchronous reads. The saved record stays
+   * unread from here on ({@link invalidatedCatalogs}), whether or not its
+   * deferred deletion succeeds, until a new live list is saved. Every clear
+   * also makes the list requests in flight stale ({@link cacheGeneration}).
    */
   clearCache(providerId?: string): void {
     if (providerId) {
+      this.cacheGeneration.set(
+        providerId,
+        (this.cacheGeneration.get(providerId) ?? 0) + 1,
+      );
+      this.invalidatedCatalogs.add(providerId);
       this.modelCache.delete(providerId);
+      this.catalogCredential.delete(providerId);
+      const catalogKey = this.getCatalogConfigKey(providerId);
+      void Promise.resolve()
+        .then(() => this.config.set(catalogKey, undefined))
+        .catch((error: unknown) => {
+          // degradation-audit: reported - logged; the saved list stays credential-checked by fetchModels, and the next live success overwrites it.
+          this.logger.debug(
+            '[ProviderModelsService] Failed to drop a saved model catalog',
+            { providerId, error: errorMessage(error) },
+          );
+        });
     } else {
+      this.globalCacheGeneration += 1;
       this.modelCache.clear();
     }
   }
@@ -1002,7 +1495,7 @@ export class ProviderModelsService {
       // carry `contextLength`. Feeding only the pricing map discarded every
       // provider-reported window until some other fetch path happened to run
       // (PR #493 review C).
-      this.recordContextWindows(cached.models);
+      this.recordContextWindows(cached.models, 'openrouter');
       return cached.models.filter((m) => m.inputCostPerToken !== undefined)
         .length;
     }
@@ -1015,28 +1508,35 @@ export class ProviderModelsService {
           { attempt },
         );
 
-        const { data } = await axios.get<ModelsApiResponse>(
-          openRouter.modelsEndpoint,
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'Ptah-Extension/1.0',
-            },
-            timeout: 15_000,
+        const { data } = await axios.get<unknown>(openRouter.modelsEndpoint, {
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'Ptah-Extension/1.0',
           },
-        );
-        if (!data.data || !Array.isArray(data.data)) {
+          timeout: 15_000,
+        });
+        const rows =
+          data && typeof data === 'object'
+            ? (data as Record<string, unknown>)['data']
+            : undefined;
+        if (!Array.isArray(rows)) {
           return 0;
         }
 
-        const models = this.transformApiModels(data.data);
+        const models = parseModelsApiRows(rows);
+        if (rows.length > 0 && models.length === 0) {
+          // A payload with no valid row would replace the published windows
+          // with nothing; retry instead.
+          throw new ModelListError('bad-response');
+        }
         this.modelCache.set(PREFETCH_CACHE_KEY, {
           models,
           timestamp: Date.now(),
+          revision: ++this.cacheRevision,
         });
 
         const pricedCount = this.feedPricingMap(models);
-        this.recordContextWindows(models);
+        this.recordContextWindows(models, 'openrouter');
 
         this.logger.info(
           '[ProviderModelsService] Pre-fetched pricing from OpenRouter',
@@ -1044,7 +1544,7 @@ export class ProviderModelsService {
         );
 
         return pricedCount;
-      } catch (error) {
+      } catch (error: unknown) {
         if (axios.isAxiosError(error) && error.response) {
           this.logger.warn(
             `[ProviderModelsService] OpenRouter pricing pre-fetch failed: ${error.response.status}`,
@@ -1070,41 +1570,6 @@ export class ProviderModelsService {
     }
 
     return 0;
-  }
-
-  /**
-   * Transform raw API models to ProviderModelInfo with pricing extraction.
-   * Shared by both fetchDynamicModels() and prefetchPricing().
-   */
-  private transformApiModels(rawModels: ModelsApiModel[]): ProviderModelInfo[] {
-    return rawModels.map((model) => ({
-      id: model.id,
-      name: model.name || model.id,
-      description: model.description || '',
-      contextLength: model.context_length || model.context_window || 0,
-      supportsToolUse: model.supported_parameters?.includes('tools') ?? false,
-      inputCostPerToken: this.parsePricingField(model.pricing?.prompt),
-      outputCostPerToken: this.parsePricingField(model.pricing?.completion),
-      cacheReadCostPerToken: this.parsePricingField(
-        model.pricing?.input_cache_read,
-      ),
-      cacheCreationCostPerToken: this.parsePricingField(
-        model.pricing?.input_cache_write,
-      ),
-    }));
-  }
-
-  /**
-   * Parse a pricing field string to a number.
-   * OpenRouter returns pricing as strings (e.g., "0.000005" for $5/1M tokens).
-   *
-   * @returns Parsed number, or undefined if empty/invalid/negative
-   */
-  private parsePricingField(value: string | undefined): number | undefined {
-    if (value === undefined || value === '') return undefined;
-    const parsed = parseFloat(value);
-    if (isNaN(parsed) || parsed < 0) return undefined;
-    return parsed;
   }
 
   /**

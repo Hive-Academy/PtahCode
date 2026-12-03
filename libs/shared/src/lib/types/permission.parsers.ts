@@ -96,8 +96,22 @@ export function parsePermissionRequest(
     return null;
   }
   if (
+    !readOptional(payload, 'canAlwaysAllow', isWireBoolean, (v) => {
+      out['canAlwaysAllow'] = v;
+    })
+  ) {
+    return null;
+  }
+  if (
     !readOptional(payload, 'surfaceMode', isWireBoolean, (v) => {
       out['surfaceMode'] = v;
+    })
+  ) {
+    return null;
+  }
+  if (
+    !readOptional(payload, 'childLabel', isWireString, (v) => {
+      out['childLabel'] = v;
     })
   ) {
     return null;
@@ -158,6 +172,20 @@ export function parseAskUserQuestionRequest(
   if (
     !readOptional(payload, 'surfaceMode', isWireBoolean, (v) => {
       out['surfaceMode'] = v;
+    })
+  ) {
+    return null;
+  }
+  if (
+    !readOptional(payload, 'agentId', isWireString, (v) => {
+      out['agentId'] = v;
+    })
+  ) {
+    return null;
+  }
+  if (
+    !readOptional(payload, 'childLabel', isWireString, (v) => {
+      out['childLabel'] = v;
     })
   ) {
     return null;

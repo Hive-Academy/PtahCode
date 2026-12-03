@@ -11,26 +11,48 @@ The `orchestration` skill in `ptah-core` coordinates development work: classify 
   <source src="/assets/videos/cli-agent-orchestration.mp4" type="video/mp4" />
 </video>
 
-![Orchestration hierarchy](/screenshots/agents-orchestration.png)
+![Orchestration hierarchy](/screenshots/agents-orchestration.webp)
 
 ## Who does what
 
-| Role | Responsibility |
-| --- | --- |
-| **Orchestrator** | Owns the conversation and checkpoints; spawns sub-agents, batch executors, and phase lanes; verifies what returns. |
-| **Team-leader** | Decomposes the plan into batches, recommends executors, verifies and gates batches behind review, and records their states in `batches.md`. It spawns nothing. |
-| **Specialists** | Work within their assigned scope and return deliverables with evidence. Eligible specialists may use CLI lanes for focused sub-tasks when lanes are enabled or in auto mode. |
-| **CLI lanes** | Run self-contained tasks through `ptah_agent_spawn`, using an installed CLI or a configured Ptah CLI provider. |
+| Role             | Responsibility                                                                                                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Orchestrator** | Owns the conversation and checkpoints; spawns sub-agents, batch executors, and phase lanes; verifies what returns.                                                           |
+| **Batch phase**  | Decomposes the plan into batches, recommends executors, checks evidence, and records batch states in `batches.md`.                                                           |
+| **Specialists**  | Work within their assigned scope and return deliverables with evidence. Eligible specialists may use CLI lanes for focused sub-tasks when lanes are enabled or in auto mode. |
+| **CLI lanes**    | Run self-contained tasks through `ptah_agent_spawn`, using an installed CLI or a configured Ptah CLI provider.                                                               |
 
-`visual-reviewer` and `ui-ux-designer` do not delegate to CLI lanes: visual review needs browser tools, and design needs interactive discovery. The team-leader recommends work for the orchestrator to assign.
+The `visual-review` phase uses browser tools. The `design` phase handles interactive discovery. The `batch` phase recommends work for the orchestrator to assign. No built-in agent role remains.
 
-Specialists do not allocate task IDs or edit `task.md` or `batches.md`. They report completion and blockers; the team-leader records batch state. In a Relay run without a team-leader, the conductor verifies the implementation report and records `batches.md`.
+Specialists do not allocate task IDs or edit `task.md` or `batches.md`. They report completion and blockers; the `batch` phase records batch state. In a Relay run, the conductor verifies the implementation report and records `batches.md`.
 
 ## Choosing a workflow
 
 The skill covers FEATURE, BUGFIX, REFACTORING, DOCUMENTATION, RESEARCH, DEVOPS, SAAS_INIT, and CREATIVE work. It chooses full, partial, or minimal depth from the request and asks when the type is ambiguous.
 
-A feature typically goes through project-manager → optional research/design → software-architect → team-leader → QA. The team-leader recommends batch executors; the orchestrator spawns them and acts on each returned next action.
+A feature typically runs through `plan`, optional `research` and `design`, `architecture`, `batch`, `implement`, `tests`, `review`, and `completion`. The `batch` phase recommends executors; the orchestrator spawns them and acts on each returned next action.
+
+## Skeleton and packs
+
+Every workflow follows one skeleton of five steps:
+
+1. **clarify** - ask the questions that fix the scope.
+2. **plan** - decide the work and the order.
+3. **do** - make the change or the document.
+4. **check** - review the result and run the tests.
+5. **deliver** - hand over the result and close the task.
+
+A pack maps phases onto these steps. Each pack is one kind of work. The packs are `software`, `research`, `content`, and `operations`. The skill text guides the pack flow; existing strategy routing stays in code.
+
+Example: the software pack maps the steps as follows.
+
+| Step    | Software pack phases                                                        |
+| ------- | --------------------------------------------------------------------------- |
+| clarify | Pre-flight questions (no phase file)                                        |
+| plan    | `plan`, `document-review`, optional `research` and `design`, `architecture` |
+| do      | `batch`, `implement`                                                        |
+| check   | `review`, `tests`                                                           |
+| deliver | `completion`                                                                |
 
 ## Checkpoints
 
@@ -42,6 +64,149 @@ The orchestrator owns every user checkpoint:
 - **QA** — choose the verification work after implementation.
 - **Specialist clarification** — relay an agent's blocking questions to you, then re-invoke it with your decisions.
 
+## How the router decides
+
+The `ptah_route_decide` tool assigns each phase to an executor. It scores every candidate, ranks them, and returns one row per phase. Every candidate is `chosen`, `ranked`, `pruned` from the offer, or `excluded` with a named rule. A row never hides its math.
+
+### Scoring
+
+The router adds score parts into one total:
+
+```
+total = prior + learned + preference + limit + (override if present, else 0)
+```
+
+| Part          | Meaning                             | Value                                                                  |
+| ------------- | ----------------------------------- | ---------------------------------------------------------------------- |
+| `prior`       | Matrix cell score                   | User value, else seed value, else `50`                                 |
+| `learned`     | Local outcome delta, capped         | Local value minus `prior`, capped at `+15`/`-15`                       |
+| `exploration` | Bonus for an untested cell          | `+5` when no user value and fewer than 3 runs. It is part of `learned` |
+| `preference`  | Boost from a matched `prefer` entry | `+12`, `+8`, `+4`, `+2` for rank 1, 2, 3, 4+                           |
+| `limit`       | Lane limit state                    | `confirmed-room` `0`, `unknown` `-5`, `near-limit` `-10`               |
+
+A lane at its limit is excluded before scoring. Matrix cells hold integers from 0 to 100. The additive total is not clamped. On a non-system-CLI lane, a listed model can be promoted when it has its own profile and its total beats the family baseline by more than 5 points. Otherwise the lane uses its configured model or `lane-default`. System CLI lanes use their configured model or `lane-default` for ranking. They can offer reported model IDs within the closeness band as alternatives for the decision model. For the built-in `visual-review` and `design` policy, a subagent candidate gets an `override` that lifts its total to 100 when the phase has neither a pin nor a matching routing rule.
+
+### Preferences
+
+A `prefer` entry matches a candidate id, a display name, a family, or a CLI name. For example, `kimi code` matches a lane display name. Entries earlier in the list get a larger boost. A boost changes the total. It does not pin a lane. The explanation reports selectors that are blank, unknown, ambiguous, duplicate, or ineligible.
+
+Preference sources have an order. A routing rule wins over the call. The call wins over ranks configured on a lane.
+
+### Explanations and candidate traces
+
+Each chosen row explains the choice in one sentence. The sentence names the executor, the model, the total with its score parts, the runner-up with the gap, the deciding factor, the preferences, the policy, and the limit state. The `reason` field ends with the policy clause. The following example shows one chosen row.
+
+```json
+{
+  "phaseId": "review",
+  "status": "chosen",
+  "executor": { "kind": "lane", "id": "codex", "cli": "codex", "family": "codex" },
+  "model": "lane-default",
+  "tier": "opus",
+  "effort": "high",
+  "provenance": "lane-default",
+  "score": 50,
+  "source": "ranking",
+  "taskKind": "review",
+  "confidence": null,
+  "fallbackCause": null,
+  "modelProposal": null,
+  "reason": "phase review; executor lane codex; model lane-default; score 50; no profile; limit state unknown; rotation did not change the choice; preference did not change the choice; model probability not applicable; fallback cause none; only eligible candidate; policy R2; tier opus, effort high, shape review, weight unset",
+  "explanation": "Selected codex (model lane-default) with total 50 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit -5] with no eligible alternative, decided by score, no preferences active, policy R2 kind=review weight omitted, opus/high, limit unknown (age unknown).",
+  "candidates": [
+    {
+      "candidate": "codex",
+      "displayName": "codex",
+      "total": 50,
+      "parts": { "prior": 50, "learned": 5, "preference": 0, "limit": -5, "priorSource": "neutral", "exploration": 5, "sampleCount": 0 },
+      "disposition": "chosen",
+      "modelListStatus": "ok"
+    }
+  ]
+}
+```
+
+Excluded candidates appear in the top-level `excluded` list with a named rule. The built-in rules are `at-limit`, `disabled`, `not-installed`, `missing-capability`, `capability-unknown`, `reviewer-family`, `pruned`, and `not-listed`. A matched routing rule excludes a candidate as `user-rule:<id>`. A pruned candidate carries a cause: `below-band`, `option-cap`, or `payload-fit`.
+
+### Routing rules
+
+The setting `ptah.agentOrchestration.routingRules` holds an ordered array of rules. Each rule has an `id`, a `match` block, and a `set` block. Match fields combine with AND. Values inside one field combine with OR. An empty match object matches every phase. Example:
+
+```json
+{
+  "ptah": {
+    "agentOrchestration": {
+      "routingRules": [
+        {
+          "id": "prefer-fast-review",
+          "match": { "kind": ["review", "document-review"] },
+          "set": { "prefer": ["kimi code"], "maxTier": "opus" }
+        }
+      ]
+    }
+  }
+}
+```
+
+The list holds at most 64 rules. A selector list holds at most 32 entries. A selector has 1 to 200 characters. An id matches `[A-Za-z0-9._-]` and has at most 64 characters. `set` must set at least one field. `minTier` must not be above `maxTier`. An invalid rule is dropped with a diagnostic. Valid rules stay and keep their order.
+
+Two more settings shape the decision model. `agentOrchestration.decisionModelPrefillTokensPerSecond` sets the prefill rate the router uses to estimate a call cost. `agentOrchestration.decisionModelTimeoutMs` sets an upper bound per request, between 1000 and 60000 ms.
+
+### Deadline and fallback causes
+
+The tool measures the deadline from entry. The `gate-0.1` stage has 8 seconds and `pre-flight` has 4 seconds. The router reserves 250 ms to return the result. Gate phases that run out of model time use deterministic ranking. If the deadline expires during compaction, the tool makes one final size check on the legacy roster shape.
+
+A System One lane-choice request takes at most two questions. The router ranks the remaining phases and marks them `question-cap`. When a prefill rate is known, the router estimates the cost from the prompt size and the prefill rate. It skips the call with `deadline` when the estimate exceeds the smaller of the remaining route budget and the target timeout. Each target takes one router request at a time. An overlapping request returns `model-busy`. For a local daemon target, the router requires a positive residency probe. A model that is unloaded or of unknown residency, including after a failed probe, returns `model-cold`.
+
+| `fallbackCause`     | Meaning                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `timeout`           | The request exceeded its per-request timeout.                                                                           |
+| `unreachable`       | The target could not be resolved or reached.                                                                            |
+| `auth`              | The target needs an API key that is missing.                                                                            |
+| `provider-error`    | The provider failed in another way.                                                                                     |
+| `bad-output`        | The answer failed validation.                                                                                           |
+| `low-confidence`    | The reported confidence was below 0.5.                                                                                  |
+| `payload-too-large` | The lane-choice request exceeded the byte cap even at two options, or the fixed-criteria request exceeded the same cap. |
+| `question-limit`    | The phase stayed outside the structured question budget.                                                                |
+| `question-cap`      | The phase stayed outside the two-question budget of one call.                                                           |
+| `deadline`          | The route ran out of time, or the estimated model cost exceeded the available request budget.                           |
+| `model-cold`        | A local daemon probe reported the model as unloaded or left residency unknown, including when the probe failed.         |
+| `model-busy`        | Another request was in flight for the same target.                                                                      |
+
+### Capability matrix
+
+The router reads a capability matrix from `~/.ptah/routing/capability-matrix.json`. You edit this file. The store writes it once as an empty template and never rewrites it. The router writes `capability-matrix.view.json` next to it. The view shows the merged cells that routing uses. Cell precedence is user, then local, then seed, then unknown.
+
+Each profile covers one family and one model. The model `*` is the family-level profile. Each profile holds one cell per task kind: `plan`, `implement`, `review`, `research`, `tests`, `docs`. A cell is `unknown`, or a value with a 0-100 score, a source, a date, and a stale flag. Example:
+
+```json
+{
+  "version": 1,
+  "profiles": [
+    {
+      "family": "kimi",
+      "model": "*",
+      "cells": {
+        "plan": { "kind": "unknown" },
+        "implement": {
+          "kind": "value",
+          "score": 72,
+          "source": "user",
+          "asOf": "2026-11-24",
+          "stale": false
+        },
+        "review": { "kind": "unknown" },
+        "research": { "kind": "unknown" },
+        "tests": { "kind": "unknown" },
+        "docs": { "kind": "unknown" }
+      }
+    }
+  ]
+}
+```
+
+A `seed` value must name its dataset in `sourceRef` and what it measures in `note`. A `local` value must carry `sampleCount` and no `sourceRef`. A cell goes stale 180 days after its date.
+
 ## CLI lanes and required skills
 
 Enable **`agent-lanes`** alongside `orchestration` to run CLI work. It defines discovery, addressing, self-contained prompts, spawn/status/read, recovery, messaging, review independence, and revision limits. If it is unavailable, orchestration asks you to enable it and uses sub-agents only until you do.
@@ -49,7 +214,7 @@ Enable **`agent-lanes`** alongside `orchestration` to run CLI work. It defines d
 If the session has no `ptah_agent_*` tools, work proceeds with native tools and the agent says so. When `ptah_*` tools are available, agent templates use them first; when absent, they use native tools directly without probing for them.
 
 :::tip[CLI-only delivery: Relay]
-[Relay](/tribunal/relay/) is the orchestration pipeline run on CLI lanes, launched from the Tribunal panel for now. Assign a vendor and model to plan, architect, implement, and review. Review uses a separate lane, with another vendor family preferred; a user-requested same-family review is flagged.
+[Relay](/tribunal/relay/) is the orchestration pipeline run on CLI lanes, requested through the `tribunal` skill in main chat. Assign a vendor and model to plan, architect, implement, and review. Review uses a separate lane, with another vendor family preferred; a user-requested same-family review is flagged.
 :::
 
 ## Parallel work and handoffs

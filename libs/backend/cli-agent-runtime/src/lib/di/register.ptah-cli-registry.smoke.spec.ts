@@ -34,6 +34,10 @@ import { CLI_AGENT_RUNTIME_TOKENS } from './tokens';
 import { registerCliAgentRuntimeServices } from './register';
 import { PtahCliRegistry } from '../ptah-cli';
 import type { ISdkProcessSpawner } from '../spawn/sdk-process-spawner.port';
+import { ClaudeCliAdapter } from '../cli-agents/cli-adapters/claude-cli.adapter';
+import { ClaudeSdkLaneRunner } from '../claude/claude-sdk-lane-runner';
+import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
+import { LaneCompletionNotifier } from '../cli-agents/lane-completion-notifier.service';
 
 function createMockLogger(): Logger {
   return {
@@ -50,6 +54,15 @@ function buildSmokeContainer(): DependencyContainer {
   const logger = createMockLogger();
 
   c.register(TOKENS.LOGGER, { useValue: logger });
+  c.register(PLATFORM_TOKENS.HOST_ATTENTION_NOTIFICATIONS, {
+    useValue: {
+      present: jest.fn(),
+      resolve: jest.fn(),
+      isEligible: jest.fn(() => false),
+      open: jest.fn(),
+      dispose: jest.fn(),
+    },
+  });
 
   // Platform dependencies required by ConfigWatcher during registerSdkServices
   c.register(TOKENS.CONFIG_MANAGER, {
@@ -122,6 +135,15 @@ function buildSmokeContainer(): DependencyContainer {
       onDidChangeWorkspaceFolders: jest.fn(() => ({ dispose: jest.fn() })),
     },
   });
+  // LaneCompletionNotifier needs a file system; this spec never reads files.
+  c.register(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, { useValue: {} });
+  c.register(PLATFORM_TOKENS.STATE_STORAGE, {
+    useValue: {
+      get: jest.fn(() => undefined),
+      update: jest.fn(async () => undefined),
+      keys: jest.fn(() => []),
+    },
+  });
   c.register(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {
     useValue: {
       get: jest.fn(() => undefined),
@@ -145,6 +167,42 @@ describe('registerCliAgentRuntimeServices — PtahCliRegistry DI smoke', () => {
 
   beforeEach(() => {
     container = buildSmokeContainer();
+  });
+
+  it('binds one acknowledgement store singleton to the public token', () => {
+    expect(container.resolve(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE))
+      .toBe(container.resolve(SessionHandoffAckStore));
+  });
+
+  it('gives the lane completion notifier the acknowledgement store for forward delivery', () => {
+    const notifier = container.resolve(LaneCompletionNotifier);
+    expect(Reflect.get(notifier, 'handoffs')).toBe(container.resolve(SessionHandoffAckStore));
+  });
+
+  it('registers a cached constructible Claude adapter with the real SDK runner and spawner', () => {
+    const adapter = container.resolve(ClaudeCliAdapter);
+    expect(adapter).toBeInstanceOf(ClaudeCliAdapter);
+    expect(container.resolve(ClaudeCliAdapter)).toBe(adapter);
+    const deps = (
+      adapter as unknown as {
+        deps: {
+          runner: ClaudeSdkLaneRunner;
+          processSpawner: ISdkProcessSpawner;
+        };
+      }
+    ).deps;
+    expect(deps.runner).toBeInstanceOf(ClaudeSdkLaneRunner);
+    expect(deps.runner).toBe(container.resolve(ClaudeSdkLaneRunner));
+    expect(deps.processSpawner.constructor.name).toBe(
+      'OffThreadProcessSpawner',
+    );
+    expect(adapter.capabilities().messaging).toMatchObject({
+      continuation: { state: 'supported' },
+      // Steer is supported since live L4; interrupt since Batch 23.
+      steer: { state: 'supported' },
+      interrupt: { state: 'supported' },
+      resume: { state: 'supported' },
+    });
   });
 
   it('resolves CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_REGISTRY to a PtahCliRegistry instance', () => {

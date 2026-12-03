@@ -15,6 +15,7 @@
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import { migrateWorkspaceAnalysisIndex } from '@ptah-extension/agent-generation';
 
 import {
   CliDIContainer,
@@ -24,14 +25,22 @@ import {
 import type { CliMessageTransport } from '../transport/cli-message-transport.js';
 import type { CliWebviewManagerAdapter } from '../transport/cli-webview-manager-adapter.js';
 import type { CliFireAndForgetHandler } from '../transport/cli-fire-and-forget-handler.js';
-import type { IFileDialog } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IFileDialog,
+} from '@ptah-extension/platform-core';
 import { emitFatalError } from '../output/stderr-json.js';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import type { MigrationRunner } from '@ptah-extension/settings-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
+  runCursorApiKeyMigration,
+  type HostProfile,
+} from '@ptah-extension/rpc-handlers';
+import {
   activateThoth,
   disposeThoth,
+  startWorkspaceIndexLifecycle,
   type ThothRefs,
   type ThothTierOption,
 } from './thoth-runtime.js';
@@ -92,18 +101,6 @@ interface SdkPermissionHandlerLifecycle {
 }
 
 /**
- * Symbol token for the workspace provider binding registered by
- * `CliDIContainer.setup`. Resolved by `Symbol.for('WorkspaceProvider')` to
- * match `PLATFORM_TOKENS.WORKSPACE_PROVIDER` from `@ptah-extension/platform-core`
- * without taking a dependency on that import here.
- *
- * Used by the `authMethod` value migration shim (CLI bug batch item #12) to
- * normalize legacy camelCase tokens (`'claudeCli'`) to their kebab-case
- * canonical form (`'claude-cli'`) on bootstrap.
- */
-const WORKSPACE_PROVIDER_TOKEN = Symbol.for('WorkspaceProvider');
-
-/**
  * Symbol token for the Logger binding registered by `CliDIContainer.setup`
  * (`TOKENS.LOGGER` from `@ptah-extension/vscode-core`). Resolved by
  * `Symbol.for('Logger')` to keep `with-engine.ts` dependency-light, matching
@@ -129,6 +126,8 @@ interface WorkspaceProviderLite {
     key: string,
     value: unknown,
   ): Promise<void>;
+  /** The file-based settings; `has` excludes the registered defaults. */
+  readonly fileSettings?: { has(key: string): boolean };
 }
 
 /** Subset of resolved `GlobalOptions` `withEngine` cares about. */
@@ -186,7 +185,19 @@ export interface WithEngineOptions {
    * hosts (`ptah interact`, interactive `ptah session start`).
    */
   thoth?: ThothTierOption;
+  /**
+   * Start the governed code-symbol index without waiting for it, and without
+   * the rest of the Thoth runtime. Defaults to true only when `thoth` is
+   * `'runtime'`. `mcp-serve` (thoth off) and the bench host (thoth oneshot)
+   * pass true. Disposed in this helper's `finally` on every tier.
+   */
+  workspaceIndex?: boolean;
   pushAdapter?: CliWebviewManagerAdapter;
+  /**
+   * RPC host profile forwarded to `CliBootstrapOptions.hostProfile`. Omit it
+   * to keep the profile derived from `host`.
+   */
+  hostProfile?: HostProfile;
   /**
    * Override hook for tests — replaces `CliDIContainer.setup`. Production
    * callers omit this; the default invokes the real bootstrap.
@@ -262,6 +273,8 @@ export async function withEngine<T>(
   if (globals.cwd !== undefined) bootOptions.workspacePath = globals.cwd;
   if (opts.pushAdapter !== undefined)
     bootOptions.pushAdapter = opts.pushAdapter;
+  if (opts.hostProfile !== undefined)
+    bootOptions.hostProfile = opts.hostProfile;
   const ptahDirOverride =
     globals.config ?? process.env['PTAH_CONFIG_PATH'] ?? undefined;
   if (ptahDirOverride) bootOptions.userDataPath = ptahDirOverride;
@@ -284,6 +297,7 @@ export async function withEngine<T>(
   // (synchronous) bootstrap. Anything that reads or writes settings before it
   // resolves lands in the global default bucket instead of the workspace one.
   await result.workspaceReady;
+  if (opts.mode === 'full') await migrateWorkspaceAnalysisIndex(ctx.container);
   await (async () => {
     try {
       const migrationRunner = ctx.container.resolve<MigrationRunner>(
@@ -317,6 +331,7 @@ export async function withEngine<T>(
         );
       }
     });
+    await runCursorApiKeyMigration(ctx.container);
   }
   if (opts.mode === 'full' && opts.requireSdk !== false) {
     if (globals.verbose === true) {
@@ -341,8 +356,8 @@ export async function withEngine<T>(
       // open socket. This path throws BEFORE the `try/finally` below, so
       // without an explicit call here the sole dispose site never runs and the
       // handle outlives the command that created it.
-      await shutdownHostRuntime(ctx.container);
       await disposeSdkAdapter(ctx);
+      await shutdownHostRuntime(ctx.container);
       await runDispose(opts, ctx);
       throw new SdkInitFailedError(message);
     }
@@ -375,10 +390,16 @@ export async function withEngine<T>(
   }
 
   const thothTier = opts.thoth ?? 'off';
+  // One start site for every withEngine host. activateThoth is told not to
+  // start the index itself, including on the runtime tier.
+  const startIndex = opts.workspaceIndex ?? thothTier === 'runtime';
+  let workspaceIndex: { dispose(): void } | null = null;
   if (thothTier !== 'off') {
     try {
       const logger = ctx.container.resolve<Logger>(LOGGER_TOKEN);
-      ctx.thothRefs = await activateThoth(ctx.container, thothTier, logger);
+      ctx.thothRefs = await activateThoth(ctx.container, thothTier, logger, {
+        workspaceIndex: false,
+      });
     } catch (activationErr) {
       process.stderr.write(
         `[ptah] withEngine: Thoth activation failed (non-fatal): ${
@@ -389,10 +410,53 @@ export async function withEngine<T>(
       );
     }
   }
+  if (startIndex) {
+    try {
+      const logger = ctx.container.resolve<Logger>(LOGGER_TOKEN);
+      // Handle returns before open/migrate. The serving callback must not
+      // wait on SQLite. dispose() on this handle cancels a start that has
+      // not finished.
+      workspaceIndex = startWorkspaceIndexLifecycle(ctx.container, logger);
+    } catch (indexErr) {
+      process.stderr.write(
+        `[ptah] withEngine: workspace index start failed (non-fatal): ${
+          indexErr instanceof Error ? indexErr.message : String(indexErr)
+        }\n`,
+      );
+    }
+  }
 
   try {
     return await fn(ctx);
   } finally {
+    if (workspaceIndex) {
+      try {
+        workspaceIndex.dispose();
+      } catch (indexDisposeErr) {
+        process.stderr.write(
+          `[ptah] withEngine: workspace index dispose failed (non-fatal): ${
+            indexDisposeErr instanceof Error
+              ? indexDisposeErr.message
+              : String(indexDisposeErr)
+          }\n`,
+        );
+      }
+    }
+    // The SDK adapter may enqueue session finalization as it disposes. Settle
+    // that work before shutdownHostRuntime drains the usage sink.
+    await disposeSdkAdapter(ctx);
+    // Reap spawned CLI agents because each is a child of this
+    // process and `process.exit` orphans anything still live. A completed
+    // continuation-capable agent holds its subprocess open on purpose, so
+    // nothing else in this chain ends it (TASK_2026_323 B11). The same call
+    // then stops the ptah-cli proxy leases those agents were speaking through,
+    // which nothing in the CLI or TUI used to do at all (TASK_2026_326).
+    //
+    // Also before Thoth: an agent's exit stages a lane-outcome write, and the
+    // same call then drains those writes (bounded by the drain itself), so
+    // they land before `disposeThoth` closes the SQLite connection the
+    // outcome store writes through (TASK_2026_646 P6).
+    await shutdownHostRuntime(ctx.container);
     if (ctx.thothRefs) {
       try {
         const logger = ctx.container.resolve<Logger>(LOGGER_TOKEN);
@@ -407,17 +471,9 @@ export async function withEngine<T>(
         );
       }
     }
-    // Before the SDK adapter, because a spawned CLI agent is a child of this
-    // process and `process.exit` orphans anything still live. A completed
-    // continuation-capable agent holds its subprocess open on purpose, so
-    // nothing else in this chain ends it (TASK_2026_323 B11). The same call
-    // then stops the ptah-cli proxy leases those agents were speaking through,
-    // which nothing in the CLI or TUI used to do at all (TASK_2026_326).
-    await shutdownHostRuntime(ctx.container);
     // Covers adapters initialized eagerly (requireSdk !== false) AND ones
     // initialized late by the host via `ctx.initializeSdk()` — both paths
     // record the instance on the context, so there is a single dispose site.
-    await disposeSdkAdapter(ctx);
     await runDispose(opts, ctx);
   }
 }
@@ -519,13 +575,28 @@ export async function migrateLegacyAuthMethod(
 ): Promise<void> {
   let provider: WorkspaceProviderLite;
   try {
+    // The platform token CliDIContainer.setup registers the workspace provider
+    // under. (A local Symbol.for('WorkspaceProvider') matched no registration,
+    // so this migration silently never ran — TASK_2026_555 Batch 2b.)
     provider = container.resolve<WorkspaceProviderLite>(
-      WORKSPACE_PROVIDER_TOKEN,
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
     );
-  } catch {
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged at warn here when the logger is
+    // bound; the migration is skipped and the legacy value stays on disk.
+    if (container.isRegistered(LOGGER_TOKEN)) {
+      container
+        .resolve<Logger>(LOGGER_TOKEN)
+        .warn('[withEngine] authMethod migration skipped: no workspace provider', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+    }
     return;
   }
 
+  // The registered default is also 'claudeCli'. Rewriting it would store an
+  // explicit choice and hide an ANTHROPIC_API_KEY-only setup.
+  if (provider.fileSettings && !provider.fileSettings.has('authMethod')) return;
   const current = provider.getConfiguration<string>('ptah', 'authMethod');
   if (current !== 'claudeCli') return;
 

@@ -9,8 +9,23 @@ import 'reflect-metadata';
 
 import * as http from 'http';
 import type { AddressInfo } from 'net';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ptahMcpServerUrl } from '@ptah-extension/cli-agent-runtime';
+import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
+import { handleMCPRequest, type ProtocolHandlerDependencies } from '../mcp-core/protocol-dispatcher';
+import { PassThrough } from 'node:stream';
 
 import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  NX_ENTRY_CANDIDATES,
+  runCheck,
+  type CheckProcess,
+  type SpawnCheckProcess,
+} from '../mcp-core/run-check.tool';
+import { RunCheckArgsSchema } from '../mcp-core/wait-tools-args.schema';
 import type {
   IStateStorage,
   IWorkspaceProvider,
@@ -22,7 +37,19 @@ import {
   startHttpServer,
   stopHttpServer,
 } from './http-server.handler';
+import { McpCallerTokenRegistry } from './mcp-caller-token-registry';
+import { McpNotificationHub } from './mcp-notification-hub';
+import {
+  MCP_AUTH_REQUIRED_MESSAGE,
+  MCP_CREDENTIAL_INVALID_MESSAGE,
+  MCP_CALLER_FORBIDDEN_MESSAGE,
+  MCP_CONTENT_TYPE_MESSAGE,
+  MCP_TOOL_DENIED_MESSAGE,
+  type McpHttpAuthInput,
+  type McpRequestAuth,
+} from '../mcp-core/mcp-caller-auth.types';
 import type { MCPRequest, MCPResponse } from '../types';
+import { mcpAttachmentObserver } from './mcp-attachment-observer';
 
 function createLogger(): jest.Mocked<Logger> {
   return {
@@ -57,6 +84,7 @@ async function fetchPath(
   method: string,
   path: string,
   body?: string,
+  headers?: http.OutgoingHttpHeaders,
 ): Promise<{
   status: number;
   body: string;
@@ -69,7 +97,10 @@ async function fetchPath(
         port,
         method,
         path,
-        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        headers: {
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...headers,
+        },
       },
       (res) => {
         let data = '';
@@ -305,6 +336,73 @@ describe('HTTP request handling', () => {
   let port = 0;
   let onMCPRequest: jest.Mock<Promise<MCPResponse>, [MCPRequest]>;
 
+  it('records successful initialize by URL agent id and bound port', async () => {
+    const waiting = mcpAttachmentObserver.waitFor('lane-a', port, 1000);
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    );
+    expect(await waiting).toMatchObject({
+      agentId: 'lane-a',
+      port,
+      method: 'initialize',
+    });
+    expect(mcpAttachmentObserver.get('lane-b', port)).toBeUndefined();
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/bad%2Fid',
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'initialize' }),
+    );
+    expect(mcpAttachmentObserver.get('bad/id', port)).toBeUndefined();
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-b',
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call' }),
+    );
+    expect(mcpAttachmentObserver.get('lane-b', port)).toBeUndefined();
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 3,
+      error: { code: -1, message: 'bad' },
+    });
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-b',
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'initialize' }),
+    );
+    expect(mcpAttachmentObserver.get('lane-b', port)).toBeUndefined();
+    mcpAttachmentObserver.clear();
+  });
+
+  it('does not report attachment for a populated tools/list response', async () => {
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 5,
+      result: { tools: [{ name: 'ptah_example' }] },
+    });
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }),
+    );
+    expect(mcpAttachmentObserver.get('lane-a', port)).toBeUndefined();
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'initialize' }),
+    );
+    expect(mcpAttachmentObserver.get('lane-a', port)?.method).toBe(
+      'initialize',
+    );
+  });
+
   beforeEach(async () => {
     logger = createLogger();
     state = createStateStorage();
@@ -330,12 +428,13 @@ describe('HTTP request handling', () => {
     }
   });
 
-  it('sets CORS headers and handles OPTIONS preflight with 204', async () => {
-    const { status, headers } = await fetchPath(port, 'OPTIONS', '/');
-    expect(status).toBe(204);
-    expect(headers['access-control-allow-origin']).toBe('http://localhost');
-    expect(headers['access-control-allow-methods']).toContain('POST');
-    expect(headers['access-control-allow-headers']).toContain('Content-Type');
+  it('rejects OPTIONS with 403 and sets no CORS headers', async () => {
+    const { status, body, headers } = await fetchPath(port, 'OPTIONS', '/');
+    expect(status).toBe(403);
+    expect(body).toBe('');
+    expect(headers['access-control-allow-origin']).toBeUndefined();
+    expect(headers['access-control-allow-methods']).toBeUndefined();
+    expect(headers['access-control-allow-headers']).toBeUndefined();
   });
 
   it('responds 200 with status ok on GET /health', async () => {
@@ -376,7 +475,7 @@ describe('HTTP request handling', () => {
     expect(parsed.result).toEqual({ echoed: 'tools/list' });
   });
 
-  it('returns 204 for JSON-RPC notifications (no id field)', async () => {
+  it('returns 202 with no body for a JSON-RPC notification (no id field)', async () => {
     const { status, body } = await fetchPath(
       port,
       'POST',
@@ -386,9 +485,74 @@ describe('HTTP request handling', () => {
         method: 'notifications/initialized',
       }),
     );
-    expect(status).toBe(204);
+    expect(status).toBe(202);
     expect(body).toBe('');
     expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('returns 202 with no body for a batch of only notifications and responses', async () => {
+    const { status, body } = await fetchPath(
+      port,
+      'POST',
+      '/',
+      JSON.stringify([
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } },
+        { jsonrpc: '2.0', id: 'srv-1', result: {} },
+        { jsonrpc: '2.0', id: 'srv-2', error: { code: -32601, message: 'nope' } },
+      ]),
+    );
+    expect(status).toBe(202);
+    expect(body).toBe('');
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('returns 202 with no body for a single JSON-RPC response', async () => {
+    const { status, body } = await fetchPath(
+      port,
+      'POST',
+      '/',
+      JSON.stringify({ jsonrpc: '2.0', id: 'srv-1', result: { ok: true } }),
+    );
+    expect(status).toBe(202);
+    expect(body).toBe('');
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('keeps 400 Invalid Request for a mixed batch and an empty batch', async () => {
+    for (const batch of [
+      [
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 7, method: 'tools/list' },
+      ],
+      [],
+    ]) {
+      const { status, body } = await fetchPath(
+        port,
+        'POST',
+        '/',
+        JSON.stringify(batch),
+      );
+      expect(status).toBe(400);
+      expect(JSON.parse(body)).toEqual({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid Request' },
+      });
+    }
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a body with an id and a method as a request, not a response', async () => {
+    const { status } = await fetchPath(
+      port,
+      'POST',
+      '/',
+      JSON.stringify({ jsonrpc: '2.0', id: 'srv-1', method: 'x', result: {} }),
+    );
+    // Has an id and a method: a request. Its stray `result` passes through
+    // the envelope, so it is dispatched like any request.
+    expect(status).toBe(200);
   });
 
   it('stamps _callerSessionId from /session/{id} URL onto request', async () => {
@@ -433,6 +597,32 @@ describe('HTTP request handling', () => {
     expect(onMCPRequest).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a JSON scalar', '42'],
+    ['a missing method', JSON.stringify({ jsonrpc: '2.0', id: 1 })],
+    [
+      'a non-string method',
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 7 }),
+    ],
+    [
+      'the wrong JSON-RPC version',
+      JSON.stringify({ jsonrpc: '1.0', id: 1, method: 'tools/list' }),
+    ],
+  ])(
+    'returns a fixed Invalid Request response for %s',
+    async (_case, input) => {
+      const { status, body } = await fetchPath(port, 'POST', '/', input);
+
+      expect(status).toBe(400);
+      expect(JSON.parse(body)).toEqual({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid Request' },
+      });
+      expect(onMCPRequest).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not stamp _callerSessionId when URL path has no /session/ prefix', async () => {
     await fetchPath(
       port,
@@ -456,7 +646,8 @@ describe('HTTP request handling', () => {
   //   /session/{id}                   → session only
   //   /workspace/{root}               → workspace only
   //   /session/{id}/workspace/{root}  → both — the ONLY combined order
-  // The workspace segment must be terminal; every other shape is anonymous.
+  // An optional terminal /profile/{name} may follow these shapes (TASK_2026_595).
+  // Invalid trailing path segments still leave the workspace unset.
   // -------------------------------------------------------------------------
 
   const toolsCallBody = JSON.stringify({
@@ -464,6 +655,62 @@ describe('HTTP request handling', () => {
     id: 1,
     method: 'tools/call',
   });
+
+  it.each([
+    ['/session/s1/profile/apps', 's1', undefined, undefined, 'apps'],
+    [
+      '/agent/a1/workspace/D%3A%5Cx/profile/apps',
+      undefined,
+      'a1',
+      'D:\\x',
+      'apps',
+    ],
+    ['/workspace/w/profile/apps/', undefined, undefined, 'w', 'apps'],
+    ['/workspace/w/profile/apps?x=1', undefined, undefined, 'w', 'apps'],
+    ['/profile/apps', undefined, undefined, undefined, 'apps'],
+    ['/profile/%61pps', undefined, undefined, undefined, 'apps'],
+    ['/profile/admin', undefined, undefined, undefined, 'admin'],
+    ['/profile/apps/session/s1', undefined, undefined, undefined, undefined],
+    ['/session/profile/apps', 'profile', undefined, undefined, undefined],
+    ['/workspace/w/profile', undefined, undefined, undefined, undefined],
+  ])(
+    'parses the closed profile grammar: %s',
+    async (url, session, agent, workspace, profile) => {
+      await fetchPath(port, 'POST', url as string, toolsCallBody);
+      const call = onMCPRequest.mock.calls[0][0];
+      expect(call._callerSessionId).toBe(session);
+      expect(call._callerAgentId).toBe(agent);
+      expect(call._callerWorkspaceRoot).toBe(workspace);
+      expect(call._callerToolProfile).toBe(profile);
+    },
+  );
+
+  it('drops a forged body profile when the URL carries none', async () => {
+    await fetchPath(
+      port,
+      'POST',
+      '/session/s1',
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        _callerToolProfile: 'apps',
+      }),
+    );
+    expect(onMCPRequest.mock.calls[0][0]._callerToolProfile).toBeUndefined();
+  });
+
+  it.each(['/profile/%ZZ', '/profile/%E0%A4', '/session/s1/profile/%E0%A4'])(
+    'returns a parse error for an invalid profile escape: %s',
+    async (url) => {
+      const response = await fetchPath(port, 'POST', url, toolsCallBody);
+      expect(response.status).toBe(400);
+      expect((JSON.parse(response.body) as MCPResponse).error?.code).toBe(
+        -32700,
+      );
+      expect(onMCPRequest).not.toHaveBeenCalled();
+    },
+  );
 
   it('stamps _callerWorkspaceRoot from /workspace/{root} and leaves the session unset', async () => {
     await fetchPath(port, 'POST', '/workspace/ws-plain', toolsCallBody);
@@ -602,10 +849,802 @@ describe('HTTP request handling', () => {
   });
 
   it('REJECTS /agent/{id}/session/{id} — the session segment must lead', async () => {
-    await fetchPath(port, 'POST', '/agent/agent-abc/session/tab-x', toolsCallBody);
+    await fetchPath(
+      port,
+      'POST',
+      '/agent/agent-abc/session/tab-x',
+      toolsCallBody,
+    );
     const call = onMCPRequest.mock.calls[0][0];
     expect(call._callerAgentId).toBe('agent-abc');
     expect(call._callerSessionId).toBeUndefined();
     expect(call._callerWorkspaceRoot).toBeUndefined();
+  });
+});
+
+/**
+ * Task 10.1 regression: a caller that drops the connection before the reply
+ * aborts `request._abortSignal`, which stops `run_check` (tree kill). A
+ * completed reply never aborts.
+ */
+describe('request abort on early close', () => {
+  class FakeProcess extends EventEmitter {
+    readonly stdout = new PassThrough();
+    readonly stderr = new PassThrough();
+    readonly pid = 5150;
+  }
+
+  let server: http.Server | null = null;
+  let root: string;
+  const logger = createLogger();
+  const state = createStateStorage();
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'ptah-http-abort-'));
+  });
+
+  afterEach(async () => {
+    await stopHttpServer(server, state, logger);
+    server = null;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function serve(
+    onMCPRequest: (request: MCPRequest) => Promise<MCPResponse>,
+  ): Promise<number> {
+    const result = await startHttpServer({
+      port: 0,
+      logger,
+      workspaceState: state,
+      onMCPRequest,
+    });
+    server = result.server;
+    return (server.address() as AddressInfo).port;
+  }
+
+  /** POST a tools/call and destroy the socket once `ready` resolves. */
+  function postThenDrop(port: number, ready: Promise<void>): void {
+    const req = http.request({
+      host: 'localhost',
+      port,
+      method: 'POST',
+      path: '/',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    req.on('error', () => undefined);
+    req.end(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {},
+      }),
+    );
+    void ready.then(() => req.destroy());
+  }
+
+  async function until(check: () => boolean): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (!check() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(check()).toBe(true);
+  }
+
+  it('kills the run_check tree when the connection closes mid-run', async () => {
+    const entry = join(root, ...NX_ENTRY_CANDIDATES[0]);
+    mkdirSync(join(entry, '..'), { recursive: true });
+    writeFileSync(entry, '');
+    const child = new FakeProcess();
+    let spawned!: () => void;
+    const spawnedPromise = new Promise<void>((r) => (spawned = r));
+    const killTree = jest.fn(async () => {
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', null, 'SIGTERM'));
+    });
+    let verdict: string | undefined;
+
+    const port = await serve(async (request) => {
+      const outcome = await runCheck(
+        RunCheckArgsSchema.parse({ project: 'app', targets: ['test'] }),
+        {
+          workspaceRoot: root,
+          spawnProcess: (() => {
+            setImmediate(spawned);
+            return child as unknown as CheckProcess;
+          }) as unknown as SpawnCheckProcess,
+          killTree,
+          signal: request._abortSignal,
+        },
+      );
+      verdict = outcome.structured.verdict;
+      return { jsonrpc: '2.0', id: request.id, result: {} };
+    });
+    postThenDrop(port, spawnedPromise);
+
+    await until(() => verdict !== undefined);
+    expect(killTree).toHaveBeenCalledWith(5150);
+    expect(verdict).toBe('cancelled');
+  });
+
+  it('does not abort a request whose reply was written', async () => {
+    let seen: AbortSignal | undefined;
+    const port = await serve(async (request) => {
+      seen = request._abortSignal;
+      return { jsonrpc: '2.0', id: request.id, result: {} };
+    });
+    const res = await fetchPath(
+      port,
+      'POST',
+      '/',
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    );
+    expect(res.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toBeInstanceOf(AbortSignal);
+    expect(seen?.aborted).toBe(false);
+  });
+
+  it('never takes the signal from the request body', async () => {
+    let seen: unknown;
+    const port = await serve(async (request) => {
+      seen = request._abortSignal;
+      return { jsonrpc: '2.0', id: request.id, result: {} };
+    });
+    await fetchPath(
+      port,
+      'POST',
+      '/',
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/list',
+        _abortSignal: { aborted: true },
+      }),
+    );
+    expect(seen).toBeInstanceOf(AbortSignal);
+    expect((seen as AbortSignal).aborted).toBe(false);
+  });
+});
+
+describe('HTTP caller authentication', () => {
+  let server: http.Server | null = null;
+  let port = 0;
+  const logger = createLogger();
+  const state = createStateStorage();
+  let onMCPRequest: jest.Mock<Promise<MCPResponse>, [MCPRequest]>;
+  const credentialLogger = {
+    debug(): void {
+      return undefined;
+    },
+    info(): void {
+      return undefined;
+    },
+    warn(): void {
+      return undefined;
+    },
+    error(): void {
+      return undefined;
+    },
+  };
+  const jsonBody = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'initialize',
+  });
+
+  beforeEach(() => {
+    onMCPRequest = jest.fn(async (request: MCPRequest) => ({
+      jsonrpc: '2.0' as const,
+      id: request.id,
+      result: { method: request.method },
+    }));
+  });
+
+  afterEach(async () => {
+    if (server) {
+      await stopHttpServer(server, state, logger);
+      server = null;
+    }
+  });
+
+  async function listen(
+    authenticate?: (input: McpHttpAuthInput) => McpRequestAuth,
+  ): Promise<void> {
+    const result = await startHttpServer({
+      port: 0,
+      logger,
+      workspaceState: state,
+      onMCPRequest,
+      ...(authenticate === undefined ? {} : { authenticate }),
+    });
+    server = result.server;
+    port = result.port;
+  }
+
+  function seenRequest(): MCPRequest {
+    const request = onMCPRequest.mock.calls[0]?.[0];
+    if (request === undefined) {
+      throw new Error('expected an MCP request');
+    }
+    return request;
+  }
+
+  it('rejects a non-loopback Host with an empty 403 and no CORS', async () => {
+    await listen();
+    const { status, body, headers } = await fetchPath(
+      port,
+      'POST',
+      '/',
+      jsonBody,
+      { host: 'evil.example' },
+    );
+    expect(status).toBe(403);
+    expect(body).toBe('');
+    expect(headers['access-control-allow-origin']).toBeUndefined();
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('rejects a loopback Host that names a different port', async () => {
+    await listen();
+    const { status, body } = await fetchPath(port, 'POST', '/', jsonBody, {
+      host: '127.0.0.1:1',
+    });
+    expect(status).toBe(403);
+    expect(body).toBe('');
+  });
+
+  it('rejects a present Origin with an empty 403 and no CORS', async () => {
+    await listen();
+    const { status, body, headers } = await fetchPath(
+      port,
+      'POST',
+      '/',
+      jsonBody,
+      { origin: 'http://evil.example' },
+    );
+    expect(status).toBe(403);
+    expect(body).toBe('');
+    expect(headers['access-control-allow-origin']).toBeUndefined();
+    expect(headers['access-control-allow-methods']).toBeUndefined();
+  });
+
+  it('rejects OPTIONS with an empty 403', async () => {
+    await listen();
+    const { status, body, headers } = await fetchPath(port, 'OPTIONS', '/');
+    expect(status).toBe(403);
+    expect(body).toBe('');
+    expect(headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('rejects a non-json content type with 415', async () => {
+    await listen();
+    const { status, body } = await fetchPath(port, 'POST', '/', jsonBody, {
+      'content-type': 'text/plain',
+    });
+    expect(status).toBe(415);
+    expect(JSON.parse(body)).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32001, message: MCP_CONTENT_TYPE_MESSAGE },
+    });
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('accepts application/json with a charset on the grace path', async () => {
+    await listen();
+    const { status } = await fetchPath(port, 'POST', '/', jsonBody, {
+      'content-type': 'application/json; charset=utf-8',
+    });
+    expect(status).toBe(200);
+    expect(seenRequest()._callerCapability).toBe('read-only');
+  });
+
+  it('returns 401 for an unknown, expired, or revoked token', async () => {
+    const clock = { now: 5_000 };
+    const registry = new McpCallerTokenRegistry({
+      logger: credentialLogger,
+      now: () => clock.now,
+    });
+    const live = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      'lane-a',
+      60_000,
+    );
+    const expired = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      'lane-old',
+      -1,
+    );
+    const laneReport = registry.issue(
+      { kind: 'agent', agentId: 'lane-report', capability: 'lane-report' },
+      'lane-report',
+      60_000,
+    );
+    registry.revokeSubject('lane-report');
+    registry.revokeSubject('lane-a');
+    await listen((input) => registry.authorize(input));
+
+    for (const token of ['c'.repeat(43), expired, live, laneReport]) {
+      const { status, body } = await fetchPath(
+        port,
+        'POST',
+        '/agent/lane-a',
+        jsonBody,
+        { authorization: `Bearer ${token}` },
+      );
+      expect(status).toBe(401);
+      expect(body).not.toContain(token);
+      expect(body).toContain('unknown, expired or was revoked');
+      expect(JSON.parse(body)).toEqual({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32001, message: MCP_CREDENTIAL_INVALID_MESSAGE },
+      });
+    }
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 when a valid token is presented on another identity', async () => {
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      'lane-a',
+      60_000,
+    );
+    await listen((input) => registry.authorize(input));
+    const { status, body } = await fetchPath(
+      port,
+      'POST',
+      '/agent/other',
+      jsonBody,
+      { authorization: `Bearer ${token}` },
+    );
+    expect(status).toBe(403);
+    expect(body).not.toContain(token);
+    const attempt = mcpAttachmentObserver.getAttempt('other', port);
+    expect(attempt).toMatchObject({
+      agentId: 'other',
+      port,
+      reason: 'forbidden',
+      method: 'POST',
+    });
+    expect(Object.keys(attempt ?? {})).toEqual([
+      'agentId',
+      'port',
+      'reason',
+      'method',
+      'time',
+    ]);
+    expect(JSON.stringify(attempt)).not.toContain(token);
+    expect(JSON.parse(body)).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32003, message: MCP_CALLER_FORBIDDEN_MESSAGE },
+    });
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(['/projects/x y/', 'D:\\projects\\x y'])(
+    'accepts a workspace-bound session URL and rejects the session-only URL: %s',
+    async (workspaceRoot) => {
+      const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+      const token = registry.issue(
+        {
+          kind: 'session',
+          sessionId: 'tab-abc',
+          workspaceRoot,
+          capability: 'privileged',
+        },
+        'fake-test-session',
+        60_000,
+      );
+      await listen((input) => registry.authorize(input));
+      const headers = { authorization: `Bearer ${token}` };
+      const accepted = await fetchPath(
+        port,
+        'POST',
+        `/session/tab-abc/workspace/${encodeURIComponent(workspaceRoot)}`,
+        jsonBody,
+        headers,
+      );
+      expect(accepted.status).toBe(200);
+      expect(seenRequest()._callerWorkspaceRoot).toBe(workspaceRoot);
+      const rejected = await fetchPath(
+        port,
+        'POST',
+        '/session/tab-abc',
+        jsonBody,
+        headers,
+      );
+      expect(rejected.status).toBe(403);
+      expect(JSON.parse(rejected.body).error.code).toBe(-32003);
+      expect(onMCPRequest).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('returns 403 when a lane-report token names another agent', async () => {
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'lane-report' },
+      'lane-a',
+      60_000,
+    );
+    await listen((input) => registry.authorize(input));
+    const reportBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ptah_agent_report', arguments: { message: 'report' } },
+    });
+    const { status, body } = await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-b',
+      reportBody,
+      { authorization: `Bearer ${token}` },
+    );
+    expect(status).toBe(403);
+    expect(JSON.parse(body).error.code).toBe(-32003);
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('attributes a nested spawn from the generated authenticated lane URL only to that lane', async () => {
+    const laneId = 'nested-lane';
+    const ancestor = join(tmpdir(), 'workspace-a');
+    const parentFolder = join(tmpdir(), 'workspace-b');
+    const workspace = join(parentFolder, 'sub');
+    const worktree = join(workspace, '.claude-worktrees', 'lane');
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'agent', agentId: laneId, workspaceRoot: worktree, capability: 'privileged' },
+      laneId,
+      60_000,
+    );
+    const recordBypass = jest.fn();
+    const spawn = jest.fn(async () => ({
+      agentId: 'new-lane', cli: 'codex', status: 'running', startedAt: new Date().toISOString(),
+    }));
+    const deps: ProtocolHandlerDependencies = {
+      ptahAPI: {
+        agent: { spawn, list: async () => [] },
+        route: { readSpawnRoutingPolicy: () => 'advise', recordBypass },
+      } as unknown as ProtocolHandlerDependencies['ptahAPI'],
+      permissionPromptService: {} as ProtocolHandlerDependencies['permissionPromptService'],
+      logger,
+      workspaceProvider: { getWorkspaceFolders: () => [ancestor, parentFolder, workspace] },
+      getSessionWorkspace: () => ancestor,
+    };
+    onMCPRequest.mockImplementation(async (request) => {
+      expect(request._callerSessionId).toBeUndefined();
+      return (await handleMCPRequest(request, deps)) ?? fail('Expected a response');
+    });
+    await listen((input) => registry.authorize(input));
+    const url = new URL(ptahMcpServerUrl(port, worktree, laneId));
+    const reply = await fetchPath(port, 'POST', url.pathname, JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ptah_agent_spawn', arguments: { task: 'nested spawn', cli: 'codex' } },
+    }), { authorization: `Bearer ${token}` });
+
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body).result?.isError).not.toBe(true);
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ parentSessionId: laneId }), undefined);
+    expect(recordBypass).toHaveBeenCalledTimes(1);
+    expect(recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: 'new-lane', sessionId: laneId, workspaceRoot: normalizeWorkspaceRoot(workspace), kind: 'pinned',
+    }));
+  });
+
+  it('strips /auth/{token} and stamps the session from the remaining path', async () => {
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'session', sessionId: 'tab-1', capability: 'read-only' },
+      'tab-1',
+      60_000,
+    );
+    await listen((input) => registry.authorize(input));
+    const { status } = await fetchPath(
+      port,
+      'POST',
+      `/auth/${token}/session/tab-1`,
+      jsonBody,
+    );
+    expect(status).toBe(200);
+    const request = seenRequest();
+    expect(request._callerSessionId).toBe('tab-1');
+    expect(request._callerCapability).toBe('read-only');
+    expect(request._callerBinding).toMatchObject({
+      kind: 'session',
+      sessionId: 'tab-1',
+      capability: 'read-only',
+    });
+  });
+
+  it('does not authenticate a token that is only in the query string', async () => {
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'session', sessionId: 'tab-1', capability: 'privileged' },
+      'tab-1',
+      60_000,
+    );
+    await listen((input) => registry.authorize(input));
+    const { status } = await fetchPath(
+      port,
+      'POST',
+      `/session/tab-1?token=${token}`,
+      jsonBody,
+    );
+    expect(status).toBe(200);
+    const request = seenRequest();
+    expect(request._callerCapability).toBe('read-only');
+    expect(request._callerSessionId).toBe('tab-1');
+    expect(request._callerBinding?.capability).toBe('read-only');
+  });
+
+  it('accepts a legacy caller as read-only, including /agent and /profile/admin', async () => {
+    await listen();
+    const agent = await fetchPath(port, 'POST', '/agent/lane-a', jsonBody);
+    expect(agent.status).toBe(200);
+    expect(seenRequest()._callerCapability).toBe('read-only');
+    expect(seenRequest()._callerAgentId).toBe('lane-a');
+    expect(seenRequest()._callerBinding).toMatchObject({
+      kind: 'agent',
+      capability: 'read-only',
+      agentId: 'lane-a',
+    });
+
+    const admin = await fetchPath(port, 'POST', '/profile/admin', jsonBody);
+    expect(admin.status).toBe(200);
+    expect(onMCPRequest.mock.calls[1]?.[0]?._callerToolProfile).toBe('admin');
+    expect(onMCPRequest.mock.calls[1]?.[0]?._callerCapability).toBe(
+      'read-only',
+    );
+  });
+
+  it('maps a tool-permission JSON-RPC error to HTTP 403 and echoes the id', async () => {
+    await listen();
+    onMCPRequest.mockResolvedValue({
+      jsonrpc: '2.0',
+      id: 7,
+      error: { code: -32003, message: MCP_TOOL_DENIED_MESSAGE },
+    });
+    const { status, body } = await fetchPath(port, 'POST', '/', jsonBody);
+    expect(status).toBe(403);
+    expect(JSON.parse(body)).toEqual({
+      jsonrpc: '2.0',
+      id: 7,
+      error: { code: -32003, message: MCP_TOOL_DENIED_MESSAGE },
+    });
+  });
+});
+
+describe('GET SSE notification stream', () => {
+  let server: http.Server | null = null;
+  let port = 0;
+  let hub: McpNotificationHub | undefined;
+  const logger = createLogger();
+  const state = createStateStorage();
+  const binding = {
+    kind: 'agent' as const,
+    agentId: 'lane-a',
+    capability: 'privileged' as const,
+  };
+  const onMCPRequest = jest.fn(async (request: MCPRequest) => ({
+    jsonrpc: '2.0' as const,
+    id: request.id,
+    result: {
+      protocolVersion: '2024-11-05',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'ptah', version: '1.0.0' },
+    },
+  }));
+  const initializeBody = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+  });
+
+  afterEach(async () => {
+    hub?.closeAll();
+    hub = undefined;
+    if (server) {
+      await stopHttpServer(server, state, logger);
+      server = null;
+    }
+    onMCPRequest.mockClear();
+  });
+
+  async function listen(withHub: boolean): Promise<string> {
+    const registry = new McpCallerTokenRegistry({ logger: createLogger() });
+    const token = registry.issue(binding, 'lane-a', 60_000);
+    hub = withHub
+      ? new McpNotificationHub({ logger, debounceMs: 0 })
+      : undefined;
+    const result = await startHttpServer({
+      port: 0,
+      logger,
+      workspaceState: state,
+      onMCPRequest,
+      authenticate: (input) => registry.authorize(input),
+      ...(hub === undefined ? {} : { notificationHub: hub }),
+    });
+    server = result.server;
+    port = result.port;
+    return token;
+  }
+
+  /** Open a GET stream and resolve once the response headers arrive. */
+  function openStream(
+    path: string,
+    headers: http.OutgoingHttpHeaders,
+  ): Promise<{
+    req: http.ClientRequest;
+    res: http.IncomingMessage;
+    nextData: () => Promise<string>;
+  }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: 'localhost', port, method: 'GET', path, headers },
+        (res) => {
+          const queue: string[] = [];
+          let waiter: ((chunk: string) => void) | undefined;
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => {
+            if (waiter) {
+              const w = waiter;
+              waiter = undefined;
+              w(chunk);
+            } else queue.push(chunk);
+          });
+          resolve({
+            req,
+            res,
+            nextData: () =>
+              new Promise((r) => {
+                const queued = queue.shift();
+                if (queued !== undefined) r(queued);
+                else waiter = r;
+              }),
+          });
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  async function waitFor(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 100 && !check(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(check()).toBe(true);
+  }
+
+  it('streams list_changed to an authenticated GET and releases it on close', async () => {
+    const token = await listen(true);
+    const { req, res, nextData } = await openStream('/agent/lane-a', {
+      accept: 'text/event-stream',
+      authorization: `Bearer ${token}`,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('text/event-stream');
+    expect(res.headers['mcp-session-id']).toBeUndefined();
+    await waitFor(() => hub?.streamCount === 1);
+
+    hub?.notifyToolsChanged();
+    const frame = await nextData();
+    expect(frame).toBe(
+      'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+    );
+    expect(onMCPRequest).not.toHaveBeenCalled();
+
+    req.destroy();
+    await waitFor(() => hub?.streamCount === 0);
+    expect(hub?.keepAliveActive).toBe(false);
+  });
+
+  it('after initialize, 202s initialized and delivers list_changed on the GET stream', async () => {
+    const token = await listen(true);
+    const authorization = `Bearer ${token}`;
+    const initialize = await fetchPath(port, 'POST', '/agent/lane-a', initializeBody, {
+      authorization,
+    });
+    expect(initialize.status).toBe(200);
+    expect(JSON.parse(initialize.body).result.capabilities.tools).toEqual({
+      listChanged: true,
+    });
+
+    const initialized = await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      { authorization },
+    );
+    expect(initialized.status).toBe(202);
+    expect(initialized.body).toBe('');
+
+    const { req, res, nextData } = await openStream('/agent/lane-a', {
+      accept: 'text/event-stream',
+      authorization,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('text/event-stream');
+    await waitFor(() => hub?.streamCount === 1);
+
+    // HttpMcpServerService subscribes `gateway.onToolsChanged` to exactly
+    // this call (http-mcp-server.service.ts; pinned in its spec).
+    hub?.notifyToolsChanged();
+    expect(await nextData()).toBe(
+      'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+    );
+
+    req.destroy();
+    await waitFor(() => hub?.streamCount === 0);
+  });
+
+  it('answers an unauthenticated GET with 401 and opens no stream', async () => {
+    await listen(true);
+    for (const authorization of [undefined, `Bearer ${'c'.repeat(43)}`]) {
+      const { status, headers } = await fetchPath(
+        port,
+        'GET',
+        '/agent/lane-a',
+        undefined,
+        {
+          accept: 'text/event-stream',
+          ...(authorization === undefined ? {} : { authorization }),
+        },
+      );
+      expect(status).toBe(401);
+      expect(headers['content-type']).toBe('application/json');
+    }
+    expect(hub?.streamCount).toBe(0);
+  });
+
+  it('rejects a valid token on another identity with 403', async () => {
+    const token = await listen(true);
+    const { status } = await fetchPath(port, 'GET', '/agent/other', undefined, {
+      accept: 'text/event-stream',
+      authorization: `Bearer ${token}`,
+    });
+    expect(status).toBe(403);
+    expect(hub?.streamCount).toBe(0);
+  });
+
+  it('keeps GET as 405 and the health probe when no hub is bound', async () => {
+    const token = await listen(false);
+    const sse = await fetchPath(port, 'GET', '/agent/lane-a', undefined, {
+      accept: 'text/event-stream',
+      authorization: `Bearer ${token}`,
+    });
+    expect(sse.status).toBe(405);
+    const health = await fetchPath(port, 'GET', '/health', undefined, {
+      accept: 'text/event-stream',
+    });
+    expect(health.status).toBe(200);
+  });
+
+  it('advertises tools.listChanged on initialize only when a hub is bound', async () => {
+    const token = await listen(true);
+    const withHub = await fetchPath(port, 'POST', '/agent/lane-a', initializeBody, {
+      authorization: `Bearer ${token}`,
+    });
+    expect(JSON.parse(withHub.body).result.capabilities.tools).toEqual({
+      listChanged: true,
+    });
+
+    hub?.closeAll();
+    if (server) await stopHttpServer(server, state, logger);
+    server = null;
+
+    const bareToken = await listen(false);
+    const bare = await fetchPath(port, 'POST', '/agent/lane-a', initializeBody, {
+      authorization: `Bearer ${bareToken}`,
+    });
+    expect(JSON.parse(bare.body).result.capabilities.tools).toEqual({});
   });
 });
