@@ -85,7 +85,7 @@ const FAMILY_LOOK = {
         @if (row.lane; as line) {
           <p class="flex min-w-0 max-w-full items-center gap-1.5" data-testid="review-stage-lane">
             <lucide-angular [img]="cpuIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" />
-            <span class="min-w-0 truncate rounded-md bg-surface-3 px-1.5 py-0.5" [title]="line.title"><span class="font-mono">{{ line.lane }}</span> · @if (line.model) {<span class="font-mono">{{ line.model }}</span>} @else {lane default}</span>
+            <span class="min-w-0 break-all rounded-md bg-surface-3 px-1.5 py-0.5" [title]="line.title"><span class="font-mono">{{ line.lane }}</span> · @if (line.model) {<span class="font-mono">{{ line.model }}</span>} @else {lane default}</span>
           </p>
         }
         <p class="flex min-w-0 items-center gap-1.5 break-words" [ptahReviewInk]="row.familyLook.toneClass" data-testid="review-lens-family" [attr.data-family]="row.family.variant">
