@@ -4,7 +4,6 @@
  * state machine; these helpers only resolve paths and render text.
  */
 import { isAbsolute, resolve } from 'node:path';
-import { formatChildRuntimeAsk } from '@ptah-extension/shared';
 import { isProviderNoResponse } from './handoff-watchdog-recovery';
 import type { SessionEndCause } from '@ptah-extension/shared';
 import type { SessionChildRecord } from './session-child.registry';
@@ -25,7 +24,7 @@ export function sessionChildHandoffPath(
   return resolve(folder, SESSION_CHILD_HANDOFF_FILE);
 }
 
-/** Delay from child start to its runtime warning, in milliseconds. */
+/** Delay from the start of each runtime period to its advisory, in milliseconds. */
 export function runtimeWarnDelayMs(
   settings: Pick<
     SessionChildSettings,
@@ -38,19 +37,19 @@ export function runtimeWarnDelayMs(
   );
 }
 
-/** Peer message sent ahead of the runtime cap. */
+/** Peer advisory sent before each runtime period ends. */
 export function renderRuntimeCapWarning(input: {
   readonly capMinutes: number;
+  readonly elapsedMinutes?: number;
   readonly handoffPath: string;
 }): string {
-  return formatChildRuntimeAsk({
-    actor: 'ptah-budget',
-    action: 'asked-handoff',
-    reason: 'runtime-cap',
-    nextStep: 'write-notes-and-return',
-    limit: input.capMinutes * 60_000,
-    unit: 'milliseconds',
-  }, input.handoffPath);
+  const minutes = Math.max(0, Math.round(input.elapsedMinutes ?? input.capMinutes));
+  return `This session has run for about ${minutes} minutes. This is advice, not a stop. ` +
+    'Nothing will be paused or interrupted. Do not stop mid-task. Finish your current task or milestone. ' +
+    'If the whole task is complete, report the result and stay idle. No handoff is needed. ' +
+    `Only if substantial work remains after your current milestone, write HANDOFF.md at ${input.handoffPath} ` +
+    'and call ptah_session_handoff at that boundary, after running subagents and lanes have finished ' +
+    'or been recorded in the handoff.';
 }
 
 function causeWords(cause: SessionChildSuccessionCause): string {

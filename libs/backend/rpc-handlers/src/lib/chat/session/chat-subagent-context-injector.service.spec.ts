@@ -113,8 +113,9 @@ describe('ChatSubagentContextInjectorService', () => {
       stopped: true, stopState: 'stopped', stopReason: 'handoff', recordPath: 'D:/ws/handoff.md',
     }, by);
     const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
-    expect(result.prompt).toContain('Ptah\'s budget monitor stopped this agent (not the user');
-    expect(result.prompt).toContain('start a new agent from the handoff record D:/ws/handoff.md');
+    expect(result.prompt).toContain('advice: fresh (Ptah stopped this agent');
+    expect(result.prompt).toContain('handoff record: D:/ws/handoff.md');
+    expect(result.prompt).toContain('Start a new agent with a short brief from the handoff record');
     expect(result.prompt).not.toContain('resume (cache warm, context within budget)');
     expect(lookup).toHaveBeenCalledWith(by, 'sess-1');
   });
@@ -131,15 +132,15 @@ describe('ChatSubagentContextInjectorService', () => {
     expect(result.prompt).toContain('advice: fresh');
   });
 
-  it('reports a settled handoff with the record pointer in the resume brief', async () => {
+  it('advises resume for a warm agent after a settled advisory handoff', async () => {
     registerInterrupted('tc-1', 'agent-1');
     withBudgetState({
       contextTokens: 1001, handoffTokens: 1000, warningRatio: 0.85,
       stopped: true, stopState: 'none', lifecycle: 'settled', recordPath: 'D:/ws/handoff.md',
     }, 'agent-1');
     const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
-    expect(result.prompt).toContain('already returned its handoff to Ptah');
-    expect(result.prompt).toContain('handoff record: D:/ws/handoff.md');
+    expect(result.prompt).toContain('advice: resume (cache warm, budget advisory reached. Give this agent milestone-sized work)');
+    expect(result.prompt).not.toContain('advice: fresh');
   });
 
   it('labels unknown usage without claiming budget room', async () => {
@@ -687,29 +688,32 @@ describe('ChatSubagentContextInjectorService', () => {
       expect(prompt).toContain('advice: fresh (cold)');
     });
 
-    it('advises fresh when the context reached the handoff size, even if warm', async () => {
+    it('advises resume when a warm agent reaches the context budget', async () => {
       registerInterrupted('tc-1', 'abc1234');
       const { prompt } = await withMonitor(
         snap({ contextTokens: HANDOFF }),
       ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
-      expect(prompt).toContain('advice: fresh (context at or above 85% of handoff limit');
-      expect(prompt).not.toContain('Your FIRST action');
-      expect(prompt).toContain('Where an agent is marked "advice: fresh"');
+      expect(prompt).toContain('advice: resume (cache warm, budget advisory reached. Give this agent milestone-sized work)');
+      expect(prompt).toContain('Your FIRST action');
+      expect(prompt).not.toContain('Where an agent is marked "advice: fresh"');
     });
 
-    it('advises fresh for a stopped agent and for a reached budget', async () => {
+    it('advises resume when a warm agent reaches its weighted budget', async () => {
       registerInterrupted('tc-1', 'abc1234');
-      const stopped = await withMonitor(
-        snap({ stopped: true }),
-      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
-      expect(stopped.prompt).toContain('advice: fresh (stopped)');
-
-      // Injection is one-shot, so the second case needs its own agent.
-      registerInterrupted('tc-2', 'def5678');
-      const budget = await withMonitor(
+      const { prompt } = await withMonitor(
         snap({ budgetReached: true }),
       ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
-      expect(budget.prompt).toContain('advice: fresh (budget reached)');
+      expect(prompt).toContain('advice: resume (cache warm, budget advisory reached. Give this agent milestone-sized work)');
+      expect(prompt).not.toContain('advice: fresh');
+    });
+
+    it('advises resume when only the snapshot has a legacy stop flag', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(
+        snap({ stopped: true }),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume');
+      expect(prompt).not.toContain('advice: fresh');
     });
   });
 });

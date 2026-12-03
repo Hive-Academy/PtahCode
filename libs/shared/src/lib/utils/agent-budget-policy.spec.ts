@@ -230,12 +230,12 @@ describe('AgentBudgetPolicy', () => {
 });
 
 describe('AgentBudgetPolicy.assessAdmission', () => {
-  // ask at 0.8 x limit, pause at 2 x limit: weighted 80/200, context 40/100, duration 96s/240s
+  // Ask at 0.8 x limit: weighted and raw 80, context 40, duration 96s.
   const settings = { warnRatio: 0.8, stopWeightedTokens: 100, handoffContextTokens: 50, maxDurationMin: 2 };
   const admission = new AgentBudgetPolicy(settings);
   const snap = (patch: Partial<typeof initialAgentBudgetSnapshot> = {}) => ({ ...initialAgentBudgetSnapshot, ...patch });
 
-  it('exposes the pause multiplier and per-dimension limits', () => {
+  it('preserves the exported pause multiplier and per-dimension limits', () => {
     expect(AGENT_BUDGET_PAUSE_MULTIPLIER).toBe(2);
     expect(agentBudgetAdmissionLimits(settings)).toEqual({
       'weighted-budget': { limit: 100, askAt: 80, pauseAt: 200, unit: 'tokens' },
@@ -255,26 +255,26 @@ describe('AgentBudgetPolicy.assessAdmission', () => {
       .toEqual({ phase: 'asked-handoff', reason: 'weighted-budget', measured: 80, limit: 100, unit: 'tokens' });
     expect(admission.assessAdmission(snap({ weightedTokens: 199 }), 0).phase).toBe('asked-handoff');
     expect(admission.assessAdmission(snap({ weightedTokens: 200 }), 0))
-      .toEqual({ phase: 'paused', reason: 'weighted-budget', measured: 200, limit: 100, unit: 'tokens' });
+      .toEqual({ phase: 'asked-handoff', reason: 'weighted-budget', measured: 200, limit: 100, unit: 'tokens' });
     expect(admission.assessAdmission(snap({ rawTokens: 80 }), 0))
       .toMatchObject({ phase: 'asked-handoff', reason: 'raw-budget' });
     expect(admission.assessAdmission(snap({ rawTokens: 200 }), 0))
-      .toMatchObject({ phase: 'paused', reason: 'raw-budget' });
+      .toMatchObject({ phase: 'asked-handoff', reason: 'raw-budget' });
     expect(admission.assessAdmission(snap(), 0, 40))
       .toEqual({ phase: 'asked-handoff', reason: 'context-budget', measured: 40, limit: 50, unit: 'tokens' });
     expect(admission.assessAdmission(snap(), 0, 99).phase).toBe('asked-handoff');
-    expect(admission.assessAdmission(snap(), 0, 100)).toMatchObject({ phase: 'paused', reason: 'context-budget' });
+    expect(admission.assessAdmission(snap(), 0, 100)).toMatchObject({ phase: 'asked-handoff', reason: 'context-budget' });
     expect(admission.assessAdmission(snap(), 96_000))
       .toEqual({ phase: 'asked-handoff', reason: 'duration', measured: 96_000, limit: 120_000, unit: 'milliseconds' });
     expect(admission.assessAdmission(snap(), 239_999).phase).toBe('asked-handoff');
-    expect(admission.assessAdmission(snap(), 240_000)).toMatchObject({ phase: 'paused', reason: 'duration' });
+    expect(admission.assessAdmission(snap(), 240_000)).toMatchObject({ phase: 'asked-handoff', reason: 'duration' });
   });
 
   it('keeps weighted and raw lifetime usage independent', () => {
     expect(admission.assessAdmission(snap({ weightedTokens: 10, rawTokens: 200 }), 0))
-      .toMatchObject({ phase: 'paused', reason: 'raw-budget', measured: 200 });
+      .toMatchObject({ phase: 'asked-handoff', reason: 'raw-budget', measured: 200 });
     expect(admission.assessAdmission(snap({ weightedTokens: 200, rawTokens: 10 }), 0))
-      .toMatchObject({ phase: 'paused', reason: 'weighted-budget' });
+      .toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
   });
 
   it('skips the raw dimension for lane accounting', () => {
@@ -283,32 +283,36 @@ describe('AgentBudgetPolicy.assessAdmission', () => {
     expect(lane.assessAdmission(snap({ weightedTokens: 80 }), 0)).toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
   });
 
-  it('lets the highest phase win and reports the dimension that caused it', () => {
+  it('keeps reason priority when a lower-priority dimension exceeds its former pause threshold', () => {
     expect(admission.assessAdmission(snap({ weightedTokens: 85 }), 240_000, 45))
-      .toMatchObject({ phase: 'paused', reason: 'duration' });
+      .toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
     expect(admission.assessAdmission(snap({ weightedTokens: 85 }), 0, 100))
-      .toMatchObject({ phase: 'paused', reason: 'context-budget' });
+      .toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
   });
 
-  it('breaks a tie between equal phases in weighted, raw, context, duration, telemetry order', () => {
+  it('reports the first reached threshold in weighted, raw, context, duration order', () => {
     expect(admission.assessAdmission(snap({ weightedTokens: 85, rawTokens: 85 }), 100_000, 45)).toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
     expect(admission.assessAdmission(snap({ rawTokens: 85 }), 100_000, 45)).toMatchObject({ phase: 'asked-handoff', reason: 'raw-budget' });
     expect(admission.assessAdmission(snap(), 100_000, 45)).toMatchObject({ phase: 'asked-handoff', reason: 'context-budget' });
     expect(admission.assessAdmission(snap({ unavailableTurns: 1 }), 100_000)).toMatchObject({ phase: 'asked-handoff', reason: 'duration' });
   });
 
-  it('jumps straight to paused when a single measurement crosses both thresholds', () => {
-    expect(admission.assessAdmission(snap({ weightedTokens: 10_000 }), 0)).toMatchObject({ phase: 'paused', reason: 'weighted-budget', measured: 10_000 });
+  it.each([
+    ['weighted-budget', snap({ weightedTokens: 1_000 }), 0, undefined, 1_000, 100, 'tokens'],
+    ['raw-budget', snap({ rawTokens: 1_000 }), 0, undefined, 1_000, 100, 'tokens'],
+    ['context-budget', snap(), 0, 500, 500, 50, 'tokens'],
+    ['duration', snap(), 1_200_000, undefined, 1_200_000, 120_000, 'milliseconds'],
+  ] as const)('only advises for %s at ten times its limit', (reason, snapshot, elapsedMs, contextTokens, measured, limit, unit) => {
+    expect(admission.assessAdmission(snapshot, elapsedMs, contextTokens))
+      .toEqual({ phase: 'asked-handoff', reason, measured, limit, unit });
   });
 
-  it('asks on the first unavailable turn and pauses at the consecutive limit', () => {
-    expect(admission.assessAdmission(snap({ unavailableTurns: 0 }), 0)).toEqual({ phase: 'running' });
-    expect(admission.assessAdmission(snap({ unavailableTurns: 1 }), 0))
-      .toEqual({ phase: 'asked-handoff', reason: 'telemetry-unavailable', measured: 1, limit: MAX_CONSECUTIVE_UNAVAILABLE_TURNS, unit: 'turns' });
-    expect(admission.assessAdmission(snap({ unavailableTurns: MAX_CONSECUTIVE_UNAVAILABLE_TURNS - 1 }), 0).phase).toBe('asked-handoff');
-    expect(admission.assessAdmission(snap({ unavailableTurns: MAX_CONSECUTIVE_UNAVAILABLE_TURNS }), 0))
-      .toMatchObject({ phase: 'paused', reason: 'telemetry-unavailable' });
-  });
+  it.each([0, 1, MAX_CONSECUTIVE_UNAVAILABLE_TURNS - 1, MAX_CONSECUTIVE_UNAVAILABLE_TURNS, 5])(
+    'keeps running with %i unavailable turns alone',
+    (unavailableTurns) => {
+      expect(admission.assessAdmission(snap({ unavailableTurns }), 0)).toEqual({ phase: 'running' });
+    },
+  );
 
   it('ignores the legacy stopped bit, which the caller latches', () => {
     expect(admission.assessAdmission(snap({ stopped: true }), 0)).toEqual({ phase: 'running' });
@@ -320,10 +324,10 @@ describe('AgentBudgetPolicy.assessAdmission', () => {
     const { warnRatio, stopWeightedTokens, handoffContextTokens, maxDurationMin } = DEFAULT_AGENT_BUDGET_SETTINGS;
     expect(defaults.assessAdmission(snap({ weightedTokens: stopWeightedTokens * warnRatio }), 0).phase).toBe('asked-handoff');
     expect(defaults.assessAdmission(snap({ weightedTokens: stopWeightedTokens * warnRatio - 1 }), 0).phase).toBe('running');
-    expect(defaults.assessAdmission(snap({ weightedTokens: 6_000_000 }), 0).phase).toBe('paused');
-    expect(defaults.assessAdmission(snap(), 0, handoffContextTokens * 2).phase).toBe('paused');
+    expect(defaults.assessAdmission(snap({ weightedTokens: 6_000_000 }), 0).phase).toBe('asked-handoff');
+    expect(defaults.assessAdmission(snap(), 0, handoffContextTokens * 2).phase).toBe('asked-handoff');
     expect(defaults.assessAdmission(snap(), maxDurationMin * 60_000 * warnRatio).phase).toBe('asked-handoff');
-    expect(defaults.assessAdmission(snap(), maxDurationMin * 2 * 60_000).phase).toBe('paused');
+    expect(defaults.assessAdmission(snap(), maxDurationMin * 2 * 60_000).phase).toBe('asked-handoff');
   });
 
   it('leaves the existing assess decision unchanged', () => {

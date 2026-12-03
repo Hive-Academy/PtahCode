@@ -1,5 +1,5 @@
-/** Every platform link without a direct asset goes to the latest GitHub release. */
-export const LATEST_RELEASE_URL = 'https://github.com/Hive-Academy/PtahCode/releases/latest';
+/** The fallback link when no release details are available: the full release history. */
+export const ALL_RELEASES_URL = 'https://github.com/Hive-Academy/PtahCode/releases';
 
 /** Store listing for product 9N80K3HFX0JT (Windows releases from v2.0.0). */
 export const MICROSOFT_STORE_URL = 'https://apps.microsoft.com/detail/9N80K3HFX0JT';
@@ -25,30 +25,6 @@ export const PLATFORMS: Readonly<Record<DesktopOs, PlatformInfo>> = {
   macos: { id: 'macos', name: 'macOS', icon: MACOS_ICON },
   linux: { id: 'linux', name: 'Linux', icon: LINUX_ICON },
 };
-
-/** The order of the top platform links (Windows, macOS, Linux). */
-export const PLATFORM_ORDER: readonly PlatformInfo[] = [PLATFORMS.windows, PLATFORMS.macos, PLATFORMS.linux];
-
-/** Navigator fields the detection reads; `userAgentData` exists only in Chromium. */
-export interface NavigatorHints {
-  readonly userAgent: string;
-  readonly platform?: string;
-  readonly userAgentData?: { readonly platform?: string; readonly mobile?: boolean };
-}
-
-/**
- * The desktop OS this browser runs on, or null for phones, tablets and
- * anything unrecognised (iPadOS and Android also report Mac and Linux).
- */
-export function detectDesktopOs(nav: NavigatorHints): DesktopOs | null {
-  const ua = nav.userAgent;
-  if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|mobile/i.test(ua)) return null;
-  const hint = `${nav.userAgentData?.platform ?? ''} ${nav.platform ?? ''} ${ua}`;
-  if (/\bwin/i.test(hint)) return 'windows';
-  if (/mac/i.test(hint)) return 'macos';
-  if (/linux|x11/i.test(hint)) return 'linux';
-  return null;
-}
 
 /** "Oct 1, 2026", as the release list has always shown it. */
 export function formatReleaseDate(isoDate: string): string {

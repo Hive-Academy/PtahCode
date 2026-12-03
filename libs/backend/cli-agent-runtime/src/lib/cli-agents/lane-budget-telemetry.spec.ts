@@ -73,13 +73,15 @@ describe('deliverLaneBudgetWarning', () => {
 });
 
 describe('laneBudgetNotice', () => {
-  it('maps ask and pause assessments to Ptah budget notices', () => {
+  it('maps only budget advisory assessments to notices', () => {
     expect(laneBudgetNotice({ phase: 'running' })).toBeUndefined();
     expect(laneBudgetNotice({ phase: 'asked-handoff', reason: 'weighted-budget', measured: 80, limit: 100, unit: 'tokens' }))
       .toEqual({ actor: 'ptah-budget', action: 'asked-handoff', reason: 'weighted-budget',
         nextStep: 'return-report', measured: 80, limit: 100, unit: 'tokens' });
     expect(laneBudgetNotice({ phase: 'paused', reason: 'duration' }))
-      .toEqual({ actor: 'ptah-budget', action: 'paused', reason: 'duration', nextStep: 'review-live-agent' });
+      .toBeUndefined();
+    expect(laneBudgetNotice({ phase: 'asked-handoff', reason: 'telemetry-unavailable' }))
+      .toBeUndefined();
   });
 });
 
@@ -98,7 +100,25 @@ function harness(tracked: TrackedAgent, outcome: Promise<LaneBudgetWarningOutcom
 const actions = (notices: AgentActionNotice[]) => notices.map((n) => `${n.action}:${n.reason}`);
 
 describe('LaneBudgetTelemetry', () => {
-  it('asks once at the ask point, then pauses once past twice the limit', async () => {
+  it('advises at the duration deadline even after the weighted threshold is reached', () => {
+    jest.useFakeTimers();
+    try {
+      const tracked = makeTracked();
+      const { announced, ask, telemetry } = harness(tracked);
+      telemetry.armDeadline('lane', tracked, () => true);
+      telemetry.accept('lane', tracked, turn);
+      expect(actions(announced)).toEqual(['asked-handoff:weighted-budget']);
+
+      jest.advanceTimersByTime(0.8 * 2 * 60_000);
+      telemetry.accept('lane', tracked, withTurnId('two'));
+      expect(actions(announced)).toEqual(['asked-handoff:weighted-budget', 'asked-handoff:duration']);
+      expect(ask).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('sends one advisory even when usage passes twice the limit', async () => {
     const tracked = makeTracked();
     const { announced, ask, logger, telemetry } = harness(tracked);
     telemetry.accept('lane', tracked, turn);
@@ -114,39 +134,35 @@ describe('LaneBudgetTelemetry', () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(actions(announced)).toEqual(['asked-handoff:weighted-budget']);
     telemetry.accept('lane', tracked, withTurnId('three'));
-    expect(announced[1]).toEqual(expect.objectContaining({
-      actor: 'ptah-budget', action: 'paused', reason: 'weighted-budget', nextStep: 'review-live-agent',
-    }));
-    expect(tracked.info.actionNotice).toMatchObject({ action: 'paused' });
+    expect(tracked.info.actionNotice).toMatchObject({ action: 'asked-handoff' });
     telemetry.accept('lane', tracked, withTurnId('four'));
-    expect(actions(announced)).toEqual(['asked-handoff:weighted-budget', 'paused:weighted-budget']);
+    expect(actions(announced)).toEqual(['asked-handoff:weighted-budget']);
     expect(ask).toHaveBeenCalledTimes(1);
     expect((logger.warn as jest.Mock).mock.calls.filter(([m]) => m === '[LaneBudgetTelemetry] Lane turn cost unavailable'))
       .toHaveLength(1);
   });
 
-  it('asks before it pauses when one turn jumps from below the ask point past twice the limit', async () => {
+  it('sends an advisory when one turn jumps past twice the limit', async () => {
     const tracked = makeTracked(30);
     const { announced, ask, telemetry } = harness(tracked);
     telemetry.accept('lane', tracked, turn);
     await Promise.resolve();
-    expect(actions(announced)).toEqual(['asked-handoff:weighted-budget', 'paused:weighted-budget']);
+    expect(actions(announced)).toEqual(['asked-handoff:weighted-budget']);
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(ask).toHaveBeenCalledWith('lane', expect.stringMatching(/^Ptah budget monitor asked for a handoff/));
-    expect(tracked.info.actionNotice).toMatchObject({ action: 'paused', reason: 'weighted-budget' });
+    expect(ask).toHaveBeenCalledWith('lane', expect.stringContaining('Do not stop mid-task. Finish your current task or milestone.'));
+    expect(tracked.info.actionNotice).toMatchObject({ action: 'asked-handoff', reason: 'weighted-budget' });
   });
 
-  it('keeps a telemetry pause latched when a valid sample follows the missing ones', () => {
+  it('does not issue an advisory or pause for missing telemetry', () => {
     const tracked = makeTracked(1_000_000);
     const { announced, telemetry } = harness(tracked);
     for (const id of ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'])
       telemetry.accept('lane', tracked, { status: 'unavailable', turnId: id, reason: 'absent', source: 'stream' } as AgentTurnTelemetry);
-    expect(tracked.laneAdmission?.budget).toMatchObject({ reason: 'telemetry-unavailable', action: 'paused' });
-    const before = announced.length;
+    expect(tracked.laneAdmission?.budget).toBeUndefined();
     telemetry.accept('lane', tracked, withTurnId('valid'));
-    expect(tracked.laneAdmission?.budget).toMatchObject({ reason: 'telemetry-unavailable', action: 'paused' });
-    expect(tracked.info.actionNotice).toMatchObject({ reason: 'telemetry-unavailable' });
-    expect(announced).toHaveLength(before);
+    expect(tracked.laneAdmission?.budget).toBeUndefined();
+    expect(tracked.info.actionNotice).toBeUndefined();
+    expect(announced).toHaveLength(0);
   });
 
   it('asks at exactly the limit without pausing', () => {
@@ -171,9 +187,9 @@ describe('LaneBudgetTelemetry', () => {
     telemetry.dispatch('lane', tracked, { admission: { phase: 'asked-handoff', reason: 'weighted-budget', measured: 80, limit: 100, unit: 'tokens' } });
     await Promise.resolve();
     await Promise.resolve();
-    expect(tracked.heldBudgetWarning).toMatch(/^Ptah budget monitor asked for a handoff/);
+    expect(tracked.heldBudgetWarning).toMatch(/^Ptah budget monitor advisory/);
     expect(logger.info).toHaveBeenCalledWith('[LaneBudgetTelemetry] Budget handoff ask held', expect.objectContaining({ mode: 'held' }));
-    expect(takeHeldBudgetWarning(tracked, 'Next message')).toMatch(/^Ptah budget monitor asked for a handoff[\s\S]*\n\nNext message$/);
+    expect(takeHeldBudgetWarning(tracked, 'Next message')).toMatch(/^Ptah budget monitor advisory[\s\S]*\n\nNext message$/);
     expect(takeHeldBudgetWarning(tracked, 'Second message')).toBe('Second message');
     expect(tracked.heldBudgetWarning).toBeUndefined();
   });
@@ -196,15 +212,15 @@ describe('LaneBudgetTelemetry', () => {
   it('ignores lanes that are not running and clears the notice when admission returns to running', () => {
     const stopped = { info: { status: 'completed' } } as TrackedAgent;
     const idle = harness(stopped);
-    idle.telemetry.dispatch('lane', stopped, { admission: { phase: 'paused', reason: 'duration' } });
+    idle.telemetry.dispatch('lane', stopped, { admission: { phase: 'asked-handoff', reason: 'duration' } });
     expect(idle.publish).not.toHaveBeenCalled();
     const tracked = { info: { status: 'running' } } as TrackedAgent;
     const { announced, telemetry } = harness(tracked);
-    telemetry.dispatch('lane', tracked, { admission: { phase: 'paused', reason: 'duration' } });
-    expect(tracked.info.actionNotice).toMatchObject({ action: 'paused' });
+    telemetry.dispatch('lane', tracked, { admission: { phase: 'asked-handoff', reason: 'duration' } });
+    expect(tracked.info.actionNotice).toMatchObject({ action: 'asked-handoff' });
     telemetry.dispatch('lane', tracked, { admission: { phase: 'running' } });
     expect(tracked.info.actionNotice).toBeUndefined();
-    telemetry.dispatch('lane', tracked, { admission: { phase: 'paused', reason: 'duration' } });
-    expect(actions(announced).filter((a) => a.startsWith('paused'))).toHaveLength(2);
+    telemetry.dispatch('lane', tracked, { admission: { phase: 'asked-handoff', reason: 'duration' } });
+    expect(actions(announced)).toEqual(['asked-handoff:duration']);
   });
 });

@@ -115,7 +115,8 @@ describe('SDK SendMessage budget gate', () => {
   const session = asSessionId('11111111-2222-4333-8444-555555555555');
   it.each([
     [849, false, 'allow'],
-    [850, false, 'deny'],
+    [850, false, 'allow'],
+    [1000, false, 'allow'],
     [1000, true, 'deny'],
   ] as const)(
     'routes %s tokens (stopped=%s) as %s',
@@ -203,6 +204,7 @@ describe('SDK SendMessage budget gate', () => {
       monitor,
       'tool-call-1',
     );
+    handler.setPermissionLevel('yolo');
     const result = await handler.createCallback(session)(
       'SendMessage',
       { to: 'reviewer' },
@@ -212,9 +214,7 @@ describe('SDK SendMessage budget gate', () => {
         requestId: 'send-3',
       },
     );
-    expect(result).toEqual(
-      expect.objectContaining({ behavior: 'deny', interrupt: false }),
-    );
+    expect(result?.behavior).toBe('allow');
     expect(monitor.getAgentBudgetState).toHaveBeenCalledWith(
       'tool-call-1',
       session,
@@ -323,7 +323,7 @@ describe('SDK SendMessage budget gate', () => {
     },
   );
 
-  it('refuses new work for a paused live agent with Ptah copy and without implying a stop', () => {
+  it('shares the advisory allowance with the PreToolUse route for a legacy budget pause', () => {
     if (!session) throw new Error('Expected a valid fixture session');
     const monitor = {
       getAgentBudgetState: jest.fn(() => ({
@@ -338,11 +338,7 @@ describe('SDK SendMessage budget gate', () => {
     };
     const { handler } = makeHandler(undefined, undefined, monitor);
     const refusal = handler.budgetSendMessageRefusal('paused-agent', session);
-    expect(refusal).toContain(
-      'Ptah budget monitor paused new work for paused-agent',
-    );
-    expect(refusal).toContain('The execution remains live');
-    expect(refusal).not.toMatch(/stopped|interrupted|the user/i);
+    expect(refusal).toBeUndefined();
   });
 
   it('shares the budget refusal with the PreToolUse route and logs its denial', () => {

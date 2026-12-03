@@ -7,7 +7,7 @@ describe('armLaneBudgetDeadline', () => {
   afterEach(() => jest.useRealTimers());
   const settings = { warnRatio: 0.8, stopWeightedTokens: 100, handoffContextTokens: 50, maxDurationMin: 2 };
 
-  it('fires at the ask point, then at the pause point, then disarms', () => {
+  it('fires at the advisory threshold and disarms', () => {
     const budget = new AgentBudgetCoordinator(settings, Date.now() - 60_000);
     const tracked = { budget, info: { status: 'running' as const } } as TrackedAgent;
     const phases: string[] = [];
@@ -17,12 +17,12 @@ describe('armLaneBudgetDeadline', () => {
     expect(phases).toEqual([]);
     jest.advanceTimersByTime(1);
     expect(phases).toEqual(['asked-handoff']);
-    // Pause at 2 x 120 s = 240 s.
+    // Passing the former pause threshold does not fire again.
     jest.advanceTimersByTime(144_000);
-    expect(phases).toEqual(['asked-handoff', 'paused']);
+    expect(phases).toEqual(['asked-handoff']);
     expect(tracked.budgetTimer).toBeUndefined();
     jest.advanceTimersByTime(10 * 60_000);
-    expect(phases).toHaveLength(2);
+    expect(phases).toHaveLength(1);
   });
 
   it('does not fire for a lane that is no longer current or running', () => {
@@ -34,7 +34,7 @@ describe('armLaneBudgetDeadline', () => {
     expect(onDeadline).not.toHaveBeenCalled();
   });
 
-  it('arms nothing once the lane is past the pause point', () => {
+  it('arms nothing once the lane is past the advisory threshold', () => {
     const budget = new AgentBudgetCoordinator(settings, Date.now() - 300_000);
     const tracked = { budget, info: { status: 'running' as const } } as TrackedAgent;
     armLaneBudgetDeadline(tracked, () => true, jest.fn());
@@ -77,13 +77,15 @@ describe('armLaneBudgetDeadline', () => {
   });
 });
 
-it('restores budget counters and start time from a previous record', () => {
+it('restores budget counters and the persisted start while scheduling from the current run', () => {
   const budget = createLaneBudget({ warnRatio: 0.8, stopWeightedTokens: 100,
     handoffContextTokens: 50, maxDurationMin: 2 }, new Date(10_000).toISOString(), {
     startedAtMs: 1_000, weightedTokens: 20, rawTokens: 18,
     turnIds: ['first'], turnCount: 3,
   });
   expect(budget.startedAtMs).toBe(1_000);
+  expect(budget.record().startedAtMs).toBe(1_000);
+  expect(budget.nextAdmissionDeadlineMs(10_000)).toBe(96_000);
   expect(budget.turnCount).toBe(3);
   expect(budget.counters.rawTokens).toBe(18);
 });

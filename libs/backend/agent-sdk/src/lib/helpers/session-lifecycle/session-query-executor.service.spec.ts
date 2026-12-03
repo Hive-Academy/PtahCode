@@ -1900,7 +1900,7 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
           content: [{ type: 'text', text: 'Still looking for the entry points.' }],
         },
       }));
-      expect(monitor.notesGatePhase('a1')).toBe('paused');
+      expect(monitor.notesGatePhase('a1')).toBe('asked');
       await send(msg({
         type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
         message: { id: 'report-frame', content: [{ type: 'text', text: 'The entry point is src/auth.ts.' }] },
@@ -1969,7 +1969,7 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
         type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
         message: { id: 'usage-frame', model: 'claude-sonnet-4-5-20250929', usage: { input_tokens: 310_000, output_tokens: 1 }, content: [] },
       }));
-      expect(monitor.notesGatePhase('a1', REAL)).toBe('paused');
+      expect(monitor.notesGatePhase('a1', REAL)).toBe('asked');
       // The resumed run 2 starts without a tool_use id: the executor must not drop it.
       await send(taskStarted({ run_id: 'run-2', is_backgrounded: true }));
       expect(monitor.notesGatePhase('a1', REAL)).toBeUndefined();

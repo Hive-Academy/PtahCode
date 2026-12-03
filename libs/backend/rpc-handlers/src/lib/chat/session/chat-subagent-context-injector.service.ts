@@ -388,27 +388,15 @@ ${instructions.map((line, i) => `${i + 1}. ${line}`).join('\n')}
       ? this.budgetMonitor?.getAgentBudgetState(agentId, sessionId as string)
         ?? this.budgetMonitor?.getAgentBudgetState(toolCallId, sessionId as string)
       : undefined;
-    if (state?.lifecycle === 'settled' || state?.lifecycle === 'finalizing') {
+    if (state) {
       const reason = buildBudgetResumeRefusal(state);
       if (reason) return { advice: 'fresh', reason };
-    }
-    if (state?.sdkOutcome) {
-      return {
-        advice: 'fresh',
-        reason: `The SDK reports that this agent ${state.sdkOutcome}. Start a new agent from the available context.`,
-      };
-    }
-    if (state?.stopped) {
-      return {
-        advice: 'fresh',
-        reason: `Ptah's budget monitor stopped this agent (not the user; reason: ${state.stopReason ?? 'unknown'}; context: ${state.contextTokens ?? 'unknown'} tokens; handoff limit: ${state.handoffTokens} tokens); start a new agent from ${state.recordPath ? `the handoff record ${state.recordPath}` : 'the available context'}`,
-      };
     }
     const snapshot = budgetEnabled
       ? this.budgetMonitor?.getSnapshot(sessionId, toolCallId)
       : undefined;
     const input: SubagentResumeAdviceInput = {
-      stopped: state?.stopped ?? snapshot?.stopped ?? false,
+      stopped: false, // Explicit stops are handled above. The snapshot flag also marks normal handoffs.
       cacheState,
       contextTokens: state?.contextTokens ?? snapshot?.contextTokens,
       handoffTokens: state?.handoffTokens ?? this.compactionConfig.getConfig().subagentHandoffTokens,
@@ -416,20 +404,15 @@ ${instructions.map((line, i) => `${i + 1}. ${line}`).join('\n')}
       budgetReached: snapshot?.budgetReached ?? false,
     };
     const advice = adviseSubagentResume(input);
-    if (advice === 'resume') {
-      return { advice, reason: input.contextTokens === undefined
-        ? 'cache warm, context usage unknown'
-        : 'cache warm, context within budget' };
+    if (advice === 'fresh') return { advice, reason: 'cold' };
+    const contextWarning = input.contextTokens !== undefined &&
+      input.contextTokens >= (input.warningRatio ?? 0.85) * input.handoffTokens;
+    if (input.budgetReached || state?.warned || contextWarning) {
+      return { advice, reason: 'cache warm, budget advisory reached. Give this agent milestone-sized work' };
     }
-    // Same precedence as adviseSubagentResume.
-    const reason = input.stopped
-      ? 'stopped'
-      : input.budgetReached
-        ? 'budget reached'
-        : input.cacheState === 'cold'
-          ? 'cold'
-          : `context at or above 85% of handoff limit (${input.contextTokens ?? 'unknown'} / ${input.handoffTokens} tokens)`;
-    return { advice, reason };
+    return { advice, reason: input.contextTokens === undefined
+      ? 'cache warm, context usage unknown'
+      : 'cache warm, context within budget' };
   }
 
   /**
