@@ -30,8 +30,7 @@ import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import { MessageSenderService } from '../message-sender.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
-import { FollowUpQueueService } from './follow-up-queue.service';
-import { SessionAutoHandoffService } from '../session-auto-handoff.service';
+import { FollowUpQueueService, takePendingManualWrapUpNotice } from './follow-up-queue.service';
 
 const S1 = '11111111-1111-4111-8111-111111111111';
 const S2 = '22222222-2222-4222-8222-222222222222';
@@ -73,6 +72,7 @@ describe('FollowUpQueueService', () => {
   let tiers: Map<string, 'focused' | 'visible' | 'hidden'>;
   let submit: jest.Mock;
   let send: jest.Mock;
+  let sendBudgetAdvisory: jest.Mock;
   let rpcCall: jest.Mock;
   let recordBoundary: jest.Mock;
   let showError: jest.Mock;
@@ -99,6 +99,8 @@ describe('FollowUpQueueService', () => {
     tiers = new Map();
     submit = jest.fn().mockResolvedValue(queuedReply);
     send = jest.fn().mockResolvedValue({ success: true });
+    sendBudgetAdvisory = jest.fn(async (_content, _tabId, _sessionId, check: () => Promise<boolean>) =>
+      await check() ? { success: true } : { success: false, advisoryDeferred: true });
     rpcCall = jest.fn();
     recordBoundary = jest.fn();
     showError = jest.fn();
@@ -132,7 +134,7 @@ describe('FollowUpQueueService', () => {
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
         {
           provide: MessageSenderService,
-          useValue: { submitQueuedFollowUp: submit, send },
+          useValue: { submitQueuedFollowUp: submit, send, sendBudgetAdvisory },
         },
         {
           provide: StreamingHandlerService,
@@ -153,6 +155,118 @@ describe('FollowUpQueueService', () => {
     service = TestBed.inject(FollowUpQueueService);
     store = TestBed.inject(QueuedFollowUpStore);
     restore = TestBed.inject(ComposerRestoreService);
+  });
+
+  describe('budget advisories', () => {
+    const content = 'The session budget is advisory. Finish your current task or milestone.';
+    const quiet = { success: true, data: { state: 'quiet' } };
+    const enqueue = (onSettled: jest.Mock) => service.enqueueBudgetAdvisory({
+      content, tabId: 'tab-1', sessionId: S1, automatic: false,
+      isBlocked: () => false, onSettled,
+    });
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      patchTab('tab-1', { status: 'loaded' });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      sessionStorage.clear();
+    });
+
+    it.each(['busy', 'unknown', 'unavailable', 'rejected'])(
+      'defers a %s work-state read and sends once it clears', async (state) => {
+        const settled = jest.fn();
+        if (state === 'rejected') rpcCall.mockRejectedValue(new Error('unavailable'));
+        else rpcCall.mockResolvedValue(state === 'unavailable' ? { success: false } : {
+          success: true, data: { state },
+        });
+        expect(enqueue(settled)).not.toBeNull();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendBudgetAdvisory).not.toHaveBeenCalled();
+        expect(settled).not.toHaveBeenCalled();
+        expect(enqueue(settled)).toBeNull();
+
+        rpcCall.mockResolvedValue(quiet);
+        await jest.advanceTimersByTimeAsync(10_000);
+        expect(rpcCall).toHaveBeenCalledWith(
+          'session:handoffWorkStatus', { tabId: 'tab-1', sessionId: S1 }, { timeout: 5_000 },
+        );
+        expect(sendBudgetAdvisory).toHaveBeenCalledTimes(1);
+        expect(settled.mock.calls).toEqual([['delivered']]);
+        expect(submit).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rechecks at dispatch when work starts after the first quiet reading', async () => {
+      const settled = jest.fn();
+      rpcCall.mockResolvedValueOnce(quiet).mockResolvedValue({ success: true, data: { state: 'busy' } });
+      enqueue(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(rpcCall).toHaveBeenCalledTimes(2);
+      expect(settled).not.toHaveBeenCalled();
+      rpcCall.mockResolvedValue(quiet);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(sendBudgetAdvisory).toHaveBeenCalledTimes(2);
+      expect(settled.mock.calls).toEqual([['delivered']]);
+    });
+
+    it('defers when require-idle admission loses a race', async () => {
+      const settled = jest.fn();
+      rpcCall.mockResolvedValue(quiet);
+      sendBudgetAdvisory.mockResolvedValueOnce({ success: false, turnInFlight: true });
+      enqueue(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(settled.mock.calls).toEqual([['delivered']]);
+    });
+
+    it('holds a queued handoff slash after the root turn has ended until the work is quiet', async () => {
+      rpcCall.mockResolvedValue({ success: true, data: { state: 'busy' } });
+      service.enqueue('tab-1', '/session-handoff');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+
+      rpcCall.mockResolvedValue(quiet);
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith('/session-handoff', { tabId: 'tab-1' });
+    });
+
+    it('backs off to 30 seconds, shows blocking work and can withdraw a manual request', async () => {
+      const settled = jest.fn();
+      rpcCall.mockResolvedValue({
+        success: true,
+        data: { state: 'busy', work: [{ kind: 'background-task', ids: ['task-a', 'task-b'] }] },
+      });
+      enqueue(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(service.budgetAdvisoryWait(S1)).toBe('Waiting for 2 background tasks: task-a, task-b');
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      for (const delay of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+        const calls = rpcCall.mock.calls.length;
+        await jest.advanceTimersByTimeAsync(delay - 1);
+        expect(rpcCall).toHaveBeenCalledTimes(calls);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(calls + 1);
+      }
+      expect(service.withdrawManualBudgetAdvisory(S1)).toBe(true);
+      expect(service.budgetAdvisoryWait(S1)).toBeNull();
+      expect(takePendingManualWrapUpNotice(S1)).toBe(false);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(rpcCall).toHaveBeenCalledTimes(7);
+      expect(sendBudgetAdvisory).not.toHaveBeenCalled();
+      expect(settled.mock.calls).toEqual([['withdrawn']]);
+    });
+
+    it('leaves an unsent manual marker across renderer destruction', () => {
+      enqueue(jest.fn());
+      TestBed.resetTestingModule();
+      expect(takePendingManualWrapUpNotice(S1)).toBe(true);
+      expect(takePendingManualWrapUpNotice(S1)).toBe(false);
+    });
   });
 
   describe('regression: hidden busy tab', () => {
@@ -743,33 +857,34 @@ describe('FollowUpQueueService', () => {
       expect(submit.mock.calls[1][0].content).toBe('after the command');
     });
 
-    it('does not send an automatic hand-off whose confirmed stage is below the limit when the turn ends', async () => {
-      const handoff = TestBed.inject(SessionAutoHandoffService);
-      const queued = service.enqueue('tab-1', '/session-handoff')!;
-      handoff.claim(S1);
-      handoff.recordQueued(S1, queued);
-      const settled = jest.fn();
-      store.onSettled(queued.clientMessageId, settled);
-      // The turn ends and the queue reaches the command before any withdrawal.
-      patchTab('tab-1', { status: 'loaded', sessionBudget: { sessionId: S1, stage: 'handoff' } as TabState['sessionBudget'] });
-      await flush();
-      expect(send).not.toHaveBeenCalled();
-      expect(settled).toHaveBeenCalledWith('withdrawn');
-      expect(store.forTab('tab-1')).toHaveLength(0);
-      expect(handoff.entry(S1)).toBeNull();
-    });
-
-    it('sends an automatic hand-off whose confirmed stage is the limit', async () => {
-      const handoff = TestBed.inject(SessionAutoHandoffService);
-      const queued = service.enqueue('tab-1', '/session-handoff')!;
-      handoff.claim(S1);
-      handoff.recordQueued(S1, queued);
-      patchTab('tab-1', { status: 'loaded', sessionBudget: { sessionId: S1, stage: 'limit' } as TabState['sessionBudget'] });
-      await flush();
-      expect(send).toHaveBeenCalledWith('/session-handoff', { tabId: 'tab-1' });
+    it.each([
+      ['handoff', true, 'withdrawn'],
+      ['limit', false, 'withdrawn'],
+      ['limit', true, 'delivered'],
+    ] as const)('uses the confirmed %s stage and auto setting %s at advisory flush', async (stage, autoHandoff, outcome) => {
+      jest.useFakeTimers();
+      try {
+        const settled = jest.fn();
+        rpcCall.mockResolvedValue({ success: true, data: { state: 'quiet' } });
+        service.enqueueBudgetAdvisory({
+          tabId: 'tab-1', sessionId: S1, content: 'The session budget is advisory.',
+          automatic: true, isBlocked: () => false, onSettled: settled,
+        });
+        patchTab('tab-1', { status: 'loaded', sessionBudget: {
+          sessionId: S1, stage, autoHandoff,
+        } as TabState['sessionBudget'] });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sendBudgetAdvisory).toHaveBeenCalledTimes(outcome === 'delivered' ? 1 : 0);
+        expect(settled.mock.calls).toEqual([[outcome]]);
+        expect(store.forTab('tab-1')).toHaveLength(0);
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('fires for a HIDDEN tab from the status-only terminal copy', async () => {
+      rpcCall.mockResolvedValue({ success: true, data: { state: 'quiet' } });
       tiers.set('tab-1', 'hidden');
       const tree = createEmptyStreamingState();
       tree.currentMessageId = 'assistant-1';

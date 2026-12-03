@@ -1,4 +1,4 @@
-﻿import { signal, type WritableSignal } from '@angular/core';
+import { signal, type WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import { QueuedFollowUpStore, TabManagerService, TabWorkspacePartitionService, SessionTurnActivityStore } from '@ptah-extension/chat-state';
@@ -14,7 +14,7 @@ import { SessionHandoffSkillService, type HandoffSkillProbe } from './session-ha
 const TAB = 'tab-1';
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const OTHER_SESSION = SessionId.from('22222222-2222-4222-8222-222222222222');
-const COMMAND = '/session-handoff Ptah budget monitor requested a handoff because this session used 50.0M tokens.';
+const ADVISORY = 'Ptah budget monitor requested a handoff because this session used 50.0M tokens.';
 const BUDGET: SessionBudgetState = {
   sessionId: SESSION, stage: 'limit', unit: 'tokens', measure: 'tokens',
   used: 50_000_000, limit: 50_000_000, percent: 100, lowerBound: false,
@@ -93,16 +93,18 @@ describe('SessionAutoHandoffCoordinatorService', () => {
       if (probeGate) await probeGate;
       return 'available';
     });
-    send = jest.fn(async (content: string, options: { tabId: string }) => {
-      if (tab(options.tabId).status !== 'streaming') return { success: true };
+    send = jest.fn((request: Parameters<FollowUpQueueService['enqueueBudgetAdvisory']>[0]) => {
       const clientMessageId = `queued-${++nextId}`;
-      store.add({
-        clientMessageId, tabId: options.tabId, sessionId: SESSION,
-        content, isCommand: true, phase: 'held',
-      });
-      return { success: true, queued: { clientMessageId, tabId: options.tabId, sessionId: SESSION } };
+      const { tabId, sessionId, content, onSettled } = request;
+      const ref = { clientMessageId, tabId, sessionId };
+      store.add({ ...ref, content, isCommand: false, phase: 'held' });
+      store.onSettled(clientMessageId, (outcome) => onSettled(outcome === 'steered' ? 'delivered' : outcome));
+      if (tab(tabId).status !== 'streaming') {
+        void Promise.resolve().then(() => store.settle(clientMessageId, 'delivered'));
+      }
+      return ref;
     });
-    withdraw = jest.fn(async (ref: { clientMessageId: string }) => {
+    withdraw = jest.fn((ref: { clientMessageId: string }) => {
       store.settle(ref.clientMessageId, 'withdrawn');
       return true;
     });
@@ -120,10 +122,10 @@ describe('SessionAutoHandoffCoordinatorService', () => {
         findBackgroundTabs: (predicate: (t: TabState) => boolean) => background.filter(predicate),
       } },
       { provide: MessageDispatchService, useValue: {
-        sendOrQueueMessage: send, hasPendingPermissionForTab: () => permission(),
+        hasPendingPermissionForTab: () => permission(),
       } },
       { provide: SessionHandoffSkillService, useValue: { probe: () => probe() } },
-      { provide: FollowUpQueueService, useValue: { withdraw } },
+      { provide: FollowUpQueueService, useValue: { enqueueBudgetAdvisory: send, withdrawBudgetAdvisory: withdraw } },
       { provide: LoggingService, useValue: { info, warn: jest.fn() } },
       { provide: ClaudeRpcService, useValue: { call: statusCall } },
       { provide: ChatStore, useValue: { isCompactingForTab: () => compacting() } },
@@ -187,7 +189,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(probe).toHaveBeenCalledTimes(1);
     expect(claim).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(queued()?.content).toBe(COMMAND);
+    expect(queued()?.content).toMatch(/^Ptah budget monitor requested a handoff/);
   });
 
   it('remembers streaming when the limit budget arrives after the turn ends', async () => {
@@ -199,8 +201,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     patch(TAB, { sessionBudget: { ...BUDGET, revision: 13 } });
     await run();
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(COMMAND, { tabId: TAB });
-    expect(handoff.entry(SESSION)?.clientMessageId).toBeNull();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
   });
 
   it('gates an idle background partition until its session streams', async () => {
@@ -217,7 +218,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(probe).toHaveBeenCalledTimes(1);
     expect(claim).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(queued()?.content).toBe(COMMAND);
+    expect(queued()?.content).toMatch(/^Ptah budget monitor requested a handoff/);
   });
 
   it('fires after a background turn with no budget receives its first limit budget', async () => {
@@ -231,7 +232,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     patch(TAB, { sessionBudget: { ...BUDGET } });
     await run();
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(COMMAND, { tabId: TAB });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
   });
 
   it('retains streaming and loaded writes in one tick before a limit update', async () => {
@@ -242,7 +243,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     patch(TAB, { sessionBudget: { ...BUDGET } });
     await run();
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(COMMAND, { tabId: TAB });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
   });
 
   it('tracks activity recorded after an idle limit candidate was evaluated', async () => {
@@ -257,8 +258,8 @@ describe('SessionAutoHandoffCoordinatorService', () => {
   it('fires once for a hidden tab at its limit', async () => {
     startAfterTurn([makeTab('shown', { claudeSessionId: OTHER_SESSION, sessionBudget: null }), makeTab(TAB)]);
     await run();
-    expect(send).toHaveBeenCalledWith(COMMAND, { tabId: TAB });
-    expect(info).toHaveBeenCalledWith('[SessionAutoHandoff]', 'automatic hand-off fired', { sessionId: SESSION, tabId: TAB, delivery: 'sent' });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
+    expect(info).toHaveBeenCalledWith('[SessionAutoHandoff]', 'budget hand-off advisory delivered', { sessionId: SESSION, tabId: TAB });
     statusCall.mockResolvedValue({ success: true, data: { state: 'recorded', successorSessionId: null } });
     patch(TAB, { sessionBudget: { ...BUDGET, revision: 13 } });
     await run();
@@ -368,26 +369,24 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(handoff.entry(SESSION)).toBeNull();
   });
 
-  it('resends a direct delivered command after streaming ends with authoritative absent', async () => {
+  it('keeps one delivered advisory after streaming ends with authoritative absent', async () => {
     startAfterTurn([makeTab(TAB)]);
     await run();
-    expect(handoff.entry(SESSION)?.clientMessageId).toBeNull();
     patch(TAB, { status: 'streaming' });
     await run();
     patch(TAB, { status: 'loaded' });
     await run();
     await run();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('resends a direct command whose send already settled with authoritative absent', async () => {
-    send.mockResolvedValueOnce({ success: true, settled: true });
+  it('keeps one advisory when delivery has already settled and status is absent', async () => {
     startAfterTurn([makeTab(TAB)]);
     await run();
     await run();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
     await run();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it.each(['direct', 'queued'] as const)('sends once while a %s delivery has not started streaming, even after polling expires', async (delivery) => {
@@ -414,10 +413,12 @@ describe('SessionAutoHandoffCoordinatorService', () => {
       // Starting late must still wake reconciliation when this turn ends.
       patch(TAB, { status: 'streaming' });
       await flush();
+      statusCall.mockResolvedValue({ success: true, data: { state: 'recorded' } });
       patch(TAB, { status: 'loaded' });
       await flush();
       await flush();
-      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(handoff.entry(SESSION)?.state).toBe('recorded');
     } finally {
       jest.useRealTimers();
     }
@@ -444,6 +445,32 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     await run();
     expect(send).not.toHaveBeenCalled();
     expect(handoff.entry(SESSION)?.state).toBe(state === 'closeCompleted' ? 'completed' : 'recorded');
+  });
+
+  it('reconciles manual delivery and retains deferred status until the predecessor closes', async () => {
+    jest.useFakeTimers();
+    try {
+      start([makeTab(TAB, { sessionBudget: { ...BUDGET, autoHandoff: false } })]);
+      statusCall.mockResolvedValue({
+        success: true,
+        data: { state: 'closePending', retirementDeferred: 'live-work', retirementWorkCount: 2 },
+      });
+      handoff.recordManualDelivery(TAB, SESSION);
+      TestBed.tick();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(handoff.entry(SESSION)).toMatchObject({
+        state: 'recorded', retirementDeferred: 'live-work', retirementWorkCount: 2,
+      });
+
+      await jest.advanceTimersByTimeAsync(15 * 60_000);
+      statusCall.mockResolvedValue({ success: true, data: { state: 'closeCompleted' } });
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(handoff.entry(SESSION)?.state).toBe('completed');
+      expect(handoff.entry(SESSION)?.retirementDeferred).toBeUndefined();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('defers until compaction ends', async () => {
@@ -486,43 +513,34 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     }
   });
 
-  it('stops after five settled deliveries with authoritative absent status', async () => {
-    send.mockImplementation(async (_content: string, options: { tabId: string }) => {
-      const clientMessageId = `attempt-${++nextId}`;
-      store.add({ clientMessageId, tabId: options.tabId, sessionId: SESSION, content: COMMAND, isCommand: true, phase: 'held' });
-      return { success: true, queued: { clientMessageId, tabId: options.tabId, sessionId: SESSION } };
-    });
+  it('leaves one delivered advisory when repeated status checks find no handoff', async () => {
     startAfterTurn([makeTab(TAB)]);
     await run();
-    for (let attempt = 1; attempt <= 5; attempt++) {
-      expect(send).toHaveBeenCalledTimes(attempt);
-      store.settle(queued().clientMessageId, 'delivered');
-      await run();
-      patch(TAB, { status: 'streaming' });
-      await run();
-      patch(TAB, { status: 'loaded' });
-      await run();
-      await run();
+    const coordinator = TestBed.inject(SessionAutoHandoffCoordinatorService);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await coordinator['reconcile'](TAB, SESSION, 12);
     }
-    expect(handoff.entry(SESSION)?.state).toBe('failed');
-    expect(send).toHaveBeenCalledTimes(5);
+    expect(handoff.entry(SESSION)?.state).toBe('delivered');
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('fires for a background workspace partition', async () => {
     startAfterTurn([makeTab('shown', { claudeSessionId: OTHER_SESSION, sessionBudget: null })], [makeTab(TAB)]);
     await run();
-    expect(send).toHaveBeenCalledWith(COMMAND, { tabId: TAB });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
   });
 
-  it('holds the slash hand-off behind a running turn until delivery', async () => {
+  it('holds the advisory behind a running turn until delivery', async () => {
     startAfterTurn([makeTab(TAB, {
       status: 'streaming',
       sessionBudget: { ...BUDGET },
       liveBudgetStage: 'limit',
     })]);
     await run();
-    expect(queued()?.content).toBe(COMMAND);
+    expect(queued()?.content).toMatch(/^Ptah budget monitor requested a handoff/);
     expect(queued()?.phase).toBe('held');
+    expect(queued()?.content).toContain('Finish your current task or milestone');
+    expect(queued()?.content).toContain('Leave this session open');
     expect(handoff.entry(SESSION)?.queued?.clientMessageId).toBe(queued()?.clientMessageId);
     store.settle(queued().clientMessageId, 'delivered');
     await run();
@@ -548,19 +566,15 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['withdrawn', 'failed'] as const)(
-    'releases a queued claim on %s and retries after the gate',
-    async (outcome) => {
-      startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
-      await run();
-      store.settle(queued().clientMessageId, outcome);
-      expect(handoff.entry(SESSION)).toBeNull();
-      now += 5_001;
-      patch(TAB, { sessionBudget: { ...BUDGET, revision: 13 } });
-      await run();
-      expect(send).toHaveBeenCalledTimes(2);
-    },
-  );
+  it('releases a withdrawn claim so a qualifying session can queue again', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
+    await run();
+    store.settle(queued().clientMessageId, 'withdrawn');
+    expect(handoff.entry(SESSION)).toBeNull();
+    patch(TAB, { sessionBudget: { ...BUDGET, revision: 13 } });
+    await run();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
 
   it('keeps a cancelled claim after withdrawal', async () => {
     startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
@@ -631,15 +645,15 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('releases a failed send claim and retries after its gate', async () => {
-    send.mockResolvedValueOnce({ success: false, error: 'offline' });
-    startAfterTurn([makeTab(TAB)]);
+  it('keeps a failed submission available for explicit retry without sending twice', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
     await run();
-    expect(handoff.entry(SESSION)).toBeNull();
+    store.settle(queued().clientMessageId, 'failed');
+    expect(handoff.entry(SESSION)?.state).toBe('failed');
     now += 5_001;
     patch(TAB, { sessionBudget: { ...BUDGET, revision: 13 } });
     await run();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('does not send into a replaced session after an in-flight probe', async () => {
@@ -661,7 +675,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     active.set([makeTab(TAB), other]);
     release();
     await run();
-    expect(send).toHaveBeenCalledWith(COMMAND, { tabId: TAB });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
   });
 
   it('does not add a second hand-off after manual wrap-up', async () => {

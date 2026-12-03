@@ -141,10 +141,14 @@
           [wrapUpSent]="budgetWrapUpSent()"
           [handoffLabel]="budgetHandoffLabel()"
           [autoHandoffQueued]="budgetAutoHandoffQueued()"
+          [manualWrapUpQueued]="budgetManualWrapUpQueued()"
+          [advisoryWait]="budgetAdvisoryWait()"
+          [handoffNotice]="budgetHandoffNotice()"
           (wrapUp)="onBudgetWrapUp()"
           (retryHandoff)="onBudgetRetryHandoff()"
           (dismiss)="onBudgetDismiss()"
           (cancelAutoHandoff)="onBudgetCancelAutoHandoff()"
+          (cancelManualWrapUp)="onBudgetCancelManualWrapUp()"
         />
       }
 

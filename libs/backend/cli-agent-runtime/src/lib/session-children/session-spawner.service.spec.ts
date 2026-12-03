@@ -164,7 +164,7 @@ export function makeHarness(
     claimHeldPeerMessages: jest.fn().mockReturnValue([]),
     interruptCurrentTurn: jest.fn().mockResolvedValue(true),
     // A parent-stop interrupt ends the session, as the Codex adapter now does.
-    interruptSession: jest.fn(async (id: string) => {
+    interruptSession: jest.fn(async (id: string, _cause?: string) => {
       active.delete(id);
     }),
     endSession: jest.fn((id: string) => {
@@ -257,15 +257,23 @@ export function makeHarness(
   const lifecycleIds = new Map<string, string | null>([[PARENT, PARENT_SDK]]);
   /** The parent record's live level; what the autopilot toggle rewrites. */
   const parentLevel: { value: PermissionLevel } = { value: 'yolo' };
+  const readLiveWork = jest.fn<readonly string[] | undefined, []>(() => []);
   const lifecycle = {
     find: jest.fn((id: string) =>
-      lifecycleIds.has(id)
+      lifecycleIds.has(id) || (active.has(id) && registry.isChild(id))
         ? {
-            realSessionId: lifecycleIds.get(id),
+            realSessionId: lifecycleIds.get(id) ?? registry.get(id)?.sdkSessionId ?? null,
             permissionLevel: parentLevel.value,
+            token: id,
+            query: {},
+            activityHold: { readLiveWork },
           }
         : undefined,
     ),
+    endSessionIfTokenMatches: jest.fn(async (id: string, _token: string, cause: string) => {
+      await adapter.interruptSession(id, cause);
+      return true;
+    }),
   };
   const phases = new Map<string, SessionTurnPhase>();
   /** Turn-state revision per session; the spawner's settle dedupe key. */
@@ -363,7 +371,8 @@ export function makeHarness(
       options.memoryProbe ?? ampleFreeMemory,
       options.globalStoragePath ? { globalStoragePath: options.globalStoragePath } : null,
     );
-  const spawner = build();
+  const scope = containerWith(host);
+  const spawner = build({ container: scope });
   const request = (
     overrides: Partial<SessionChildStartRequest> = {},
   ): SessionChildStartRequest => ({
@@ -411,6 +420,7 @@ export function makeHarness(
   }
   return {
     spawner,
+    scope,
     build,
     containerWith,
     registry,
@@ -430,6 +440,7 @@ export function makeHarness(
     lanes,
     agents,
     lifecycle,
+    readLiveWork,
     lifecycleIds,
     parentLevel,
     phases,
@@ -3912,6 +3923,9 @@ describe('SessionSpawnerService — after ptah_session_handoff', () => {
     const caller = {
       tabId: PARENT,
       realSessionId: PARENT_SDK,
+      token: 'parent-query',
+      query: {},
+      activityHold: { readLiveWork: () => [] },
       config: { projectPath: dir, workspaceId: dir, sessionName: 'Parent' },
       permissionLevel: 'ask',
       currentModel: '',
@@ -3933,7 +3947,7 @@ describe('SessionSpawnerService — after ptah_session_handoff', () => {
       } as never,
       { getWorkspaceFolders: () => [dir] } as never,
       { appendLine: jest.fn() } as never,
-      { adoptLanes: () => [], settleLaneAdoption: jest.fn() } as never,
+      { listTrackedAgents: () => [], adoptLanes: () => [], settleLaneAdoption: jest.fn() } as never,
       h.adapter as never,
       h.containerWith(handoffHost),
       h.mcpStatus as never,

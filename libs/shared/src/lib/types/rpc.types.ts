@@ -1392,6 +1392,18 @@ export interface RpcMethodRegistry
         | 'closeCompleted'
         | 'unavailable';
       successorSessionId: string | null;
+      retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+      retirementWorkCount?: number;
+    };
+  };
+  'session:handoffWorkStatus': {
+    params: { sessionId: string; tabId: string };
+    result: {
+      state: 'quiet' | 'busy' | 'unknown';
+      work?: ReadonlyArray<{
+        kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
+        ids: readonly string[];
+      }>;
     };
   };
   'session:handoffCloseResult': {
@@ -3870,6 +3882,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'session:getOrganization': true,
   'session:handoffChain': true,
   'session:handoffStatus': true,
+  'session:handoffWorkStatus': true,
   'session:handoffCloseResult': true,
   'session:linkTask': true,
   'session:unlinkTask': true,

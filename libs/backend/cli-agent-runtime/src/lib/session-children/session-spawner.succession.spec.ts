@@ -1,5 +1,6 @@
 import { denySessionSpawnerHandoffAccess } from './__fixtures__/session-spawner-fs-access';
-import { SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
+import { PLATFORM_TOKENS, type LiveChatSessionResolver } from '@ptah-extension/platform-core';
 import { makeHarness, PARENT } from './session-spawner.service.spec';
 
 // The spawner looks for the handoff file with real file I/O, which fake timers
@@ -20,6 +21,63 @@ const requestHandoff = (
 });
 
 describe('SessionSpawnerService succession', () => {
+  it('hands off a provider-native child through its bound runtime', async () => {
+    const closer = { close: jest.fn().mockResolvedValue({ kind: 'closed' }) };
+    const h = makeHarness({ closer });
+    const child = await h.startChild();
+    const id = child.childSessionId;
+    const nativeId = '11111111-aaaa-4bbb-8ccc-222222222222';
+    const resolver: LiveChatSessionResolver = {
+      resolve: () => ({
+        kind: 'resolved',
+        session: { runtime: 'codex-app-server', sessionId: nativeId, tabId: id },
+      }),
+    };
+    const closeSession = jest.fn().mockResolvedValue(undefined);
+    h.scope.registerInstance(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, resolver);
+    h.scope.registerInstance(SDK_TOKENS.CODEX_CHAT_ADAPTER, { closeSession });
+    h.readLiveWork.mockReturnValue(undefined);
+
+    const result = await requestHandoff(h, id);
+    if (!result.ok) throw new Error('handoff should start');
+    h.phases.set(id, 'idle');
+    expect(h.spawner.retireAcknowledgedPredecessor(result.successor.childSessionId)).toBe('retired');
+    await flush();
+    expect(closeSession).toHaveBeenCalledWith(nativeId);
+    expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(closer.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses live SDK work in a child handoff and rechecks work at retirement', async () => {
+    const closer = { close: jest.fn().mockResolvedValue({ kind: 'closed' }) };
+    const h = makeHarness({ closer });
+    const child = await h.startChild();
+    const id = child.childSessionId;
+    h.readLiveWork.mockReturnValue(['child-agent']);
+    expect(await requestHandoff(h, id)).toMatchObject({
+      ok: false,
+      refusal: 'live-work',
+      detail: expect.stringContaining('child-agent'),
+    });
+    expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+    expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+
+    h.readLiveWork.mockReturnValue([]);
+    const result = await requestHandoff(h, id);
+    if (!result.ok) throw new Error('handoff should start');
+    h.phases.set(id, 'idle');
+    h.readLiveWork.mockReturnValue(['child-shell']);
+    expect(h.spawner.retireAcknowledgedPredecessor(result.successor.childSessionId)).toBe('awaiting-work');
+    expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(closer.close).not.toHaveBeenCalled();
+
+    h.readLiveWork.mockReturnValue([]);
+    jest.advanceTimersByTime(1_000);
+    await flush();
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(id, 'parent-stop');
+    expect(closer.close).toHaveBeenCalledTimes(1);
+  });
+
   it('closes only the retired predecessor after stop resolves', async () => {
     const closer = { close: jest.fn().mockResolvedValue({ kind: 'closed' }) };
     const h = makeHarness({

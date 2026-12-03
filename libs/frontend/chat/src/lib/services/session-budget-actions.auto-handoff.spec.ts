@@ -24,6 +24,7 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   let autoHandoff: SessionAutoHandoffService;
   let store: QueuedFollowUpStore;
   let withdraw: jest.Mock;
+  let enqueue: jest.Mock;
   const ref = { clientMessageId: 'auto-1', tabId: TAB, sessionId: SESSION };
 
   const connect = (target: SessionBudgetActionsService) => target.connect({
@@ -42,12 +43,15 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   };
 
   beforeEach(() => {
-    withdraw = jest.fn().mockImplementation(async (queued) =>
+    withdraw = jest.fn().mockImplementation((queued) =>
       store.settle(queued.clientMessageId, 'withdrawn') !== null);
+    enqueue = jest.fn().mockReturnValue(ref);
     TestBed.configureTestingModule({ providers: [
       SessionBudgetActionsService, SessionAutoHandoffService, QueuedFollowUpStore,
-      { provide: FollowUpQueueService, useValue: { withdraw } },
-      { provide: ChatStore, useValue: { sendOrQueueMessage: jest.fn(), isCompactingForTab: () => false } },
+      { provide: FollowUpQueueService, useValue: {
+        withdrawBudgetAdvisory: withdraw, enqueueBudgetAdvisory: enqueue, budgetAdvisoryWait: () => null,
+      } },
+      { provide: ChatStore, useValue: { isCompactingForTab: () => false } },
       { provide: SessionHandoffSkillService, useValue: { probe: jest.fn() } },
       { provide: ActionBannerService, useValue: { showError: jest.fn() } },
     ] });
@@ -69,6 +73,7 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     expect(second.autoHandoffQueued()).toBe(true);
     expect(service.wrapUpSent()).toBe(true);
     store.settle(ref.clientMessageId, 'delivered');
+    autoHandoff.transition(SESSION, 'delivered');
     expect(service.autoHandoffQueued()).toBe(false);
     expect(second.autoHandoffQueued()).toBe(false);
     expect(service.wrapUpSent()).toBe(true);
@@ -86,12 +91,13 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     expect(autoHandoff.claim(SESSION)).toBe(true);
     autoHandoff.transition(SESSION, 'pending', true);
     expect(service.wrapUpSent()).toBe(false);
-    const send = TestBed.inject(ChatStore).sendOrQueueMessage as jest.Mock;
-    send.mockResolvedValue({ success: true });
     const probe = TestBed.inject(SessionHandoffSkillService).probe as jest.Mock;
     probe.mockResolvedValue('available');
     await service.sendWrapUp();
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ automatic: false, tabId: TAB }));
+    expect(enqueue.mock.calls[0][0].content).toMatch(/^Ptah budget monitor/);
+    expect(enqueue.mock.calls[0][0].content).toContain('Finish your current task or milestone');
     expect(autoHandoff.entry(SESSION)).toBeNull();
     expect(autoHandoff.isManuallyWrappedUp(SESSION)).toBe(true);
   });
@@ -100,7 +106,7 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     seed();
     const user = queue('user-1', COMMAND);
     await service.cancelAutoHandoff();
-    expect(withdraw).toHaveBeenCalledWith(ref, { restore: false });
+    expect(withdraw).toHaveBeenCalledWith(ref);
     expect(store.get(ref.clientMessageId)).toBeNull();
     expect(store.get(user.clientMessageId)?.content).toBe(COMMAND);
     expect(service.autoHandoffQueued()).toBe(false);
@@ -117,11 +123,11 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     expect(TestBed.inject(ActionBannerService).showError).not.toHaveBeenCalled();
   });
 
-  it('reverts Cancel when a turn has already claimed the item', async () => {
+  it('keeps the pending state when cancellation races submission', async () => {
     seed();
-    withdraw.mockResolvedValueOnce(false);
+    withdraw.mockReturnValueOnce(false);
     await service.cancelAutoHandoff();
-    expect(autoHandoff.entry(SESSION)?.state).toBe('delivered');
+    expect(autoHandoff.entry(SESSION)?.state).toBe('pending');
     expect(service.autoHandoffQueued()).toBe(true);
     expect(service.wrapUpSent()).toBe(true);
   });

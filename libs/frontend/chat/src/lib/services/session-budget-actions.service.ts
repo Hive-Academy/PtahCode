@@ -1,6 +1,5 @@
 import { DestroyRef, Injectable, computed, effect, inject, signal, type Signal } from '@angular/core';
 import type { SessionStatus } from '@ptah-extension/chat-types';
-import { QueuedFollowUpStore } from '@ptah-extension/chat-state';
 import type {
   SessionBudgetStage,
   SessionBudgetState,
@@ -8,11 +7,15 @@ import type {
 import { displayBudgetStage } from '../components/molecules/notifications/session-budget-format';
 import { ActionBannerService } from './action-banner.service';
 import { ChatStore } from './chat.store';
-import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import {
+  FollowUpQueueService,
+  rememberPendingManualWrapUp,
+  takePendingManualWrapUpNotice,
+} from './chat-store/follow-up-queue.service';
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
 import { SessionHandoffSkillService } from './session-handoff-skill.service';
 import {
-  buildHandoffCommand,
+  buildHandoffAdvisory,
   buildWrapUpPrompt,
 } from './session-handoff-prompts';
 
@@ -41,12 +44,8 @@ const NO_VIEW: SessionBudgetView = {
 /**
  * State behind the session budget banner: the stage to display, the stage the
  * user dismissed per session, and the "Wrap up & hand off" button, which sends
- * one normal chat message through the composer's send path (so a running turn
- * queues it like any typed message). The agent does the rest.
- *
- * That message is the `/session-handoff` slash command when the workspace has
- * the `session-handoff` skill, which opens the continuation session itself;
- * otherwise it is the inline wrap-up prompt (see `session-handoff-prompts.ts`).
+ * one advisory turn once the session is quiet. The inline fallback includes
+ * paste-in handoff instructions when the skill is unavailable.
  *
  * The AUTOMATIC hand-off no longer lives here: this service is provided by the
  * chat view, so it sees only the SHOWN tab and only while its banner shows —
@@ -67,11 +66,11 @@ export class SessionBudgetActionsService {
   private readonly chatStore = inject(ChatStore);
   private readonly autoHandoff = inject(SessionAutoHandoffService);
   private readonly handoffSkill = inject(SessionHandoffSkillService);
-  private readonly followUpStore = inject(QueuedFollowUpStore);
   private readonly followUps = inject(FollowUpQueueService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly deferred = signal<{ tabId: string; sessionId: string } | null>(null);
   private deferralTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly lostWrapUp = signal<string | null>(null);
 
   private readonly view = signal<SessionBudgetView>(NO_VIEW);
 
@@ -119,14 +118,34 @@ export class SessionBudgetActionsService {
   });
 
   /**
-   * True while the shown session's automatic hand-off is queued and not yet
-   * sent (held by the renderer or by the backend queue), matched by identity.
+   * True while the shown session has a deferred automatic advisory.
    */
   readonly autoHandoffQueued = computed(() => {
     const sessionId = this.budget()?.sessionId;
     const entry = sessionId ? this.autoHandoff.entry(sessionId) : null;
-    if (!entry || (entry.state !== 'pending' && entry.state !== 'delivered') || !entry.queued) return false;
-    return this.followUpStore.isPending(entry.queued.clientMessageId);
+    return entry?.state === 'pending' && entry.queued !== null;
+  });
+
+  readonly advisoryWait = computed(() => {
+    const sessionId = this.budget()?.sessionId;
+    if (!sessionId) return null;
+    if (this.deferred()?.sessionId === sessionId) return 'Waiting for compaction to finish';
+    return this.followUps.budgetAdvisoryWait(sessionId);
+  });
+
+  readonly manualWrapUpQueued = computed(() => !!this.advisoryWait() && !this.autoHandoffQueued());
+
+  readonly handoffNotice = computed(() => {
+    const sessionId = this.budget()?.sessionId;
+    if (!sessionId) return null;
+    const entry = this.autoHandoff.entry(sessionId);
+    const count = entry?.retirementWorkCount ?? 0;
+    if (entry?.retirementDeferred === 'live-work' && count > 0) {
+      return `Previous session stays open until ${count} ${count === 1 ? 'task finishes' : 'tasks finish'}`;
+    }
+    if (entry?.retirementDeferred === 'turn-in-flight') return 'Previous session stays open until its current turn finishes';
+    if (entry?.retirementDeferred) return 'Previous session stays open while its work status is unavailable';
+    return this.lostWrapUp() === sessionId ? 'The wrap-up request was not sent before reload.' : null;
   });
 
   /** True once the wrap-up prompt was sent (or auto-queued) for the shown session. */
@@ -138,6 +157,7 @@ export class SessionBudgetActionsService {
       : ['pending', 'delivered', 'recorded', 'completed'].includes(entry?.state ?? '');
     return (
       (!!sessionId && this.wrapUpSessions().has(sessionId)) ||
+      this.manualWrapUpQueued() ||
       this.autoHandoffQueued() ||
       autoSent
     );
@@ -154,13 +174,21 @@ export class SessionBudgetActionsService {
 
   constructor() {
     effect(() => {
+      if (!this.view().bannerVisible()) return;
+      const sessionId = this.budget()?.sessionId;
+      if (sessionId && !this.autoHandoff.isManuallyWrappedUp(sessionId) &&
+          takePendingManualWrapUpNotice(sessionId)) this.lostWrapUp.set(sessionId);
+    });
+    effect(() => {
       const intent = this.deferred();
       if (!intent) return;
       const compacting = this.chatStore.isCompactingForTab(intent.tabId);
       if (!this.stillTargets(intent.tabId, intent.sessionId)) {
+        rememberPendingManualWrapUp(intent.sessionId, false);
         this.setWrapUpSent(intent.sessionId, false);
         this.clearDeferred();
       } else if (!compacting) {
+        rememberPendingManualWrapUp(intent.sessionId, false);
         this.clearDeferred();
         this.setWrapUpSent(intent.sessionId, false);
         void this.requestWrapUp();
@@ -189,10 +217,12 @@ export class SessionBudgetActionsService {
   private deferManual(tabId: string, sessionId: string): void {
     if (this.deferred()?.tabId === tabId && this.deferred()?.sessionId === sessionId) return;
     this.clearDeferred();
+    rememberPendingManualWrapUp(sessionId, true);
     this.setWrapUpSent(sessionId, true);
     this.deferred.set({ tabId, sessionId });
     this.deferralTimer = setTimeout(() => {
       if (!this.chatStore.isCompactingForTab(tabId)) return;
+      rememberPendingManualWrapUp(sessionId, false);
       this.clearDeferred();
       this.setWrapUpSent(sessionId, false);
       this.autoHandoff.claim(sessionId);
@@ -207,23 +237,30 @@ export class SessionBudgetActionsService {
 
   /**
    * Cancel the shown session's queued automatic hand-off: withdraw exactly
-   * that command (the rest of the queue stays) and never fire it again for
+   * that advisory (the rest of the queue stays) and never fire it again for
    * the session. The button becomes available again. Nothing changes when a
    * turn already took it.
    */
-  async cancelAutoHandoff(): Promise<void> {
+  cancelAutoHandoff(): void {
     const sessionId = this.budget()?.sessionId;
     if (!sessionId || !this.autoHandoffQueued()) return;
     const queued = this.autoHandoff.entry(sessionId)?.queued;
     if (!queued) return;
-    // Marked first: the withdrawn outcome must not schedule a retry.
+    if (!this.followUps.withdrawBudgetAdvisory(queued)) return;
     this.autoHandoff.cancel(sessionId);
-    if (!(await this.followUps.withdraw(queued, { restore: false }))) {
-      // Already claimed by a turn (or mid-submission): it fired after all.
-      this.autoHandoff.revertCancel(sessionId);
+    this.setWrapUpSent(sessionId, false);
+  }
+
+  cancelManualWrapUp(): void {
+    const sessionId = this.budget()?.sessionId;
+    if (!sessionId) return;
+    if (this.deferred()?.sessionId === sessionId) {
+      rememberPendingManualWrapUp(sessionId, false);
+      this.clearDeferred();
+      this.setWrapUpSent(sessionId, false);
       return;
     }
-    this.setWrapUpSent(sessionId, false);
+    this.followUps.withdrawManualBudgetAdvisory(sessionId);
   }
 
   /** Hide the banner for the shown session until its stage rises. */
@@ -238,24 +275,7 @@ export class SessionBudgetActionsService {
     });
   }
 
-  /**
-   * "Wrap up & hand off": send the `/session-handoff` command when the
-   * `session-handoff` skill is available, else the inline wrap-up prompt, as
-   * a normal message through `ChatStore.sendOrQueueMessage`, the composer's
-   * send path. The button is disabled before the skill probe, so a second
-   * click during it sends nothing. A failed send re-enables the button; a
-   * thrown error is also shown.
-   *
-   * The session is marked in {@link SessionAutoHandoffService} while the
-   * wrap-up is out, so the automatic trigger (the root coordinator) never
-   * adds a second hand-off to it. A send that fails or never reaches the
-   * captured tab clears the mark again.
-   *
-   * During a turn the slash command waits as its own queued item, sent when
-   * the turn and everything queued before it are done. The button stays
-   * disabled meanwhile; if the command is withdrawn or fails, it is enabled
-   * again with a notice.
-   */
+  /** Request a wrap-up advisory for the displayed session. */
   sendWrapUp(): Promise<void> {
     return this.requestWrapUp();
   }
@@ -270,6 +290,7 @@ export class SessionBudgetActionsService {
     const budget = this.budget();
     const sessionId = budget?.sessionId;
     if (!tabId || !sessionId || this.wrapUpSent()) return;
+    this.lostWrapUp.set(null);
     if (this.chatStore.isCompactingForTab(tabId)) {
       this.deferManual(tabId, sessionId);
       return;
@@ -294,26 +315,31 @@ export class SessionBudgetActionsService {
       }
       const prompt =
         probe === 'available'
-          ? buildHandoffCommand(budget)
+          ? buildHandoffAdvisory(budget)
           : buildWrapUpPrompt(budget);
-      const outcome = await this.chatStore.sendOrQueueMessage(prompt, {
+      const queued = this.followUps.enqueueBudgetAdvisory({
         tabId,
+        sessionId,
+        content: prompt,
+        automatic: false,
+        isBlocked: () => this.chatStore.isCompactingForTab(tabId),
+        onSettled: (result) => {
+          if (result === 'delivered') {
+            this.autoHandoff.recordManualDelivery(tabId, sessionId);
+            return;
+          }
+          this.setWrapUpSent(sessionId, false);
+          if (result === 'failed') {
+            // A failed response may have followed admission. Leave retrying
+            // to the user rather than scheduling another automatic advisory.
+            this.autoHandoff.markManualWrapUp(sessionId);
+            this.actionBanner.showError('Could not confirm the wrap-up request. Check the transcript before retrying.', tabId);
+          } else {
+            this.actionBanner.showError('The wrap-up request was withdrawn before it ran.', tabId);
+          }
+        },
       });
-      // The send path already shows its own failure notice in the transcript.
-      if (!outcome?.success) {
-        this.setWrapUpSent(sessionId, false);
-        return;
-      }
-      const queued = outcome.queued;
-      if (!queued) return;
-      this.followUpStore.onSettled(queued.clientMessageId, (result) => {
-        if (result === 'delivered' || result === 'steered') return;
-        this.setWrapUpSent(sessionId, false);
-        this.actionBanner.showError(
-          'The wrap-up request was not sent: it was stopped or failed before it ran.',
-          tabId,
-        );
-      });
+      if (!queued) this.setWrapUpSent(sessionId, false);
     } catch (error: unknown) {
       this.setWrapUpSent(sessionId, false);
       this.actionBanner.showError(

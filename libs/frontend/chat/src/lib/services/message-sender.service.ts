@@ -128,6 +128,8 @@ export interface SendOutcome {
    * transcript; the dispatcher queues the message instead.
    */
   turnInFlight?: boolean;
+  /** A deferred budget advisory left the transcript untouched. */
+  advisoryDeferred?: boolean;
 }
 
 /**
@@ -954,6 +956,20 @@ export class MessageSenderService {
     });
   }
 
+  sendBudgetAdvisory(
+    content: string,
+    tabId: string,
+    sessionId: SessionId,
+    checkBudgetAdvisory: () => Promise<boolean>,
+  ): Promise<SendOutcome> {
+    return this.runContinueConversation(
+      this.validator.sanitize(content),
+      sessionId,
+      { tabId, idleOnly: true, checkBudgetAdvisory },
+      undefined,
+    );
+  }
+
   /**
    * Body of `continueConversation`. The caller resolves the `AbortSignal`
    * (or `undefined`) and passes it in, keeping the abort-wiring policy out of
@@ -963,7 +979,11 @@ export class MessageSenderService {
     content: string,
     sessionId: SessionId,
     options:
-      | (SendMessageOptions & { ownerToken?: string; idleOnly?: boolean })
+      | (SendMessageOptions & {
+          ownerToken?: string;
+          idleOnly?: boolean;
+          checkBudgetAdvisory?: () => Promise<boolean>;
+        })
       | undefined,
     abortSignal: AbortSignal | undefined,
   ): Promise<SendOutcome> {
@@ -1022,6 +1042,7 @@ export class MessageSenderService {
         );
 
         if (!validationResult.exists) {
+          if (options?.checkBudgetAdvisory) return { success: false, advisoryDeferred: true };
           console.warn(
             `[MessageSender] Session ${sessionId} file not found on disk - starting new session instead`,
             { sessionId },
@@ -1036,10 +1057,23 @@ export class MessageSenderService {
       }
 
       if (!activeTabId) {
+        if (options?.checkBudgetAdvisory) return { success: false, advisoryDeferred: true };
         console.warn(
           '[MessageSender] No active tab for continuing conversation — starting new',
         );
         return this.startNewConversation(content, options);
+      }
+
+      // The advisory can spend time resolving the workspace and validating the
+      // transcript. Recheck ownership and work before writing the bubble or
+      // replacing the tab's abort controller.
+      if (options?.checkBudgetAdvisory) {
+        if (!(await options.checkBudgetAdvisory()) ||
+            this.carryOver.isPending(activeTabId) || this.isHeld(options) ||
+            this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab.claudeSessionId !== sessionId) {
+          return { success: false, advisoryDeferred: true };
+        }
+        abortSignal = this.wireAbortDispatch(activeTabId);
       }
 
       // Workspace-aware (TASK_2026_382 W4). `setMessages` below writes the

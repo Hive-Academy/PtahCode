@@ -78,9 +78,15 @@ function makeHarness(storage?: IStateStorage) {
     },
   );
   const records = new Map<string, FakeRecord>();
+  const readLiveWork = jest.fn<readonly string[] | undefined, []>(() => []);
   const addRecord = (record: FakeRecord) => {
-    records.set(record.tabId, record);
-    if (record.realSessionId) records.set(record.realSessionId, record);
+    const live = Object.assign(record, {
+      token: `query-${records.size}`,
+      query: {},
+      activityHold: { readLiveWork },
+    });
+    records.set(record.tabId, live);
+    if (record.realSessionId) records.set(record.realSessionId, live);
   };
   addRecord({
     tabId: CALLER,
@@ -93,9 +99,14 @@ function makeHarness(storage?: IStateStorage) {
     permissionLevel: 'yolo',
     currentModel: 'claude-sonnet-4-5',
   });
+  const endSession = jest.fn<Promise<void>, [string, string]>(async () => undefined);
   const lifecycle = {
     find: jest.fn((id: string) => records.get(id)),
-    endSession: jest.fn(async () => undefined),
+    endSession,
+    endSessionIfTokenMatches: jest.fn(async (id: string, _token: string, cause: string) => {
+      await endSession(id, cause);
+      return true;
+    }),
   };
   const turnState = { forceIdle: jest.fn() };
   const stopLogger = { error: jest.fn(), warn: jest.fn(), info: jest.fn() };
@@ -161,6 +172,7 @@ function makeHarness(storage?: IStateStorage) {
     get: jest.fn((id: string | undefined) => links.get(id)),
   };
   const agents = {
+    listTrackedAgents: jest.fn<Array<{ agentId: string; status: string; parentSessionId: string }>, []>(() => []),
     adoptLanes: jest.fn(
       (_from: readonly string[], _to: string): string[] => [],
     ),
@@ -259,6 +271,7 @@ function makeHarness(storage?: IStateStorage) {
     build,
     containerWith,
     request,
+    readLiveWork,
     host,
     records,
     addRecord,
@@ -1652,6 +1665,145 @@ describe('SessionHandoffService', () => {
   describe('kept-handoff stop and chain bind (TASK_2026_876)', () => {
     const SUCCESSOR_SDK = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
     const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+    async function acknowledgeAfterFlush(h: ReturnType<typeof makeHarness>, successorId: string) {
+      h.service.onCallerTurnFlushed({ tabId: CALLER, sessionId: CALLER_SDK });
+      return h.service.acknowledge({
+        callerSessionId: successorId,
+        predecessorSessionId: CALLER,
+        handoffPath,
+      });
+    }
+
+    it.each([
+      { work: ['sdk-agent-1'], detail: '1 subagents/tasks are still running (sdk-agent-1)' },
+      { work: undefined, detail: 'could not check whether subagents or tasks are still running' },
+    ])('refuses and can retry when admission work is $work', async ({ work, detail }) => {
+      const h = makeHarness();
+      h.readLiveWork.mockReturnValue(work);
+      const refused = await h.service.handoff(h.request());
+      expect(refused).toEqual({
+        ok: false,
+        refusal: 'live-work',
+        detail: expect.stringContaining(detail),
+      });
+      expect(refused).toMatchObject({ detail: expect.stringContaining(
+        'call ptah_session_handoff again. Nothing was closed.',
+      ) });
+      expect(h.host.startHandoffSession).not.toHaveBeenCalled();
+      expect(h.lifecycle.endSession).not.toHaveBeenCalled();
+      expect(h.closer.close).not.toHaveBeenCalled();
+      expect(await h.ackStore.findByPredecessor(CALLER)).toBeUndefined();
+      h.readLiveWork.mockReturnValue([]);
+      expect(await h.service.handoff(h.request())).toMatchObject({ ok: true });
+    });
+
+    it('retries adoption and waits for an unadopted lane to settle', async () => {
+      const h = makeHarness();
+      const lane = { agentId: 'lane-live', status: 'starting', parentSessionId: CALLER_SDK };
+      h.agents.listTrackedAgents.mockReturnValue([lane]);
+      h.agents.adoptLanes.mockImplementation(() => { throw new Error('adoption failed'); });
+      const result = await h.service.handoff(h.request());
+      if (!result.ok) throw new Error('handoff should start');
+      expect(result.adoptedLanes).toEqual([]);
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+        status: 'retryable-failure',
+        reason: expect.stringContaining('live-work'),
+      });
+      expect(h.agents.adoptLanes).toHaveBeenCalledTimes(2);
+      expect(h.lifecycle.endSession).not.toHaveBeenCalled();
+      expect(h.closer.close).not.toHaveBeenCalled();
+      lane.status = 'completed';
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'closed' });
+      expect(h.lifecycle.endSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks again after the provisional acknowledgement write and before starting the successor', async () => {
+      const h = makeHarness();
+      h.agents.adoptLanes.mockReturnValue(['provisional-lane']);
+      const record = h.ackStore.record.bind(h.ackStore);
+      jest.spyOn(h.ackStore, 'record').mockImplementationOnce(async (entry) => {
+        await record(entry);
+        h.readLiveWork.mockReturnValue(['late-sdk-task']);
+      });
+      expect(await h.service.handoff(h.request())).toMatchObject({
+        ok: false, refusal: 'live-work', detail: expect.stringContaining('late-sdk-task'),
+      });
+      expect(h.host.startHandoffSession).not.toHaveBeenCalled();
+      expect(h.agents.settleLaneAdoption).toHaveBeenCalledWith(['provisional-lane'], 'reverted');
+      expect(await h.ackStore.findByPredecessor(CALLER)).toBeUndefined();
+    });
+
+    it('checks late SDK work and publishes and logs the deferred retirement', async () => {
+      const h = makeHarness();
+      const result = await h.service.handoff(h.request());
+      if (!result.ok) throw new Error('handoff should start');
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        h.readLiveWork.mockReturnValue(['sdk-shell-1']);
+        expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'retryable-failure' });
+        expect(await h.service.status({ tabId: CALLER, sessionId: CALLER_SDK, workspaceRoot: root }))
+          .toMatchObject({ state: 'closePending', retirementDeferred: 'live-work', retirementWorkCount: 1 });
+        expect(h.lines).toContainEqual(expect.stringContaining(JSON.stringify({
+          event: 'retirement-deferred',
+          predecessorTabId: CALLER,
+          predecessorSessionId: CALLER_SDK,
+          successorTabId: result.tabId,
+          reason: 'live-work',
+          workIds: ['sdk-shell-1'],
+        })));
+        expect(h.lifecycle.endSession).not.toHaveBeenCalled();
+        expect(h.closer.close).not.toHaveBeenCalled();
+        const closed = new Promise<void>((resolveClose) => {
+          h.closer.close.mockImplementationOnce(async () => {
+            resolveClose();
+            return { kind: 'closed' };
+          });
+        });
+        h.readLiveWork.mockReturnValue([]);
+        await jest.advanceTimersByTimeAsync(1_000);
+        await closed;
+        expect(h.lifecycle.endSession).toHaveBeenCalledTimes(1);
+        expect(h.closer.close).toHaveBeenCalledTimes(1);
+        expect(h.lines).toContainEqual(expect.stringContaining('"event":"retired"'));
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('keeps an unreadable query open and never closes a replacement with the same IDs', async () => {
+      const h = makeHarness();
+      const result = await h.service.handoff(h.request());
+      if (!result.ok) throw new Error('handoff should start');
+      h.readLiveWork.mockImplementation(() => { throw new Error('unreadable'); });
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+        status: 'retryable-failure',
+        reason: expect.stringContaining('work-state-unknown'),
+      });
+      const caller = h.records.get(CALLER);
+      if (!caller) throw new Error('caller should still be registered');
+      h.addRecord({ ...caller });
+      h.readLiveWork.mockReturnValue([]);
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'retryable-failure' });
+      expect(h.lifecycle.endSession).not.toHaveBeenCalled();
+      expect(h.closer.close).not.toHaveBeenCalled();
+    });
+
+    it('adopts a starting lane that appeared after the successor started', async () => {
+      const h = makeHarness();
+      const result = await h.service.handoff(h.request());
+      if (!result.ok) throw new Error('handoff should start');
+      const lane = { agentId: 'late-lane', status: 'starting', parentSessionId: CALLER };
+      h.agents.listTrackedAgents.mockReturnValue([lane]);
+      h.agents.adoptLanes.mockImplementation((_from, successor) => {
+        lane.parentSessionId = successor;
+        return [lane.agentId];
+      });
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'closed' });
+      expect(h.agents.settleLaneAdoption).toHaveBeenLastCalledWith(['late-lane'], 'kept');
+      expect(lane.parentSessionId).toBe(result.tabId);
+      expect(h.lifecycle.endSession).toHaveBeenCalledTimes(1);
+    });
 
     it('publishes a provisional record before the successor first turn', async () => {
       const h = makeHarness();
