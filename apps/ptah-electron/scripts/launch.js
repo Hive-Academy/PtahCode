@@ -17,7 +17,7 @@ const mainPath = path.resolve(
   '../../../dist/apps/ptah-electron/main.mjs',
 );
 
-// Support --production flag to test against live API (api.ptah.live)
+// Support --production flag to run the app with NODE_ENV=production
 const useProd = process.argv.includes('--production');
 const nodeEnv = useProd ? 'production' : 'development';
 

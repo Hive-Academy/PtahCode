@@ -24,12 +24,15 @@ describe('session child succession helpers', () => {
     expect(runtimeWarnDelayMs({ maxRuntimeMinutes: 5, runtimeWarnLeadMinutes: 10 })).toBe(0);
   });
 
-  it('tells a child exactly how to hand off at the cap', () => {
+  it('asks the child to finish the milestone before considering a handoff', () => {
     const text = renderRuntimeCapWarning({ capMinutes: 10, handoffPath: '/worktree/HANDOFF.md' });
     expect(text).toBe(
-      'Ptah budget monitor asked for a handoff because this child session is approaching its 10-minute runtime cap. ' +
-      'Write the current state, remaining work, verification and active lane IDs to /worktree/HANDOFF.md, ' +
-      'call ptah_session_handoff, then return normally.',
+      'This session has run for about 10 minutes. This is advice, not a stop. ' +
+      'Nothing will be paused or interrupted. Do not stop mid-task. Finish your current task or milestone. ' +
+      'If the whole task is complete, report the result and stay idle. No handoff is needed. ' +
+      'Only if substantial work remains after your current milestone, write HANDOFF.md at /worktree/HANDOFF.md ' +
+      'and call ptah_session_handoff at that boundary, after running subagents and lanes have finished ' +
+      'or been recorded in the handoff.',
     );
   });
 

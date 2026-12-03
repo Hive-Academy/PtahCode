@@ -209,6 +209,10 @@ export function setLaneAdmission(
     tracked.laneNoticeChanged?.(current);
 }
 
+export function laneNoticeKey(source: LaneAdmissionSource, notice: AgentActionNotice): string {
+  return `${source}:${notice.action}:${notice.reason}`;
+}
+
 /**
  * Record a monitor's notice once. Returns true when this `source:action:reason` was not
  * announced before. A latched pause is never downgraded to an ask from the same monitor.
@@ -221,7 +225,7 @@ export function announceLaneNotice(
   const latched = tracked.laneAdmission?.[source];
   if (latched && PHASE_RANK[latched.action] > PHASE_RANK[notice.action]) return false;
   setLaneAdmission(tracked, source, notice);
-  const key = `${source}:${notice.action}:${notice.reason}`;
+  const key = laneNoticeKey(source, notice);
   const announced = (tracked.laneNoticesAnnounced ??= new Set<string>());
   if (announced.has(key)) return false;
   announced.add(key);

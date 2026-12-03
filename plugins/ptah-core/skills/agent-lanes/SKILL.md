@@ -302,8 +302,8 @@ over 7 days of Codex lanes: 68 requests per session at an average 115k-token con
 them polling, and 1.23 billion input tokens in total.
 
 - CLI lanes have a lifetime weighted-token budget (`agentBudget.stopWeightedTokens`, default 3,000,000); verified cached reads count at 10% in the floor.
-- A warning fires for CLI lanes at `agentBudget.warnRatio` (default 0.85), with one grace turn after the first token-limit crossing.
-- The duration limit also stops a lane. Resume after a budget stop starts a fresh lane with a handoff brief.
+- The budget is advisory. At `agentBudget.warnRatio` (default 0.85) of the token budget or of `agentBudget.maxDurationMin`, the lane is advised to hand off at its next milestone. Ptah never pauses, gates or stops a lane for a budget, duration or missing-telemetry reason.
+- The repeat-call loop guard (§4) and the inactivity `timeout` still stop a lane.
 - Size each batch by context weight: `ptah_count_tokens` for its read set plus write set, then
   add 10% for framing. Target 4,000–12,000 tokens; hard ceiling 16,000. Keep at most six write
   files and two Nx projects as secondary limits. A coherent batch may fall below 4,000 tokens;
@@ -332,9 +332,10 @@ CLI; use a child session when the work needs the full chat runtime, slash comman
 | `ptah_session_stop({ sessionId, followHandoff? })`      | Stop it (pass `followHandoff: true` to stop a handed-off child's successor); tab, transcript, worktree and branch remain                                                                |
 | `ptah_session_clear_finished({ sessionIds? })`          | Remove finished (terminal) child sessions from the session list; never removes live ones or deletes worktrees, branches, transcripts or tabs                                            |
 
-A child can hand off to a successor in the same worktree and branch. The host warns before its
-runtime cap; an idle child succeeds at the cap, while a busy child finishes its turn first.
-After the grace period, the host interrupts a busy turn and starts a recovery successor. An
+A child can hand off to a successor in the same worktree and branch. The runtime setting is
+advisory: once per period the host reminds a working child to finish its current task or
+milestone. The host never pauses, interrupts or replaces a child because of its runtime; a child
+hands off only by calling `ptah_session_handoff` at a milestone boundary. An
 unexpected session end that does not recover in 30 seconds also starts a recovery successor.
 The parent receives one `handed-off` signal with verdict `unverified` and `succeededBy`; use
 either the old child id or the successor id with `ptah_session_send`, `ptah_session_status` and

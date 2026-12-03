@@ -2,29 +2,36 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import type { ParsedRelease } from '@ptah-web/core';
 import { LightfallComponent } from '../lightfall/lightfall.component';
 import { LightfallOptions } from '../lightfall/lightfall-options';
-import { PlatformCardsComponent } from '../platform-cards/platform-cards.component';
-import { DesktopOs, formatReleaseDate } from '../platforms';
+import { ALL_RELEASES_URL, MICROSOFT_STORE_URL } from '../platforms';
+import { ReleaseCardComponent } from '../release-list/release-card.component';
 
-/** The beam pours down the whole stage box and lands on its bottom edge, behind the platform cards. */
+/**
+ * A narrow beam falls from above and splashes onto the latest-release card's
+ * top edge, the way the NGXUI Lightfall demo lands on one surface instead of
+ * pouring through the whole stage. Lower fog, wisps and brightness than the
+ * defaults keep it an accent, not a glare.
+ */
 const LIGHT: Partial<LightfallOptions> = {
-  verticalBeamOffset: 0.03,
-  horizontalSizing: 0.5,
-  verticalSizing: 2.4,
-  fogIntensity: 0.5,
-  wispIntensity: 4,
-  mouseTiltStrength: 0.2,
+  horizontalSizing: 0.22,
+  verticalSizing: 1.1,
+  fogIntensity: 0.18,
+  wispDensity: 0.5,
+  wispIntensity: 1.4,
+  decay: 1.3,
+  falloffStart: 1,
+  mouseTiltStrength: 0.08,
   mouseSmoothTime: 0.35,
 };
 
 /**
  * The one-screen download stage: the temple scene and gold symbols, the
- * centred copy, and the Lightfall beam falling through the whole stage, behind
- * the platform cards, onto the floor at the bottom edge of the section.
+ * centred copy, and the Lightfall beam landing on the top edge of the latest
+ * release's card.
  */
 @Component({
   selector: 'ptah-download-stage',
   standalone: true,
-  imports: [LightfallComponent, PlatformCardsComponent],
+  imports: [LightfallComponent, ReleaseCardComponent],
   template: `
     <section class="dl-stage" aria-labelledby="download-title">
       <img class="dl-temple" src="/assets/backgrounds/temple-bg.webp" alt="" aria-hidden="true" fetchpriority="high" />
@@ -37,8 +44,6 @@ const LIGHT: Partial<LightfallOptions> = {
       </div>
 
       <div class="dl-stack">
-        <ptah-lightfall class="dl-light" [options]="light" />
-
         <div class="dl-copy">
           <p class="dl-eyebrow">
             <img class="dl-mark" src="/assets/icons/ptah-icon.webp" alt="" width="28" height="28" />
@@ -51,17 +56,46 @@ const LIGHT: Partial<LightfallOptions> = {
         </div>
 
         <div class="dl-landing">
-          <p class="dl-meta">
-            @if (latest(); as release) {
-              <span class="dl-version">Latest {{ release.version }}</span>
-              <span aria-hidden="true">·</span>
-              <span>{{ formatDate(release.publishedAt) }}</span>
-            } @else {
-              <span>No account, no license key, no credit card</span>
+          <ptah-lightfall class="dl-light" [options]="light" />
+
+          @if (loading()) {
+            <div class="dl-landing-state" role="status">
+              <span class="dl-landing-spinner" aria-hidden="true"></span>
+              <p>Loading the latest release...</p>
+              <!-- Real destinations before the API request settles, or without JavaScript: a prerendered page has no other way in. -->
+              <div class="dl-landing-links">
+                <a [href]="storeUrl" target="_blank" rel="noopener noreferrer">Get it from the Microsoft Store</a>
+                <a class="dl-notes" [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">
+                  <span aria-hidden="true">↘</span> All releases on GitHub
+                </a>
+              </div>
+            </div>
+          } @else if (latest(); as release) {
+            <ptah-release-card
+              class="dl-cards"
+              [release]="release"
+              [isLatest]="true"
+              [expanded]="true"
+              [collapsible]="false"
+              [hero]="true"
+            />
+            @if (error()) {
+              <p class="dl-landing-stale">
+                Showing a cached version — the last refresh failed.
+                <a [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">Check GitHub for the current release</a>
+              </p>
             }
-            <a class="dl-notes" href="#releases"><span aria-hidden="true">↘</span> Release notes</a>
-          </p>
-          <ptah-platform-cards class="dl-cards" [os]="os()" [latest]="latest()" />
+          } @else {
+            <div class="dl-landing-state">
+              <p>{{ error() ?? 'No release details are available right now.' }}</p>
+              <div class="dl-landing-links">
+                <a [href]="storeUrl" target="_blank" rel="noopener noreferrer">Get it from the Microsoft Store</a>
+                <a class="dl-notes" [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">
+                  <span aria-hidden="true">↘</span> All releases on GitHub
+                </a>
+              </div>
+            </div>
+          }
         </div>
       </div>
     </section>
@@ -70,11 +104,12 @@ const LIGHT: Partial<LightfallOptions> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class DownloadStageComponent {
-  /** The visitor's desktop OS, when the browser reveals one. */
-  public readonly os = input<DesktopOs | null>(null);
   /** The newest release, once the release list loads. */
   public readonly latest = input<ParsedRelease | null>(null);
+  public readonly loading = input(false);
+  public readonly error = input<string | null>(null);
 
   protected readonly light = LIGHT;
-  protected readonly formatDate = formatReleaseDate;
+  protected readonly allReleasesUrl = ALL_RELEASES_URL;
+  protected readonly storeUrl = MICROSOFT_STORE_URL;
 }
