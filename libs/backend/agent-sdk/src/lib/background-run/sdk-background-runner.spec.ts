@@ -149,10 +149,24 @@ describe('SdkBackgroundRunner', () => {
       { type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: 503 },
     ]);
     await expect(run(request({ onEvent }))).rejects.toMatchObject({
-      cause: 'unreachable', message: 'The background run could not reach or stop its runtime.',
+      cause: 'unreachable', code: 'sdk-network-http-5xx',
+      message: 'The background run could not reach or stop its runtime.',
     });
     expect(JSON.stringify(onEvent.mock.calls)).not.toContain('private upstream detail');
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a safe network code for a thrown socket failure', async () => {
+    const { run, execute } = harness();
+    const socket = Object.assign(new Error('private upstream detail'), { code: 'ENOTFOUND' });
+    execute.mockRejectedValueOnce(new Error('private request detail', { cause: socket }));
+    const failure = run(request());
+    await expect(failure).rejects.toMatchObject({
+      cause: 'unreachable',
+      code: 'sdk-network-dns',
+      message: 'The background run could not reach or stop its runtime.',
+    });
+    await expect(failure).rejects.not.toHaveProperty('stack', expect.stringContaining('private upstream detail'));
   });
 
   it('classifies a queue-slot timeout without forwarding the SDK error or its cause', async () => {

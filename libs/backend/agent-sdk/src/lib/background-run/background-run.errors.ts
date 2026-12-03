@@ -1,3 +1,5 @@
+import type { NetworkFailureSignal } from '../internal-query/network-failure';
+
 export const BACKGROUND_RUN_ERROR_NAME = 'BackgroundRunError';
 
 const messages = {
@@ -17,7 +19,16 @@ const messages = {
 
 export type BackgroundRunErrorCause = keyof typeof messages;
 export type BackgroundRunStage = 'acquire' | 'start' | 'turn';
+const sdkNetworkSignals = {
+  'sdk-network-connection': 'connection',
+  'sdk-network-dns': 'dns',
+  'sdk-network-timeout': 'timeout',
+  'sdk-network-http-5xx': 'http-5xx',
+  'sdk-network-http-429': 'http-429',
+} as const satisfies { [Signal in NetworkFailureSignal as `sdk-network-${Signal}`]: Signal };
+
 export type BackgroundRunErrorCode =
+  | keyof typeof sdkNetworkSignals
   | 'host-shutting-down'
   | 'ptah-mcp-unavailable'
   | 'mode-unconfirmed'
@@ -64,6 +75,14 @@ export class BackgroundRunError extends Error implements BackgroundRunFailure {
 
 export function isBackgroundRunError(error: unknown): error is BackgroundRunError {
   return error instanceof Error && error.name === BACKGROUND_RUN_ERROR_NAME;
+}
+
+/** Recover the SDK classifier's safe diagnostic signal from a routed failure. */
+export function backgroundRunNetworkSignal(code: BackgroundRunErrorCode | undefined): NetworkFailureSignal | undefined {
+  if (code && Object.hasOwn(sdkNetworkSignals, code)) {
+    return sdkNetworkSignals[code as keyof typeof sdkNetworkSignals];
+  }
+  return undefined;
 }
 
 /** Keep provider failure metadata without forwarding the original error. */

@@ -133,7 +133,8 @@ export class SdkBackgroundRunner {
       }
       const providerFailure = backgroundProviderFailure(error);
       if (providerFailure) throw owner.classify(providerFailure);
-      if (classifyThrownNetworkFailure(error)) throw owner.classify({ cause: 'unreachable' });
+      const networkSignal = classifyThrownNetworkFailure(error);
+      if (networkSignal) throw owner.classify({ cause: 'unreachable', code: `sdk-network-${networkSignal}` });
       throw owner.classify({ cause: 'unreachable', code: 'sdk-query-failed' });
     }
   }
@@ -192,7 +193,11 @@ export class SdkBackgroundRunner {
         break;
       }
     }
-    if (failed || network.verdict().kind === 'network-failure') {
+    const verdict = network.verdict();
+    if (verdict.kind === 'network-failure') {
+      throw owner.classify({ cause: 'unreachable', code: `sdk-network-${verdict.signal}` });
+    }
+    if (failed) {
       throw owner.classify({ cause: 'unreachable' });
     }
     if (hitTurnCeiling) return { text, hitTurnCeiling: true };

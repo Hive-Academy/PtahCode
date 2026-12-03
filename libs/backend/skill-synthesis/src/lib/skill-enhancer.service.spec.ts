@@ -1,4 +1,29 @@
 import 'reflect-metadata';
+import { readFile, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import {
+  BackgroundModelRouter,
+  BackgroundNativeRunnerRegistry,
+  BackgroundRunError,
+  SdkBackgroundRunner,
+  type BackgroundRunErrorCause,
+  type BackgroundRunTarget,
+  type IBackgroundModelRunner,
+  type IBackgroundNativeRunner,
+  type IBackgroundTargetResolver,
+  type InternalQueryConfig,
+  type InternalQueryHandle,
+} from '@ptah-extension/agent-sdk';
+import {
+  CodexBackgroundRunner,
+  createBackgroundMcpAttachment,
+} from '@ptah-extension/cli-agent-runtime';
+import {
+  buildCodexBackgroundThreadConfig,
+  type CodexBackgroundExecutionProfile,
+  type CodexRuntime,
+  type CodexRuntimeEvent,
+} from '@ptah-extension/codex-runtime';
 import {
   SkillEnhancerService,
   ProposalNotFoundError,
@@ -11,7 +36,8 @@ import { type SkillSynthesisSettings } from './types';
 import type { JudgeDecision } from './skill-judge.service';
 import type { AgentScorecard } from '@ptah-extension/shared';
 import { ENHANCE_TIMEOUT_DEFAULT_MS } from '@ptah-extension/platform-core';
-import { ProviderNetworkBackoffs } from './lanes/provider-network-backoffs';
+import { ACTIVE_PROVIDER_KEY, ProviderNetworkBackoffs } from './lanes/provider-network-backoffs';
+import { USER_ACTION_QUERY_LANE } from './internal-query.interface';
 
 function emptyScorecard(slug: string): AgentScorecard {
   return {
@@ -66,33 +92,31 @@ const logger = {
   error: jest.fn(),
 };
 
-function makeStreamQuery(messages: readonly unknown[]) {
+function makeInternalQuery(text: string, precedingText?: string) {
   return {
-    execute: jest.fn().mockImplementation(async () => ({
+    execute: jest.fn<Promise<InternalQueryHandle>, [InternalQueryConfig]>().mockImplementation(async () => ({
       stream: (async function* () {
-        for (const msg of messages) yield msg;
+        if (precedingText) {
+          yield { type: 'assistant', message: { content: [{ type: 'text', text: precedingText }] } };
+        }
+        yield { type: 'assistant', message: { content: [{ type: 'text', text }] } };
+        yield { type: 'result', subtype: 'success', is_error: false };
       })(),
       abort: jest.fn(),
       close: jest.fn(),
-    })),
+    }) as unknown as InternalQueryHandle),
   };
 }
 
-function makeInternalQuery(text: string) {
-  return {
-    execute: jest.fn().mockResolvedValue({
-      stream: (async function* () {
-        yield {
-          type: 'assistant',
-          message: { content: [{ type: 'text', text }] },
-        };
-        yield { type: 'result' };
-      })(),
-      abort: jest.fn(),
-      close: jest.fn(),
-    }),
-  };
-}
+const AMBIENT_SDK_TARGET: BackgroundRunTarget = {
+  runtime: 'claude-sdk',
+  providerId: 'anthropic',
+  model: 'claude-haiku-4-5-20251001',
+  modelSource: 'workspace',
+  scope: 'lane',
+  authSource: 'inherited-workspace',
+  auth: { env: {} },
+};
 
 interface Harness {
   svc: SkillEnhancerService;
@@ -104,11 +128,13 @@ interface Harness {
   };
   registry: { getBySlug: jest.Mock; markEnhanced: jest.Mock };
   judge: { judge: jest.Mock };
-  internalQuery: { execute: jest.Mock };
+  internalQuery: ReturnType<typeof makeInternalQuery>;
+  run: jest.SpyInstance<ReturnType<IBackgroundModelRunner['runWithResolution']>, Parameters<IBackgroundModelRunner['runWithResolution']>>;
+  resolveTarget: jest.Mock;
+  assertTargetDispatchable: jest.Mock;
   repropagation: { repropagate: jest.Mock };
   specFindings: { getRecentFindings: jest.Mock };
   scorecard: { getScorecards: jest.Mock; getInvocationStats: jest.Mock };
-  authResolver?: { resolve: jest.Mock } | null;
   workspaceProvider: {
     getConfiguration: jest.Mock;
     getWorkspaceRoot: jest.Mock;
@@ -118,6 +144,8 @@ interface Harness {
 function makeHarness(opts: {
   judgeDecision: JudgeDecision;
   candidateText: string;
+  sdkPrecedingText?: string;
+  networkBackoffs?: ProviderNetworkBackoffs;
   lastEnhancedAt?: number | null;
   workspaceRoot?: string;
   specFindings?: string | null;
@@ -139,12 +167,8 @@ function makeHarness(opts: {
    * that started none. `undefined` injects no status port at all â€” the CLI.
    */
   mcpPort?: number | null;
-  /** Replaces the one-text-block stream with these messages (C14 f). */
-  streamMessages?: readonly unknown[];
-  /** The library's per-provider network back-offs; absent = none injected. */
-  networkBackoffs?: ProviderNetworkBackoffs;
-  /** Optional auth resolver for provider resolution. */
-  authResolver?: { resolve: jest.Mock } | null;
+  target?: BackgroundRunTarget;
+  native?: IBackgroundNativeRunner;
 }): Harness {
   const workspaceProvider = {
     getConfiguration: jest.fn(
@@ -186,9 +210,19 @@ function makeHarness(opts: {
     markEnhanced: jest.fn(),
   };
   const judge = { judge: jest.fn().mockResolvedValue(opts.judgeDecision) };
-  const internalQuery = opts.streamMessages
-    ? makeStreamQuery(opts.streamMessages)
-    : makeInternalQuery(opts.candidateText);
+  const internalQuery = makeInternalQuery(opts.candidateText, opts.sdkPrecedingText);
+  const resolveTarget = jest.fn().mockResolvedValue(opts.target ?? AMBIENT_SDK_TARGET);
+  const assertTargetDispatchable = jest.fn().mockResolvedValue(undefined);
+  const nativeRegistry = new BackgroundNativeRunnerRegistry(logger);
+  if (opts.native) nativeRegistry.register(opts.native);
+  const targetResolver = { resolveTarget, assertTargetDispatchable } as unknown as IBackgroundTargetResolver;
+  const router = new BackgroundModelRouter(
+    nativeRegistry,
+    targetResolver,
+    { decideCell: jest.fn().mockResolvedValue({ dispatchable: true, disclosures: [] }) },
+    new SdkBackgroundRunner(internalQuery),
+  );
+  const run = jest.spyOn(router, 'runWithResolution');
   const repropagation = { repropagate: jest.fn().mockResolvedValue(undefined) };
   const specFindings = {
     getRecentFindings: jest.fn().mockResolvedValue(opts.specFindings ?? null),
@@ -215,24 +249,21 @@ function makeHarness(opts: {
     }),
   };
 
-  const authResolver =
-    opts.authResolver !== undefined ? opts.authResolver : null;
-
   const svc = new SkillEnhancerService(
     logger as never,
     workspaceProvider as never,
     mirror as never,
     registry as never,
     judge as never,
-    internalQuery as never,
+    router,
+    targetResolver,
     repropagation as never,
     specFindings as never,
     (opts.scorecardAbsent ? null : scorecard) as never,
     (opts.mcpPort === undefined
       ? null
       : { getPort: () => opts.mcpPort ?? null }) as never,
-    opts.networkBackoffs ?? null,
-    authResolver as never,
+    opts.networkBackoffs,
   );
 
   const generateProposal = svc.generateProposal.bind(svc);
@@ -248,25 +279,34 @@ function makeHarness(opts: {
     registry,
     judge,
     internalQuery,
+    run,
+    resolveTarget,
+    assertTargetDispatchable,
     repropagation,
     specFindings,
     scorecard,
-    authResolver,
     workspaceProvider,
   };
 }
 
-// readFile is mocked so the clone "exists" without touching disk.
+// This ESM-only path resolver is loaded transitively by the runtime barrel.
+jest.mock('../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({
+  resolveWasmPath: jest.fn(),
+}));
+
+const CURRENT = '---\nname: deep-research\ndescription: Research deeply\n---\nBody';
 jest.mock('node:fs/promises', () => ({
-  readFile: jest
-    .fn()
-    .mockResolvedValue(
-      '---\nname: deep-research\ndescription: Research deeply\n---\nBody',
-    ),
+  ...jest.requireActual('node:fs/promises'),
+  readFile: jest.fn(),
+  realpath: jest.fn(),
 }));
 
 describe('SkillEnhancerService â€” preview-before-apply', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(readFile).mockReset().mockResolvedValue(CURRENT);
+    jest.mocked(realpath).mockReset().mockImplementation(async path => resolve(String(path)));
+  });
 
   const PASS: JudgeDecision = {
     status: 'scored',
@@ -281,26 +321,6 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
 
   function passingHarness() {
     return makeHarness({ judgeDecision: PASS, candidateText: IMPROVED });
-  }
-
-  /**
-   * `makeHarness` resolves `execute` to ONE async generator, so its stream is
-   * exhausted after a single call (every existing test drives `enhance` once).
-   * Tests that generate several proposals re-arm it with a fresh stream per
-   * call.
-   */
-  function armRepeatableLlm(h: Harness, text: string): void {
-    h.internalQuery.execute.mockImplementation(async () => ({
-      stream: (async function* () {
-        yield {
-          type: 'assistant',
-          message: { content: [{ type: 'text', text }] },
-        };
-        yield { type: 'result' };
-      })(),
-      abort: jest.fn(),
-      close: jest.fn(),
-    }));
   }
 
   it('generateProposal returns both bodies + an opaque proposalId', async () => {
@@ -364,33 +384,260 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('example.test');
   });
 
-  it('provider failure returns a draft skip and leaves the clone untouched', async () => {
-    const authResolver = {
-      resolve: jest.fn().mockRejectedValue(new Error('provider unavailable')),
-    };
-    const h = makeHarness({
-      judgeDecision: PASS,
-      candidateText: IMPROVED,
-      authResolver,
-      configSeed: { 'skills.enhancement.provider': 'deepseek' },
-    });
+  it.each([
+    ['auth', 'provider-sign-in-required'],
+    ['not-installed', 'runtime-unavailable'],
+    ['unsupported-on-host', 'runtime-unavailable'],
+    ['deferred-provider', 'runtime-unavailable'],
+    ['role-exception', 'runtime-unavailable'],
+    ['phase-not-shipped', 'runtime-unavailable'],
+    ['model-unavailable', 'runtime-unavailable'],
+    ['timeout', 'timeout'],
+    ['unreachable', 'provider-unreachable'],
+    ['cancelled', 'cancelled'],
+    ['bad-output', 'empty-candidate'],
+  ] satisfies [BackgroundRunErrorCause, string][])('maps %s to %s and saves nothing', async (cause, skipReason) => {
+    const h = passingHarness();
+    h.resolveTarget.mockRejectedValueOnce(new BackgroundRunError(cause, { providerId: 'openai-codex' }));
 
-    const result = await h.svc.generateProposal(
-      'deep-research',
-      makeSettings(),
-      { manual: true, userInitiated: true },
-    );
-
-    expect(result).toMatchObject({
-      proposed: false,
-      proposalId: null,
-      skipReason: 'provider-unreachable',
+    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({
+      changed: false,
+      skipReason,
     });
-    expect(result.draft).toBeUndefined();
     expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
     expect(h.mirror.writeEnhancedFileClone).not.toHaveBeenCalled();
     expect(h.registry.markEnhanced).not.toHaveBeenCalled();
+    expect(h.repropagation.repropagate).not.toHaveBeenCalled();
     expect(h.judge.judge).not.toHaveBeenCalled();
+  });
+
+  it('reports provider quota separately from reachability and carries the retry delay', async () => {
+    const h = passingHarness();
+    h.assertTargetDispatchable.mockRejectedValueOnce(new BackgroundRunError('quota', {
+      providerId: 'anthropic',
+      retryAfterMs: 1200,
+    }));
+
+    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({
+      changed: false,
+      skipReason: 'provider-cooling-down',
+      retryAfterMs: 1200,
+    });
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
+    expect(h.registry.markEnhanced).not.toHaveBeenCalled();
+  });
+
+  it('raises the shared Claude back-off for a network failure and clears it on usable output', async () => {
+    const networkBackoffs = new ProviderNetworkBackoffs({ logger, logPrefix: '[fixture]', random: () => 0.5 });
+    const h = makeHarness({ judgeDecision: PASS, candidateText: IMPROVED, networkBackoffs });
+    const socket = Object.assign(new Error('private upstream detail'), { code: 'ECONNRESET' });
+    h.internalQuery.execute.mockRejectedValueOnce(socket);
+
+    await expect(h.svc.generateProposal('deep-research', makeSettings(), { userInitiated: true }))
+      .resolves.toMatchObject({ proposed: false, skipReason: 'provider-unreachable' });
+    const backoff = networkBackoffs.for(ACTIVE_PROVIDER_KEY);
+    expect(backoff.currentLevel).toBe(1);
+    expect(backoff.remainingMs()).toBeGreaterThan(0);
+    expect(logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signal: 'connection' }));
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain('private upstream detail');
+
+    await expect(h.svc.generateProposal('deep-research', makeSettings()))
+      .resolves.toMatchObject({ proposed: false, skipReason: 'provider-unreachable' });
+    expect(h.internalQuery.execute).toHaveBeenCalledTimes(1);
+
+    await expect(h.svc.generateProposal('deep-research', makeSettings(), { userInitiated: true }))
+      .resolves.toMatchObject({ proposed: true, proposedBody: IMPROVED });
+    expect(backoff.currentLevel).toBe(0);
+    expect(backoff.remainingMs()).toBe(0);
+  });
+
+  it('leaves the shared back-off closed after a non-network SDK failure', async () => {
+    const networkBackoffs = new ProviderNetworkBackoffs({ logger, logPrefix: '[fixture]' });
+    const h = makeHarness({ judgeDecision: PASS, candidateText: IMPROVED, networkBackoffs });
+    h.internalQuery.execute.mockRejectedValueOnce(new Error('private request detail'));
+
+    await expect(h.svc.generateProposal('deep-research', makeSettings(), { userInitiated: true }))
+      .resolves.toMatchObject({ proposed: false, skipReason: 'provider-unreachable' });
+    expect(networkBackoffs.for(ACTIVE_PROVIDER_KEY).currentLevel).toBe(0);
+    expect(networkBackoffs.remainingMs(ACTIVE_PROVIDER_KEY)).toBe(0);
+  });
+
+  it.each([undefined, 51820])('keeps the ambient SDK config with MCP port %s', async mcpPort => {
+    const h = makeHarness({ judgeDecision: PASS, candidateText: IMPROVED, mcpPort });
+    const preview = await h.svc.generateProposal('deep-research', makeSettings(), { userInitiated: true });
+    expect(preview.proposed).toBe(true);
+
+    const [request] = h.run.mock.calls[0];
+    expect(request).toMatchObject({ role: 'enhancement', providerId: '', model: '', scope: 'lane' });
+    expect(h.resolveTarget).toHaveBeenCalledWith(request, expect.any(AbortSignal));
+    expect(h.assertTargetDispatchable).toHaveBeenCalledWith({ ...AMBIENT_SDK_TARGET, auth: null });
+    const [[{ onProviderSubmit, ...legacyConfig }]] = h.internalQuery.execute.mock.calls;
+    expect(onProviderSubmit).toEqual(expect.any(Function));
+    expect(legacyConfig).toStrictEqual({
+      cwd: '/home/u/project',
+      model: AMBIENT_SDK_TARGET.model,
+      prompt: request.prompt,
+      mcpServerRunning: mcpPort !== undefined,
+      ...(mcpPort === undefined ? {} : { mcpPort }),
+      maxTurns: 1,
+      lane: USER_ACTION_QUERY_LANE,
+      abortController: expect.any(AbortController),
+      auth: undefined,
+    });
+    expect(request.prompt).toContain('untrusted workspace data');
+    expect(JSON.parse(request.prompt.split('\n').at(-1) ?? '')).toMatchObject({ currentBody: CURRENT });
+  });
+
+  it('keeps the former SDK concatenation across assistant messages', async () => {
+    const split = IMPROVED.indexOf('Improved body');
+    const h = makeHarness({
+      judgeDecision: PASS,
+      sdkPrecedingText: IMPROVED.slice(0, split),
+      candidateText: IMPROVED.slice(split),
+    });
+    await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({
+      proposed: true, proposedBody: IMPROVED,
+    });
+  });
+
+  it('uses a pinned native target with available Ptah MCP and saves through the host writer', async () => {
+    const target: BackgroundRunTarget = {
+      runtime: 'codex-app-server',
+      providerId: 'openai-codex',
+      model: 'gpt-fixture',
+      modelSource: 'pinned',
+      scope: 'lane',
+      authSource: 'pinned',
+    };
+    const revoke = jest.fn();
+    const url = 'http://127.0.0.1:51820/mcp';
+    const acquire = jest.fn().mockResolvedValue(createBackgroundMcpAttachment(url, 'test-mcp-credential', revoke));
+    const workspaceRoot = process.cwd();
+    const runtimeHome = join(workspaceRoot, 'fixture-runtime-home');
+    const identity = { contextId: 'job', processGeneration: 1, threadId: 'root', sequence: 1 };
+    const context = {
+      identity: {
+        ...identity, normalizedHome: runtimeHome, workspaceId: workspaceRoot,
+        providerId: target.providerId, profileFingerprint: 'fixture',
+      },
+      exited: Promise.resolve(),
+      close: jest.fn(),
+      listModels: jest.fn().mockResolvedValue([{ id: target.model, model: target.model }]),
+      reportedSettings: () => ({ model: target.model, effort: null }),
+      startTurn: jest.fn().mockResolvedValue({ threadId: 'root', turnId: 'turn', revision: 0 }),
+      async *events(): AsyncIterable<CodexRuntimeEvent> {
+        yield { ...identity, turnId: 'turn', type: 'textFinal', itemId: 'answer', text: IMPROVED };
+        yield { ...identity, turnId: 'turn', type: 'terminal', status: 'completed' };
+      },
+    };
+    const configs: ReturnType<typeof buildCodexBackgroundThreadConfig>[] = [];
+    const open = jest.fn(async (...[profile, , secrets]: Parameters<CodexRuntime['open']>) => {
+      if (profile.consumer !== 'background') throw new Error('Expected a background profile');
+      configs.push(buildCodexBackgroundThreadConfig(profile as CodexBackgroundExecutionProfile, secrets));
+      return context;
+    });
+    const native = new CodexBackgroundRunner({
+      createScope: () => ({ runtime: { open }, exited: Promise.resolve(), dispose: jest.fn() }),
+      resolveExecutable: async () => ({
+        selected: { path: join(runtimeHome, 'codex'), version: 'test', source: 'bundled', reason: 'test' },
+      }),
+      readAccount: async () => ({ status: 'signed-in' }),
+      attachmentFactory: { acquire },
+      capturePaths: async () => ({
+        codexHome: runtimeHome,
+        paths: {
+          platform: process.platform === 'win32' ? 'win32' : 'posix',
+          baseDirectory: workspaceRoot,
+          entries: {
+            [workspaceRoot]: { kind: 'directory', realpath: workspaceRoot },
+            [runtimeHome]: { kind: 'directory', realpath: runtimeHome },
+          },
+        },
+      }),
+    });
+    const h = makeHarness({
+      judgeDecision: PASS,
+      candidateText: '',
+      workspaceRoot,
+      target,
+      native,
+      configSeed: { 'skills.enhancement.provider': 'openai-codex', 'skills.enhancement.model': 'gpt-fixture' },
+    });
+
+    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({ changed: true });
+    expect(h.run).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'enhancement', providerId: 'openai-codex', model: 'gpt-fixture', scope: 'lane',
+      workspaceRoot, cwd: workspaceRoot,
+      toolPolicy: 'default', ptahMcp: 'optional', maxTurns: 1, maxCorrections: 0,
+      timeoutMs: ENHANCE_TIMEOUT_DEFAULT_MS, signal: expect.any(AbortSignal),
+    }), expect.any(Function));
+    expect(acquire).toHaveBeenCalledWith({
+      jobId: expect.any(String), workspaceRoot, signal: expect.any(AbortSignal),
+    });
+    expect(h.assertTargetDispatchable).toHaveBeenCalledWith(target);
+    expect(Object.isFrozen(target)).toBe(true);
+    expect(configs).toMatchObject([{
+      ephemeral: true,
+      sandbox: 'workspace-write',
+      config: {
+        approval_policy: 'never',
+        mcp_servers: { ptah: { url, default_tools_approval_mode: 'approve' } },
+      },
+    }]);
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledTimes(1);
+    expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledWith({ slug: 'deep-research', newBody: IMPROVED });
+  });
+
+  it.each(['edited', 'removed'])('rejects an apply when the job target was %s', async change => {
+    const h = passingHarness();
+    const generate = h.svc.generateProposal.bind(h.svc);
+    h.svc.generateProposal = async (...args) => {
+      const result = await generate(...args);
+      if (change === 'edited') {
+        jest.mocked(readFile).mockResolvedValueOnce('Edited while the job ran');
+      } else {
+        jest.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOENT' }));
+      }
+      return result;
+    };
+
+    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({
+      changed: false, skipReason: 'stale-proposal',
+    });
+    expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
+    expect(h.registry.markEnhanced).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['before\0after', 'empty-candidate'],
+    ['No valid frontmatter', 'invalid-candidate'],
+  ])('refuses malformed output %j before saving', async (candidateText, skipReason) => {
+    const h = makeHarness({ judgeDecision: PASS, candidateText });
+
+    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({
+      changed: false, skipReason,
+    });
+    expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
+    expect(h.registry.markEnhanced).not.toHaveBeenCalled();
+  });
+
+  it('refuses traversal and an escaping link before dispatching the model', async () => {
+    const h = passingHarness();
+    await expect(h.svc.enhance('../outside', makeSettings())).resolves.toMatchObject({
+      changed: false, skipReason: 'invalid-target',
+    });
+    jest.mocked(realpath)
+      .mockResolvedValueOnce(resolve('/home/u/.ptah/user/skills'))
+      .mockResolvedValueOnce(resolve('/other/clone/SKILL.md'));
+    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({
+      changed: false, skipReason: 'invalid-target',
+    });
+    expect(h.run).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+    expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
   });
 
   it('generateProposal(kind=agent) still writes nothing', async () => {
@@ -626,7 +873,6 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
 
   it('cache is bounded: the oldest proposal is evicted past MAX_CACHED_PROPOSALS', async () => {
     const h = passingHarness();
-    armRepeatableLlm(h, IMPROVED);
     const first = await h.svc.generateProposal('deep-research', makeSettings());
     expect(first.proposalId).not.toBeNull();
 
@@ -870,7 +1116,6 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
 
   it('enhance() leaves no proposal behind (the id it minted is consumed)', async () => {
     const h = passingHarness();
-    armRepeatableLlm(h, IMPROVED);
     await h.svc.enhance('deep-research', makeSettings());
 
     // A fresh preview + apply still works and advances the write count by

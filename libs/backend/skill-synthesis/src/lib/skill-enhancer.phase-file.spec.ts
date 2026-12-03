@@ -1,5 +1,12 @@
 import 'reflect-metadata';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import {
+  BackgroundModelRouter,
+  BackgroundNativeRunnerRegistry,
+  SdkBackgroundRunner,
+  type IBackgroundTargetResolver,
+} from '@ptah-extension/agent-sdk';
 import {
   PhaseDefinitionError,
   resolvePhaseDefinition,
@@ -12,6 +19,8 @@ import type { SkillFileWriterPort } from './skill-file-writer.port';
 import type { SkillSynthesisSettings } from './types';
 
 jest.mock('node:fs/promises', () => ({
+  ...jest.requireActual('node:fs/promises'),
+  realpath: jest.fn(async path => resolve(String(path))),
   readFile: jest.fn().mockResolvedValue('---\nkind: plan\n---\nOld phase body'),
 }));
 
@@ -101,12 +110,30 @@ function makeHarness(withWriter: boolean): Harness {
     execute: jest.fn(async () => ({
       stream: (async function* () {
         yield { type: 'assistant', message: { content: [{ type: 'text', text: NEW_PHASE_TEXT }] } };
-        yield { type: 'result' };
+        yield { type: 'result', subtype: 'success', is_error: false };
       })(),
       abort: jest.fn(),
       close: jest.fn(),
     })),
   };
+  const targetResolver = {
+    resolveTarget: jest.fn().mockResolvedValue({
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      model: 'haiku',
+      scope: 'lane',
+      modelSource: 'workspace',
+      authSource: 'inherited-workspace',
+      auth: null,
+    }),
+    assertTargetDispatchable: jest.fn().mockResolvedValue(undefined),
+  } as unknown as IBackgroundTargetResolver;
+  const router = new BackgroundModelRouter(
+    new BackgroundNativeRunnerRegistry(logger),
+    targetResolver,
+    { decideCell: jest.fn().mockResolvedValue({ dispatchable: true, disclosures: [] }) },
+    new SdkBackgroundRunner(internalQuery as never),
+  );
   const stats = {
     getScorecards: jest.fn((slugs: readonly string[]) =>
       Object.fromEntries(slugs.map((s) => [s, scorecard(s)])),
@@ -147,11 +174,11 @@ function makeHarness(withWriter: boolean): Harness {
       markEnhanced: jest.fn(),
     } as never,
     { judge: jest.fn().mockResolvedValue(PASS) } as never,
-    internalQuery as never,
+    router,
+    targetResolver,
     { repropagate: jest.fn().mockResolvedValue(undefined) } as never,
     { getRecentFindings: jest.fn().mockResolvedValue(null) } as never,
     stats as never,
-    null,
     null,
     null,
     writerPort,
