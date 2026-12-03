@@ -260,6 +260,7 @@ export const BASELINE_RPC_METHOD_NAMES: readonly string[] = [
   'provider:addCustomEntry',
   'provider:clearModelTier',
   'provider:getAccountUsage',
+  'provider:getBackgroundEligibility',
   'provider:getModelTiers',
   'provider:listCustomEntries',
   'provider:listModels',
