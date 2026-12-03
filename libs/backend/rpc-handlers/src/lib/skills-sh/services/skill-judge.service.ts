@@ -2,7 +2,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inject, injectable } from 'tsyringe';
-import { InternalQueryQueueTimeoutError } from '@ptah-extension/agent-sdk';
+import {
+  InternalQueryQueueTimeoutError,
+  isBackgroundRunError,
+  SDK_TOKENS,
+} from '@ptah-extension/agent-sdk';
+import type {
+  BackgroundRunErrorCause,
+  IBackgroundModelRunner,
+  SetupLaunch,
+} from '@ptah-extension/agent-sdk';
 import {
   LANE_ROUTING_TOKENS,
   skillRankingText,
@@ -78,6 +87,28 @@ type Candidates = ReadonlyMap<string, SkillJudgeCandidate>;
 type InstallOutcome = Extract<SkillJudgeOutcome, { verdict: 'install' }>;
 type BuildOutcome = Extract<SkillJudgeOutcome, { verdict: 'build' }>;
 type StageTrace = NonNullable<HarnessLlmExecuteParams['stageTrace']>;
+
+export type SkillJudgeLaunchRequest = SkillJudgeRequest | (
+  Omit<SkillJudgeRequest, 'resolved'> & {
+    setupLaunch: SetupLaunch;
+    signal?: AbortSignal;
+  }
+);
+
+const NATIVE_FAILURE_CATEGORIES = {
+  auth: 'auth',
+  quota: 'provider-error',
+  'not-installed': 'unavailable',
+  'unsupported-on-host': 'unavailable',
+  'deferred-provider': 'unavailable',
+  'role-exception': 'unavailable',
+  'phase-not-shipped': 'unavailable',
+  'model-unavailable': 'unavailable',
+  timeout: 'timed-out',
+  cancelled: 'timed-out',
+  'bad-output': 'invalid-output',
+  unreachable: 'unreachable',
+} as const satisfies Record<BackgroundRunErrorCause, SkillJudgeStageCategory>;
 
 const EXPLICIT_SKILL_DEPRECATION =
   /(?:\bthis\s+skill\s+(?:is|was|has\s+been)(?:\s+(?!not\b|never\b|no\b)[a-z]+){0,2}?\s+deprecated\b|^\s*\[deprecated\](?:\s|$|[.!?:;-])|^\s*deprecated\s*:)/i;
@@ -514,9 +545,11 @@ export class SkillJudgeService {
     >,
     @inject(HARNESS_TOKENS.LLM_RUNNER, { isOptional: true })
     private readonly normalModel?: HarnessLlmRunner,
+    @inject(SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER, { isOptional: true })
+    private readonly backgroundRunner?: Pick<IBackgroundModelRunner, 'runResolved'>,
   ) {}
 
-  async judge(request: SkillJudgeRequest): Promise<SkillJudgeResult> {
+  async judge(request: SkillJudgeLaunchRequest): Promise<SkillJudgeResult> {
     const { candidates, items } = prepareItems(request);
     const decision = await this.runDecision(
       items,
@@ -643,7 +676,7 @@ export class SkillJudgeService {
   }
 
   private async runNormal(
-    request: SkillJudgeRequest,
+    request: SkillJudgeLaunchRequest,
     items: SkillJudgeItem[],
     candidates: Candidates,
   ): Promise<{
@@ -651,9 +684,16 @@ export class SkillJudgeService {
     proposals: SkillBuildProposal[];
   }> {
     const runner = this.normalModel;
+    const backgroundRunner = this.backgroundRunner;
+    const launch = 'setupLaunch' in request
+      ? request.setupLaunch
+      : { kind: 'legacy' as const, snapshot: request.resolved };
+    const target = launch.kind === 'native' ? launch.target : undefined;
+    const snapshot = launch.kind === 'native' ? undefined : launch.snapshot;
+    const configured = launch.kind === 'native' ? launch.target : launch.snapshot;
     const pairConfigured: ModelPair = {
-      provider: request.resolved.providerId,
-      model: request.resolved.model,
+      provider: configured.providerId,
+      model: configured.model,
     };
     const trace: StageTrace = { pairConfigured };
     const skipped = (category: SkillJudgeStageCategory) => ({
@@ -661,7 +701,7 @@ export class SkillJudgeService {
       proposals: [],
     });
     if (!items.length) return skipped('no-work');
-    if (!runner) return skipped('unavailable');
+    if (target ? !backgroundRunner : !runner) return skipped('unavailable');
 
     const now = Date.now();
     const deadlineAt = Math.min(
@@ -672,7 +712,11 @@ export class SkillJudgeService {
 
     const remainingMs = () => deadlineAt - Date.now();
     const controller = new AbortController();
+    const signal = 'signal' in request && request.signal
+      ? AbortSignal.any([controller.signal, request.signal])
+      : controller.signal;
     const timedOut = Symbol('Normal judge timed out');
+    const badOutput = Symbol('Normal judge output rejected');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fail = (
       category: SkillJudgeStageCategory,
@@ -703,6 +747,42 @@ export class SkillJudgeService {
         items: items.map((item) => normalInput(item, candidates)),
       });
       if (remainingMs() <= 0) return timedOut;
+      const systemPrompt = correction === undefined
+        ? NORMAL_INSTRUCTIONS
+        : `${NORMAL_INSTRUCTIONS} Your previous answer was rejected: ${correction}. Answer again with only the JSON object in the exact shape above.`;
+      if (target && backgroundRunner) {
+        const workspaceRoot = request.workspaceRoot ?? process.cwd();
+        runnerStarted = true;
+        try {
+          return await backgroundRunner.runResolved({
+            role: 'setup',
+            providerId: target.providerId,
+            model: target.model,
+            scope: target.scope,
+            workspaceRoot,
+            cwd: workspaceRoot,
+            toolPolicy: 'none',
+            ptahMcp: 'off',
+            prompt,
+            systemPrompt,
+            outputSchema: SKILL_JUDGE_TRANSPORT_SCHEMA,
+            decode: (value) =>
+              parseNormalOutput(items, { structuredOutput: value }, []).ok
+                ? { ok: true, value }
+                : { ok: false },
+            maxCorrections: 0,
+            maxTurns: 3,
+            timeoutMs: remainingMs(),
+            maxToolEvents: 12,
+            signal,
+            onProviderSubmit: (pair) => { trace.pairAttempted = pair; },
+          }, target);
+        } catch (error: unknown) {
+          if (isBackgroundRunError(error) && error.cause === 'bad-output') return badOutput;
+          throw error;
+        }
+      }
+      if (!runner || !snapshot) return timedOut;
       const scratch = await mkdtemp(join(tmpdir(), 'ptah-skill-judge-'));
       try {
         if (controller.signal.aborted || remainingMs() <= 0) return timedOut;
@@ -715,14 +795,11 @@ export class SkillJudgeService {
           execute: {
             cwd: scratch,
             workspaceRoot: request.workspaceRoot,
-            resolved: request.resolved,
+            resolved: snapshot,
             stageTrace: trace,
             toolAccess: 'none',
             prompt,
-            systemPromptAppend:
-              correction === undefined
-                ? NORMAL_INSTRUCTIONS
-                : `${NORMAL_INSTRUCTIONS} Your previous answer was rejected: ${correction}. Answer again with only the JSON object in the exact shape above.`,
+            systemPromptAppend: systemPrompt,
             mcpServerRunning: false,
             maxTurns: 3,
             outputFormat: {
@@ -752,18 +829,25 @@ export class SkillJudgeService {
       let parsed: NormalParse;
       let invalidItemIds: string[];
       for (;;) {
-        const result = await Promise.race([run(correction), deadline]);
+        const attempt = run(correction);
+        const result = target ? await attempt : await Promise.race([attempt, deadline]);
         // The runner reports failures for work it started.
         if (result === timedOut || remainingMs() <= 0) {
           return fail('timed-out', [], !runnerStarted, correction);
         }
-        if (result.terminal?.kind !== 'success') {
-          return fail('provider-error', [], false);
-        }
-        if (!trace.pairUsed) return fail('provider-error');
-
         invalidItemIds = [];
-        parsed = parseNormalOutput(items, result, invalidItemIds);
+        if (result === badOutput) {
+          parsed = { ok: false, detail: 'the response did not pass output validation' };
+        } else if ('jobId' in result) {
+          trace.pairUsed = { provider: result.providerId, model: result.model };
+          parsed = parseNormalOutput(items, { structuredOutput: result.json }, invalidItemIds);
+        } else {
+          if (result.terminal?.kind !== 'success') {
+            return fail('provider-error', [], false);
+          }
+          if (!trace.pairUsed) return fail('provider-error');
+          parsed = parseNormalOutput(items, result, invalidItemIds);
+        }
         // One corrective call: the model sees what the parser rejected.
         if (
           parsed.ok ||
@@ -802,6 +886,11 @@ export class SkillJudgeService {
       };
     } catch (error: unknown) {
       // degradation-audit: reported - stage failure preserves Decision verdicts and registry data.
+      if (target && isBackgroundRunError(error)) {
+        return fail(
+          error.code === 'queue-slot-timeout' ? 'queue-timed-out' : NATIVE_FAILURE_CATEGORIES[error.cause],
+        );
+      }
       if (
         !trace.pairAttempted &&
         error instanceof InternalQueryQueueTimeoutError
