@@ -32,6 +32,11 @@ import {
   type RetentionTestDb,
 } from './retention/retention-sqlite.test-support';
 
+/** The memory test schema, which includes migration 0088's owner columns. */
+function openMemoryOwnerTestDb(): RetentionTestDb {
+  return openRetentionTestDb({ memorySchema: true, vec: true });
+}
+
 function makeVecStatus(available = false): VecStatusService {
   const diagnostic = {
     ok: available,
@@ -284,7 +289,10 @@ describe('MemoryStore.stats — workspaceRoot tri-state', () => {
 
     expect(prepared).toHaveLength(2);
     for (const sql of prepared) {
-      expect(sql).toContain('WHERE workspace_root IS ?');
+      // Bots phase 2a: ordinary stats read only the unowned partition.
+      expect(sql).toContain(
+        'WHERE owner_bot_id IS NULL AND workspace_root IS ? AND quarantined_at IS NULL',
+      );
     }
     expect(boundArgs).toEqual([['/ws/A'], ['/ws/A']]);
   });
@@ -294,21 +302,27 @@ describe('MemoryStore.stats — workspaceRoot tri-state', () => {
     makeStore(stub).stats(null);
 
     for (const sql of prepared) {
-      expect(sql).toContain('WHERE workspace_root IS ?');
+      // The partition predicate renders the null root as a literal
+      // `IS NULL` — still a workspace filter, distinct from "no filter".
+      expect(sql).toContain(
+        'WHERE owner_bot_id IS NULL AND workspace_root IS NULL AND quarantined_at IS NULL',
+      );
     }
-    // `IS ?` bound to null is `IS NULL` in SQLite — distinct from "no filter".
-    expect(boundArgs).toEqual([[null], [null]]);
+    expect(boundArgs).toEqual([[], []]);
   });
 
   it('undefined drops the workspace predicate (whole-database sweep)', () => {
     const { stub, prepared, boundArgs } = makeSqlCapturingDb();
     makeStore(stub).stats();
 
-    // TASK_2026_563: the quarantine predicate is the only one left, so the
-    // counts equal what search can return.
+    // TASK_2026_563: the quarantine predicate is the only one left besides
+    // the unowned-partition predicate (bots phase 2a), so the counts equal
+    // what ordinary search can return.
     for (const sql of prepared) {
       expect(sql).not.toContain('workspace_root');
-      expect(sql).toContain('WHERE quarantined_at IS NULL');
+      expect(sql).toContain(
+        'WHERE owner_bot_id IS NULL AND quarantined_at IS NULL',
+      );
     }
     expect(boundArgs).toEqual([[], []]);
   });
@@ -1311,11 +1325,12 @@ describe('MemoryStore ranking and explicit use on real SQLite', () => {
       expires_at INTEGER, request TEXT, investigated TEXT, learned TEXT,
       completed TEXT, next_steps TEXT, type TEXT NOT NULL,
       concepts_json TEXT NOT NULL, files_json TEXT NOT NULL,
-      quarantined_at INTEGER, quarantine_reason TEXT
+      quarantined_at INTEGER, quarantine_reason TEXT, owner_bot_id TEXT
     );
     CREATE TABLE memory_chunks (
       id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, ord INTEGER NOT NULL,
-      text TEXT NOT NULL, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL
+      text TEXT NOT NULL, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL,
+      owned INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE corpus_memories (corpus_id TEXT NOT NULL, memory_id TEXT NOT NULL);
     CREATE INDEX idx_memories_tier_last_used ON memories(tier, last_used_at);
@@ -1592,7 +1607,7 @@ describe('MemoryStore.findMergeCandidates — TASK_2026_473 Track A', () => {
       expires_at INTEGER, request TEXT, investigated TEXT, learned TEXT,
       completed TEXT, next_steps TEXT, type TEXT NOT NULL,
       concepts_json TEXT NOT NULL, files_json TEXT NOT NULL,
-      quarantined_at INTEGER, quarantine_reason TEXT
+      quarantined_at INTEGER, quarantine_reason TEXT, owner_bot_id TEXT
     )`);
     const db = adaptSqliteDatabase(raw);
     const connection = {
@@ -1915,7 +1930,7 @@ describe('MemoryStore quarantine (TASK_2026_563)', () => {
   let store: MemoryStore;
 
   beforeEach(() => {
-    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    t = openMemoryOwnerTestDb();
     log = makeLogger();
     store = new MemoryStore(
       log,
@@ -2360,7 +2375,7 @@ describe('MemoryStore write generations advance the unscoped key (real SQLite)',
   let store: MemoryStore;
 
   beforeEach(() => {
-    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    t = openMemoryOwnerTestDb();
     store = new MemoryStore(
       makeLogger(),
       t.connection,
@@ -2458,7 +2473,7 @@ describe('MemoryStore.appendChunks atomic eligibility (real SQLite)', () => {
   let t: RetentionTestDb;
 
   beforeEach(() => {
-    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    t = openMemoryOwnerTestDb();
   });
   afterEach(() => t.close());
   afterAll(() => removeRetentionTempDirs());
@@ -2664,6 +2679,8 @@ describe('MemoryStore.graphSnapshot', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(worker.graphMemories).toHaveBeenCalledWith(
       expect.objectContaining({ maxNodes: 1 }),
+      undefined,
+      // No partition: an ordinary snapshot forwards none to the worker.
       undefined,
     );
     const withoutWorker = makeStore(stub);

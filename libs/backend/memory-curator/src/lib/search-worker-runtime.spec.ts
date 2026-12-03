@@ -65,7 +65,8 @@ function fakeDb(state: FakeDbState): SqliteDatabase {
           created_at: 1,
         }));
       }
-      if (sql.includes('FROM memory_chunks WHERE memory_id = ?')) {
+      // Chunk reads join `memories` so the partition predicate applies.
+      if (sql.includes('WHERE c.memory_id = ?')) {
         return [
           {
             id: 'c1',

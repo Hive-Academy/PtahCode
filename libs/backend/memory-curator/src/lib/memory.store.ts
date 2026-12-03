@@ -23,10 +23,24 @@ import type {
   VecAvailability,
 } from './sqlite-reader-deps.types';
 import {
+  MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
   type IMemoryLister,
+  type IMemoryOwnerLiveness,
   type IMemoryUsageRecorder,
   type MemoryListPage,
+  type MemoryPartition,
 } from '@ptah-extension/memory-contracts';
+import {
+  UNOWNED_ALL_REVISION_KEY,
+  partitionCacheScope,
+  partitionPredicate,
+  partitionRevisionKey,
+  revisionKeyForChange,
+  type PartitionChange,
+  type PartitionRevisionKey,
+  type RootMode,
+} from './memory-partition';
 import {
   PERSISTENCE_TOKENS,
   type IEmbedder,
@@ -53,6 +67,61 @@ import {
 
 /** Most ids one `restoreQuarantined` call accepts; the rest are dropped. */
 const RESTORE_ID_CAP = 500;
+
+/** Today's ordinary scope for a root argument: unowned rows only. */
+function unowned(root: string | null | undefined): MemoryPartition {
+  return { kind: 'unowned', root };
+}
+
+/** Every unowned row; the default partition of the by-id reads and mutations. */
+const UNOWNED_ANY_ROOT: MemoryPartition = unowned(undefined);
+
+/**
+ * A bot caller of a store mutation: the partition it may touch and the bot
+ * whose liveness is checked inside the write transaction. `AdmittedBotAccess`
+ * fits this shape structurally. Omitted = the ordinary (unowned) caller.
+ */
+export interface PartitionPrincipal {
+  readonly partition: MemoryPartition;
+  readonly principalBotId: string;
+}
+
+/** Input of {@link MemoryStore.upsertInPartitionTx}. */
+export interface PreparedPartitionUpsert {
+  readonly insert: MemoryInsert;
+  readonly chunks: readonly Omit<ChunkInsert, 'memoryId'>[];
+  /** Which same-subject, same-tier rows of the partition this write replaces. */
+  isMatch(existing: Memory): boolean;
+  /** True when the single match already holds this content: nothing is written. */
+  isUnchanged(existing: Memory): boolean;
+}
+
+export interface PartitionUpsertResult {
+  readonly status: 'unchanged' | 'replaced' | 'inserted';
+  readonly id: MemoryId;
+}
+
+/** The owner and root a write to `p` lands in. */
+function changeForPartition(p: MemoryPartition): PartitionChange {
+  switch (p.kind) {
+    case 'owned':
+      return { ownerBotId: p.ownerBotId, root: p.root };
+    case 'workspace':
+      return { ownerBotId: null, root: p.root };
+    case 'unowned':
+      return { ownerBotId: null, root: p.root ?? null };
+  }
+}
+
+/** A prepared memory row plus what its chunk inserts need. */
+interface InsertRow {
+  readonly id: MemoryId;
+  readonly now: number;
+  readonly params: Record<string, unknown>;
+  readonly concepts: readonly string[];
+  /** `memory_chunks.owned`: must equal the parent's ownership (0088 trigger). */
+  readonly owned: 0 | 1;
+}
 
 interface MemoryRow {
   id: string;
@@ -154,8 +223,14 @@ function rowToChunk(row: ChunkRow): MemoryChunk {
 
 @injectable()
 export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
-  /** Per-workspace write generation counter. Key '' = global (no workspace). */
-  private readonly writeCounts = new Map<string, number>();
+  /**
+   * Write generations of the unowned rows, keyed by root (see
+   * `revisionKeyForChange`), plus the aggregate `UNOWNED_ALL_REVISION_KEY`
+   * that every unowned change advances once per call.
+   */
+  private readonly unownedCounts = new Map<string, number>();
+  /** Write generations of owned rows, keyed by `JSON.stringify([botId, root])`. */
+  private readonly ownedCounts = new Map<string, number>();
   /** Suppresses repeated per-chunk WARN logs once the embedder is known-dead. */
   private embedderWarnedOnce = false;
 
@@ -168,17 +243,22 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     private readonly vecStatus: VecAvailability,
     @inject(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, { isOptional: true })
     private readonly searchWorker: ISqliteSearchWorker | null = null,
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS, { isOptional: true })
+    private readonly liveness: IMemoryOwnerLiveness | null = null,
   ) {}
 
+  /** `partition` absent = the ordinary unowned graph of the params' root. */
   async graphSnapshot(
     params: MemoryGraphParams,
     deadlineMs?: number,
+    partition?: MemoryPartition,
   ): Promise<MemoryGraphResult> {
     const resolved = resolveMemoryGraphParams(params);
     if (this.searchWorker) {
       const result = await this.searchWorker.graphMemories(
         resolved,
         deadlineMs,
+        partition,
       );
       if (result !== null) return result;
       // A worker that used the whole deadline timed out. The fallback is
@@ -202,68 +282,264 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     return buildMemoryGraph(this.connection.db, {
       params: resolved,
       semantic: false,
+      partition,
     });
   }
 
-  listSnapshot(workspaceRoot: string, limit: number): Promise<MemoryListPage> {
+  listSnapshot(
+    workspaceRoot: string,
+    limit: number,
+    partition?: MemoryPartition,
+  ): Promise<MemoryListPage> {
     return this.searchWorker
-      ? this.searchWorker.listMemories(workspaceRoot, limit)
-      : Promise.resolve(this.listAll(workspaceRoot, undefined, limit, 0));
+      ? this.searchWorker.listMemories(workspaceRoot, limit, partition)
+      : Promise.resolve(
+          this.listAll(workspaceRoot, undefined, limit, 0, partition),
+        );
   }
 
-  getChunksAsync(id: MemoryId): Promise<readonly MemoryChunk[]> {
+  getChunksAsync(
+    id: MemoryId,
+    partition?: MemoryPartition,
+  ): Promise<readonly MemoryChunk[]> {
     return this.searchWorker
-      ? this.searchWorker.getChunks(id)
-      : Promise.resolve(this.getChunks(id));
+      ? this.searchWorker.getChunks(id, partition)
+      : Promise.resolve(this.getChunks(id, partition));
   }
 
   /**
-   * Returns the current write generation for a workspace root.
-   * The empty string key covers memories with no workspaceRoot.
+   * Returns the current write generation of the unowned rows of a workspace
+   * root. The empty string returns the unowned aggregate, which advances on
+   * every unowned write. Owned writes never move these counters (F7).
    * Used by MemorySearchService to build cache keys.
    */
   getWriteCounter(workspaceRoot: string): number {
-    return this.writeCounts.get(workspaceRoot) ?? 0;
+    const key = workspaceRoot === '' ? UNOWNED_ALL_REVISION_KEY : workspaceRoot;
+    return this.unownedCounts.get(key) ?? 0;
   }
 
   /**
-   * Invalidate search-cache generations after committed writes. Each root's
-   * generation advances, and the unscoped ('') generation advances exactly once
-   * per call: all-workspace searches key their cache on it, so a named-root
-   * write must invalidate them too.
+   * The write generation of the rows `p` reads under `mode`. A `workspace`
+   * partition shares the counter of the unowned rows of its root; an `owned`
+   * partition has its own counter, which unowned writes never move.
    */
-  markWorkspacesChanged(roots: Iterable<string | null>): void {
-    let changed = false;
-    let unscopedChanged = false;
-    for (const root of roots) {
-      this.incrementGeneration(root ?? '');
-      changed = true;
-      if (root === null || root === '') unscopedChanged = true;
+  getPartitionRevision(p: MemoryPartition, mode: RootMode): number {
+    return this.readCounter(partitionRevisionKey(partitionCacheScope(p, mode)));
+  }
+
+  /**
+   * Invalidate search-cache generations after committed writes. Each change
+   * advances its own key; the unowned aggregate advances exactly once per call
+   * when any change is unowned, because all-workspace searches key on it.
+   */
+  markPartitionsChanged(changes: Iterable<PartitionChange>): void {
+    let unownedChanged = false;
+    for (const change of changes) {
+      this.incrementCounter(revisionKeyForChange(change));
+      if (change.ownerBotId === null) unownedChanged = true;
     }
-    if (changed && !unscopedChanged) this.incrementGeneration('');
+    if (unownedChanged) {
+      this.incrementCounter({ map: 'unowned', key: UNOWNED_ALL_REVISION_KEY });
+    }
   }
 
-  /** One committed write to `workspaceRoot` (null/undefined = unscoped). */
-  private bumpWriteCounter(workspaceRoot: string | null | undefined): void {
-    this.markWorkspacesChanged([workspaceRoot ?? null]);
+  /** Unowned form of {@link markPartitionsChanged}: one change per root. */
+  markWorkspacesChanged(roots: Iterable<string | null>): void {
+    const changes: PartitionChange[] = [];
+    for (const root of roots) changes.push({ ownerBotId: null, root });
+    this.markPartitionsChanged(changes);
   }
 
-  private incrementGeneration(key: string): void {
-    this.writeCounts.set(key, (this.writeCounts.get(key) ?? 0) + 1);
+  private readCounter(k: PartitionRevisionKey): number {
+    const map = k.map === 'owned' ? this.ownedCounts : this.unownedCounts;
+    return map.get(k.key) ?? 0;
   }
 
-  /** Insert a Memory + its chunks atomically. Embeddings are computed if vec is available. */
+  private incrementCounter(k: PartitionRevisionKey): void {
+    const map = k.map === 'owned' ? this.ownedCounts : this.unownedCounts;
+    map.set(k.key, (map.get(k.key) ?? 0) + 1);
+  }
+
+  /**
+   * Fails closed unless the principal (and, for an owned partition, its owner)
+   * is a live bot. Call it as the first statement inside the write
+   * transaction, so a tombstone committed before it is always seen. A missing
+   * liveness binding refuses every bot write. No-op for the ordinary caller.
+   */
+  private assertPrincipalLive(access: PartitionPrincipal | undefined): void {
+    if (access === undefined) return;
+    if (this.liveness === null) {
+      throw new MemoryOwnershipError(
+        'MEMORY_UNAVAILABLE',
+        'Bot memory is unavailable: no owner liveness check is bound',
+      );
+    }
+    const bots = [access.principalBotId];
+    if (
+      access.partition.kind === 'owned' &&
+      access.partition.ownerBotId !== access.principalBotId
+    ) {
+      bots.push(access.partition.ownerBotId);
+    }
+    for (const botId of bots) {
+      if (!this.liveness.isLive(botId)) {
+        throw new MemoryOwnershipError(
+          'OWNER_NOT_LIVE',
+          'The bot that owns this memory operation is no longer live',
+        );
+      }
+    }
+  }
+
+  /**
+   * Runs `work` for a mutation. The ordinary caller runs it as today; a bot
+   * caller runs it in one transaction that checks liveness first.
+   */
+  private inPrincipalTx<T>(
+    access: PartitionPrincipal | undefined,
+    work: () => T,
+  ): T {
+    if (access === undefined) return work();
+    const txn = this.connection.db.transaction((() => {
+      this.assertPrincipalLive(access);
+      return work();
+    }) as (...args: unknown[]) => unknown) as unknown as () => T;
+    return txn();
+  }
+
+  /**
+   * The partition a new row lands in. A bot caller's partition fixes the
+   * owner and the root; an `insert.workspaceRoot` that names another root is
+   * refused (`ROOT_RULE_VIOLATION`) instead of silently moved.
+   */
+  private resolveInsertTarget(
+    insert: MemoryInsert,
+    access: PartitionPrincipal | undefined,
+  ): PartitionChange {
+    if (access === undefined) {
+      return { ownerBotId: null, root: insert.workspaceRoot ?? null };
+    }
+    const p = access.partition;
+    // Validates a blank bot id or root before anything is computed.
+    partitionPredicate(p, 'id', '');
+    if (p.kind === 'unowned') {
+      const root = insert.workspaceRoot ?? null;
+      if (p.root !== undefined && p.root !== root) {
+        throw new MemoryOwnershipError(
+          'ROOT_RULE_VIOLATION',
+          'The memory root does not match the partition root',
+        );
+      }
+      return { ownerBotId: null, root };
+    }
+    if (insert.workspaceRoot !== undefined && insert.workspaceRoot !== p.root) {
+      throw new MemoryOwnershipError(
+        'ROOT_RULE_VIOLATION',
+        'The memory root does not match the partition root',
+      );
+    }
+    return changeForPartition(p);
+  }
+
+  /**
+   * Insert a Memory + its chunks atomically. Embeddings are computed if vec is
+   * available. A bot caller (`access`) writes into its partition: the owner
+   * and root come from the partition, and liveness is checked inside the
+   * transaction, after the embedding await.
+   */
   async insertMemoryWithChunks(
     insert: MemoryInsert,
     chunks: readonly Omit<ChunkInsert, 'memoryId'>[],
+    access?: PartitionPrincipal,
   ): Promise<MemoryId> {
+    const target = this.resolveInsertTarget(insert, access);
+    const row = this.buildInsertRow(insert, target);
+    const embeddings = await this.embedChunks(chunks);
+    const txn = this.connection.db.transaction((() => {
+      this.assertPrincipalLive(access);
+      this.writeInsertRow(row, chunks, embeddings);
+      return row.id;
+    }) as (...args: unknown[]) => unknown) as unknown as () => MemoryId;
+    try {
+      const result = txn();
+      this.markPartitionsChanged([target]);
+      return result;
+    } catch (err: unknown) {
+      this.connection.handleFatalWriteError(err);
+      throw err;
+    }
+  }
+
+  /**
+   * Replace-or-insert one memory inside `partition` (bot curation). Chunk
+   * embeddings are computed first; then one transaction checks liveness, reads
+   * the same-subject, same-tier rows of the partition, keeps those
+   * `prepared.isMatch` accepts, and either returns `'unchanged'` (exactly one
+   * match that `isUnchanged` accepts), or deletes every match and inserts the
+   * new row (`'replaced'` / `'inserted'`). A tombstone committed during the
+   * embedding await makes the call throw `OWNER_NOT_LIVE` with nothing written.
+   */
+  async upsertInPartitionTx(
+    partition: MemoryPartition,
+    principalBotId: string,
+    prepared: PreparedPartitionUpsert,
+  ): Promise<PartitionUpsertResult> {
+    const access: PartitionPrincipal = { partition, principalBotId };
+    const target = this.resolveInsertTarget(prepared.insert, access);
+    const row = this.buildInsertRow(prepared.insert, target);
+    const embeddings = await this.embedChunks(prepared.chunks);
+    const subject = blankToNull(prepared.insert.subject);
+    const pred = partitionPredicate(partition, 'id', '');
+    const db = this.connection.db;
+    const txn = db.transaction(((): PartitionUpsertResult => {
+      this.assertPrincipalLive(access);
+      const matches =
+        subject === null
+          ? []
+          : this.findBySubjectAndTier(
+              subject,
+              prepared.insert.tier,
+              partition,
+            ).filter((m) => prepared.isMatch(m));
+      if (matches.length === 1 && prepared.isUnchanged(matches[0])) {
+        return { status: 'unchanged', id: matches[0].id };
+      }
+      const deleteStmt = db.prepare(
+        `DELETE FROM memories WHERE id = ? AND (${pred.sql})`,
+      );
+      for (const m of matches) deleteStmt.run(m.id, ...pred.params);
+      this.writeInsertRow(row, prepared.chunks, embeddings);
+      return {
+        status: matches.length > 0 ? 'replaced' : 'inserted',
+        id: row.id,
+      };
+    }) as (
+      ...args: unknown[]
+    ) => unknown) as unknown as () => PartitionUpsertResult;
+    let result: PartitionUpsertResult;
+    try {
+      result = txn();
+    } catch (err: unknown) {
+      this.connection.handleFatalWriteError(err);
+      throw err;
+    }
+    if (result.status !== 'unchanged') this.markPartitionsChanged([target]);
+    return result;
+  }
+
+  /** The bound parameters of one new `memories` row in `target`. */
+  private buildInsertRow(
+    insert: MemoryInsert,
+    target: PartitionChange,
+  ): InsertRow {
     const now = Date.now();
     const id = memoryId(ulid());
     const sourceJson = JSON.stringify(insert.sourceMessageIds ?? []);
     const conceptsArr = insert.concepts ?? [];
     const filesArr = insert.files ?? [];
-    const memoryParams = {
+    const params: Record<string, unknown> = {
       id,
+      owner_bot_id: target.ownerBotId,
       // `''` is not a session id — the branded `SessionId` is a UUID — so a
       // blank string arriving here is an upstream defect, not a scope. Stored
       // verbatim it becomes a third state: a row attributed to "the empty
@@ -273,7 +549,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       // honest one — and better-sqlite3 cannot bind `undefined` at all, which
       // is why this bind takes the `null` form of the shared primitive.
       session_id: blankToNull(insert.sessionId),
-      workspace_root: insert.workspaceRoot ?? null,
+      workspace_root: target.root,
       tier: insert.tier,
       kind: insert.kind,
       // Subject equality is the curator's merge identity. Normalize it at the
@@ -300,33 +576,83 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       concepts_json: JSON.stringify(conceptsArr),
       files_json: JSON.stringify(filesArr),
     };
-    const vecAvailable = this.vecStatus.available;
-    const embeddings: Float32Array[] =
-      vecAvailable && chunks.length > 0
-        ? await this.embedderEmbed(chunks.map((c) => c.text))
-        : [];
+    return {
+      id,
+      now,
+      params,
+      concepts: conceptsArr,
+      owned: target.ownerBotId === null ? 0 : 1,
+    };
+  }
 
+  /** Chunk embeddings, or none when vec is unavailable or the embedder fails. */
+  private async embedChunks(
+    chunks: readonly Omit<ChunkInsert, 'memoryId'>[],
+  ): Promise<Float32Array[]> {
+    return this.vecStatus.available && chunks.length > 0
+      ? await this.embedderEmbed(chunks.map((c) => c.text))
+      : [];
+  }
+
+  /** Writes one prepared row, its concepts, chunks and vectors. Call inside a transaction. */
+  private writeInsertRow(
+    row: InsertRow,
+    chunks: readonly Omit<ChunkInsert, 'memoryId'>[],
+    embeddings: readonly Float32Array[],
+  ): void {
     const db = this.connection.db;
-    const insertMemoryStmt = db.prepare(
-      `INSERT INTO memories (id, session_id, workspace_root, tier, kind, subject, content,
+    db.prepare(
+      `INSERT INTO memories (id, owner_bot_id, session_id, workspace_root, tier, kind, subject, content,
          source_message_ids, salience, decay_rate, hits, pinned,
          created_at, updated_at, last_used_at, archived_at, expires_at,
          request, investigated, learned, completed, next_steps,
          type, concepts_json, files_json)
-       VALUES (@id, @session_id, @workspace_root, @tier, @kind, @subject, @content,
+       VALUES (@id, @owner_bot_id, @session_id, @workspace_root, @tier, @kind, @subject, @content,
          @source_message_ids, @salience, @decay_rate, @hits, @pinned,
          @created_at, @updated_at, @last_used_at, @archived_at, @expires_at,
          @request, @investigated, @learned, @completed, @next_steps,
          @type, @concepts_json, @files_json)`,
-    );
-    const insertChunkStmt = db.prepare(
-      `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at)
-       VALUES (@id, @memory_id, @ord, @text, @token_count, @created_at)`,
-    );
+    ).run(row.params);
     const insertConceptStmt = db.prepare(
       `INSERT INTO memory_concepts_fts(memory_id, concept) VALUES (?, ?)`,
     );
-    const insertVecStmt = vecAvailable
+    for (const concept of row.concepts) {
+      if (typeof concept === 'string' && concept.length > 0) {
+        insertConceptStmt.run(row.id, concept);
+      }
+    }
+    this.writeChunks(
+      row.id,
+      chunks.map((c, i) => ({ ...c, index: i })),
+      embeddings,
+      row.now,
+      row.owned,
+    );
+  }
+
+  /**
+   * Inserts chunks (with their vectors when one of the right size exists).
+   * `owned` must equal the parent's ownership: the 0088 trigger refuses any
+   * other value. Call inside a transaction.
+   */
+  private writeChunks(
+    memory: MemoryId,
+    chunks: ReadonlyArray<{
+      readonly ord: number;
+      readonly text: string;
+      readonly tokenCount: number;
+      readonly index: number;
+    }>,
+    embeddings: readonly Float32Array[],
+    now: number,
+    owned: 0 | 1,
+  ): void {
+    const db = this.connection.db;
+    const insertChunkStmt = db.prepare(
+      `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at, owned)
+       VALUES (@id, @memory_id, @ord, @text, @token_count, @created_at, @owned)`,
+    );
+    const insertVecStmt = this.vecStatus.available
       ? db.prepare(
           `INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
         )
@@ -334,49 +660,30 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     const fetchRowidStmt = db.prepare(
       `SELECT rowid AS rowid FROM memory_chunks WHERE id = ?`,
     );
-    type TxnFn = (m: typeof memoryParams) => MemoryId;
-    const txnFn = ((m: typeof memoryParams): MemoryId => {
-      insertMemoryStmt.run(m);
-      for (const concept of conceptsArr) {
-        if (typeof concept === 'string' && concept.length > 0) {
-          insertConceptStmt.run(id, concept);
-        }
-      }
-      for (let i = 0; i < chunks.length; i++) {
-        const c = chunks[i];
-        const cid = chunkId(ulid());
-        insertChunkStmt.run({
-          id: cid,
-          memory_id: id,
-          ord: c.ord,
-          text: c.text,
-          token_count: c.tokenCount,
-          created_at: now,
-        });
-        if (insertVecStmt) {
-          const vec = embeddings[i];
-          if (vec && vec.length === this.embedder.dim) {
-            const row = fetchRowidStmt.get(cid) as
-              { rowid: number } | undefined;
-            if (row) {
-              insertVecStmt.run(
-                row.rowid,
-                Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
-              );
-            }
+    for (const c of chunks) {
+      const cid = chunkId(ulid());
+      insertChunkStmt.run({
+        id: cid,
+        memory_id: memory,
+        ord: c.ord,
+        text: c.text,
+        token_count: c.tokenCount,
+        created_at: now,
+        owned,
+      });
+      if (insertVecStmt) {
+        const vec = embeddings[c.index];
+        if (vec && vec.length === this.embedder.dim) {
+          const found = fetchRowidStmt.get(cid) as
+            { rowid: number } | undefined;
+          if (found) {
+            insertVecStmt.run(
+              found.rowid,
+              Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
+            );
           }
         }
       }
-      return id;
-    }) as unknown as (...args: unknown[]) => unknown;
-    const txn = db.transaction(txnFn) as unknown as TxnFn;
-    try {
-      const result = txn(memoryParams);
-      this.bumpWriteCounter(insert.workspaceRoot);
-      return result;
-    } catch (err: unknown) {
-      this.connection.handleFatalWriteError(err);
-      throw err;
     }
   }
 
@@ -401,11 +708,18 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     }
   }
 
-  getById(id: MemoryId): Memory | null {
-    const stmt = this.connection.db.prepare(
-      `SELECT * FROM memories WHERE id = ?`,
-    );
-    const row = stmt.get(id) as MemoryRow | undefined;
+  /**
+   * Raw identity lookup inside `partition` (default: any unowned row). An id
+   * of another partition reads as missing.
+   */
+  getById(
+    id: MemoryId,
+    partition: MemoryPartition = UNOWNED_ANY_ROOT,
+  ): Memory | null {
+    const pred = partitionPredicate(partition, 'id', '');
+    const row = this.connection.db
+      .prepare(`SELECT * FROM memories WHERE id = ? AND (${pred.sql})`)
+      .get(id, ...pred.params) as MemoryRow | undefined;
     return row ? rowToMemory(row) : null;
   }
 
@@ -413,10 +727,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * Content-facing lookup by id: a quarantined row reads as missing. `getById`
    * stays the raw identity lookup for callers that already filtered in SQL.
    */
-  getActiveById(id: MemoryId): Memory | null {
+  getActiveById(
+    id: MemoryId,
+    partition: MemoryPartition = UNOWNED_ANY_ROOT,
+  ): Memory | null {
+    const pred = partitionPredicate(partition, 'id', '');
     const row = this.connection.db
-      .prepare(`SELECT * FROM memories WHERE id = ? AND quarantined_at IS NULL`)
-      .get(id) as MemoryRow | undefined;
+      .prepare(
+        `SELECT * FROM memories WHERE id = ? AND quarantined_at IS NULL AND (${pred.sql})`,
+      )
+      .get(id, ...pred.params) as MemoryRow | undefined;
     return row ? rowToMemory(row) : null;
   }
 
@@ -424,22 +744,34 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * The id when `id` names an active (not quarantined) row in exactly
    * `workspaceRoot` (`null` = the unscoped rows), else `null`. The curator
    * checks a resolver-chosen merge target through this before appending to it.
+   * `partition` (default: unowned) also has to hold the row.
    */
-  getMergeTarget(id: MemoryId, workspaceRoot: string | null): MemoryId | null {
+  getMergeTarget(
+    id: MemoryId,
+    workspaceRoot: string | null,
+    partition: MemoryPartition = UNOWNED_ANY_ROOT,
+  ): MemoryId | null {
+    const pred = partitionPredicate(partition, 'id', '');
     const row = this.connection.db
       .prepare(
-        `SELECT id FROM memories WHERE id = ? AND workspace_root IS ? AND quarantined_at IS NULL`,
+        `SELECT id FROM memories WHERE id = ? AND workspace_root IS ? AND quarantined_at IS NULL AND (${pred.sql})`,
       )
-      .get(id, workspaceRoot) as { id: string } | undefined;
+      .get(id, workspaceRoot, ...pred.params) as { id: string } | undefined;
     return row ? memoryId(row.id) : null;
   }
 
-  findBySubjectAndTier(subject: string, tier: MemoryTier): readonly Memory[] {
+  /** Same-subject, same-tier rows of `partition` (default: every unowned root). */
+  findBySubjectAndTier(
+    subject: string,
+    tier: MemoryTier,
+    partition: MemoryPartition = UNOWNED_ANY_ROOT,
+  ): readonly Memory[] {
+    const pred = partitionPredicate(partition, 'exact', '');
     const rows = this.connection.db
       .prepare(
-        `SELECT * FROM memories WHERE subject = ? AND tier = ? ORDER BY created_at ASC`,
+        `SELECT * FROM memories WHERE subject = ? AND tier = ? AND (${pred.sql}) ORDER BY created_at ASC`,
       )
-      .all(subject, tier) as MemoryRow[];
+      .all(subject, tier, ...pred.params) as MemoryRow[];
     return rows.map(rowToMemory);
   }
 
@@ -459,7 +791,9 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     workspaceRoot: string | null,
     perSubjectLimit = 5,
     totalLimit = 50,
+    partition: MemoryPartition = UNOWNED_ANY_ROOT,
   ): ReadonlyArray<{ id: string; subject: string | null; content: string }> {
+    const pred = partitionPredicate(partition, 'id', 'm');
     const keys = [
       ...new Set(
         subjects.map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0),
@@ -480,6 +814,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
              AND m.subject IS NOT NULL
               AND TRIM(LOWER(m.subject)) IN (${placeholders})
              AND m.quarantined_at IS NULL
+             AND (${pred.sql})
          ), ranked AS (
            SELECT id,
                   subject,
@@ -501,6 +836,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         Date.now(),
         workspaceRoot,
         ...keys,
+        ...pred.params,
         perSubjectLimit,
         totalLimit,
       ) as Array<{
@@ -517,33 +853,26 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       limit?: number;
       offset?: number;
     } = {},
+    partition: MemoryPartition = unowned(filter.workspaceRoot),
   ): MemoryListResponse {
-    const where: string[] = ['quarantined_at IS NULL'];
-    const params: Record<string, unknown> = {};
-    if (filter.workspaceRoot !== undefined) {
-      where.push('workspace_root IS @workspace_root');
-      params['workspace_root'] = filter.workspaceRoot;
-    }
+    const pred = partitionPredicate(partition, 'exact', '');
+    const where: string[] = ['quarantined_at IS NULL', `(${pred.sql})`];
+    const params: unknown[] = [...pred.params];
     if (filter.tier) {
-      where.push('tier = @tier');
-      params['tier'] = filter.tier;
+      where.push('tier = ?');
+      params.push(filter.tier);
     }
     const whereSql = `WHERE ${where.join(' AND ')}`;
     const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
     const offset = Math.max(0, filter.offset ?? 0);
     const totalRow = this.connection.db
       .prepare(`SELECT COUNT(*) AS n FROM memories ${whereSql}`)
-      .get(params) as { n: number } | undefined;
+      .get(...params) as { n: number } | undefined;
     const rows = this.connection.db
       .prepare(
-        `SELECT m.* FROM memories m ${whereSql} ${salienceRankOrderBy('@rankNow')} LIMIT @__limit OFFSET @__offset`,
+        `SELECT m.* FROM memories m ${whereSql} ${salienceRankOrderBy('?')} LIMIT ? OFFSET ?`,
       )
-      .all({
-        ...params,
-        rankNow: Date.now(),
-        __limit: limit,
-        __offset: offset,
-      }) as MemoryRow[];
+      .all(...params, Date.now(), limit, offset) as MemoryRow[];
     return {
       memories: rows.map(rowToMemory),
       total: totalRow?.n ?? rows.length,
@@ -551,8 +880,8 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   }
 
   /**
-   * Prompt-cache revision: the unscoped write generation, which advances on
-   * every committed memory write in this process.
+   * Prompt-cache revision: the unowned aggregate write generation, which
+   * advances on every committed unowned memory write in this process.
    */
   getRevision(): number {
     return this.getWriteCounter('');
@@ -567,13 +896,12 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     tier?: string,
     limit = 50,
     offset = 0,
+    // A blank root lists every root, as before.
+    partition: MemoryPartition = unowned(workspaceRoot || undefined),
   ): MemoryListPage {
-    const conditions: string[] = ['quarantined_at IS NULL'];
-    const params: unknown[] = [];
-    if (workspaceRoot) {
-      conditions.push('workspace_root IS ?');
-      params.push(workspaceRoot);
-    }
+    const pred = partitionPredicate(partition, 'exact', '');
+    const conditions: string[] = ['quarantined_at IS NULL', `(${pred.sql})`];
+    const params: unknown[] = [...pred.params];
     if (tier) {
       conditions.push('tier = ?');
       params.push(tier);
@@ -611,12 +939,20 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     };
   }
 
-  getChunks(id: MemoryId): readonly MemoryChunk[] {
+  /** Chunks of a memory of `partition` (default: any unowned row). */
+  getChunks(
+    id: MemoryId,
+    partition: MemoryPartition = UNOWNED_ANY_ROOT,
+  ): readonly MemoryChunk[] {
+    const pred = partitionPredicate(partition, 'id', 'm');
     const rows = this.connection.db
       .prepare(
-        `SELECT * FROM memory_chunks WHERE memory_id = ? ORDER BY ord ASC`,
+        `SELECT c.id, c.memory_id, c.ord, c.text, c.token_count, c.created_at
+           FROM memory_chunks c JOIN memories m ON m.id = c.memory_id
+          WHERE c.memory_id = ? AND (${pred.sql})
+          ORDER BY c.ord ASC`,
       )
-      .all(id) as ChunkRow[];
+      .all(id, ...pred.params) as ChunkRow[];
     return rows.map(rowToChunk);
   }
 
@@ -625,23 +961,40 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * matched (SQLite counts a matched row even when `pinned` already held the
    * value), `false` for a missing or quarantined id, whose state stays frozen.
    * Callers must report `false` as a failed mutation, never as success.
+   * Only a row of the caller's partition (`access`, default unowned) matches.
    */
-  setPinned(id: MemoryId, pinned: boolean): boolean {
-    const ws = this.lookupWorkspaceRoot(id);
-    const result = this.connection.db
-      .prepare(
-        `UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ? AND quarantined_at IS NULL`,
-      )
-      .run(pinned ? 1 : 0, Date.now(), id);
-    const matched = Number(result.changes) > 0;
-    if (matched) this.bumpWriteCounter(ws);
+  setPinned(
+    id: MemoryId,
+    pinned: boolean,
+    access?: PartitionPrincipal,
+  ): boolean {
+    const partition = access?.partition ?? UNOWNED_ANY_ROOT;
+    const pred = partitionPredicate(partition, 'id', '');
+    const { change, matched } = this.inPrincipalTx(access, () => {
+      const found = this.lookupPartition(id, partition);
+      const result = this.connection.db
+        .prepare(
+          `UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ? AND quarantined_at IS NULL AND (${pred.sql})`,
+        )
+        .run(pinned ? 1 : 0, Date.now(), id, ...pred.params);
+      return { change: found, matched: Number(result.changes) > 0 };
+    });
+    if (matched && change) this.markPartitionsChanged([change]);
     return matched;
   }
 
-  forget(id: MemoryId): void {
-    const ws = this.lookupWorkspaceRoot(id);
-    this.connection.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
-    this.bumpWriteCounter(ws);
+  /** Deletes a row of the caller's partition (`access`, default unowned). */
+  forget(id: MemoryId, access?: PartitionPrincipal): void {
+    const partition = access?.partition ?? UNOWNED_ANY_ROOT;
+    const pred = partitionPredicate(partition, 'id', '');
+    const change = this.inPrincipalTx(access, () => {
+      const found = this.lookupPartition(id, partition);
+      this.connection.db
+        .prepare(`DELETE FROM memories WHERE id = ? AND (${pred.sql})`)
+        .run(id, ...pred.params);
+      return found;
+    });
+    if (change) this.markPartitionsChanged([change]);
   }
 
   /**
@@ -659,11 +1012,11 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       .replace(/_/g, '\\_');
     const result = this.connection.db
       .prepare(
-        `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND kind = 'entity'`,
+        `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND kind = 'entity' AND owner_bot_id IS NULL`,
       )
       .run(escaped + '%', workspaceRoot);
     if (result.changes > 0) {
-      this.bumpWriteCounter(workspaceRoot);
+      this.markWorkspacesChanged([workspaceRoot]);
     }
     return result.changes;
   }
@@ -686,6 +1039,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * are safely excluded from deletion without an extra WHERE clause.
    *
    * Returns count of deleted rows. Returns 0 immediately when `pattern.trim() === ''`.
+   * Owned (bot-private) rows are never touched: the purge is an ordinary-scope tool.
    */
   purgeBySubjectPattern(
     pattern: string,
@@ -709,8 +1063,8 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
 
     const sql =
       workspaceRoot !== undefined && workspaceRoot !== null
-        ? `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ?`
-        : `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\'`;
+        ? `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND owner_bot_id IS NULL`
+        : `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND owner_bot_id IS NULL`;
 
     const result =
       workspaceRoot !== undefined && workspaceRoot !== null
@@ -718,12 +1072,18 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         : this.connection.db.prepare(sql).run(likePattern);
 
     if (result.changes > 0) {
-      this.bumpWriteCounter(workspaceRoot ?? null);
+      this.markWorkspacesChanged([workspaceRoot ?? null]);
     }
     return result.changes;
   }
 
-  recordUse(memoryIds: readonly string[]): void {
+  /**
+   * Counts an explicit use of each id and restores archival rows to recall.
+   * Only rows of the caller's partition (`access`, default unowned) change, so
+   * a foreign id is a silent no-op. Database failures are logged and dropped
+   * (best-effort telemetry); an ownership refusal is rethrown.
+   */
+  recordUse(memoryIds: readonly string[], access?: PartitionPrincipal): void {
     const uniqueIds = [...new Set(memoryIds)];
     if (uniqueIds.length > 200) {
       this.logger.debug('[memory-curator] recordUse truncated memory ids', {
@@ -733,36 +1093,61 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     }
     const ids = uniqueIds.slice(0, 200);
     if (ids.length === 0) return;
-    const params = { ids: JSON.stringify(ids), now: Date.now() };
+    const idsJson = JSON.stringify(ids);
+    const now = Date.now();
     try {
+      const pred = partitionPredicate(
+        access?.partition ?? UNOWNED_ANY_ROOT,
+        'id',
+        '',
+      );
       const db = this.connection.db;
-      const restoredRoots = db.transaction(() => {
-        const roots = db
+      const restored = db.transaction(((): Array<{
+        owner_bot_id: string | null;
+        workspace_root: string | null;
+      }> => {
+        this.assertPrincipalLive(access);
+        const rows = db
           .prepare(
-            `SELECT DISTINCT workspace_root
+            `SELECT DISTINCT owner_bot_id, workspace_root
                FROM memories
-              WHERE id IN (SELECT value FROM json_each(@ids))
+              WHERE id IN (SELECT value FROM json_each(?))
                 AND tier = 'archival'
-                AND quarantined_at IS NULL`,
+                AND quarantined_at IS NULL
+                AND (${pred.sql})`,
           )
-          .all({ ids: params.ids }) as Array<{ workspace_root: string | null }>;
+          .all(idsJson, ...pred.params) as Array<{
+          owner_bot_id: string | null;
+          workspace_root: string | null;
+        }>;
         db.prepare(
           `UPDATE memories
               SET hits = hits + 1,
-                  last_used_at = @now,
+                  last_used_at = ?,
                   tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END,
                   archived_at = NULL
-            WHERE id IN (SELECT value FROM json_each(@ids))
-              AND quarantined_at IS NULL`,
-        ).run(params);
-        return roots;
-      })();
-      if (restoredRoots.length > 0) {
-        this.markWorkspacesChanged(
-          restoredRoots.map((row) => row.workspace_root),
+            WHERE id IN (SELECT value FROM json_each(?))
+              AND quarantined_at IS NULL
+              AND (${pred.sql})`,
+        ).run(now, idsJson, ...pred.params);
+        return rows;
+      }) as (...args: unknown[]) => unknown) as unknown as () => Array<{
+        owner_bot_id: string | null;
+        workspace_root: string | null;
+      }>;
+      const restoredRows = restored();
+      if (restoredRows.length > 0) {
+        this.markPartitionsChanged(
+          restoredRows.map((row) => ({
+            ownerBotId: row.owner_bot_id ?? null,
+            root: row.workspace_root ?? null,
+          })),
         );
       }
     } catch (error: unknown) {
+      if (error instanceof MemoryOwnershipError) throw error;
+      // degradation-audit: reported - use counting is best-effort telemetry;
+      // the failure is logged at warn and the caller's read still succeeds.
       this.logger.warn('[memory-curator] failed to record memory use', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -777,75 +1162,55 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * (`null` = the unscoped rows) and must not be quarantined. Otherwise nothing
    * is written and the result is `'ineligible'`, so the caller can insert the
    * draft as a new memory instead. A merge counts only on `'appended'`.
+   * The row must also belong to the caller's partition (`access`, default
+   * unowned); a bot caller's liveness is checked inside the transaction.
    */
   async appendChunks(
     id: MemoryId,
     additional: readonly Omit<ChunkInsert, 'memoryId'>[],
     opts: { readonly workspaceRoot: string | null },
+    access?: PartitionPrincipal,
   ): Promise<'appended' | 'ineligible'> {
     const ws = opts.workspaceRoot;
+    const partition = access?.partition ?? UNOWNED_ANY_ROOT;
+    const pred = partitionPredicate(partition, 'id', '');
+    const owner = partition.kind === 'owned' ? partition.ownerBotId : null;
     const db = this.connection.db;
     const eligibleStmt = db.prepare(
-      `SELECT 1 AS ok FROM memories WHERE id = ? AND workspace_root IS ? AND quarantined_at IS NULL`,
+      `SELECT 1 AS ok FROM memories WHERE id = ? AND workspace_root IS ? AND quarantined_at IS NULL AND (${pred.sql})`,
     );
-    const isEligible = (): boolean => eligibleStmt.get(id, ws) !== undefined;
+    const isEligible = (): boolean =>
+      eligibleStmt.get(id, ws, ...pred.params) !== undefined;
     if (additional.length === 0) {
+      if (access !== undefined) {
+        return this.inPrincipalTx(access, () =>
+          isEligible() ? 'appended' : 'ineligible',
+        );
+      }
       return isEligible() ? 'appended' : 'ineligible';
     }
     const now = Date.now();
-    const vecAvailable = this.vecStatus.available;
-    const embeddings: Float32Array[] = vecAvailable
-      ? await this.embedderEmbed(additional.map((c) => c.text))
-      : [];
+    const embeddings = await this.embedChunks(additional);
     const baseOrdStmt = db.prepare(
       `SELECT COALESCE(MAX(ord), -1) AS m FROM memory_chunks WHERE memory_id = ?`,
-    );
-    const insertChunkStmt = db.prepare(
-      `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at)
-       VALUES (@id, @memory_id, @ord, @text, @token_count, @created_at)`,
-    );
-    const insertVecStmt = vecAvailable
-      ? db.prepare(
-          `INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
-        )
-      : null;
-    const fetchRowidStmt = db.prepare(
-      `SELECT rowid AS rowid FROM memory_chunks WHERE id = ?`,
     );
     const updateMemoryStmt = db.prepare(
       `UPDATE memories SET updated_at = ?, last_used_at = ?, tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END, archived_at = NULL WHERE id = ? AND quarantined_at IS NULL`,
     );
     const txn = db.transaction(((): 'appended' | 'ineligible' => {
+      this.assertPrincipalLive(access);
       // Re-checked here, after the embedding await: another writer may have
       // quarantined the row or moved it to another workspace meanwhile.
       if (!isEligible()) return 'ineligible';
       const baseOrdRow = baseOrdStmt.get(id) as { m: number } | undefined;
       const baseOrd = (baseOrdRow?.m ?? -1) + 1;
-      for (let i = 0; i < additional.length; i++) {
-        const c = additional[i];
-        const cid = chunkId(ulid());
-        insertChunkStmt.run({
-          id: cid,
-          memory_id: id,
-          ord: baseOrd + i,
-          text: c.text,
-          token_count: c.tokenCount,
-          created_at: now,
-        });
-        if (insertVecStmt) {
-          const vec = embeddings[i];
-          if (vec && vec.length === this.embedder.dim) {
-            const row = fetchRowidStmt.get(cid) as
-              { rowid: number } | undefined;
-            if (row) {
-              insertVecStmt.run(
-                row.rowid,
-                Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
-              );
-            }
-          }
-        }
-      }
+      this.writeChunks(
+        id,
+        additional.map((c, i) => ({ ...c, ord: baseOrd + i, index: i })),
+        embeddings,
+        now,
+        owner === null ? 0 : 1,
+      );
       updateMemoryStmt.run(now, now, id);
       return 'appended';
     }) as (...args: unknown[]) => unknown) as unknown as () =>
@@ -857,7 +1222,9 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       this.connection.handleFatalWriteError(err);
       throw err;
     }
-    if (outcome === 'appended') this.bumpWriteCounter(ws);
+    if (outcome === 'appended') {
+      this.markPartitionsChanged([{ ownerBotId: owner, root: ws }]);
+    }
     return outcome;
   }
 
@@ -878,15 +1245,17 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * no-workspace call answer with a cross-workspace union (TASK_2026_315 A4).
    *
    * Quarantined rows are excluded in every state, so the counts equal what
-   * search can return.
+   * search can return. Owned rows count only under their own `partition`,
+   * which replaces the root argument when given.
    */
-  stats(workspaceRoot?: string | null): MemoryStatsResponse {
+  stats(
+    workspaceRoot?: string | null,
+    partition: MemoryPartition = unowned(workspaceRoot),
+  ): MemoryStatsResponse {
     const db = this.connection.db;
-    const whereSql =
-      workspaceRoot !== undefined
-        ? 'WHERE workspace_root IS ? AND quarantined_at IS NULL'
-        : 'WHERE quarantined_at IS NULL';
-    const args = workspaceRoot !== undefined ? [workspaceRoot] : [];
+    const pred = partitionPredicate(partition, 'exact', '');
+    const whereSql = `WHERE ${pred.sql} AND quarantined_at IS NULL`;
+    const args = pred.params;
 
     const tiers = db
       .prepare(
@@ -916,22 +1285,23 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * Quarantined memories, newest quarantine first. `workspaceRoot` is the same
    * tri-state as {@link stats}: a string is that workspace, `null` the unscoped
    * rows, `undefined` every workspace (each row carries its own root).
+   * `partition` (default: unowned at that root) replaces the root when given.
    */
-  listQuarantined(filter: {
-    workspaceRoot: string | null | undefined;
-    reason?: string;
-    limit?: number;
-    offset?: number;
-  }): QuarantinedMemoryPage {
-    const where: string[] = ['quarantined_at IS NOT NULL'];
-    const params: Record<string, unknown> = {};
-    if (filter.workspaceRoot !== undefined) {
-      where.push('workspace_root IS @workspace_root');
-      params['workspace_root'] = filter.workspaceRoot;
-    }
+  listQuarantined(
+    filter: {
+      workspaceRoot: string | null | undefined;
+      reason?: string;
+      limit?: number;
+      offset?: number;
+    },
+    partition: MemoryPartition = unowned(filter.workspaceRoot),
+  ): QuarantinedMemoryPage {
+    const pred = partitionPredicate(partition, 'exact', '');
+    const where: string[] = ['quarantined_at IS NOT NULL', `(${pred.sql})`];
+    const params: unknown[] = [...pred.params];
     if (filter.reason !== undefined) {
-      where.push('quarantine_reason = @reason');
-      params['reason'] = filter.reason;
+      where.push('quarantine_reason = ?');
+      params.push(filter.reason);
     }
     const whereSql = `WHERE ${where.join(' AND ')}`;
     const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
@@ -939,16 +1309,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     const db = this.connection.db;
     const totalRow = db
       .prepare(`SELECT COUNT(*) AS n FROM memories ${whereSql}`)
-      .get(params) as { n: number } | undefined;
+      .get(...params) as { n: number } | undefined;
     const rows = db
       .prepare(
         `SELECT id, workspace_root, subject, kind, tier, quarantine_reason,
                 quarantined_at, SUBSTR(content, 1, 200) AS excerpt
            FROM memories ${whereSql}
           ORDER BY quarantined_at DESC, id DESC
-          LIMIT @__limit OFFSET @__offset`,
+          LIMIT ? OFFSET ?`,
       )
-      .all({ ...params, __limit: limit, __offset: offset }) as Array<{
+      .all(...params, limit, offset) as Array<{
       id: string;
       workspace_root: string | null;
       subject: string | null;
@@ -986,8 +1356,20 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       | { readonly reason: string }
       | { readonly all: true },
     workspaceRoot: string | null,
+    access?: PartitionPrincipal,
   ): { restored: number } {
-    const params: Record<string, unknown> = { ws: workspaceRoot };
+    // The ordinary caller restores only unowned rows of exactly that root, so
+    // a bot's quarantined rows stay quarantined.
+    const partition = access?.partition ?? unowned(workspaceRoot);
+    const target = changeForPartition(partition);
+    if (target.root !== workspaceRoot) {
+      throw new MemoryOwnershipError(
+        'ROOT_RULE_VIOLATION',
+        'The restore root does not match the partition root',
+      );
+    }
+    const pred = partitionPredicate(partition, 'exact', '');
+    const params: unknown[] = [...pred.params];
     let selectorSql: string;
     if ('ids' in selector) {
       const uniqueIds = [...new Set(selector.ids)];
@@ -999,11 +1381,11 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       }
       const ids = uniqueIds.slice(0, RESTORE_ID_CAP);
       if (ids.length === 0) return { restored: 0 };
-      selectorSql = 'AND id IN (SELECT value FROM json_each(@ids))';
-      params['ids'] = JSON.stringify(ids);
+      selectorSql = 'AND id IN (SELECT value FROM json_each(?))';
+      params.push(JSON.stringify(ids));
     } else if ('reason' in selector) {
-      selectorSql = 'AND quarantine_reason = @reason';
-      params['reason'] = selector.reason;
+      selectorSql = 'AND quarantine_reason = ?';
+      params.push(selector.reason);
     } else {
       selectorSql = '';
     }
@@ -1012,13 +1394,13 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       `UPDATE memories
           SET quarantined_at = NULL, quarantine_reason = NULL
         WHERE quarantined_at IS NOT NULL
-          AND workspace_root IS @ws
+          AND (${pred.sql})
           ${selectorSql}`,
     );
-    const txn = db.transaction((() =>
-      Number(statement.run(params).changes)) as (
-      ...args: unknown[]
-    ) => unknown) as unknown as () => number;
+    const txn = db.transaction((() => {
+      this.assertPrincipalLive(access);
+      return Number(statement.run(...params).changes);
+    }) as (...args: unknown[]) => unknown) as unknown as () => number;
     let restored: number;
     try {
       restored = txn();
@@ -1027,7 +1409,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       throw err;
     }
     if (restored > 0) {
-      this.markWorkspacesChanged([workspaceRoot]);
+      this.markPartitionsChanged([target]);
       this.logger.info('[memory-curator] restored quarantined memories', {
         restored,
         scope: workspaceRoot === null ? 'unscoped' : 'workspace',
@@ -1062,13 +1444,27 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     return { rebuilt: true };
   }
 
-  /** Drop and rebuild FTS + vec indexes from the canonical chunk table. */
+  /**
+   * Drop and rebuild FTS + vec indexes from the canonical chunk table. The
+   * two lexical indexes are rebuilt in one transaction and split by
+   * `memory_chunks.owned`: unowned chunks go to the external-content
+   * `memory_chunks_fts` (`'delete-all'`), owned chunks to the regular
+   * `memory_chunks_owned_fts` (plain DELETE). Never uses `('rebuild')`, which
+   * would index every chunk, owned ones included, into the unowned table.
+   */
   async rebuildIndex(): Promise<{ rebuiltFts: boolean; rebuiltVec: boolean }> {
     const db = this.connection.db;
-    db.exec(
-      `INSERT INTO memory_chunks_fts(memory_chunks_fts) VALUES('delete-all');
-       INSERT INTO memory_chunks_fts(rowid, chunk_id, text) SELECT rowid, id, text FROM memory_chunks;`,
-    );
+    const rebuildFts = db.transaction((() => {
+      db.exec(
+        `INSERT INTO memory_chunks_fts(memory_chunks_fts) VALUES('delete-all');
+         INSERT INTO memory_chunks_fts(rowid, chunk_id, text)
+           SELECT rowid, id, text FROM memory_chunks WHERE owned = 0;
+         DELETE FROM memory_chunks_owned_fts;
+         INSERT INTO memory_chunks_owned_fts(rowid, text)
+           SELECT rowid, text FROM memory_chunks WHERE owned = 1;`,
+      );
+    }) as (...args: unknown[]) => unknown) as unknown as () => void;
+    rebuildFts();
     let rebuiltVec = false;
     if (this.vecStatus.available) {
       db.exec(`DELETE FROM memory_chunks_vec`);
@@ -1099,14 +1495,25 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   }
 
   /**
-   * Fetch just the workspace_root for a memory by its ID.
-   * Returns null when the memory is not found or has no workspace.
-   * Used by write methods to scope the write-counter bump.
+   * The owner and root of a row of `partition`, or `null` when the id names
+   * no row there. Write methods use it to scope the revision bump.
    */
-  private lookupWorkspaceRoot(id: MemoryId): string | null {
+  private lookupPartition(
+    id: MemoryId,
+    partition: MemoryPartition,
+  ): PartitionChange | null {
+    const pred = partitionPredicate(partition, 'id', '');
     const row = this.connection.db
-      .prepare(`SELECT workspace_root FROM memories WHERE id = ?`)
-      .get(id) as { workspace_root: string | null } | undefined;
-    return row?.workspace_root ?? null;
+      .prepare(
+        `SELECT owner_bot_id, workspace_root FROM memories WHERE id = ? AND (${pred.sql})`,
+      )
+      .get(id, ...pred.params) as
+      | { owner_bot_id?: string | null; workspace_root?: string | null }
+      | undefined;
+    if (!row) return null;
+    return {
+      ownerBotId: row.owner_bot_id ?? null,
+      root: row.workspace_root ?? null,
+    };
   }
 }

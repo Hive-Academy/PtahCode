@@ -12,6 +12,10 @@
  * database, so the search worker and the in-process fallback share it. The
  * pairwise step is O(n²·384); callers on the main thread pass
  * `semantic: false`.
+ *
+ * Nodes are restricted to the caller's `MemoryPartition` before COUNT and
+ * LIMIT; without one the ordinary unowned partition applies, so owned rows
+ * never appear on the ordinary path.
  */
 import {
   MEMORY_GRAPH_LIMITS,
@@ -24,6 +28,8 @@ import {
   type MemoryTierWire,
 } from '@ptah-extension/shared';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import type { MemoryPartition } from '@ptah-extension/memory-contracts';
+import { partitionPredicate } from './memory-partition';
 
 /** Dimension of `memory_chunks_vec.embedding` (`vec0(embedding FLOAT[384])`). */
 const EMBEDDING_DIMENSIONS = 384;
@@ -66,6 +72,12 @@ export interface BuildMemoryGraphOptions {
   readonly deadlineMs?: number;
   /** Called once when the semantic step was requested but did not finish. */
   readonly onSemanticUnavailable?: (reason: string) => void;
+  /**
+   * The caller's memory partition. Absent means the ordinary path:
+   * `{ kind: 'unowned', root: params.workspaceRoot }`. When present it is the
+   * only owner and root filter, and `params.workspaceRoot` is not read.
+   */
+  readonly partition?: MemoryPartition;
 }
 
 function clamp(
@@ -147,19 +159,17 @@ function compareEdges(a: MemoryGraphEdgeWire, b: MemoryGraphEdgeWire): number {
 function selectNodes(
   db: SqliteDatabase,
   p: ResolvedMemoryGraphParams,
+  partition: MemoryPartition,
 ): { nodes: MemoryGraphNodeWire[]; totalMatching: number } {
-  const conditions = ['quarantined_at IS NULL'];
-  const values: (string | number)[] = [];
+  // The partition predicate carries the owner and root clauses ('exact'
+  // mode), and it sits in the WHERE of both the COUNT and the LIMIT select.
+  const owner = partitionPredicate(partition, 'exact', '');
+  const conditions = ['quarantined_at IS NULL', owner.sql];
+  const values: unknown[] = [...owner.params];
   const inList = (column: string, items: readonly string[]): void => {
     conditions.push(`${column} IN (${items.map(() => '?').join(',')})`);
     values.push(...items);
   };
-  if (p.workspaceRoot === null) {
-    conditions.push('workspace_root IS NULL');
-  } else if (p.workspaceRoot !== undefined) {
-    conditions.push('workspace_root = ?');
-    values.push(p.workspaceRoot);
-  }
   if (p.tiers?.length) inList('tier', p.tiers);
   if (p.kinds?.length) inList('kind', p.kinds);
   if (p.pinnedOnly) conditions.push('pinned = 1');
@@ -244,6 +254,8 @@ function readNodeVectors(
     const ids = nodes
       .slice(offset, offset + VECTOR_READ_BATCH)
       .map((n) => n.id);
+    // `ids` are node ids from the partition-filtered select of this same
+    // synchronous call, so no foreign chunk vector is read here.
     // One memory can have many chunks, so the rows of a batch have no fixed
     // limit: stream them and check the deadline at intervals.
     const rows = db
@@ -350,7 +362,11 @@ export function buildMemoryGraph(
   o: BuildMemoryGraphOptions,
 ): MemoryGraphResult {
   const p = o.params;
-  const { nodes, totalMatching } = selectNodes(db, p);
+  const partition: MemoryPartition = o.partition ?? {
+    kind: 'unowned',
+    root: p.workspaceRoot,
+  };
+  const { nodes, totalMatching } = selectNodes(db, p, partition);
   const edgeCap = MEMORY_GRAPH_LIMITS.edgeCapFactor * p.maxNodes;
 
   // Chain edges are at most 2·(n − 1), below the cap of 6·n, and they are

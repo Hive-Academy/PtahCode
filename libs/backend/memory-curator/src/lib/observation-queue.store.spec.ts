@@ -13,6 +13,18 @@ import {
   ObservationQueueStore,
   type ObservationQueueInsert,
 } from './observation-queue.store';
+import { MemoryOwnershipError } from '@ptah-extension/memory-contracts';
+import type { QueueScope } from './memory-partition';
+import {
+  FIXTURE_BOT_A,
+  FIXTURE_BOT_C,
+  FIXTURE_ROOT_W1,
+  FIXTURE_ROOT_W2,
+  createMemoryOwnershipFixture,
+  type CorpusGroup,
+  type MemoryOwnershipFixture,
+  type OwnershipCorpus,
+} from './testing/memory-ownership.fixture';
 
 function makeLogger(): Logger {
   return {
@@ -555,7 +567,11 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
    */
   const opener = resolveOpener();
   const maybe = opener ? it : it.skip;
-  const sql0016 = MIGRATIONS.find((m) => m.version === 16)?.sql ?? '';
+  // 0016 creates the queue; the owner and actor columns of 0088 follow, since
+  // every queue statement names them (the rest of 0088 needs other tables).
+  const sql0016 = `${MIGRATIONS.find((m) => m.version === 16)?.sql ?? ''};
+    ALTER TABLE observation_queue ADD COLUMN owner_bot_id TEXT NULL;
+    ALTER TABLE observation_queue ADD COLUMN acting_bot_id TEXT NULL;`;
 
   const openStore = (
     dbPath: string,
@@ -926,5 +942,401 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
     expect(store.pendingCount).toBe(15);
     expect(() => store.peekForSession('busy')).toThrow('Observation queue persistence failed');
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** The `MemoryOwnershipError` code `fn` throws, or undefined when it returns. */
+function ownershipCode(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (error: unknown) {
+    if (error instanceof MemoryOwnershipError) return error.code;
+    throw error;
+  }
+  return undefined;
+}
+
+describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', () => {
+  const GROUPS: readonly CorpusGroup[] = ['ordinary', 'aW1', 'cW1', 'aW2'];
+  let fixture: MemoryOwnershipFixture;
+  let logger: Logger;
+  let store: ObservationQueueStore;
+
+  beforeEach(async () => {
+    logger = makeLogger();
+    fixture = await createMemoryOwnershipFixture({
+      logger,
+      prefix: 'ptah-obs-queue-ownership-',
+    });
+    store = new ObservationQueueStore(
+      logger,
+      fixture.connection,
+      fixture.liveness,
+      fixture.association,
+    );
+  });
+
+  afterEach(() => {
+    store.dispose();
+    fixture.close();
+  });
+
+  /** Ids under `sessionId`, in id order. */
+  function idsUnder(sessionId: string): number[] {
+    return (
+      fixture.db
+        .prepare('SELECT id FROM observation_queue WHERE session_id = ? ORDER BY id')
+        .all(sessionId) as Array<{ id: number }>
+    ).map((r) => r.id);
+  }
+
+  function unprocessedCounts(
+    corpus: OwnershipCorpus,
+  ): Record<CorpusGroup, number> {
+    return Object.fromEntries(
+      GROUPS.map((g) => [
+        g,
+        store.countUnprocessed(corpus.mixedSessionId, corpus.queueScopes[g]),
+      ]),
+    ) as Record<CorpusGroup, number>;
+  }
+
+  describe('scoped reads apply the predicate before the LIMIT', () => {
+    it.each(GROUPS)('drain, peek and count return only the %s rows', (group) => {
+      const corpus = fixture.seedOwnershipCorpus();
+      const scope = corpus.queueScopes[group];
+      const [first, second] = corpus.queue[group];
+
+      const drained = store.drainForSession(
+        corpus.mixedSessionId,
+        2,
+        undefined,
+        scope,
+      );
+      expect(drained.map((r) => r.id)).toEqual([first, second]);
+
+      const peeked = store.peekForSession(corpus.mixedSessionId, 2, scope);
+      expect(peeked.map((r) => r.id)).toEqual([second, first]);
+
+      expect(store.countUnprocessed(corpus.mixedSessionId, scope)).toBe(2);
+    });
+
+    it('defaults to the ordinary scope', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      expect(
+        store.drainForSession(corpus.mixedSessionId).map((r) => r.id),
+      ).toEqual([...corpus.queue.ordinary]);
+      expect(store.countUnprocessed(corpus.mixedSessionId)).toBe(2);
+    });
+  });
+
+  describe('markProcessed', () => {
+    it('marks only the ids inside the given scope', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      const allIds = GROUPS.flatMap((g) => [...corpus.queue[g]]);
+
+      store.markProcessed(allIds, corpus.queueScopes.aW1);
+      expect(unprocessedCounts(corpus)).toEqual({
+        ordinary: 2,
+        aW1: 0,
+        cW1: 2,
+        aW2: 2,
+      });
+
+      store.markProcessed(allIds);
+      expect(unprocessedCounts(corpus)).toEqual({
+        ordinary: 0,
+        aW1: 0,
+        cW1: 2,
+        aW2: 2,
+      });
+    });
+
+    it('rechecks the bot liveness inside its transaction: OWNER_NOT_LIVE marks nothing', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      fixture.tombstoneOnSecondConnection(FIXTURE_BOT_A, 'keep');
+
+      expect(
+        ownershipCode(() =>
+          store.markProcessed([...corpus.queue.aW1], corpus.queueScopes.aW1),
+        ),
+      ).toBe('OWNER_NOT_LIVE');
+      expect(
+        store.countUnprocessed(corpus.mixedSessionId, corpus.queueScopes.aW1),
+      ).toBe(2);
+    });
+
+    it('refuses a bot scope with MEMORY_UNAVAILABLE when no liveness is bound', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      const bare = new ObservationQueueStore(logger, fixture.connection);
+
+      expect(
+        ownershipCode(() =>
+          bare.markProcessed([...corpus.queue.cW1], corpus.queueScopes.cW1),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      expect(
+        store.countUnprocessed(corpus.mixedSessionId, corpus.queueScopes.cW1),
+      ).toBe(2);
+
+      // The ordinary path does not need liveness.
+      bare.markProcessed([...corpus.queue.ordinary]);
+      expect(store.countUnprocessed(corpus.mixedSessionId)).toBe(0);
+      bare.dispose();
+    });
+  });
+
+  describe('enqueue and flush', () => {
+    const botScopeA: QueueScope = {
+      kind: 'bot',
+      actingBotId: FIXTURE_BOT_A,
+      ownerBotId: FIXTURE_BOT_A,
+      root: FIXTURE_ROOT_W1,
+    };
+
+    interface StoredRow {
+      workspace_root: string | null;
+      owner_bot_id: string | null;
+      acting_bot_id: string | null;
+    }
+
+    function storedRows(sessionId: string): StoredRow[] {
+      return fixture.db
+        .prepare(
+          `SELECT workspace_root, owner_bot_id, acting_bot_id
+             FROM observation_queue WHERE session_id = ? ORDER BY id`,
+        )
+        .all(sessionId) as StoredRow[];
+    }
+
+    it('writes a live bot row under the admitted root with its owner and actor', () => {
+      fixture.seedBot(FIXTURE_BOT_A);
+      store.enqueue(
+        { sessionId: 's-live', workspaceRoot: FIXTURE_ROOT_W2, kind: 'tool-use' },
+        botScopeA,
+      );
+      store.flush();
+
+      expect(storedRows('s-live')).toEqual([
+        {
+          workspace_root: FIXTURE_ROOT_W1,
+          owner_bot_id: FIXTURE_BOT_A,
+          acting_bot_id: FIXTURE_BOT_A,
+        },
+      ]);
+    });
+
+    it('drops a bot tombstoned on a second connection while a co-batched ordinary row commits', () => {
+      fixture.seedBot(FIXTURE_BOT_A);
+      const captures: string[] = [];
+      store.onCapture((e) => captures.push(e.sessionId));
+
+      store.enqueue({
+        sessionId: 's-flush',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+      });
+      store.enqueue(
+        { sessionId: 's-flush', workspaceRoot: FIXTURE_ROOT_W1, kind: 'tool-use' },
+        botScopeA,
+      );
+      // Case (e): the tombstone keeps the bot's memory, yet its actor is no
+      // longer live, so the pending entry must not reach the table.
+      fixture.tombstoneOnSecondConnection(FIXTURE_BOT_A, 'keep');
+      store.flush();
+
+      expect(storedRows('s-flush')).toEqual([
+        { workspace_root: FIXTURE_ROOT_W1, owner_bot_id: null, acting_bot_id: null },
+      ]);
+      expect(store.pendingCount).toBe(0);
+      expect(captures).toEqual(['s-flush']);
+      const dropWarnings = (logger.warn as jest.Mock).mock.calls.filter(
+        ([message]) =>
+          message ===
+          '[memory-curator] observation-queue dropped entries of a non-live bot',
+      );
+      expect(dropWarnings).toEqual([
+        [
+          '[memory-curator] observation-queue dropped entries of a non-live bot',
+          { dropped: 1, actors: 1, livenessBound: true },
+        ],
+      ]);
+
+      // Dropped, not re-queued: a second flush writes nothing more.
+      store.flush();
+      expect(storedRows('s-flush')).toHaveLength(1);
+    });
+
+    it('refuses a bot scope without an actor or root at enqueue', () => {
+      store.enqueue(
+        { sessionId: 's-blank', workspaceRoot: null, kind: 'tool-use' },
+        { kind: 'bot', actingBotId: ' ', ownerBotId: null, root: FIXTURE_ROOT_W1 },
+      );
+      expect(store.pendingCount).toBe(0);
+    });
+
+    it('keeps the two-argument construction working and drops bot rows fail-closed', () => {
+      fixture.seedBot(FIXTURE_BOT_A);
+      const bare = new ObservationQueueStore(logger, fixture.connection);
+      bare.enqueue({ sessionId: 's-bare', workspaceRoot: null, kind: 'tool-use' });
+      bare.enqueue(
+        { sessionId: 's-bare', workspaceRoot: null, kind: 'tool-use' },
+        botScopeA,
+      );
+
+      expect(bare.drainForSession('s-bare')).toHaveLength(1);
+      expect(storedRows('s-bare')).toEqual([
+        { workspace_root: null, owner_bot_id: null, acting_bot_id: null },
+      ]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[memory-curator] observation-queue dropped entries of a non-live bot',
+        { dropped: 1, actors: 1, livenessBound: false },
+      );
+      bare.dispose();
+    });
+  });
+
+  describe('backfillSessionId', () => {
+    it('moves every row when no association is bound (as before)', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      const bare = new ObservationQueueStore(
+        logger,
+        fixture.connection,
+        fixture.liveness,
+      );
+
+      expect(bare.backfillSessionId(corpus.mixedSessionId, 's-to')).toBe(8);
+      expect(idsUnder(corpus.mixedSessionId)).toEqual([]);
+      expect(idsUnder('s-to')).toHaveLength(8);
+      bare.dispose();
+    });
+
+    it('moves only the ordinary rows of a session without provenance', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+
+      expect(store.backfillSessionId(corpus.mixedSessionId, 's-to')).toBe(2);
+      expect(idsUnder('s-to')).toEqual([...corpus.queue.ordinary]);
+      expect(idsUnder(corpus.mixedSessionId)).toHaveLength(6);
+      expect(fixture.association.rekeyCalls).toEqual([
+        { from: corpus.mixedSessionId, to: 's-to' },
+      ]);
+    });
+
+    it("moves a bot session's private rows and re-keys the association once", () => {
+      fixture.seedBot(FIXTURE_BOT_A);
+      const ids = [0, 1].map(() =>
+        fixture.seedQueueRow({
+          sessionId: 's-a',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          ownerBotId: FIXTURE_BOT_A,
+          actingBotId: FIXTURE_BOT_A,
+        }),
+      );
+      fixture.association.registerRoot({
+        sessionId: 's-a',
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+
+      expect(store.backfillSessionId('s-a', 's-a2')).toBe(2);
+      expect(idsUnder('s-a2')).toEqual(ids);
+      expect(fixture.association.rekeyCalls).toHaveLength(1);
+      expect(fixture.association.get('s-a2')).toMatchObject({
+        state: 'active',
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+    });
+
+    it('moves the owner-NULL rows of a workspace-memory bot (C@W1)', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      const ids = [0, 1].map(() =>
+        fixture.seedQueueRow({
+          sessionId: 's-c',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          ownerBotId: null,
+          actingBotId: FIXTURE_BOT_C,
+        }),
+      );
+      fixture.association.registerRoot({
+        sessionId: 's-c',
+        botId: FIXTURE_BOT_C,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+
+      expect(store.backfillSessionId('s-c', 's-c2')).toBe(2);
+      expect(idsUnder('s-c2')).toEqual(ids);
+      // The corpus session is untouched.
+      expect(idsUnder(corpus.mixedSessionId)).toHaveLength(8);
+    });
+
+    it('throws PROVENANCE_UNRESOLVED for a mixed session and rolls back both tables', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      fixture.association.registerRoot({
+        sessionId: corpus.mixedSessionId,
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+      const before = idsUnder(corpus.mixedSessionId);
+
+      expect(
+        ownershipCode(() =>
+          store.backfillSessionId(corpus.mixedSessionId, 's-to'),
+        ),
+      ).toBe('PROVENANCE_UNRESOLVED');
+      expect(idsUnder(corpus.mixedSessionId)).toEqual(before);
+      expect(idsUnder('s-to')).toEqual([]);
+      expect(fixture.association.get(corpus.mixedSessionId)).toMatchObject({
+        state: 'active',
+        botId: FIXTURE_BOT_A,
+        viaAlias: null,
+      });
+      expect(fixture.association.get('s-to')).toBeNull();
+    });
+
+    it('throws on a re-key target registered to another bot and leaves the queue unchanged', () => {
+      fixture.seedOwnershipCorpus();
+      const ids = [0, 1].map(() =>
+        fixture.seedQueueRow({
+          sessionId: 's-a',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          ownerBotId: FIXTURE_BOT_A,
+          actingBotId: FIXTURE_BOT_A,
+        }),
+      );
+      fixture.association.registerRoot({
+        sessionId: 's-a',
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+      fixture.association.registerRoot({
+        sessionId: 's-c',
+        botId: FIXTURE_BOT_C,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+
+      expect(
+        ownershipCode(() => store.backfillSessionId('s-a', 's-c')),
+      ).toBe('PROVENANCE_UNRESOLVED');
+      expect(idsUnder('s-a')).toEqual(ids);
+      expect(idsUnder('s-c')).toEqual([]);
+      expect(fixture.association.get('s-a')).toMatchObject({
+        state: 'active',
+        botId: FIXTURE_BOT_A,
+        viaAlias: null,
+      });
+    });
+
+    it('moves every row of a refused session (unscoped)', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      fixture.association.markUnresolved({
+        sessionId: corpus.mixedSessionId,
+        role: 'root',
+        reason: 'fixture-refused',
+      });
+
+      expect(store.backfillSessionId(corpus.mixedSessionId, 's-to')).toBe(8);
+      expect(fixture.association.get('s-to')).toMatchObject({ state: 'refused' });
+    });
   });
 });
