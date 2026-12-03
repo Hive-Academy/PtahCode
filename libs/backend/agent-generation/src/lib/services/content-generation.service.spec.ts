@@ -15,9 +15,12 @@ jest.mock('@ptah-extension/settings-core', () => ({
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
+  ...jest.requireActual('../../../../agent-sdk/src/lib/background-run/background-run.errors'),
   SDK_TOKENS: {
     SDK_INTERNAL_QUERY_SERVICE: Symbol.for('InternalQueryService'),
     SDK_PLUGIN_LOADER: Symbol.for('SdkPluginLoader'),
+    SDK_BACKGROUND_TARGET_RESOLVER: Symbol.for('BackgroundTargetResolver'),
+    SDK_BACKGROUND_MODEL_RUNNER: Symbol.for('BackgroundModelRunner'),
   },
   SdkStreamProcessor: jest.fn().mockImplementation(() => ({
     process: jest.fn().mockResolvedValue({ structuredOutput: null }),
@@ -62,11 +65,16 @@ import type { GeneratedSectionValidator } from './generated-section-validator';
 import { AgentTemplate, AgentProjectContext } from '../types/core.types';
 import { Result } from '@ptah-extension/shared';
 import {
+  BackgroundRunError,
   SdkStreamProcessor,
   discoverPluginSkills,
   formatSkillsForPrompt,
 } from '@ptah-extension/agent-sdk';
-import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type {
+  BackgroundRunRequest,
+  BackgroundRunTarget,
+  ResolvedSetupSnapshot,
+} from '@ptah-extension/agent-sdk';
 import { readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
@@ -1116,6 +1124,154 @@ Default
 Default authored fallback
 <!-- /LLM:SECTION_A -->`,
     };
+
+    const nativeTarget: BackgroundRunTarget = Object.freeze({
+      runtime: 'codex-app-server',
+      providerId: 'openai-codex',
+      model: 'native-setup-model',
+      scope: 'mainAgent',
+      authSource: 'pinned',
+      modelSource: 'pinned',
+    });
+    const snapshot: ResolvedSetupSnapshot = {
+      providerId: 'anthropic',
+      model: 'launch-sdk-model',
+      auth: { env: { ANTHROPIC_API_KEY: 'test-sdk-auth' } },
+    };
+    const sdkTarget: BackgroundRunTarget = Object.freeze({
+      ...nativeTarget,
+      runtime: 'claude-sdk',
+      providerId: snapshot.providerId,
+      model: snapshot.model,
+    });
+
+    function withBackground() {
+      const resolveWorkspaceTarget = jest.fn();
+      const runResolved = jest.fn();
+      return {
+        resolveWorkspaceTarget,
+        runResolved,
+        service: new ContentGenerationService(
+          mockLogger as never,
+          mockInternalQueryService as never,
+          mockWorkspaceLlm as never,
+          null, undefined, null, null, null,
+          { resolveWorkspaceTarget } as never,
+          { runResolved } as never,
+        ),
+      };
+    }
+
+    it('executes the same SDK config for an SDK launch with its original auth', async () => {
+      const background = withBackground();
+      await background.service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        setupSnapshot: snapshot,
+      });
+      await background.service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        setupLaunch: { kind: 'sdk', snapshot, target: sdkTarget },
+        setupSnapshot: { ...snapshot, model: 'ignored-snapshot-model' },
+        model: 'ignored-model',
+      });
+      const [legacy, explicit] = mockInternalQueryService.execute.mock.calls.map(([config]) => config);
+      expect(explicit).toEqual({ ...legacy, abortController: expect.any(AbortController) });
+      expect(explicit.auth).toBe(snapshot.auth);
+      expect(explicit.model).toBe(snapshot.model);
+      expect(background.resolveWorkspaceTarget).not.toHaveBeenCalled();
+      expect(background.runResolved).not.toHaveBeenCalled();
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+    });
+
+    it('uses a single workspace resolution and its SDK snapshot directly', async () => {
+      const background = withBackground();
+      background.resolveWorkspaceTarget.mockResolvedValue({
+        kind: 'ready-sdk', snapshot, target: sdkTarget,
+      });
+      await background.service.generateContent(dynamicTemplate, mockContext);
+      expect(background.resolveWorkspaceTarget).toHaveBeenCalledTimes(1);
+      expect(background.resolveWorkspaceTarget).toHaveBeenCalledWith(
+        'setup', mockContext.rootPath, expect.any(AbortSignal),
+      );
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(background.runResolved).not.toHaveBeenCalled();
+      const [config] = mockInternalQueryService.execute.mock.calls[0];
+      expect(config.model).toBe(snapshot.model);
+      expect(config.auth).toBe(snapshot.auth);
+    });
+
+    it.each(['launch', 'workspace'] as const)('dispatches the exact native %s target', async (source) => {
+      const background = withBackground();
+      background.resolveWorkspaceTarget.mockResolvedValue({ kind: 'ready-native', target: nativeTarget });
+      const onStreamEvent = jest.fn();
+      background.runResolved.mockImplementation(async (request: BackgroundRunRequest) => {
+        request.onEvent?.({ type: 'text-delta', text: 'section draft' });
+        request.onEvent?.({ type: 'tool-start', name: 'read' });
+        request.onEvent?.({ type: 'tool-end', name: 'read' });
+        const json = { sections: { SECTION_A: 'Native generated value' } };
+        expect(request.decode?.(json)).toMatchObject({ ok: true });
+        expect(request.decode?.({ sections: { SECTION_A: null } })).toEqual({ ok: false });
+        expect(request.decode?.({ sections: { SECTION_A: '', extra: '' } })).toEqual({ ok: false });
+        return { jobId: 'job-content', json };
+      });
+      const nativeTemplate = {
+        ...dynamicTemplate,
+        content: dynamicTemplate.content.replaceAll('LLM:SECTION_A', 'VAR:SECTION_A'),
+      };
+      const result = await background.service.generateContent(nativeTemplate, mockContext, {
+        mcpServerRunning: false,
+        onStreamEvent,
+        ...(source === 'launch' ? {
+          setupLaunch: { kind: 'native', target: nativeTarget },
+          setupSnapshot: snapshot,
+          model: 'ignored-model',
+        } : {}),
+      });
+      expect(result.value).toMatchObject({
+        jobId: 'job-content',
+        content: expect.stringContaining('Native generated value'),
+        tailoredSections: 1,
+      });
+      expect(background.resolveWorkspaceTarget).toHaveBeenCalledTimes(source === 'launch' ? 0 : 1);
+      expect(background.runResolved).toHaveBeenCalledTimes(1);
+      const [request, target] = background.runResolved.mock.calls[0];
+      expect(target).toBe(nativeTarget);
+      expect(request).toMatchObject({
+        cwd: resolve(mockContext.rootPath),
+        role: 'setup',
+        maxCorrections: 0,
+        toolPolicy: 'default',
+        ptahMcp: 'optional',
+        systemPrompt: expect.stringContaining('untrusted workspace data'),
+      });
+      expect(onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType)).toEqual([
+        'message_start', 'text_delta', 'tool_start', 'tool_result', 'message_complete',
+      ]);
+      expect(mockInternalQueryService.execute).not.toHaveBeenCalled();
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid native JSON returned by the router with the job ID', async () => {
+      const background = withBackground();
+      background.runResolved.mockResolvedValue({ jobId: 'bad-job', json: { sections: null } });
+      const result = await background.service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        setupLaunch: { kind: 'native', target: nativeTarget },
+      });
+      expect(result.error).toBeInstanceOf(BackgroundRunError);
+      expect(result.error).toMatchObject({ cause: 'bad-output', jobId: 'bad-job', stage: 'turn' });
+      expect(mockInternalQueryService.execute).not.toHaveBeenCalled();
+    });
+
+    it('keeps raw workspace resolution failures out of errors and logs', async () => {
+      const background = withBackground();
+      background.resolveWorkspaceTarget.mockRejectedValue(new Error('private provider details'));
+      const result = await background.service.generateContent(dynamicTemplate, mockContext);
+      expect(result.error).toMatchObject({ cause: 'unreachable', stage: 'acquire' });
+      expect(JSON.stringify([result.error, mockLogger.warn.mock.calls, mockLogger.error.mock.calls]))
+        .not.toContain('private provider details');
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+    });
 
     it('Set fixture: dispatches launch setupSnapshot provider/model/auth directly, bypassing resolveForPath and ignoring conflicting picker/tab model', async () => {
       const workspaceModel = 'claude-sonnet-4-workspace';
