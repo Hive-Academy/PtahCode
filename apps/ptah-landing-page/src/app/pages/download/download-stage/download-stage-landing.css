@@ -1,24 +1,30 @@
 /*
- * Where the light lands: the Lightfall layer spans the whole stage, from its
- * top edge down to its bottom edge, centred on the stack, so the beam falls
- * through the copy and behind the platform cards onto the section floor.
+ * Where the light lands: `.dl-landing` is the Lightfall layer's positioning
+ * context, and its first in-flow content (the latest-release card, or a
+ * fallback state) starts exactly where the layer ends. `bottom: 100%`
+ * resolves against `.dl-landing`'s own box, so the beam's landing point
+ * (always the layer's bottom edge) sits on the card's top border at any
+ * width or content height, with no hardcoded offset. `height` only needs to
+ * comfortably clear the copy above it, not reach an exact edge, so a
+ * viewport-relative value (not a width-based one) keeps it generous without
+ * depending on `.dl-copy`'s rendered height.
  */
 /* No z-index on .dl-stack: a stacking context would stop the light screening onto the temple scene. */
+.dl-landing {
+  position: relative;
+  width: 100%;
+  margin-bottom: clamp(1.5rem, 6vh, 4rem);
+}
+
 .dl-light {
   position: absolute;
   z-index: 0;
-  top: calc(-1 * var(--dl-stage-pad-top));
-  bottom: calc(-1 * var(--dl-stage-pad-bottom));
+  bottom: 100%;
+  height: min(70vh, 48rem);
   left: -15%;
   right: -15%;
-  /* A bit dimmer than the raw render, so the beam and floor glow read as accent, not glare. */
-  opacity: 0.8;
-}
-
-.dl-landing {
-  width: 100%;
-  /* Lifted off the floor, so the pool of light where the beam lands shows below the cards. */
-  margin-bottom: clamp(1.5rem, 6vh, 4rem);
+  /* Dimmer than the raw render, so the beam and the card's glow read as accent, not glare. */
+  opacity: 0.55;
 }
 
 .dl-cards {
@@ -26,29 +32,41 @@
   z-index: 1;
 }
 
-.dl-meta {
+.dl-landing-state {
   position: relative;
   z-index: 1;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 0 0.6rem;
-  margin: 0 0 clamp(0.25rem, 1.2vh, 0.75rem);
+  gap: 0.75rem;
+  padding: 1.5rem;
   color: #c5cad3;
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
-  font-size: 0.8125rem;
-  letter-spacing: 0.06em;
+  font-size: 0.875rem;
+  text-align: center;
 }
 
-.dl-version { color: #ffbb4d; }
+.dl-landing-state p { margin: 0; }
+
+.dl-landing-spinner {
+  width: 2rem;
+  height: 2rem;
+  border: 2px solid rgb(245 165 36 / 25%);
+  border-top-color: #f5a524;
+  border-radius: 50%;
+  animation: dl-landing-spin 0.9s linear infinite;
+}
+
+@keyframes dl-landing-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 
 .dl-notes {
   display: inline-flex;
   min-height: 2.75rem;
   align-items: center;
   gap: 0.4rem;
-  margin-left: 0.6rem;
   padding: 0 0.25rem;
   color: #fff;
   font-weight: 700;
@@ -60,9 +78,17 @@
 .dl-notes:focus-visible { outline: 3px solid #ffbb4d; outline-offset: 2px; }
 
 @media (max-width: 767px) {
-  /* Stacked cards: the beam lands centred; a wider layer lengthens its fall (the fade scales with width). */
+  /* Stacked columns inside the card: the beam still lands centred on its top edge. */
   .dl-light {
-    left: -55%;
-    right: -55%;
+    left: -45%;
+    right: -45%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-landing-spinner {
+    animation: none;
+    border-color: rgb(245 165 36 / 55%);
+    border-top-color: #f5a524;
   }
 }
