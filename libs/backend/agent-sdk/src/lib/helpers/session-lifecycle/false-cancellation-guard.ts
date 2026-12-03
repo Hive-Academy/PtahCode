@@ -135,6 +135,9 @@ export function recordAbortSafely<T>(logger: Pick<Logger, 'debug'>, record: () =
   try {
     return record();
   } catch {
+    // degradation-audit: optional-capability - recording a host abort is
+    // diagnostic evidence; a failed record is logged and must never prevent
+    // the host action itself.
     try {
       logger.debug('[SessionLifecycle] Failed to record host interrupt or abort');
     } catch {
