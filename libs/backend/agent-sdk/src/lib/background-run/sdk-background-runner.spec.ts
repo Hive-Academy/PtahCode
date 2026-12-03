@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { InternalQueryQueueTimeoutError } from '../errors/internal-query-queue-timeout.error';
 import type { OneShotRunInput, SdkQueryRunner } from '../helpers/sdk-query-runner.service';
 import { InternalQueryService } from '../internal-query/internal-query.service';
 import type { InternalQueryConfig } from '../internal-query/internal-query.types';
@@ -106,22 +107,21 @@ describe('SdkBackgroundRunner', () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it('matches the Enhancement config, including schema and conditional auth', async () => {
-    const guidance = { title: 'Example' };
-    const { run, execute } = harness([result(guidance)]);
-    const input = request({ role: 'enhancement', maxTurns: 10, outputSchema: schema });
-    for (const auth of [target.auth, null]) {
-      await expect(run(input, { ...target, auth })).resolves.toMatchObject({ json: guidance });
-      const last = execute.mock.calls.at(-1);
-      if (!last) throw new Error('Expected an SDK query.');
-      const [{ onProviderSubmit: _receipt, ...config }] = last;
-      expect(config).toStrictEqual({
-        cwd: input.cwd, model: target.model, prompt: input.prompt, systemPromptAppend: input.systemPrompt,
-        mcpServerRunning: true, mcpPort: 51820, maxTurns: 10,
-        abortController: expect.any(AbortController), outputFormat: { type: 'json_schema', schema },
-        ...(auth ? { auth } : {}),
-      });
-    }
+  it('matches the former Enhancement text query with MCP on and off', async () => {
+    const { run, execute } = harness();
+    const input = request({ role: 'enhancement', maxTurns: 1, systemPrompt: undefined, lane: 'enhancement' });
+    await expect(run(input)).resolves.toMatchObject({ text: 'final answer' });
+    await expect(run({ ...input, mcp: { running: false } }, { ...target, auth: null }))
+      .resolves.toMatchObject({ text: 'final answer' });
+
+    const expected = {
+      cwd: input.cwd, model: target.model, prompt: input.prompt, maxTurns: 1, lane: 'enhancement',
+      abortController: expect.any(AbortController),
+    };
+    const [[{ onProviderSubmit: _attachedReceipt, ...attached }], [{ onProviderSubmit: _ambientReceipt, ...ambient }]] =
+      execute.mock.calls;
+    expect(attached).toStrictEqual({ ...expected, mcpServerRunning: true, mcpPort: 51820, auth: target.auth });
+    expect(ambient).toStrictEqual({ ...expected, mcpServerRunning: false, auth: undefined });
   });
 
   it('forwards tools-off access and only retries when validation rejects an output', async () => {
@@ -136,6 +136,7 @@ describe('SdkBackgroundRunner', () => {
     const input = request({ toolPolicy: 'none', outputSchema: schema, decode, maxCorrections: 1 });
     await expect(run(input)).resolves.toMatchObject({ json: { title: 'Fixed' } });
     expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[0][0].outputFormat).toStrictEqual({ type: 'json_schema', schema });
     expect(execute.mock.calls[0][0].toolAccess).toBe('none');
     expect(execute.mock.calls[1][0].toolAccess).toBe('none');
     expect(close).toHaveBeenCalledTimes(2);
@@ -152,6 +153,25 @@ describe('SdkBackgroundRunner', () => {
     });
     expect(JSON.stringify(onEvent.mock.calls)).not.toContain('private upstream detail');
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies a queue-slot timeout without forwarding the SDK error or its cause', async () => {
+    const { run, execute, runOneShot } = harness();
+    const detail = 'private upstream detail';
+    execute.mockRejectedValueOnce(new InternalQueryQueueTimeoutError(60_000, { cause: new Error(detail) }));
+    await expect(run(request())).rejects.toMatchObject({
+      cause: 'timeout', code: 'queue-slot-timeout', stage: 'start', message: 'The background run timed out.',
+    });
+    expect(runOneShot).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes unexpected SDK exceptions even when used without the router', async () => {
+    const { run, execute } = harness();
+    execute.mockRejectedValueOnce(new Error('private upstream detail'));
+    await expect(run(request())).rejects.toMatchObject({
+      cause: 'unreachable', code: 'sdk-query-failed',
+      message: 'The background run could not reach or stop its runtime.',
+    });
   });
 
   it('adopts and closes a query acquisition that completes after cancellation', async () => {

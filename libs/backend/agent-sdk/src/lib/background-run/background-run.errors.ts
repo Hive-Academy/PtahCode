@@ -28,6 +28,8 @@ export type BackgroundRunErrorCode =
   | 'stale-credentials'
   | 'disconnected'
   | 'settlement-timeout'
+  | 'queue-slot-timeout'
+  | 'sdk-query-failed'
   | 'tool-event-limit';
 
 export interface BackgroundRunErrorMetadata {
@@ -62,4 +64,22 @@ export class BackgroundRunError extends Error implements BackgroundRunFailure {
 
 export function isBackgroundRunError(error: unknown): error is BackgroundRunError {
   return error instanceof Error && error.name === BACKGROUND_RUN_ERROR_NAME;
+}
+
+/** Keep provider failure metadata without forwarding the original error. */
+export function backgroundProviderFailure(
+  error: unknown,
+): Pick<BackgroundRunFailure, 'cause' | 'retryAfterMs'> | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if (error.name === 'ProviderAuthError' || error.name === 'AuthRequiredError') {
+    return { cause: 'auth' };
+  }
+  if (error.name === 'ProviderQuotaError') {
+    const retryAfterMs = 'retryAfterMs' in error ? error.retryAfterMs : undefined;
+    return {
+      cause: 'quota',
+      retryAfterMs: typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) ? retryAfterMs : undefined,
+    };
+  }
+  return undefined;
 }

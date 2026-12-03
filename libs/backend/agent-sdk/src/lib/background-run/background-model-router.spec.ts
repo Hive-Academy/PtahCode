@@ -10,6 +10,7 @@ import { container } from 'tsyringe';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import { registerSdkServices } from '../di/register';
 import { SDK_TOKENS } from '../di/tokens';
+import { InternalQueryQueueTimeoutError } from '../errors/internal-query-queue-timeout.error';
 import { BackgroundEligibilityService } from './background-eligibility.service';
 import { BackgroundEligibilityFactsBinding, BackgroundModelRouter } from './background-model-router';
 import { BackgroundNativeRunnerRegistry } from './background-native-runner-registry';
@@ -22,6 +23,7 @@ import {
   type IBackgroundModelRunner,
   type IBackgroundNativeRunner,
 } from './background-run.types';
+import { SdkBackgroundRunner } from './sdk-background-runner';
 
 const agreement = TEST_BACKGROUND_ADMISSION_AGREEMENT;
 
@@ -133,6 +135,51 @@ describe('BackgroundModelRouter', () => {
     await router.runResolved(request(), resolved);
     expect(runner.run.mock.calls[0][1]).toBe(resolved);
     expect(resolver.resolveTarget).not.toHaveBeenCalled();
+  });
+
+  it('preserves the SDK queue-slot timeout code through owner settlement', async () => {
+    const resolved = target('claude-sdk', 'anthropic');
+    const { registry, resolver, eligibility } = harness(resolved);
+    const execute = jest.fn().mockRejectedValue(new InternalQueryQueueTimeoutError(60_000));
+    const router = new BackgroundModelRouter(registry, resolver, eligibility, new SdkBackgroundRunner({ execute }));
+    await expect(router.runResolved(request({ role: 'memory-curator' }), resolved)).rejects.toMatchObject({
+      cause: 'timeout', code: 'queue-slot-timeout', stage: 'start', providerId: 'anthropic',
+    });
+  });
+
+  it('refuses fallback if authentication drops to checked-on-open on the final facts read', async () => {
+    const kimi = agreement.providers.kimi;
+    const { registry, router, readProviderFacts, eligibility } = harness();
+    const runner = makeRunner('provider-session');
+    registry.register(runner);
+    const fallback = { ...target('provider-session', kimi), authSource: 'fallback-active' } as const;
+    readProviderFacts
+      .mockImplementationOnce(async () => new Map([[kimi, {
+        connection: 'connected', authenticated: true, stale: false, freshnessConfirmed: true,
+      }]]))
+      .mockImplementationOnce(async () => new Map([[kimi, {
+        connection: 'connected', authenticated: true, stale: false, freshnessConfirmed: false,
+      }]]));
+    const input = request({ role: 'memory-curator' });
+    await expect(router.runWithResolution(input, async signal => {
+      const initial = await eligibility.decideCell('memory-curator', kimi, {
+        workspaceRoot: input.workspaceRoot, signal,
+      });
+      expect(initial.dispatchable).toBe(true);
+      expect(initial.disclosures).not.toContain('checked-on-open');
+      return fallback;
+    })).rejects.toMatchObject({ cause: 'auth', providerId: kimi });
+    expect(readProviderFacts).toHaveBeenCalledTimes(2);
+    expect(readProviderFacts.mock.calls[1]).toEqual(readProviderFacts.mock.calls[0]);
+    expect(runner.run).not.toHaveBeenCalled();
+  });
+
+  it('dispatches an authenticated fallback on one facts read', async () => {
+    const { router, sdk, readProviderFacts } = harness();
+    const fallback = { ...target('claude-sdk', 'anthropic'), authSource: 'fallback-active' } as const;
+    await router.runResolved(request({ role: 'memory-curator' }), fallback);
+    expect(readProviderFacts).toHaveBeenCalledTimes(1);
+    expect(sdk.run.mock.calls[0][1]).toBe(fallback);
   });
 
   it('checks quota on the frozen provider before reading admission facts', async () => {

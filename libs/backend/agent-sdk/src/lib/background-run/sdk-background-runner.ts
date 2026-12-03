@@ -1,6 +1,7 @@
 import type { ModelPair } from '@ptah-extension/shared';
 import { inject, injectable } from 'tsyringe';
 import { SDK_TOKENS } from '../di/tokens';
+import { InternalQueryQueueTimeoutError } from '../errors/internal-query-queue-timeout.error';
 import type { InternalQueryService } from '../internal-query/internal-query.service';
 import type { InternalQueryHandle } from '../internal-query/internal-query.types';
 import { classifyThrownNetworkFailure, QueryNetworkObserver } from '../internal-query/network-failure';
@@ -14,6 +15,7 @@ import {
   isUserMessage,
 } from '../types/sdk-types/claude-sdk.types';
 import type { BackgroundRunOwner } from './background-run-owner';
+import { backgroundProviderFailure, BackgroundRunError } from './background-run.errors';
 import {
   toBackgroundRunResultTarget,
   type BackgroundRunRequest,
@@ -24,6 +26,7 @@ import {
 interface SdkOutput {
   readonly text: string;
   readonly json?: unknown;
+  readonly hitTurnCeiling?: true;
 }
 
 function validateOutput(request: BackgroundRunRequest, output: SdkOutput): SdkOutput | undefined {
@@ -65,13 +68,15 @@ export class SdkBackgroundRunner {
           cwd: request.cwd,
           model: target.model,
           prompt,
-          systemPromptAppend: request.systemPrompt,
+          ...(request.role !== 'enhancement' || request.systemPrompt !== undefined
+            ? { systemPromptAppend: request.systemPrompt } : {}),
           mcpServerRunning: request.mcp?.running ?? false,
-          mcpPort: request.mcp?.port,
+          ...(request.mcp?.port !== undefined ? { mcpPort: request.mcp.port } : {}),
           maxTurns: request.maxTurns,
           abortController,
           ...(request.role === 'memory-curator' || request.lane !== undefined ? { lane: request.lane } : {}),
-          ...(request.role === 'memory-curator' || target.auth ? { auth: target.auth ?? undefined } : {}),
+          ...(request.role === 'memory-curator' || request.role === 'enhancement' || target.auth
+            ? { auth: target.auth ?? undefined } : {}),
           ...(request.role === 'memory-curator' || request.dispatch !== undefined ? { dispatch: request.dispatch } : {}),
           ...(request.outputSchema ? { outputFormat: { type: 'json_schema', schema: request.outputSchema } } : {}),
           ...(request.toolPolicy === 'none' ? { toolAccess: 'none' } : {}),
@@ -122,8 +127,14 @@ export class SdkBackgroundRunner {
         toolCalls,
       };
     } catch (error) {
+      if (error instanceof BackgroundRunError) throw owner.classify(error);
+      if (error instanceof InternalQueryQueueTimeoutError) {
+        throw owner.classify({ cause: 'timeout', code: 'queue-slot-timeout' });
+      }
+      const providerFailure = backgroundProviderFailure(error);
+      if (providerFailure) throw owner.classify(providerFailure);
       if (classifyThrownNetworkFailure(error)) throw owner.classify({ cause: 'unreachable' });
-      throw error;
+      throw owner.classify({ cause: 'unreachable', code: 'sdk-query-failed' });
     }
   }
 
@@ -138,6 +149,7 @@ export class SdkBackgroundRunner {
     let text = '';
     let json: unknown;
     let failed = false;
+    let hitTurnCeiling = false;
     for await (const message of handle.stream) {
       if (owner.signal.aborted) throw owner.classify();
       network.observe(message);
@@ -171,7 +183,8 @@ export class SdkBackgroundRunner {
         });
         if (isErrorResult(message)) {
           // Curator has historically kept the final assistant text at its turn ceiling.
-          failed ||= request.role !== 'memory-curator' || message.subtype !== 'error_max_turns';
+          hitTurnCeiling = request.role === 'memory-curator' && message.subtype === 'error_max_turns';
+          failed ||= !hitTurnCeiling;
         } else {
           failed ||= message.is_error;
           json = message.structured_output;
@@ -182,6 +195,7 @@ export class SdkBackgroundRunner {
     if (failed || network.verdict().kind === 'network-failure') {
       throw owner.classify({ cause: 'unreachable' });
     }
+    if (hitTurnCeiling) return { text, hitTurnCeiling: true };
     return json === undefined ? { text } : { text, json };
   }
 }

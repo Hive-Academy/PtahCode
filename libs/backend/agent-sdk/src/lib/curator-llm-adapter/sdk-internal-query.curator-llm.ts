@@ -180,7 +180,11 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
         try {
           result = await this.dispatch({ ...request, providerId: '', model: '' }, true);
         } catch (fallbackError) {
-          if (isBackgroundRunError(fallbackError) && fallbackError.cause === 'cancelled') throw fallbackError;
+          if (isBackgroundRunError(fallbackError) &&
+              (fallbackError.cause === 'cancelled' || fallbackError.code === 'queue-slot-timeout' ||
+                fallbackError.code === 'sdk-query-failed')) {
+            throw fallbackError;
+          }
           throw new BackgroundRunError('auth', { providerId, code: error.code, jobId: error.jobId });
         }
       }
@@ -189,6 +193,16 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     }
 
     const { target, toolCalls, text } = result;
+    if (result.hitTurnCeiling) {
+      this.logger.warn(
+        '[memory-curator] curator run stopped at its turn ceiling; the model had more tool work queued than the budget allows',
+        {
+          maxTurns: request.maxTurns,
+          toolUses: toolCalls.length,
+          toolNames: [...new Set(toolCalls.map(({ name }) => name).filter(Boolean))],
+        },
+      );
+    }
     this.logger.debug('[memory-curator] background query completed', {
       callKind,
       originalPin,
@@ -255,11 +269,19 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
   }
 
   private failure(error: unknown, callKind: CallKind, originalPin?: string): CuratorQueryOutcome {
-    if (!isBackgroundRunError(error)) {
+    if (!isBackgroundRunError(error) || error.code === 'sdk-query-failed') {
       throw new CuratorLlmQueryError('The memory curator could not complete its language-model query.');
     }
     const { cause, providerId, retryAfterMs } = error;
     if (cause === 'cancelled') throw new DOMException('Memory curation was cancelled.', 'AbortError');
+    if (error.code === 'queue-slot-timeout') {
+      // CuratorWindowRunner recognizes this name in the error chain across package boundaries.
+      const queueTimeout = new Error('Internal query timed out waiting for a concurrency slot.');
+      queueTimeout.name = 'InternalQueryQueueTimeoutError';
+      throw new CuratorLlmQueryError('The memory curator could not complete its language-model query.', {
+        cause: queueTimeout,
+      });
+    }
     if (cause === 'bad-output') return this.noOutput([]);
 
     this.logger.warn('[memory-curator] background query stalled', {

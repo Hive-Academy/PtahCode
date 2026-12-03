@@ -10,6 +10,8 @@ import {
 import { BackgroundModelRouter } from '../background-run/background-model-router';
 import { BackgroundNativeRunnerRegistry } from '../background-run/background-native-runner-registry';
 import { SdkBackgroundRunner } from '../background-run/sdk-background-runner';
+import { InternalQueryQueueTimeoutError } from '../errors/internal-query-queue-timeout.error';
+import { CuratorLlmQueryError } from './curator-llm-query.error';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import type { IWorkspaceLlmResolver } from '../auth/workspace-llm-resolver.port';
 import { buildExtractUserPrompt, EXTRACT_SYSTEM_PROMPT } from './extract-prompt';
@@ -262,20 +264,21 @@ function makeSdkAdapter(
 
 const EXTRACT_TRANSCRIPT = 'some real transcript content for extraction';
 
-it('passes the curator text-query settings through the router to InternalQueryService', async () => {
+it.each([4080, null])('passes the former curator config through the router with MCP port %s', async port => {
   const query = makeInternalQuery({ text: '{"memories":[]}' });
   const adapter = makeSdkAdapter(
-    makeLogger(), query, makeWorkspace(''), null, { getPort: () => 4080 },
+    makeLogger(), query, makeWorkspace(''), null, { getPort: () => port },
   );
   await adapter.extract(EXTRACT_TRANSCRIPT, undefined, { workspaceRoot: '/ws/curated' });
   expect(query.execute).toHaveBeenCalledTimes(1);
-  expect(query.execute).toHaveBeenCalledWith({
+  const [{ onProviderSubmit, ...config }] = jest.mocked(query.execute).mock.calls[0];
+  expect(config).toStrictEqual({
     cwd: '/ws/curated',
     model: CURATOR_DEFAULT_MODEL_TIER,
     prompt: buildExtractUserPrompt(EXTRACT_TRANSCRIPT),
     systemPromptAppend: EXTRACT_SYSTEM_PROMPT,
-    mcpServerRunning: true,
-    mcpPort: 4080,
+    mcpServerRunning: port !== null,
+    ...(port !== null ? { mcpPort: port } : {}),
     maxTurns: CURATOR_MAX_TURNS,
     abortController: expect.any(AbortController),
     lane: MEMORY_CURATOR_QUERY_LANE,
@@ -285,8 +288,8 @@ it('passes the curator text-query settings through the router to InternalQuerySe
       laneId: MEMORY_CURATOR_QUERY_LANE,
       providerSource: 'ride-active',
     },
-    onProviderSubmit: expect.any(Function),
   });
+  expect(onProviderSubmit).toEqual(expect.any(Function));
 });
 
 describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
@@ -814,7 +817,7 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
 });
 
 describe('SdkInternalQueryCuratorLlm — error vs empty', () => {
-  it('stalls when the router classifies an SDK failure as unreachable', async () => {
+  it('re-throws CuratorLlmQueryError on SDK/transport failure', async () => {
     const internalQuery = makeInternalQuery({
       throwOnExecute: new Error('404 model not found'),
     });
@@ -823,9 +826,47 @@ describe('SdkInternalQueryCuratorLlm — error vs empty', () => {
       internalQuery,
       makeWorkspace(''),
     );
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
-      status: 'stalled', reason: 'provider-unreachable', reasonKey: 'unreachable',
+    const error = await adapter.extract(EXTRACT_TRANSCRIPT).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(CuratorLlmQueryError);
+    expect(error).toHaveProperty('message', 'The memory curator could not complete its language-model query.');
+    expect(error).not.toHaveProperty('cause');
+  });
+
+  it.each([false, true])('preserves the retryable queue-slot cause on extract (fallback: %s)', async fallback => {
+    const logger = makeLogger();
+    const query = makeInternalQuery({
+      throwOnExecute: new InternalQueryQueueTimeoutError(60_000, { cause: new Error('private upstream detail') }),
     });
+    const adapter = makeSdkAdapter(
+      logger,
+      query,
+      fallback ? makeWorkspaceFromConfig({ 'memory.curatorProvider': 'kimi-code' }) : makeWorkspace(''),
+      fallback ? makeResolver(async id => { throw new FakeProviderAuthError(id, 'private auth detail'); }) : null,
+    );
+
+    const error = await adapter.extract(EXTRACT_TRANSCRIPT).catch((error: unknown) => error);
+    expect(error).toMatchObject({
+      name: 'CuratorLlmQueryError',
+      cause: {
+        name: 'InternalQueryQueueTimeoutError',
+        message: 'Internal query timed out waiting for a concurrency slot.',
+      },
+    });
+    expect(error).not.toHaveProperty('cause.cause');
+    expect(query.execute).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('preserves the retryable queue-slot cause on resolve', async () => {
+    const adapter = makeSdkAdapter(
+      makeLogger(),
+      makeInternalQuery({ throwOnExecute: new InternalQueryQueueTimeoutError(60_000) }),
+      makeWorkspace(''),
+    );
+    await expect(adapter.resolve(
+      [{ kind: 'fact', subject: 'ptah', content: 'lanes exist', salienceHint: 0.5 }],
+      [{ id: 'm1', subject: 'ptah', content: 'older note' }],
+    )).rejects.toMatchObject({ cause: { name: 'InternalQueryQueueTimeoutError' } });
   });
 
   it('returns NO-OUTPUT (does not throw) when model output is empty', async () => {
@@ -1063,15 +1104,19 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
     expect(result.status === 'extracted' && result.drafts).toHaveLength(1);
   });
 
-  it('preserves the no-output outcome when the SDK stops at the turn ceiling', async () => {
+  it('warns when the run stopped at the turn ceiling', async () => {
+    const logger = makeLogger();
     const adapter = makeSdkAdapter(
-      makeLogger(),
+      logger,
       makeInternalQuery({ blocks: toolsOnly, resultSubtype: 'error_max_turns' }),
       makeWorkspace(''),
     );
     await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
       status: 'no-output', usedTools: true,
     });
+    const call = jest.mocked(logger.warn).mock.calls.find(([message]) => message.includes('turn ceiling'));
+    expect(call).toBeDefined();
+    expect(call?.[1]).toMatchObject({ maxTurns: CURATOR_MAX_TURNS, toolUses: toolsOnly.length });
   });
 
   it('stores drafts unmerged after a tool-only RESOLVE pass', async () => {

@@ -7,7 +7,7 @@ import { inject, injectable } from 'tsyringe';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import { SDK_TOKENS } from '../di/tokens';
 import { BackgroundEligibilityService, type BackgroundEligibilityFactsPort } from './background-eligibility.service';
-import { BackgroundRunError } from './background-run.errors';
+import { backgroundProviderFailure, BackgroundRunError } from './background-run.errors';
 import type { BackgroundRunOwner, BackgroundRunTerminalEvent } from './background-run-owner';
 import {
   toBackgroundRunResultTarget,
@@ -27,17 +27,7 @@ export class BackgroundEligibilityFactsBinding {
 
 function failureEvent(error: unknown): BackgroundRunTerminalEvent {
   if (error instanceof BackgroundRunError) return error;
-  if (error instanceof Error) {
-    if (error.name === 'ProviderAuthError' || error.name === 'AuthRequiredError') return { cause: 'auth' };
-    if (error.name === 'ProviderQuotaError') {
-      const retryAfterMs = 'retryAfterMs' in error ? error.retryAfterMs : undefined;
-      return {
-        cause: 'quota',
-        retryAfterMs: typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) ? retryAfterMs : undefined,
-      };
-    }
-  }
-  return { cause: 'unreachable' };
+  return backgroundProviderFailure(error) ?? { cause: 'unreachable' };
 }
 
 async function whileActive<T>(owner: BackgroundRunOwner, work: () => Promise<T>): Promise<T> {
@@ -115,6 +105,9 @@ export class BackgroundModelRouter implements IBackgroundModelRunner {
       if (!decision.dispatchable) {
         const refusal = mapBackgroundAdmissionCause(decision.cause ?? 'unsupported-on-host').router;
         throw owner.classify(refusal);
+      }
+      if (target.authSource === 'fallback-active' && decision.disclosures.includes('checked-on-open')) {
+        throw owner.classify({ cause: 'auth' });
       }
 
       const runner = target.runtime === 'claude-sdk' ? this.sdk : this.registry.get(target.runtime);

@@ -86,6 +86,8 @@ export interface BackgroundRunResult {
   readonly modelConfirmation: 'exact' | 'base-only' | 'runtime-default';
   readonly runtime: SessionRuntimeKind;
   readonly toolCalls: readonly { readonly name: string }[];
+  /** The SDK returned its final assistant text at the curator's turn ceiling. */
+  readonly hitTurnCeiling?: true;
 }
 
 export type BackgroundTargetResolution = (signal: AbortSignal) => Promise<BackgroundRunTarget>;
