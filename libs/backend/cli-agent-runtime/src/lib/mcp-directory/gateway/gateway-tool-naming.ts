@@ -6,7 +6,9 @@
  * Codex/OpenAI cap a tool name at 64 characters, so the gateway name gets
  * 64 minus the 11 characters of `mcp__ptah__`.
  *
- * Names are deterministic for a given set of server keys and upstream names.
+ * Names are deterministic for a given set of server keys and upstream names
+ * and unique per (server, tool). A contested name is retired, so an allow
+ * rule for it stops matching instead of moving to another tool.
  */
 
 import { createHash } from 'node:crypto';
@@ -48,9 +50,21 @@ const COUNTRY_SECOND_LEVEL_LABELS: ReadonlySet<string> = new Set([
 ]);
 
 const VALID_GATEWAY_TOOL_NAME = /^[A-Za-z0-9_]+$/;
+const VALID_GATEWAY_ALIAS = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/**
+ * Salted hash for the unlimited tool candidates. UTF-16LE keeps every code
+ * unit, so two distinct tool names (also with lone surrogates, which UTF-8
+ * maps to U+FFFD) never share a candidate and the rounds always end.
+ */
+function saltedHex(tool: string, position: number): string {
+  return createHash('sha256')
+    .update(Buffer.from(`${tool}\u0000${position}`, 'utf16le'))
+    .digest('hex');
 }
 
 /**
@@ -143,16 +157,46 @@ export interface GatewayAliasCandidate {
   readonly baseAlias: string;
 }
 
-/** The base alias plus `_` and 4 hex of `sha256(key)`. */
-function suffixedAlias(baseAlias: string, key: string): string {
-  return `${baseAlias}_${sha256Hex(key).slice(0, 4)}`;
+/** Assign candidates in rounds, permanently retiring every contested name. */
+function assignUniqueNames(
+  ids: Iterable<string>,
+  candidateAt: (id: string, position: number) => string | undefined,
+  reserved: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
+  const retired = new Set(reserved);
+  const positions = new Map(Array.from(ids, (id) => [id, 0]));
+  while (true) {
+    const current = new Map<string, string>();
+    const seen = new Set<string>();
+    for (const [id, position] of positions) {
+      const name = candidateAt(id, position);
+      if (name === undefined) continue;
+      if (seen.has(name)) retired.add(name);
+      seen.add(name);
+      current.set(id, name);
+    }
+
+    let advanced = false;
+    for (const [id, name] of current) {
+      if (!retired.has(name)) continue;
+      positions.set(id, (positions.get(id) ?? 0) + 1);
+      advanced = true;
+    }
+    if (!advanced) return current;
+  }
+}
+
+/** Fit a suffix without leaving a trailing underscore on the trimmed base. */
+function suffixedAlias(baseAlias: string, suffix: string): string {
+  const maxLength = GATEWAY_ALIAS_MAX + 5;
+  const head = baseAlias.slice(0, maxLength - suffix.length - 1).replace(/_$/, '');
+  return head === '' ? suffix : `${head}_${suffix}`;
 }
 
 /**
- * Final alias per server key. Among servers sharing a base alias, the
- * lexicographically smallest key keeps it bare and the others get `_` plus
- * 4 hex of `sha256(key)`, so adding a server never renames one whose key
- * sorts first. The reserved `ptah` alias is never given bare.
+ * Unique alias per server key. The smallest key in a base-alias group tries
+ * the bare alias first. All keys can try hash suffixes if their name is
+ * reserved or contested.
  */
 export function assignGatewayAliases(
   candidates: readonly GatewayAliasCandidate[],
@@ -164,15 +208,24 @@ export function assignGatewayAliases(
     if (!keys.includes(key)) keys.push(key);
     keysByAlias.set(alias, keys);
   }
-  const aliases = new Map<string, string>();
+  const ladders = new Map<string, string[]>();
   for (const [alias, keys] of keysByAlias) {
     const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     sorted.forEach((key, index) => {
-      const bare = index === 0 && alias !== RESERVED_GATEWAY_ALIAS;
-      aliases.set(key, bare ? alias : suffixedAlias(alias, key));
+      const hash = sha256Hex(key);
+      const ladder = [4, 8, 16, 24].map((length) =>
+        suffixedAlias(alias, hash.slice(0, length)),
+      );
+      if (index === 0) ladder.unshift(alias);
+      ladders.set(key, ladder);
     });
   }
-  return aliases;
+  // Alias candidates stay finite: a literal base alias is at most 20 chars, and the last rung has 24 hex chars.
+  return assignUniqueNames(
+    ladders.keys(),
+    (key, position) => ladders.get(key)?.[position],
+    new Set([RESERVED_GATEWAY_ALIAS]),
+  );
 }
 
 /**
@@ -192,7 +245,17 @@ export function gatewayToolName(
     return `${prefix}${sanitized}`;
   }
   const hash = sha256Hex(upstreamTool).slice(0, 6);
-  return `${prefix}${sanitized.slice(0, Math.max(0, budget - 7))}_${hash}`;
+  return hashedToolName(prefix, sanitized, budget, hash);
+}
+
+function hashedToolName(
+  prefix: string,
+  sanitized: string,
+  budget: number,
+  hash: string,
+): string {
+  const head = sanitized.slice(0, Math.max(0, budget - hash.length - 1));
+  return `${prefix}${head}_${hash}`;
 }
 
 /** `true` when `name` is a well-formed gateway tool name. */
@@ -205,17 +268,43 @@ export function isValidGatewayToolName(name: string): boolean {
 }
 
 /**
- * {@link gatewayToolName}, or `null` when the generated name equals one of
- * Ptah's own tool names (or is malformed). The gateway drops such a tool
- * instead of shadowing a host tool.
+ * Assign unique names for one server's distinct upstream tools. Reserved and
+ * contested names are retired. Salted hashes extend the fixed candidates.
  */
-export function buildGatewayToolName(
+export function assignGatewayToolNames(
   alias: string,
-  upstreamTool: string,
+  upstreamTools: readonly string[],
   hostToolNames: ReadonlySet<string>,
-  collision = false,
-): string | null {
-  const name = gatewayToolName(alias, upstreamTool, collision);
-  if (hostToolNames.has(name) || !isValidGatewayToolName(name)) return null;
-  return name;
+): ReadonlyMap<string, string> {
+  if (alias.length > GATEWAY_ALIAS_MAX + 5 || !VALID_GATEWAY_ALIAS.test(alias)) {
+    return new Map();
+  }
+  const prefix = `${alias}${GATEWAY_NAME_SEPARATOR}`;
+  const budget = GATEWAY_TOOL_NAME_MAX - prefix.length;
+  const maxHashLength = budget - 1;
+  const ladders = new Map<string, string[]>();
+  for (const tool of new Set(upstreamTools)) {
+    const sanitized = tool.replace(/[^A-Za-z0-9_]/g, '_');
+    const hash = sha256Hex(tool);
+    const ladder = new Set([
+      gatewayToolName(alias, tool),
+      gatewayToolName(alias, tool, true),
+      ...[12, maxHashLength].map((length) =>
+        hashedToolName(prefix, sanitized, budget, hash.slice(0, length)),
+      ),
+    ]);
+    ladders.set(tool, [...ladder]);
+  }
+  return assignUniqueNames(
+    ladders.keys(),
+    (tool, position) =>
+      ladders.get(tool)?.[position] ??
+      hashedToolName(
+        prefix,
+        '',
+        budget,
+        saltedHex(tool, position).slice(0, maxHashLength),
+      ),
+    hostToolNames,
+  );
 }
