@@ -227,6 +227,10 @@ jobs:
   build:
     needs: prepare
     runs-on: ${{ matrix.os }}
+    # The macOS leg runs in the mac-release environment. Its five signing
+    # secrets live there, and a reviewer must approve each run. Windows and
+    # Linux use no environment, so they start without approval.
+    environment: ${{ matrix.environment }}
     # macOS gets extra time: notarization waits for Apple's queue.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     strategy:
@@ -237,6 +241,7 @@ jobs:
             build-args: --win
           - os: macos-latest
             build-args: --mac
+            environment: mac-release
           - os: ubuntu-latest
             build-args: --linux
 
@@ -379,6 +384,8 @@ jobs:
       # All five secrets set -> electron-builder signs the .app with the
       # Developer ID Application certificate (hardened runtime, its default
       # entitlements) and notarizes it with the App Store Connect API key.
+      # The secrets are environment secrets of mac-release, not repository
+      # secrets, so only this leg can read them.
       # None set -> the build stays unsigned (forks, accounts without Apple
       # membership). Some set -> fail: a signed but not notarized app is still
       # blocked by Gatekeeper, so a half configuration must never ship.
