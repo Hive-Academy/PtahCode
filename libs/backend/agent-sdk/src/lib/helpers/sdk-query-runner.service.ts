@@ -75,6 +75,7 @@ import { SdkRuntimeStateService } from './sdk-runtime-state.service';
 import { SubagentHookHandler } from './subagent-hook-handler';
 import { CompactionConfigProvider } from './compaction-config-provider';
 import { OffThreadProcessSpawner } from './off-thread-process-spawner';
+import { secureMcpServersDelivery } from './mcp-servers-delivery';
 import {
   buildFlagSettings,
   buildModelIdentityPrompt,
@@ -287,19 +288,6 @@ export interface InteractiveRunResult {
   sdkQuery: Query;
 }
 
-/**
- * Keep MCP server configs on the CLI command line unless the caller chose.
- *
- * The Claude Agent SDK warns that its default will move MCP configs from
- * argv to stdin (`'initialize'`), which a Claude Code older than the one it
- * bundles cannot read. Ptah launches the user's installed CLI, which can be
- * older, so an SDK bump must not change delivery under it. Switch to
- * `'initialize'` once the launched CLI version is known to support it.
- */
-export function keepMcpServersOnArgv(options: SdkQueryOptions): void {
-  options.mcpServersDelivery ??= 'argv';
-}
-
 function logProvenanceTapFailure(logger: Logger, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   logger.warn('[model-dispatch] provenance tap failed', { error: message });
@@ -369,12 +357,32 @@ export class SdkQueryRunner {
    * forwards stderr inside its own `spawnLocalProcess`; supplying a custom
    * spawner skips that wiring entirely.
    */
-  private useOffThreadSpawner(options: SdkQueryOptions): void {
-    keepMcpServersOnArgv(options);
+  private useOffThreadSpawner(
+    options: SdkQueryOptions,
+    envLocked = false,
+  ): void {
+    // Before the spawner wraps anything: this may replace `options.env`.
+    secureMcpServersDelivery(options, {
+      claudeVersion: this.claudeVersionFor(options.pathToClaudeCodeExecutable),
+      envLocked,
+    });
     if (options.spawnClaudeCodeProcess) return;
     const onStderr = options.stderr;
     options.spawnClaudeCodeProcess = (spawnOptions) =>
       this.processSpawner.spawn(spawnOptions, onStderr ? { onStderr } : {});
+  }
+
+  /**
+   * Version of the Claude Code at `executable`, when this process detected it.
+   * Another path (a provider profile, a caller's own build) has no known
+   * version, so its MCP headers take the env-reference fallback.
+   */
+  private claudeVersionFor(executable: string | undefined): string | undefined {
+    if (executable === undefined) return undefined;
+    if (executable === this.runtimeState.getCliJsPath()) {
+      return this.runtimeState.getCliVersion();
+    }
+    return this.moduleLoader.cachedCliVersionFor(executable);
   }
 
   /**
@@ -577,7 +585,8 @@ export class SdkQueryRunner {
     options: SdkQueryOptions,
     observeTermination?: (termination: Promise<void>) => void,
   ): NamedAccountQueryHandle {
-    this.useOffThreadSpawner(options);
+    // The certified env is digest-checked: refuse rather than add to it.
+    this.useOffThreadSpawner(options, true);
     const spawn = options.spawnClaudeCodeProcess;
     if (!spawn)
       throw new SdkError('Named account process observer unavailable.');

@@ -529,6 +529,7 @@ function claudeAdapter(loader: Partial<ClaudeCliAdapterDependencies['loader']>) 
     loader: {
       getCliJsPath: jest.fn().mockResolvedValue('D:/sdk/cli.js'),
       getQueryFunction: jest.fn().mockResolvedValue(queryFn),
+      cachedCliVersionFor: jest.fn(() => undefined),
       ...loader,
     } as ClaudeCliAdapterDependencies['loader'],
     admission, models,
