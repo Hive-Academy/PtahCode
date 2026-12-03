@@ -10,7 +10,7 @@ import { ReviewCauseSummaryComponent } from './detail/review-cause-summary.compo
 import { ReviewStatusSyncComponent } from './detail/review-status-sync.component';
 import { ReviewRunSummaryComponent } from './detail/review-run-summary.component';
 import { ReviewStageCardComponent } from './detail/review-stage-card.component';
-import { ReviewLaneCardComponent } from './detail/review-lane-card.component';
+import { ReviewLensTableComponent } from './detail/review-lens-table.component';
 import { lensCount, lensStages } from './detail/review-run-metrics';
 import { usableListing } from './review-lanes/review-lane-options';
 
@@ -19,7 +19,7 @@ import { usableListing } from './review-lanes/review-lane-options';
   standalone: true,
   imports: [PtahAlertComponent, PtahBadgeDirective, PtahButtonDirective, PtahSkeletonComponent, ReviewFindingsPanelComponent,
     ReviewConfirmDialogComponent, ReviewRunHeaderComponent, ReviewFailureCalloutComponent, ReviewCauseSummaryComponent,
-    ReviewStatusSyncComponent, ReviewRunSummaryComponent, ReviewStageCardComponent, ReviewLaneCardComponent],
+    ReviewStatusSyncComponent, ReviewRunSummaryComponent, ReviewStageCardComponent, ReviewLensTableComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <aside role="region" aria-labelledby="review-detail-title" (keydown.escape)="onEscape($event)">
@@ -45,22 +45,24 @@ import { usableListing } from './review-lanes/review-lane-options';
           <ptah-review-cause-summary [run]="run()" [liveLimits]="liveLimits()" />
           <ptah-review-status-sync [run]="run()" />
           <ptah-review-run-summary [run]="run()" />
-          <section class="mt-5"><h3 class="text-ptah-section-title">Stages</h3>
+          <section class="mt-5">
+            <div class="flex items-center gap-2"><h3 class="text-ptah-section-title">Stages</h3>
+              @if (pipelineStages().length) { <span ptahBadge appearance="soft" size="sm" data-testid="review-detail-stages-count"><span class="ptah-badge-text">{{ pipelineStages().length }}</span></span> }
+            </div>
             @if (pipelineStages().length) {
               <ol class="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(17rem,100%),1fr))] gap-2" data-testid="review-detail-stages">
                 @for (stage of pipelineStages(); track $index) { <li class="min-w-0"><ptah-review-stage-card [stage]="stage" /></li> }
               </ol>
             } @else { <p class="text-sm text-base-content-muted">Stage history unavailable.</p> }
           </section>
-          <section class="mt-5"><h3 class="text-ptah-section-title">Lenses</h3>
+          <section class="mt-5">
+            <div class="flex flex-wrap items-center gap-2"><h3 class="text-ptah-section-title">Lenses</h3>
+              @if (lenses().length) { <span ptahBadge appearance="soft" size="sm" data-testid="review-detail-lenses-count"><span class="ptah-badge-text">{{ lenses().length }}</span></span> }
+              @if (sameFamilyVerification()) { <span ptahBadge tone="warn"><span class="ptah-badge-text">Weaker evidence · same-family verification</span></span> }
+            </div>
             @if (lenses().length) {
-              <ul class="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(22rem,100%),1fr))] gap-2" data-testid="review-detail-lenses">
-                @for (lens of lenses(); track $index) {
-                  <li class="min-w-0"><ptah-review-lane-card [lens]="lens" [verifierFamily]="verifierFamily()" [findings]="findings()" /></li>
-                }
-              </ul>
+              <ptah-review-lens-table class="mt-2" [run]="run()" [findings]="findings()" data-testid="review-detail-lenses" />
             } @else { <p class="text-sm text-base-content-muted">Lens records unavailable.</p> }
-            @if (sameFamilyVerification()) { <span ptahBadge tone="warn" class="mt-2"><span class="ptah-badge-text">Weaker evidence · same-family verification</span></span> }
           </section>
           <section class="mt-6"><h3 class="text-ptah-section-title">Findings</h3>
             @if (findingsState() === 'loading') { <p class="mt-1 text-sm text-base-content-muted" role="status">Loading findings…</p> }
@@ -103,7 +105,6 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
   });
   protected readonly lenses = computed(() => lensStages(this.run()));
   protected readonly pipelineStages = computed(() => this.run().stages.filter(stage => !(stage.name === 'lenses' && stage.scope)));
-  protected readonly verifierFamily = computed(() => this.run().stages.find(stage => stage.name === 'verification')?.family ?? null);
   protected readonly sameFamilyVerification = computed(() => this.findings().some(finding => finding.verification === 'same-family-weaker'));
   protected readonly partialCoverage = computed(() => {
     const run = this.run();

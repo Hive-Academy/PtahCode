@@ -1,110 +1,84 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import type { StageRecord } from '@ptah-extension/review-contracts';
-import { NgTemplateOutlet } from '@angular/common';
-import { PtahBadgeDirective, PtahCountdownComponent, PtahStatusComponent, type PtahStatus } from '@ptah-extension/ui';
-import { Ban, CircleHelp, CircleX, FileWarning, FileX, Gauge, Hourglass, KeyRound, LucideAngularModule, Replace, ShieldAlert, ShieldOff, TimerOff } from 'lucide-angular';
+import { PtahStatusComponent } from '@ptah-extension/ui';
+import { CircleDollarSign, Coins, Cpu, LucideAngularModule, Repeat, Timer } from 'lucide-angular';
 import { reviewStatusLabel } from '../review-runs-list.component';
-import { fallbackNotes, laneLine, stageModelNote } from '../review-stage-lane';
-import { costDisplay, tokensDisplay } from '../review-usage-format';
-import { causePresentation, truncateReviewDetail, usageResetDetail } from './review-cause-presentation';
+import { laneLine } from '../review-stage-lane';
+import { costDisplay } from '../review-usage-format';
+import { compactTokensDisplay, formatStageDuration, STAGE_STATUS, stageLabel, stageStatusNode } from './review-stage-visuals';
+import { ReviewStageNotesComponent } from './review-stage-notes.component';
+import { ReviewUsageFigureComponent } from './review-usage-figure.component';
 
-const STATUS: Record<StageRecord['status'], PtahStatus> = {
-  queued: 'queued', running: 'running', succeeded: 'completed', partial: 'needs-review',
-  failed: 'failed', superseded: 'warning', skipped: 'pending', interrupted: 'warning',
-};
-const ICONS: Record<string, typeof Gauge> = {
-  Ban, CircleQuestionMark: CircleHelp, CircleX, FileWarning, FileX, Gauge, Hourglass, KeyRound, ShieldAlert, TimerOff,
-};
-
-function stageLabel(stage: StageRecord): string {
-  if (stage.name === 'lenses' && stage.scope) return stage.scope;
-  if (stage.name === 'lens-attempt' && stage.scope) return `Earlier lens try (${stage.scope})`;
-  return {
-    discovery: 'Discovery', context: 'Context', checks: 'Checks', triage: 'Triage', lenses: 'Lenses',
-    'lens-attempt': 'Earlier lens try', verification: 'Verification', identity: 'Identity', publication: 'Publication',
-  }[stage.name];
-}
-
+/**
+ * One step of the Stages pipeline stepper: a status node, the stage name and status word,
+ * the duration as a large figure, a usage row, the lane chip and the notes stack. Steps draw
+ * no connector: the grid wraps at any width, and CSS cannot tell which step ends a row.
+ */
 @Component({
   selector: 'ptah-review-stage-card',
   standalone: true,
-  imports: [NgTemplateOutlet, PtahBadgeDirective, PtahCountdownComponent, PtahStatusComponent, LucideAngularModule],
+  imports: [PtahStatusComponent, LucideAngularModule, ReviewStageNotesComponent, ReviewUsageFigureComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'surface-2 block h-full min-w-0 break-words rounded-box px-3 py-2' },
+  host: { class: 'block h-full min-w-0 break-words' },
   template: `
-    <ng-template #usageFigure let-figure>
-      <span [attr.title]="figure.partial ? figure.srText : null"><span [attr.aria-hidden]="figure.text === figure.srText ? null : 'true'">{{ figure.text }}</span>@if (figure.text !== figure.srText) {<span class="sr-only">{{ figure.srText }}</span>}</span>
-    </ng-template>
     @let vm = view();
-    <h4 class="text-sm font-semibold">{{ vm.label }}</h4>
-    <p class="text-xs text-base-content-muted"><ptah-status [status]="vm.status" [label]="vm.statusLabel" appearance="inline" size="sm" />{{ vm.duration }}</p>
-    @if (vm.usage; as usage) {
-      <p class="text-xs text-base-content-muted" data-testid="review-stage-usage">
-        <ng-container *ngTemplateOutlet="usageFigure; context: { $implicit: usage.tokens }" />&ngsp;<span class="whitespace-nowrap">·&nbsp;<ng-container *ngTemplateOutlet="usageFigure; context: { $implicit: usage.cost }" /></span>@if (usage.runs > 1) {&ngsp;<span class="whitespace-nowrap">·&nbsp;{{ usage.runs }} runs</span>}
-      </p>
-    }
-    @if (vm.lane; as line) {
-      <p class="text-xs text-base-content-muted" data-testid="review-stage-lane"><span class="break-all font-mono">{{ line.lane }}</span> · @if (line.model) {<span class="break-all font-mono">{{ line.model }}</span>} @else {lane default}@if (line.family) { · family {{ line.family }}}</p>
-    }
-    @if (verifierFamily() !== undefined) {
-      <p class="text-xs text-base-content-muted">Family: {{ stage().family ?? 'Unavailable' }} · Verifier family: {{ verifierFamily() ?? 'Unavailable' }}</p>
-    } @else if (!vm.lane && stage().family) {
-      <p class="text-xs text-base-content-muted" data-testid="review-stage-family">Family: {{ stage().family }}</p>
-    }
-    <ng-content />
-    @for (note of vm.fallbacks; track $index) {
-      <p class="mt-1 border-l-2 border-state-need pl-2 text-xs" data-testid="review-stage-fallback">{{ note }}</p>
-    }
-    @if (vm.model; as model) {
-      <p class="mt-1 text-xs"><span ptahBadge appearance="soft" size="xs" [tone]="model.tone"><lucide-angular [img]="replaceIcon" class="size-3" aria-hidden="true" /><span class="ptah-badge-text">{{ model.label }}</span></span> {{ model.detail }}</p>
-    }
-    @if (vm.cause; as cause) {
-      <p class="mt-1 text-xs"><span ptahBadge appearance="soft" size="xs" [tone]="cause.tone"><lucide-angular [img]="cause.iconImage" class="size-3" aria-hidden="true" /><span class="ptah-badge-text">{{ cause.label }}</span></span> {{ cause.detail }}@if (cause.futureReset; as resetAt) {&ngsp;(in <ptah-countdown [deadline]="resetAt" format="compact" label="Time until limit reset" />)}</p>
-    }
-    @if (stage().stop?.limitCheckSkipped) {
-      <p class="mt-1 text-xs"><span ptahBadge appearance="soft" size="xs" tone="warn"><lucide-angular [img]="shieldOffIcon" class="size-3" aria-hidden="true" /><span class="ptah-badge-text">Ran without a limit check</span></span></p>
-    }
-    @if (vm.reason; as reason) { <p class="text-xs" [title]="reason.title">{{ reason.text }}</p> }
+    <div class="flex items-center" aria-hidden="true">
+      <span class="grid size-7 shrink-0 place-items-center rounded-full border border-current bg-[color-mix(in_srgb,currentColor_12%,transparent)]"
+        [class]="vm.node.toneClass" data-stage-node>
+        <lucide-angular [img]="vm.node.icon" class="size-4 motion-reduce:animate-none" [class.animate-spin]="vm.node.spin" />
+      </span>    </div>
+    <div class="pr-4">
+      <div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <h4 class="min-w-0 break-words text-sm font-semibold">{{ vm.label }}</h4>
+        <ptah-status class="[&_.ptah-status-glyph]:!hidden" [status]="vm.status" [label]="vm.statusLabel" appearance="inline" size="sm" />
+      </div>
+      @if (vm.duration) {
+        <p class="mt-1 flex items-center gap-1.5 text-lg font-semibold leading-tight tabular-nums">
+          <lucide-angular [img]="timerIcon" class="size-4 shrink-0 text-base-content-muted" aria-hidden="true" />{{ vm.duration }}
+        </p>
+      }
+      @if (vm.usage; as usage) {
+        <p class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-testid="review-stage-usage">
+          <span class="inline-flex items-center gap-1.5"><lucide-angular [img]="coinsIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" /><ptah-review-usage-figure [figure]="usage.tokens" /></span>
+          <span class="inline-flex items-center gap-1.5"><lucide-angular [img]="costIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" /><ptah-review-usage-figure [figure]="usage.cost" /></span>
+          @if (usage.runs > 1) {
+            <span class="inline-flex items-center gap-1.5"><lucide-angular [img]="repeatIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" /><span><span class="font-semibold tabular-nums">{{ usage.runs }}</span> runs</span></span>
+          }
+        </p>
+      }
+      @if (vm.lane; as line) {
+        <p class="mt-3 flex min-w-0 flex-wrap items-center gap-1.5 text-xs" data-testid="review-stage-lane">
+          <lucide-angular [img]="cpuIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" />
+          <span class="min-w-0 max-w-full truncate rounded-md bg-surface-3 px-1.5 py-0.5" [title]="line.title"><span class="font-mono">{{ line.lane }}</span> · @if (line.model) {<span class="font-mono">{{ line.model }}</span>} @else {lane default}</span>
+          @if (line.family) { <span class="text-base-content-muted">family {{ line.family }}</span> }
+        </p>
+      } @else if (stage().family) {
+        <p class="mt-3 flex flex-wrap items-baseline gap-x-1.5 text-xs" data-testid="review-stage-family">
+          <span class="text-[11px] uppercase tracking-wider text-base-content-muted">Family</span><span class="font-mono">{{ stage().family }}</span>
+        </p>
+      }
+      <ptah-review-stage-notes [stage]="stage()" />
+    </div>
   `,
 })
 export class ReviewStageCardComponent {
   public readonly stage = input.required<StageRecord>();
-  public readonly verifierFamily = input<string | null>();
-  protected readonly replaceIcon = Replace;
-  protected readonly shieldOffIcon = ShieldOff;
+  protected readonly timerIcon = Timer;
+  protected readonly coinsIcon = Coins;
+  protected readonly costIcon = CircleDollarSign;
+  protected readonly repeatIcon = Repeat;
+  protected readonly cpuIcon = Cpu;
   protected readonly view = computed(() => {
     const stage = this.stage();
-    const stop = stage.stop?.cause;
-    const presentation = stop ? causePresentation(stop) : null;
-    const exposeReason = stage.name === 'lenses' || stage.name === 'lens-attempt';
-    const showReason = !stage.stop || stop === 'other' || stop === 'lane-failed' || stop === 'output-invalid';
-    const reason = exposeReason && showReason ? stage.error : stage.error && !stage.stop && !exposeReason ? 'Review stage failed' : null;
-    const resetAt = stop === 'usage-limit' ? stage.stop?.resetAt : null;
-    const now = Date.now();
+    const lane = laneLine(stage, stage.name === 'triage' || stage.name === 'verification');
     return {
       label: stageLabel(stage),
-      status: STATUS[stage.status],
+      node: stageStatusNode(stage.status),
+      status: STAGE_STATUS[stage.status],
       statusLabel: reviewStatusLabel(stage.status),
-      duration: stage.durationMs === null ? '' : ` · ${formatStageDuration(stage.durationMs)}`,
-      usage: stage.usage ? { tokens: tokensDisplay(stage.usage), cost: costDisplay(stage.usage), runs: stage.usage.runs } : null,
-      lane: laneLine(stage, stage.name === 'triage' || stage.name === 'verification'),
-      fallbacks: fallbackNotes(stage),
-      model: stageModelNote(stage),
-      cause: presentation && {
-        ...presentation,
-        iconImage: ICONS[presentation.icon],
-        detail: stop === 'usage-limit' ? usageResetDetail(resetAt, now) : presentation.detail,
-        futureReset: resetAt && Date.parse(resetAt) > now ? resetAt : null,
-      },
-      reason: reason ? truncateReviewDetail(reason) : null,
+      duration: stage.durationMs === null ? '' : formatStageDuration(stage.durationMs),
+      usage: stage.usage ? { tokens: compactTokensDisplay(stage.usage), cost: costDisplay(stage.usage), runs: stage.usage.runs } : null,
+      lane: lane && { ...lane, title: lane.model ? `${lane.lane} · ${lane.model}` : `${lane.lane} · lane default` },
     };
   });
-}
-
-/** Seconds below one minute, then minutes and seconds (900000 ms -> "15m", 182000 ms -> "3m 2s"). */
-export function formatStageDuration(ms: number): string {
-  const total = Math.round(ms / 1000);
-  if (total < 60) return `${total}s`;
-  const minutes = Math.floor(total / 60); const seconds = total % 60;
-  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }

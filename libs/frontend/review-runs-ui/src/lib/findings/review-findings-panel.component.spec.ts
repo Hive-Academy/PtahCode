@@ -42,4 +42,24 @@ describe('ReviewFindingsPanelComponent', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[data-testid="review-findings-total"]').textContent.trim()).toBe(label);
   });
+  it('mutes zero-value tiles and keeps non-zero ones unmuted', () => {
+    const fixture = TestBed.createComponent(ReviewFindingsPanelComponent);
+    fixture.componentRef.setInput('findings', [finding]); fixture.detectChanges();
+    const valueOf = (id: string) => fixture.nativeElement.querySelector(`[data-testid="${id}"] .tabular-nums.text-2xl`) as HTMLElement;
+    expect(valueOf('review-findings-tile-Major').classList.contains('text-base-content-muted')).toBe(true);
+    expect(valueOf('review-findings-tile-Critical').classList.contains('text-base-content-muted')).toBe(false);
+  });
+  it('shows the severity bar only when there are findings', () => {
+    const fixture = TestBed.createComponent(ReviewFindingsPanelComponent);
+    fixture.componentRef.setInput('findings', []); fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="review-findings-severity-bar"]')).toBeNull();
+    fixture.componentRef.setInput('findings', [finding]); fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="review-findings-severity-bar"]')).not.toBeNull();
+  });
+  it('shows the visible count and keeps the full total sentence', () => {
+    const fixture = TestBed.createComponent(ReviewFindingsPanelComponent);
+    fixture.componentRef.setInput('findings', [finding]); fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="review-findings-showing"]').textContent.replace(/\s+/g, ' ').trim()).toBe('Showing 1 of 1');
+    expect(fixture.nativeElement.querySelector('[data-testid="review-findings-total"]').textContent.trim()).toBe('1 findings');
+  });
 });
