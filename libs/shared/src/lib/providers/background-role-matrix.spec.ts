@@ -3,6 +3,7 @@ import {
   BACKGROUND_ROLE_CELLS,
   BACKGROUND_ROLE_MATRIX,
   getBackgroundRoleCell,
+  toBackgroundMatrixProviderId,
 } from './background-role-matrix';
 import {
   ANTHROPIC_PROVIDERS,
@@ -91,5 +92,18 @@ describe('Phase 1 background role matrix', () => {
     }
     expect(getBackgroundRoleCell('setup-tools', providerId)).toBeUndefined();
     expect(getBackgroundRoleCell('setup-tools', 'constructor')).toBeUndefined();
+  });
+
+  it('keys direct Anthropic by the Claude picker id and leaves other ids unchanged', () => {
+    expect(toBackgroundMatrixProviderId('anthropic')).toBe('claude-cli');
+    for (const providerId of ['claude-cli', 'openai-codex', 'openrouter', 'my-custom', '']) {
+      expect(toBackgroundMatrixProviderId(providerId)).toBe(providerId);
+    }
+    for (const roleCell of CELLS) {
+      expect(getBackgroundRoleCell(roleCell, 'anthropic')).toBeUndefined();
+      expect(getBackgroundRoleCell(roleCell, toBackgroundMatrixProviderId('anthropic'))).toBe(
+        BACKGROUND_ROLE_MATRIX[roleCell]['claude-cli'],
+      );
+    }
   });
 });

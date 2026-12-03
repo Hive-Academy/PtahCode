@@ -1,4 +1,5 @@
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   isCustomProviderId,
   type AnthropicProviderId,
   type ProviderSessionProviderId,
@@ -202,6 +203,15 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
     'opencode-cli': DEFERRED_CELL,
   },
 };
+
+/**
+ * The matrix, the eligibility facts and the pickers key Claude by its picker
+ * id. The direct transport id (`anthropic`: API key, OAuth or CLI login) is
+ * the same provider, so every cell or fact lookup maps it first.
+ */
+export function toBackgroundMatrixProviderId(providerId: string): string {
+  return providerId === ANTHROPIC_DIRECT_PROVIDER_ID ? 'claude-cli' : providerId;
+}
 
 /** Resolve built-in cells and the SDK class for a registered custom provider. */
 export function getBackgroundRoleCell(
