@@ -1396,6 +1396,9 @@ export class TaskWriterService {
       await this.indexNotifier.applyFolderChange(root, folderName);
       return true;
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - the carrier file is the
+      // source of truth; a failed index notification is logged and reported
+      // to the caller as `false` (index visibility pending), never thrown.
       try {
         this.logger.warn('[task-specs] index notify failed', {
           folderName,

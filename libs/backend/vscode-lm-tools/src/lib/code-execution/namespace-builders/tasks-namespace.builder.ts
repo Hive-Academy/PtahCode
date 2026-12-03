@@ -816,7 +816,7 @@ async function startIndexWithin(
     .then(() => index.ensureStarted(root))
     .then(
       () => 'ready' as const,
-      // degradation-audit: optional-capability - a cold or failing index is
+      // Optional capability: a cold or failing index is
       // not a reason to refuse a create; the carrier file is the source of
       // truth and the writer notifies the index after the write. The outcome
       // is reported in the readiness phase log as `indexStart: 'failed'`.

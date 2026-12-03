@@ -28,8 +28,9 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   execGit: jest.fn(),
 }));
 
-const ROOT = 'd:/repo';
-const WORKTREE = 'd:/repo/.claude-worktrees/fix-a';
+// `worktreePath` must be absolute on the host that runs the spec.
+const ROOT = process.platform === 'win32' ? 'd:/repo' : '/repo';
+const WORKTREE = `${ROOT}/.claude-worktrees/fix-a`;
 
 const realpathMock = realpath as unknown as jest.Mock;
 const execGitMock = execGit as unknown as jest.Mock;
