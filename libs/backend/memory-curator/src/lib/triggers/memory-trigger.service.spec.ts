@@ -3386,7 +3386,7 @@ describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () 
     const curate = built.curator.curate as jest.Mock;
     const inFlight = (): boolean =>
       (
-        built.service as unknown as { inFlightCurates: Set<string> }
+        built.service as unknown as { inFlightCurates: Map<string, unknown> }
       ).inFlightCurates.has('s1');
     const enqueueRow = (): void => {
       queue.store.enqueue({
@@ -3669,10 +3669,13 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
     const read = built.transcriptReader.read as jest.Mock;
     const drain = queue.store.drainForSession as unknown as jest.Mock;
     const enqueue = queue.store.enqueue as unknown as jest.Mock;
-    const inFlight = (): boolean =>
+    const inFlightClaims = (): Map<string, unknown> =>
       (
-        built.service as unknown as { inFlightCurates: Set<string> }
-      ).inFlightCurates.has('s1');
+        built.service as unknown as {
+          inFlightCurates: Map<string, unknown>;
+        }
+      ).inFlightCurates;
+    const inFlight = (id = 's1'): boolean => inFlightClaims().has(id);
     // Seeds a queue row directly, bypassing the service's owner lookup.
     const seedRow = (): void => {
       queue.store.enqueue({
@@ -3683,7 +3686,17 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       });
       enqueue.mockClear();
     };
-    return { ...built, queue, curate, read, drain, enqueue, inFlight, seedRow };
+    return {
+      ...built,
+      queue,
+      curate,
+      read,
+      drain,
+      enqueue,
+      inFlight,
+      inFlightClaims,
+      seedRow,
+    };
   }
 
   function expectNothingConsumed(h: ReturnType<typeof harness>): void {
@@ -3732,6 +3745,7 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       expect(h.queue.markProcessed.mock.calls[0]).toEqual([[1]]);
       expect(h.curate).toHaveBeenCalledTimes(1);
       expect(h.curate.mock.calls[0][0]).not.toHaveProperty('access');
+      expect(h.curate.mock.calls[0][0].workspaceRoot).toBe('/ws');
       h.service.stop();
     });
 
@@ -3771,6 +3785,19 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       );
       expect(h.queue.markProcessed.mock.calls[0]).toEqual([[1], BOT_SCOPE]);
       h.service.stop();
+    });
+
+    it('a bot pass does not forward the caller root, whatever its spelling', async () => {
+      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/WS/'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.curate.mock.calls[0][0]).not.toHaveProperty('workspaceRoot');
+      expect(h.curate.mock.calls[0][0].access).toBe(
+        (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>).access,
+      );
     });
 
     it.each([
@@ -4216,6 +4243,7 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       await expect(run('s1', '/ws')).resolves.toBe('ran');
       expect(h.curate).toHaveBeenCalledTimes(1);
       expect(h.curate.mock.calls[0][0]).not.toHaveProperty('access');
+      expect(h.curate.mock.calls[0][0].workspaceRoot).toBe('/ws');
       // Only the post-read re-check (review fix 5).
       expect(resolver.resolveForSession).toHaveBeenCalledTimes(1);
     });
@@ -4230,6 +4258,17 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>).access,
       );
       expect(resolver.resolveForSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('a bot pass does not forward the scan root, whatever its spelling', async () => {
+      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+      const run = (await captureBootOptions(h)).run as BootRun;
+
+      await expect(run('s1', '/WS/', undefined, BOT_OWNER)).resolves.toBe(
+        'ran',
+      );
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.curate.mock.calls[0][0]).not.toHaveProperty('workspaceRoot');
     });
 
     it('a bot with an empty or unreadable transcript returns its slot and fails', async () => {
@@ -4362,7 +4401,7 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       );
       h.resolveRead();
 
-      await expect(item).resolves.toBe('failed');
+      await expect(item).resolves.toBe('owner-deferred');
       expect(h.curate).not.toHaveBeenCalled();
       expect(SLOTS(h)).toBe(0);
       h.service.stop();
@@ -4388,6 +4427,78 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       expect(h.curate).not.toHaveBeenCalled();
       expect(h.inFlight()).toBe(false);
       expect(SLOTS(h)).toBe(0);
+      h.service.stop();
+    });
+
+    it('a claim moved to the final id by a mid-read re-key is released there', async () => {
+      const h = suspended();
+      const pass = h.service.curateSessionForTaskEnd('tab-1', '/ws');
+      await flush();
+      expect(h.inFlight('tab-1')).toBe(true);
+      expect(() => h.service.rekeySession('tab-1', 's1')).toThrow(
+        'SQLITE_BUSY',
+      );
+      jest.advanceTimersByTime(1_000); // the retry commits and moves the claim
+      expect(h.inFlight('tab-1')).toBe(false);
+      expect(h.inFlight('s1')).toBe(true);
+      h.resolveRead();
+
+      await expect(pass).resolves.toMatchObject({ kind: 'failed' });
+      expect(h.inFlightClaims().size).toBe(0);
+      // A later trigger for the final id is not skipped as in flight.
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      h.service.stop();
+    });
+
+    it('stop() then start() re-arms a pending re-key retry', () => {
+      const h = suspended();
+      h.service.start();
+      expect(() => h.service.rekeySession('tab-1', 's1')).toThrow(
+        'SQLITE_BUSY',
+      );
+      h.service.stop();
+      jest.advanceTimersByTime(60_000);
+      expect(h.store.backfillSessionId).toHaveBeenCalledTimes(1);
+
+      h.service.start();
+      jest.advanceTimersByTime(1_000);
+      expect(h.store.backfillSessionId).toHaveBeenCalledTimes(2);
+      h.service.stop();
+    });
+
+    it('a moved claim does not release a destination claim owned by another pass', async () => {
+      const h = harness({
+        resolver: resolverReturning(() => ({ kind: 'none' })),
+      });
+      const reads: Array<(text: string) => void> = [];
+      const pendingRead = (): Promise<string> =>
+        new Promise<string>((resolve) => {
+          reads.push(resolve);
+        });
+      h.read
+        .mockImplementationOnce(pendingRead)
+        .mockImplementationOnce(pendingRead);
+      const passA = h.service.curateSessionForTaskEnd('tab-1', '/ws');
+      const passB = h.service.curateSessionForTaskEnd('s1', '/ws');
+      await flush();
+      expect(reads).toHaveLength(2);
+      const claimB = h.inFlightClaims().get('s1');
+      expect(claimB).toBeDefined();
+
+      h.service.rekeySession('tab-1', 's1');
+      expect(h.inFlight('tab-1')).toBe(false);
+      expect(h.inFlightClaims().get('s1')).toBe(claimB);
+
+      reads[0]('user: hi\nassistant: did work');
+      await passA;
+      expect(h.inFlightClaims().get('s1')).toBe(claimB);
+
+      reads[1]('user: hi\nassistant: did work');
+      await passB;
+      expect(h.inFlightClaims().size).toBe(0);
       h.service.stop();
     });
 

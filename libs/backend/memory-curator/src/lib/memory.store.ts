@@ -400,6 +400,36 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   }
 
   /**
+   * Fails closed when an ordinary (access-less) write names a session that
+   * has bot provenance (any `bot_session_provenance` row: active, aliased or
+   * refused). A session can become a bot session (a re-key commit) while an
+   * ordinary pass waits or runs; its content must never land as unowned
+   * memory. Call it inside the write transaction, beside
+   * {@link assertPrincipalLive}, so a provenance row committed before it is
+   * always seen. One primary-key lookup; no-op for a bot caller (its
+   * partition already fixes the owner) and for a write with no session.
+   */
+  private assertOrdinarySession(
+    access: PartitionPrincipal | undefined,
+    sessionId: string | null | undefined,
+  ): void {
+    if (access !== undefined) return;
+    const id = blankToNull(sessionId);
+    if (id === null) return;
+    const row = this.connection.db
+      .prepare(
+        `SELECT 1 AS hit FROM bot_session_provenance WHERE session_id = ?`,
+      )
+      .get(id) as { hit?: number } | undefined;
+    if (row?.hit === 1) {
+      throw new MemoryOwnershipError(
+        'OWNER_CONTEXT_MISSING',
+        'An ordinary memory write names a session with bot provenance',
+      );
+    }
+  }
+
+  /**
    * Runs `work` for a mutation. The ordinary caller runs it as today; a bot
    * caller runs it in one transaction that checks liveness first.
    */
@@ -465,6 +495,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     const embeddings = await this.embedChunks(chunks);
     const txn = this.connection.db.transaction((() => {
       this.assertPrincipalLive(access);
+      this.assertOrdinarySession(access, insert.sessionId);
       this.writeInsertRow(row, chunks, embeddings);
       return row.id;
     }) as (...args: unknown[]) => unknown) as unknown as () => MemoryId;
@@ -1171,12 +1202,17 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * is written and the result is `'ineligible'`, so the caller can insert the
    * draft as a new memory instead. A merge counts only on `'appended'`.
    * The row must also belong to the caller's partition (`access`, default
-   * unowned); a bot caller's liveness is checked inside the transaction.
+   * unowned); a bot caller's liveness is checked inside the transaction. An
+   * ordinary append that names `opts.sessionId` throws `OWNER_CONTEXT_MISSING`
+   * with nothing written once that session has bot provenance.
    */
   async appendChunks(
     id: MemoryId,
     additional: readonly Omit<ChunkInsert, 'memoryId'>[],
-    opts: { readonly workspaceRoot: string | null },
+    opts: {
+      readonly workspaceRoot: string | null;
+      readonly sessionId?: string | null;
+    },
     access?: PartitionPrincipal,
   ): Promise<'appended' | 'ineligible'> {
     const ws = opts.workspaceRoot;
@@ -1207,6 +1243,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     );
     const txn = db.transaction(((): 'appended' | 'ineligible' => {
       this.assertPrincipalLive(access);
+      this.assertOrdinarySession(access, opts.sessionId);
       // Re-checked here, after the embedding await: another writer may have
       // quarantined the row or moved it to another workspace meanwhile.
       if (!isEligible()) return 'ineligible';

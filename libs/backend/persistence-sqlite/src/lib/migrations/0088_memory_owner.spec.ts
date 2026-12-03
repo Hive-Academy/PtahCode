@@ -222,6 +222,14 @@ describe('0088_memory_owner', () => {
       expect(
         index('bot_session_provenance', 'idx_bot_session_provenance_bot').columns,
       ).toEqual(['bot_id']);
+      expect(
+        index('bot_session_provenance', 'idx_bot_session_provenance_alias'),
+      ).toEqual({
+        list: [
+          { name: 'idx_bot_session_provenance_alias', is_unique: 0, partial: 1 },
+        ],
+        columns: ['alias_of'],
+      });
     });
   });
 

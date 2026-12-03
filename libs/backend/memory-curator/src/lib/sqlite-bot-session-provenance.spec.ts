@@ -261,6 +261,55 @@ describe('SqliteBotSessionProvenance', () => {
       });
       expect(raw('c')?.parent_session_id).toBe('p1');
     });
+
+    it('accepts a repeated registration after its parent was re-keyed', () => {
+      store.registerRoot({ sessionId: 'p0', botId: BOT_A, workspaceRoot: W1 });
+      store.registerChild({
+        sessionId: 'c',
+        parentSessionId: 'p0',
+        workspaceRoot: W1,
+      });
+      store.rekey('p0', 'p1');
+      for (const parentSessionId of ['p0', 'p1']) {
+        expect(
+          codeOf(() =>
+            store.registerChild({
+              sessionId: 'c',
+              parentSessionId,
+              workspaceRoot: W1,
+            }),
+          ),
+        ).toBe('none');
+      }
+      expect(raw('c')).toMatchObject({
+        state: 'active',
+        parent_session_id: 'p0',
+      });
+    });
+
+    it('still refuses a repeated registration under a different parent', () => {
+      store.registerRoot({ sessionId: 'p0', botId: BOT_A, workspaceRoot: W1 });
+      store.registerRoot({ sessionId: 'q', botId: BOT_A, workspaceRoot: W1 });
+      store.registerChild({
+        sessionId: 'c',
+        parentSessionId: 'p0',
+        workspaceRoot: W1,
+      });
+      store.rekey('p0', 'p1');
+      expect(
+        codeOf(() =>
+          store.registerChild({
+            sessionId: 'c',
+            parentSessionId: 'q',
+            workspaceRoot: W1,
+          }),
+        ),
+      ).toBe('PROVENANCE_UNRESOLVED');
+      expect(raw('c')).toMatchObject({
+        state: 'refused',
+        refusal_reason: 'conflicting-registration',
+      });
+    });
   });
 
   describe('markUnresolved', () => {

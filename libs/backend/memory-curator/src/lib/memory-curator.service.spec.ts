@@ -3011,6 +3011,11 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(collect.mock.calls[0]).toHaveLength(3);
       expect(mocks.getMergeTarget.mock.calls[0]).toHaveLength(2);
       expect(mocks.appendChunks.mock.calls[0]).toHaveLength(3);
+      // The session id lets the store refuse a session that is a bot's.
+      expect(mocks.appendChunks.mock.calls[0][2]).toEqual({
+        workspaceRoot: '/ws',
+        sessionId: 's-ordinary',
+      });
       expect(mocks.insertMemoryWithChunks.mock.calls[0]).toHaveLength(2);
     });
 
@@ -3100,6 +3105,7 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
   function harness(
     resolveForSession: jest.Mock | null,
     transcript = TRANSCRIPT,
+    llm: Partial<ICuratorLLM> = {},
   ) {
     let handler: ((data: PreCompactData) => void) | null = null;
     const registry = {
@@ -3115,7 +3121,7 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
       registry,
       {} as unknown as MemoryStore,
       { read } as unknown as ITranscriptReader,
-      {} as unknown as ICuratorLLM,
+      llm as ICuratorLLM,
       undefined,
       undefined,
       undefined,
@@ -3147,6 +3153,7 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
       sessionId: 's-bot',
       workspaceRoot: FIXTURE_ROOT_W1,
       transcript: TRANSCRIPT,
+      captureOwnerHolds: expect.any(Function),
       maxWindows: undefined,
     });
   });
@@ -3177,6 +3184,23 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
     await h.fire();
     expect(h.read).toHaveBeenCalledTimes(1);
     expect(h.curate).not.toHaveBeenCalled();
+  });
+
+  it('a bot session with a whitespace-only transcript is deferred, with no watermark', async () => {
+    const access = botAccess();
+    const h = harness(jest.fn(() => ({ kind: 'bot', access })), '  \n\t ');
+    await h.fire();
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] bot PreCompact transcript unavailable; capture deferred',
+      expect.objectContaining({ sessionId: 's-bot' }),
+    );
+    // Released, not stamped: an immediate second PreCompact curates.
+    h.read.mockResolvedValue(TRANSCRIPT);
+    await h.fire();
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.curate.mock.calls[0][0].access).toBe(access);
   });
 
   it('a bot session with no cwd is deferred with no read and no placeholder pass', async () => {
@@ -3212,6 +3236,7 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
       sessionId: 's-bot',
       workspaceRoot: FIXTURE_ROOT_W1,
       transcript: TRANSCRIPT,
+      captureOwnerHolds: expect.any(Function),
       maxWindows: undefined,
     };
 
@@ -3302,6 +3327,71 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
       await h.fire();
       expect(h.read).toHaveBeenCalledTimes(1);
       expect(h.curate.mock.calls[0][0].access).toBe(access);
+    });
+
+    /**
+     * Runs the first PreCompact pass through the real `curate`, applying
+     * `change` while the pass waits for the governor and the queue.
+     */
+    async function fireWithChangeWhileQueued(
+      h: ReturnType<typeof harness>,
+      change: () => void,
+    ): Promise<unknown> {
+      let stats: unknown;
+      h.curate.mockImplementationOnce(async (input) => {
+        change();
+        h.curate.mockRestore();
+        stats = await h.svc.curate(input);
+        return stats as never;
+      });
+      await h.fire();
+      return stats;
+    }
+
+    it('a hold that commits while the pass is queued defers it before extraction, with no watermark', async () => {
+      const extract = jest.fn();
+      const h = harness(jest.fn(() => ({ kind: 'none' })), TRANSCRIPT, {
+        extract,
+        resolve: jest.fn(),
+      });
+      let held = false;
+      h.svc.setCaptureHoldCheck(() => held);
+      const stats = await fireWithChangeWhileQueued(h, () => {
+        held = true;
+      });
+      expect(stats).toEqual(expect.objectContaining({ outcome: 'stalled' }));
+      expect(extract).not.toHaveBeenCalled();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        '[memory-curator] curation pass deferred; session held or owner changed while queued',
+        { sessionId: 's-bot' },
+      );
+      // Released, not stamped: once the hold lifts an immediate PreCompact runs.
+      held = false;
+      const again = jest
+        .spyOn(h.svc, 'curate')
+        .mockResolvedValue(RAN as never);
+      await h.fire();
+      expect(again).toHaveBeenCalledTimes(1);
+    });
+
+    it('an owner that becomes a bot while the pass is queued defers it before extraction', async () => {
+      const extract = jest.fn();
+      const access = botAccess();
+      const resolve = jest.fn((): unknown => ({ kind: 'none' }));
+      const h = harness(resolve, TRANSCRIPT, { extract, resolve: jest.fn() });
+      const stats = await fireWithChangeWhileQueued(h, () => {
+        resolve.mockImplementation(() => ({ kind: 'bot', access }));
+      });
+      expect(stats).toEqual(expect.objectContaining({ outcome: 'stalled' }));
+      expect(extract).not.toHaveBeenCalled();
+    });
+
+    it('an unchanged owner keeps the queued pass eligible', async () => {
+      const h = harness(jest.fn(() => ({ kind: 'none' })));
+      h.svc.setCaptureHoldCheck(() => false);
+      await h.fire();
+      const input = h.curate.mock.calls[0][0];
+      expect(input.captureOwnerHolds?.()).toBe(true);
     });
   });
 

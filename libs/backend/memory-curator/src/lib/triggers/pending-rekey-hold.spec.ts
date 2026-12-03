@@ -91,6 +91,43 @@ describe('PendingRekeyHold', () => {
     expect(hold.isHeld('real-1')).toBe(true);
   });
 
+  it('resume() after clear() re-arms pending holds; refused holds stay unscheduled', () => {
+    const hold = new PendingRekeyHold(makeLogger());
+    const pending = rekey([new Error('busy'), 'committed']);
+    const refusedLater = rekey(['refused']);
+    hold.hold('real-1', pending);
+    hold.hold('real-2', refusedLater);
+    hold.holdRefused('real-3');
+    jest.advanceTimersByTime(1_000);
+    expect(pending.retry).toHaveBeenCalledTimes(1);
+    expect(refusedLater.retry).toHaveBeenCalledTimes(1);
+
+    hold.clear();
+    expect(jest.getTimerCount()).toBe(0);
+    hold.resume();
+    // Only `real-1` is still pending; it resumes at its second delay (5 s).
+    expect(jest.getTimerCount()).toBe(1);
+    jest.advanceTimersByTime(4_999);
+    expect(pending.retry).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    expect(pending.retry).toHaveBeenCalledTimes(2);
+    expect(hold.isHeld('real-1')).toBe(false);
+    expect(refusedLater.retry).toHaveBeenCalledTimes(1);
+    expect(hold.isHeld('real-2')).toBe(true);
+    expect(hold.isHeld('real-3')).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('resume() does not double-arm a pending hold whose timer is live', () => {
+    const hold = new PendingRekeyHold(makeLogger());
+    const r = rekey(['committed']);
+    hold.hold('real-1', r);
+    hold.resume();
+    expect(jest.getTimerCount()).toBe(1);
+    jest.advanceTimersByTime(1_000);
+    expect(r.retry).toHaveBeenCalledTimes(1);
+  });
+
   it('holdRefused() holds the id with no retry scheduled', () => {
     const hold = new PendingRekeyHold(makeLogger());
     hold.holdRefused('real-1');

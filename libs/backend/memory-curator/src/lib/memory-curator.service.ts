@@ -158,6 +158,13 @@ type CurateInput = CuratorCallOptions & {
    * ordinary (unowned) pass, unchanged.
    */
   access?: AdmittedBotAccess;
+  /**
+   * PreCompact only: whether the capture owner this pass was queued under
+   * still holds (no re-key hold, same owner). Re-checked when the pass leaves
+   * the governor wait and its queue position, before any provider call; a
+   * `false` defers the pass as `stalled`.
+   */
+  captureOwnerHolds?: () => boolean;
 };
 
 /** The deferral detail of a pass stopped before its first window. */
@@ -314,7 +321,7 @@ export class MemoryCuratorService {
           );
           return { ...EMPTY_RUN, outcome: 'stalled' as const };
         }
-        if (!transcript && owner.kind === 'bot') {
+        if (transcript.trim() === '' && owner.kind === 'bot') {
           // A bot partition never gets a placeholder memory: defer instead.
           this.logger.warn(
             '[memory-curator] bot PreCompact transcript unavailable; capture deferred',
@@ -337,6 +344,9 @@ export class MemoryCuratorService {
             ? { access: owner.access }
             : { workspaceRoot: cwd }),
           transcript,
+          // The pass may wait for the governor and a queue position; a re-key
+          // that commits meanwhile must not reach extraction (doCurate).
+          captureOwnerHolds: () => sameCaptureOwner(owner, resolveOwner()),
           // The ONLY narrowing call site. `trigger` is carried on the
           // PreCompact fan-out payload precisely so a subscriber can tell "the
           // user asked for this" from "a threshold tripped".
@@ -651,6 +661,17 @@ export class MemoryCuratorService {
         ...NOT_DISPATCHED,
       });
     }
+    // A PreCompact pass resolved its owner before the governor wait and the
+    // queue: re-check it here, before extraction, so content read under one
+    // owner is never curated under another. `stalled` releases the
+    // reservation without a watermark.
+    if (input.captureOwnerHolds && !input.captureOwnerHolds()) {
+      this.logger.warn(
+        '[memory-curator] curation pass deferred; session held or owner changed while queued',
+        { sessionId: input.sessionId },
+      );
+      return { ...EMPTY_RUN, outcome: 'stalled' };
+    }
     const transcript =
       (input.transcript ?? '').trim() || TRANSCRIPT_PLACEHOLDER;
     const tier: MemoryTier = input.tier ?? 'recall';
@@ -804,7 +825,10 @@ export class MemoryCuratorService {
                   tokenCount: this.estimateTokens(r.content),
                 },
               ],
-              { workspaceRoot: input.workspaceRoot ?? null },
+              {
+                workspaceRoot: input.workspaceRoot ?? null,
+                sessionId: input.sessionId,
+              },
               ...accessArg,
             );
             if (appended === 'appended') {

@@ -238,15 +238,32 @@ export class FixtureBotSessionAssociation implements IBotSessionAssociation {
     readonly role: BotSessionRole;
     readonly reason: string;
   }): void {
-    this.insert(
-      input.sessionId,
-      input.role,
-      'refused',
-      null,
-      null,
-      null,
-      input.reason,
-    );
+    const existing = this.row(input.sessionId);
+    if (!existing) {
+      this.insert(
+        input.sessionId,
+        input.role,
+        'refused',
+        null,
+        null,
+        null,
+        input.reason,
+      );
+      return;
+    }
+    // As the real association: refuse the terminal row of an alias, and leave
+    // an already refused row (and its reason) unchanged.
+    const terminalId =
+      existing.state === 'aliased' && existing.alias_of !== null
+        ? existing.alias_of
+        : existing.session_id;
+    this.db
+      .prepare(
+        `UPDATE bot_session_provenance
+            SET state = 'refused', refusal_reason = ?, updated_at = ?
+          WHERE session_id = ? AND state <> 'refused'`,
+      )
+      .run(input.reason, FIXTURE_NOW, terminalId);
   }
 
   /** One `INSERT ... ON CONFLICT DO NOTHING`, as the real association does. */
@@ -390,7 +407,23 @@ export async function createMemoryOwnershipFixture(
   );
   const dbPath = path.join(dir, 'ptah.db');
   const connection = new SqliteConnectionService(dbPath, options.logger);
-  await connection.openAndMigrate();
+  try {
+    await connection.openAndMigrate();
+  } catch (error: unknown) {
+    // degradation-audit: reported - rethrown below; cleanup failures must not
+    // replace the initialization error, so each is ignored on its own.
+    try {
+      connection.close();
+    } catch {
+      // degradation-audit: reported - the initialization error is rethrown below
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // degradation-audit: reported - the initialization error is rethrown below
+    }
+    throw error;
+  }
   const db = connection.db;
   const gate: MemoryOwnershipGate = { registrationComplete: true };
   const liveness = new MemoryOwnerLiveness(

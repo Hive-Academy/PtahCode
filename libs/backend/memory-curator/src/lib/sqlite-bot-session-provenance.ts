@@ -521,13 +521,20 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
             message: 'The session provenance is refused',
           };
     }
+    // The stored parent may since have been re-keyed: compare the session it
+    // resolves to now, as `parent` was resolved through `get` as well.
+    const storedParent =
+      terminal.parent_session_id === null
+        ? null
+        : this.get(terminal.parent_session_id);
     if (
       parent !== null &&
       parent.state === 'active' &&
       terminal.state === 'active' &&
       terminal.role === 'child' &&
       terminal.bot_id === parent.botId &&
-      terminal.parent_session_id === parent.sessionId &&
+      storedParent !== null &&
+      storedParent.sessionId === parent.sessionId &&
       sameRoot(terminal.workspace_root, input.workspaceRoot)
     ) {
       return null;

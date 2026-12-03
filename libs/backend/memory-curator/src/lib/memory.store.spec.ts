@@ -14,6 +14,7 @@ import {
   VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
+import { MemoryOwnershipError } from '@ptah-extension/memory-contracts';
 import { MemoryStore } from './memory.store';
 import type { MemoryInsert } from './memory.types';
 import { memoryId } from './memory.types';
@@ -2645,6 +2646,145 @@ describe('MemoryStore.appendChunks atomic eligibility (real SQLite)', () => {
     gated.release();
     return gated.embedder;
   }
+
+  describe('an ordinary write for a session with bot provenance', () => {
+    const BOT_SESSION = 's-bot';
+    const ORDINARY_SESSION = 's-ordinary';
+
+    /** The real store over `t`, with the fatal-write hook the stand-in lacks. */
+    function storeWith(embedder: IEmbedder): MemoryStore {
+      const connection = {
+        get db() {
+          return t.connection.db;
+        },
+        handleFatalWriteError: jest.fn(),
+      } as unknown as SqliteConnectionService;
+      return new MemoryStore(
+        makeLogger(),
+        connection,
+        embedder,
+        makeVecStatus(true),
+      );
+    }
+
+    function markBotSession(sessionId: string): void {
+      t.raw
+        .prepare(
+          `INSERT INTO bot_session_provenance
+             (session_id, role, state, bot_id, workspace_root, created_at, updated_at)
+           VALUES (?, 'root', 'active', 'bot-a', '/ws/A', 1, 1)`,
+        )
+        .run(sessionId);
+    }
+
+    function counts(): { memories: number; chunks: number } {
+      const n = (sql: string): number =>
+        Number((t.raw.prepare(sql).get() as { n: number }).n);
+      return {
+        memories: n('SELECT COUNT(*) AS n FROM memories'),
+        chunks: n('SELECT COUNT(*) AS n FROM memory_chunks'),
+      };
+    }
+
+    function insertFor(sessionId: string): MemoryInsert {
+      return {
+        tier: 'recall',
+        kind: 'fact',
+        content: 'ordinary content',
+        workspaceRoot: '/ws/A',
+        sessionId,
+      };
+    }
+
+    async function expectRefusal(pending: Promise<unknown>): Promise<void> {
+      const error = await pending.then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(MemoryOwnershipError);
+      expect((error as MemoryOwnershipError).code).toBe(
+        'OWNER_CONTEXT_MISSING',
+      );
+    }
+
+    it('refuses an insert and writes nothing', async () => {
+      markBotSession(BOT_SESSION);
+      const store = storeWith(gatedEmbedderReleased());
+      const before = counts();
+
+      await expectRefusal(
+        store.insertMemoryWithChunks(insertFor(BOT_SESSION), draft),
+      );
+
+      expect(counts()).toEqual(before);
+      expect(store.getWriteCounter('/ws/A')).toBe(0);
+    });
+
+    it('refuses an insert whose session gains bot provenance during the embedding await', async () => {
+      const gated = gatedEmbedder();
+      const store = storeWith(gated.embedder);
+      const before = counts();
+
+      const pending = store.insertMemoryWithChunks(
+        insertFor(BOT_SESSION),
+        draft,
+      );
+      await gated.started;
+      markBotSession(BOT_SESSION);
+      gated.release();
+
+      await expectRefusal(pending);
+      expect(counts()).toEqual(before);
+      expect(store.getWriteCounter('/ws/A')).toBe(0);
+    });
+
+    it('refuses an append and writes nothing, including a row added during the embedding await', async () => {
+      seedTarget();
+      markBotSession(BOT_SESSION);
+      const before = snapshot('target');
+      await expectRefusal(
+        storeWith(gatedEmbedderReleased()).appendChunks(
+          memoryId('target'),
+          draft,
+          { workspaceRoot: '/ws/A', sessionId: BOT_SESSION },
+        ),
+      );
+
+      const gated = gatedEmbedder();
+      const store = storeWith(gated.embedder);
+      const pending = store.appendChunks(memoryId('target'), draft, {
+        workspaceRoot: '/ws/A',
+        sessionId: 's-late-bot',
+      });
+      await gated.started;
+      markBotSession('s-late-bot');
+      gated.release();
+      await expectRefusal(pending);
+
+      expect(snapshot('target')).toEqual(before);
+      expect(store.getWriteCounter('/ws/A')).toBe(0);
+    });
+
+    it('leaves an ordinary session with no provenance row unaffected', async () => {
+      seedTarget();
+      markBotSession(BOT_SESSION);
+      const store = storeWith(gatedEmbedderReleased());
+      const before = counts();
+
+      await store.insertMemoryWithChunks(insertFor(ORDINARY_SESSION), draft);
+      await expect(
+        store.appendChunks(memoryId('target'), draft, {
+          workspaceRoot: '/ws/A',
+          sessionId: ORDINARY_SESSION,
+        }),
+      ).resolves.toBe('appended');
+
+      expect(counts()).toEqual({
+        memories: before.memories + 1,
+        chunks: before.chunks + 2,
+      });
+    });
+  });
 });
 
 describe('MemoryStore.graphSnapshot', () => {

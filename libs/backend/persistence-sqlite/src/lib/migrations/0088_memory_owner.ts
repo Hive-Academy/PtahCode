@@ -57,6 +57,8 @@ CREATE TABLE bot_session_provenance (
   CHECK (role = 'root' OR parent_session_id IS NOT NULL OR state = 'refused')
 );
 CREATE INDEX idx_bot_session_provenance_bot ON bot_session_provenance(bot_id);
+CREATE INDEX idx_bot_session_provenance_alias ON bot_session_provenance(alias_of)
+  WHERE alias_of IS NOT NULL;
 
 ALTER TABLE memory_chunks ADD COLUMN owned INTEGER NOT NULL DEFAULT 0 CHECK (owned IN (0, 1));
 CREATE TRIGGER memory_chunks_owned_consistent BEFORE INSERT ON memory_chunks WHEN new.owned IS NOT ((SELECT owner_bot_id FROM memories WHERE id = new.memory_id) IS NOT NULL) BEGIN

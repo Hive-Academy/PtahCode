@@ -91,12 +91,29 @@ export class PendingRekeyHold {
   /**
    * Cancel every retry timer (trigger `stop()`). The ids stay held: without a
    * durable association a released id would resolve as ordinary, so a
-   * stopped retry fails closed.
+   * stopped retry fails closed; {@link resume} re-arms the pending ones.
    */
   clear(): void {
     for (const entry of this.entries.values()) {
       if (entry.timer) clearTimeout(entry.timer);
       entry.timer = null;
+    }
+  }
+
+  /**
+   * Re-arm the retry of every pending hold that has no timer (trigger
+   * `start()` after a `stop()`), at the attempt it had reached. Refused holds
+   * stay unscheduled.
+   */
+  resume(): void {
+    for (const [finalId, entry] of this.entries) {
+      if (
+        entry.state === 'pending' &&
+        entry.rekey !== null &&
+        entry.timer === null
+      ) {
+        this.schedule(finalId, entry);
+      }
     }
   }
 

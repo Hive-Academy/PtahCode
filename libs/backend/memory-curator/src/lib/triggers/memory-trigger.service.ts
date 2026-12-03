@@ -174,6 +174,11 @@ type CurateEventKind =
   | 'commit-detect'
   | 'session-end-trigger';
 
+/** One live pass's in-flight claim; `sessionId` follows it through re-keys. */
+interface CurateClaim {
+  sessionId: string;
+}
+
 interface SessionState {
   readonly workspaceRoot: string;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -202,7 +207,12 @@ export class MemoryTriggerService {
   private sessionIdResolvedDisposer: (() => void) | null = null;
   private readonly sessions = new Map<string, SessionState>();
   private readonly episodes = new EpisodeTracker();
-  private readonly inFlightCurates = new Set<string>();
+  /**
+   * Live-pass claims by the session id each currently covers. A re-key moves
+   * the claim object and updates its `sessionId`, so the owning pass releases
+   * it under the id it holds now, and only while it still owns that entry.
+   */
+  private readonly inFlightCurates = new Map<string, CurateClaim>();
   private readonly lastCurateAt = new Map<string, number>();
   /** Final ids whose bot re-key failed operationally (review fix 4). */
   private readonly rekeyHold: PendingRekeyHold;
@@ -302,6 +312,8 @@ export class MemoryTriggerService {
   start(): void {
     if (this.started) return;
     this.started = true;
+    // `stop()` cancelled the retry timers; pending holds retry again.
+    this.rekeyHold.resume();
 
     this.activityDisposer = this.activity.register((payload) => {
       this.onActivity(payload);
@@ -623,9 +635,15 @@ export class MemoryTriggerService {
 
   /** Move every piece of in-memory state keyed by `from` onto `to`. */
   private moveSessionState(from: string, to: string): void {
-    // 1 — curate suppression first (R-Q3). `inFlightCurates` is a Set, so
-    // "keep toId" and "add toId" are the same operation.
-    if (this.inFlightCurates.delete(from)) this.inFlightCurates.add(to);
+    // 1 — curate suppression first (R-Q3). The claim follows the session to
+    // `to`. A destination another pass already claimed keeps that claim; this
+    // claim then owns no entry and its pass's release deletes nothing.
+    const claim = this.inFlightCurates.get(from);
+    if (claim) {
+      this.inFlightCurates.delete(from);
+      claim.sessionId = to;
+      if (!this.inFlightCurates.has(to)) this.inFlightCurates.set(to, claim);
+    }
     const lastCurate = this.lastCurateAt.get(from);
     this.lastCurateAt.delete(from);
     if (lastCurate !== undefined && !this.lastCurateAt.has(to)) {
@@ -821,7 +839,7 @@ export class MemoryTriggerService {
     sessionId: string,
     workspaceRoot: string,
   ): Promise<TaskEndCurateOutcome> {
-    let claimed = false;
+    let claim: CurateClaim | null = null;
     try {
       if (!this.readMemoryEnabled()) {
         return { kind: 'gated', gate: 'memory-disabled' };
@@ -867,16 +885,15 @@ export class MemoryTriggerService {
         });
         return { kind: 'gated', gate: 'hourly-limit' };
       }
-      this.inFlightCurates.add(sessionId);
-      claimed = true;
+      claim = this.claimCurate(sessionId);
       const passExit = await this.runCuratePass(
         sessionId,
         workspaceRoot,
         'task-end',
+        claim,
       );
-      // The pass resolved, so its own `finally` already released the claim;
-      // releasing again could drop a claim a newer pass took meanwhile.
-      claimed = false;
+      // The pass resolved, so its own `finally` already released the claim.
+      claim = null;
       switch (passExit.exit) {
         case 'ran':
           return {
@@ -915,7 +932,7 @@ export class MemoryTriggerService {
     } finally {
       // A pass that rejected before its own `try` (the settings read) never
       // released the claim; release it so the session is not left in flight.
-      if (claimed) this.inFlightCurates.delete(sessionId);
+      this.releaseCurate(claim);
     }
   }
 
@@ -982,6 +999,7 @@ export class MemoryTriggerService {
       payload.sessionId,
       payload.workspaceRoot,
       'user-cue',
+      null,
     );
   }
 
@@ -1195,13 +1213,14 @@ export class MemoryTriggerService {
     // back. The clear still happens BEFORE the curate, so turns arriving during
     // the pass keep landing in a fresh buffer (TASK_2026_306 Batch 10, F1).
     const detached = this.episodes.detach(sessionId);
-    this.inFlightCurates.add(sessionId);
+    const claim = this.claimCurate(sessionId);
     this.lastCurateAt.set(sessionId, Date.now());
     if (ending) this.endingSessions.set(sessionId, ending);
     return this.invokeCurate(
       sessionId,
       workspaceRoot,
       source,
+      claim,
       salienceBoost,
       episodeSnap,
       detached,
@@ -1433,6 +1452,7 @@ export class MemoryTriggerService {
     sessionId: string,
     workspaceRoot: string,
     source: CurateSource,
+    claim: CurateClaim | null,
     salienceBoost?: number,
     episodeSnap?: EpisodeSummaryInput,
     detachedEpisode?: EpisodeBuffer | null,
@@ -1441,6 +1461,7 @@ export class MemoryTriggerService {
       sessionId,
       workspaceRoot,
       source,
+      claim,
       salienceBoost,
       episodeSnap,
       detachedEpisode,
@@ -1457,6 +1478,7 @@ export class MemoryTriggerService {
     sessionId: string,
     workspaceRoot: string,
     source: CurateSource,
+    claim: CurateClaim | null,
     salienceBoost?: number,
     episodeSnap?: EpisodeSummaryInput,
     detachedEpisode?: EpisodeBuffer | null,
@@ -1466,7 +1488,7 @@ export class MemoryTriggerService {
     if (owner === null) {
       // Same release the `finally` below performs; this exit precedes it.
       // Every caller spent a slot; nothing is dispatched, so return it.
-      this.inFlightCurates.delete(sessionId);
+      this.releaseCurate(claim);
       this.rateLimiter.refund(RATE_LIMIT_KEY);
       return this.deferPass(sessionId, source, detachedEpisode, 'read-failed');
     }
@@ -1527,9 +1549,12 @@ export class MemoryTriggerService {
           transcriptRead,
         );
       }
+      // A bot pass writes only to its partition root, which `access` carries;
+      // the caller's root can differ from it in spelling (trailing separator,
+      // case) and would fail the curator's strict root check.
       const stats = await this.curator.curate({
         sessionId,
-        workspaceRoot,
+        ...(owner.kind === 'bot' ? {} : { workspaceRoot }),
         transcript,
         salienceBoost,
         ...(owner.kind === 'bot' ? { access: owner.access } : {}),
@@ -1637,7 +1662,24 @@ export class MemoryTriggerService {
       });
       return { exit: 'threw' };
     } finally {
-      this.inFlightCurates.delete(sessionId);
+      this.releaseCurate(claim);
+    }
+  }
+
+  private claimCurate(sessionId: string): CurateClaim {
+    const claim: CurateClaim = { sessionId };
+    this.inFlightCurates.set(sessionId, claim);
+    return claim;
+  }
+
+  /**
+   * Release `claim` under the id it covers now (a re-key may have moved it),
+   * and only while it still owns that entry: a destination another pass
+   * claimed first is left alone.
+   */
+  private releaseCurate(claim: CurateClaim | null): void {
+    if (claim && this.inFlightCurates.get(claim.sessionId) === claim) {
+      this.inFlightCurates.delete(claim.sessionId);
     }
   }
 
@@ -1696,8 +1738,10 @@ export class MemoryTriggerService {
         // normal scan afterwards (TASK_2026_621).
         retryAllowed: () => this.curateSlotsLeft() >= 2,
         // The runner resolves the owner before this callback, so a refused
-        // bot spends no slot and defers as `'failed'` there (plan 3.1). It
-        // calls with three arguments for an ordinary session.
+        // bot spends no slot and defers as `'owner-deferred'` there (plan 3.1,
+        // review fix 6c). A held id or an owner change after the read also
+        // returns `'owner-deferred'`, which spends no boot retry. It calls
+        // with three arguments for an ordinary session.
         ownerResolver: this.ownerResolver ?? undefined,
         run: async (
           scanSessionId: string,
@@ -1735,7 +1779,7 @@ export class MemoryTriggerService {
           }
           // A final id held after a failed bot re-key is never curated as
           // the ordinary owner the runner may have resolved (review fix 4).
-          if (this.rekeyHold.isHeld(scanSessionId)) return 'failed';
+          if (this.rekeyHold.isHeld(scanSessionId)) return 'owner-deferred';
           const decision = this.rateLimiter.tryAcquire(
             RATE_LIMIT_KEY,
             this.readMaxCuratesPerHour(),
@@ -1793,7 +1837,7 @@ export class MemoryTriggerService {
             )
           ) {
             this.rateLimiter.refund(RATE_LIMIT_KEY);
-            return 'failed';
+            return 'owner-deferred';
           }
           if (
             owner.kind === 'bot' &&
@@ -1807,7 +1851,10 @@ export class MemoryTriggerService {
           try {
             stats = await this.curator.curate({
               sessionId: scanSessionId,
-              workspaceRoot: scanWorkspaceRoot,
+              // A bot pass writes only to the partition root in `access`.
+              ...(owner.kind === 'bot'
+                ? {}
+                : { workspaceRoot: scanWorkspaceRoot }),
               transcript,
               signal: runSignal,
               ...(owner.kind === 'bot' ? { access: owner.access } : {}),

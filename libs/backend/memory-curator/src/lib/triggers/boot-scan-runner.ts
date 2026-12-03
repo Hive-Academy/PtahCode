@@ -31,9 +31,21 @@ export type BootScanPipeline = 'memory' | 'skills';
  * times. Without a ledger (or when recording fails) it is handled like
  * `'stalled'`: the scan stops below it so nothing is lost.
  *
+ * `'owner-deferred'` means the session's capture owner was refused or held, so
+ * nothing was dispatched and nothing consumed (TASK_2026_2391). It is not a
+ * failed attempt: the ledger records it without adding to the attempt count,
+ * so a refusal never pushes the session toward `given_up`. Recorded, the scan
+ * moves past it; without a ledger (or when recording fails) the scan stops
+ * below it like `'failed'`. The runner reports it itself for a refusal it
+ * resolves; a callback may also return it for a refusal or hold it detects.
+ *
  * Required rather than optional so a new pipeline has to answer the question.
  */
-export type BootScanItemOutcome = 'ran' | 'stalled' | 'failed';
+export type BootScanItemOutcome =
+  | 'ran'
+  | 'stalled'
+  | 'failed'
+  | 'owner-deferred';
 
 export interface BootScanResult {
   readonly scanned: number;
@@ -41,7 +53,11 @@ export interface BootScanResult {
   readonly skipped: number;
   /** Items the gate stopped. Non-zero means the scan ended early, on purpose. */
   readonly stalled: number;
-  /** Scan items whose pass failed (recorded in the ledger, or held). */
+  /**
+   * Scan items whose pass failed or whose owner deferred them — each recorded
+   * in the ledger (the watermark moves past it), or held below the watermark
+   * when it could not be recorded.
+   */
   readonly failed: number;
   /** Ledger sessions retried this boot. */
   readonly retried: number;
@@ -96,7 +112,8 @@ export interface BootScanRunnerOptions {
   ) => Promise<BootScanItemOutcome>;
   /**
    * Capture-time owner resolver. Absent: every session is ordinary. A refusal
-   * or a lookup error reports `'failed'` without calling {@link run}.
+   * reports `'owner-deferred'` and a lookup error `'failed'`, both without
+   * calling {@link run}.
    */
   readonly ownerResolver?: CaptureOwnerResolver;
   readonly signal?: AbortSignal;
@@ -318,7 +335,37 @@ export class BootScanRunner {
           );
           break;
         }
-        if (outcome === 'failed') {
+        if (outcome === 'owner-deferred') {
+          failed++;
+          const recorded =
+            options.failures?.recordDeferral(
+              options.workspaceFingerprint,
+              {
+                sessionId: item.sessionId,
+                workspaceRoot: options.workspaceRoot,
+                sessionPath: path.join(sessionsDir, `${item.sessionId}.jsonl`),
+                sessionMtimeMs: item.mtime,
+              },
+              now,
+            ) ?? false;
+          if (!recorded) {
+            // No ledger, or the write failed: the deferral would be lost if
+            // the watermark moved past it, so stop below it like a stall.
+            options.logger.warn(
+              '[memory-curator] boot-scan stopped early — an owner deferral could not be recorded',
+              {
+                pipeline: options.pipeline,
+                sessionId: item.sessionId,
+                remaining: eligible.length - i,
+              },
+            );
+            break;
+          }
+          options.logger.info(
+            '[memory-curator] boot-scan owner deferred; session recorded for a retry without an attempt',
+            { pipeline: options.pipeline, sessionId: item.sessionId },
+          );
+        } else if (outcome === 'failed') {
           failed++;
           const recorded = options.failures?.recordFailure(
             options.workspaceFingerprint,
@@ -419,7 +466,8 @@ export class BootScanRunner {
    * Retry this workspace's `pending` ledger sessions (TASK_2026_621). A
    * success removes the row; a failure (reported or thrown) records another
    * attempt, which marks the row `given_up` at the ledger's maximum; a
-   * session file that no longer exists is `given_up` with that reason; a gate
+   * session file that no longer exists is `given_up` with that reason; an
+   * owner deferral is skipped without spending an attempt or a retry; a gate
    * stop ends the retries and reports `stalled` so the scan does not start.
    * When the scan has work and `retryAllowed` refuses, the rest are deferred
    * to a later boot and the scan runs.
@@ -488,6 +536,17 @@ export class BootScanRunner {
         );
         break;
       }
+      if (outcome === 'owner-deferred') {
+        // Not an attempt: the owner refused or held the session, so nothing
+        // ran. The row stays pending with its count, moved behind the others.
+        tally.retried--;
+        ledger.recordDeferral(fp, { ...entry, sessionMtimeMs: mtime }, now);
+        options.logger.info(
+          '[memory-curator] boot-scan retry skipped — owner deferred, no attempt spent',
+          { pipeline: options.pipeline, sessionId: entry.sessionId },
+        );
+        continue;
+      }
       if (outcome === 'ran') {
         if (ledger.remove(fp, entry.sessionId)) tally.recovered++;
       } else {
@@ -516,9 +575,15 @@ export class BootScanRunner {
   }
 
   /**
-   * Resolve the session's owner, then call `run`. A refusal or a lookup error
-   * is `'failed'` without calling `run`, so the ledger records it and the
-   * watermark never moves past it.
+   * Resolve the session's owner, then call `run`. Neither case below calls
+   * `run`:
+   * - A refusal is `'owner-deferred'`. The ledger records it as a deferral
+   *   (no attempt spent), and the watermark then advances past the session;
+   *   a later boot retries it from the ledger.
+   * - A lookup error is `'failed'`: recorded as an attempt, after which the
+   *   watermark also advances.
+   * Only a deferral or failure that could not be recorded (no ledger, or the
+   * write failed) stops the scan with the watermark below the session.
    */
   private async dispatch(
     options: BootScanRunnerOptions,
@@ -544,7 +609,7 @@ export class BootScanRunner {
       });
       return 'failed';
     }
-    if (owner === null) return 'failed';
+    if (owner === null) return 'owner-deferred';
     if (owner.kind === 'none') {
       return options.run(sessionId, workspaceRoot, options.signal);
     }
