@@ -25,13 +25,20 @@ function render(os: 'windows' | 'macos' | 'linux' | null, latest: ParsedRelease 
 describe('PlatformCardsComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
 
+  it('orders the cards macOS, Windows, Linux so Windows sits under the beam', () => {
+    const root = render(null, null);
+    const names = Array.from(root.querySelectorAll('.dl-platform h2')).map((h) => h.textContent?.trim());
+
+    expect(names).toEqual(['macOS', 'Windows', 'Linux']);
+  });
+
   it('marks the detected platform without changing its link text', () => {
     const root = render('macos', null);
     const cards = Array.from(root.querySelectorAll('.dl-platform'));
 
-    expect(cards.map((card) => card.classList.contains('is-detected'))).toEqual([false, true, false]);
-    expect(cards[1].querySelector('a')?.textContent?.trim()).toBe('Download for macOS');
-    expect(cards[1].textContent).toContain('This device');
+    expect(cards.map((card) => card.classList.contains('is-detected'))).toEqual([true, false, false]);
+    expect(cards[0].querySelector('a')?.textContent?.trim()).toBe('Download for macOS');
+    expect(cards[0].textContent).toContain('This device');
   });
 
   it('makes the detected card the primary download', () => {
@@ -45,10 +52,30 @@ describe('PlatformCardsComponent', () => {
     expect(primary[0].classList).toContain('is-solid');
   });
 
+  it('always sends the Windows card to the Microsoft Store, labelled accordingly', () => {
+    const root = render(null, release);
+    const windowsCard = Array.from(root.querySelectorAll('.dl-platform')).find((card) =>
+      card.querySelector('h2')?.textContent?.includes('Windows'),
+    );
+    const link = windowsCard?.querySelector<HTMLAnchorElement>('a');
+
+    expect(link?.href).toBe('https://apps.microsoft.com/detail/9N80K3HFX0JT');
+    expect(link?.textContent?.trim()).toBe('Get it from Microsoft Store');
+  });
+
+  it('sends macOS straight to the latest release asset once it has loaded', () => {
+    const root = render(null, release);
+    const macosCard = Array.from(root.querySelectorAll('.dl-platform')).find((card) =>
+      card.querySelector('h2')?.textContent?.includes('macOS'),
+    );
+
+    expect(macosCard?.querySelector<HTMLAnchorElement>('a')?.href).toBe('https://example.invalid/PtahCode.dmg');
+  });
+
   it('lists the latest installers, the Store for Windows, and missing builds', () => {
     const details = Array.from(render(null, release).querySelectorAll('.dl-detail')).map((p) => p.textContent?.trim());
 
-    expect(details).toEqual(['Get it from the Microsoft Store', 'macOS Apple Silicon (.dmg)', 'No Linux builds']);
+    expect(details).toEqual(['macOS Apple Silicon (.dmg)', 'Get it from the Microsoft Store', 'No Linux builds']);
   });
 
   it('falls back to the latest release page before details load', () => {

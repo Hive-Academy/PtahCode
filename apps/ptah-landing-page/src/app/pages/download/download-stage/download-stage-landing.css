@@ -11,11 +11,12 @@
   bottom: calc(-1 * var(--dl-stage-pad-bottom));
   left: -15%;
   right: -15%;
+  /* A bit dimmer than the raw render, so the beam and floor glow read as accent, not glare. */
+  opacity: 0.8;
 }
 
 .dl-landing {
   width: 100%;
-  margin-top: auto;
   /* Lifted off the floor, so the pool of light where the beam lands shows below the cards. */
   margin-bottom: clamp(1.5rem, 6vh, 4rem);
 }
@@ -63,12 +64,5 @@
   .dl-light {
     left: -55%;
     right: -55%;
-  }
-}
-
-/* Very short screens scroll instead of squeezing the stage. */
-@media (max-height: 639px) {
-  .dl-copy {
-    margin-bottom: 3rem;
   }
 }

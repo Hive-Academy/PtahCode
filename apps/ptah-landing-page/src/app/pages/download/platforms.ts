@@ -26,8 +26,8 @@ export const PLATFORMS: Readonly<Record<DesktopOs, PlatformInfo>> = {
   linux: { id: 'linux', name: 'Linux', icon: LINUX_ICON },
 };
 
-/** The order of the top platform links (Windows, macOS, Linux). */
-export const PLATFORM_ORDER: readonly PlatformInfo[] = [PLATFORMS.windows, PLATFORMS.macos, PLATFORMS.linux];
+/** The order of the top platform links: Windows centred, under the Lightfall beam. */
+export const PLATFORM_ORDER: readonly PlatformInfo[] = [PLATFORMS.macos, PLATFORMS.windows, PLATFORMS.linux];
 
 /** Navigator fields the detection reads; `userAgentData` exists only in Chromium. */
 export interface NavigatorHints {

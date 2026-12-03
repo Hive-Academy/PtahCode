@@ -1,11 +1,13 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import type { ParsedRelease } from '@ptah-web/core';
-import { DesktopOs, LATEST_RELEASE_URL, PLATFORM_ORDER, PlatformInfo } from '../platforms';
+import { DesktopOs, LATEST_RELEASE_URL, MICROSOFT_STORE_URL, PLATFORM_ORDER, PlatformInfo } from '../platforms';
 
 /**
  * One app-style card per desktop platform, where the stage's light lands.
- * Each card's link goes to the latest GitHub release, so it works before (and
- * without) the release API. The detected platform's card is the primary CTA.
+ * Windows always links to the Microsoft Store; macOS and Linux link straight
+ * to the latest release's asset once it loaded, and to the release page
+ * before that (and if the API is unavailable). The detected platform's card
+ * is the primary CTA.
  */
 @Component({
   selector: 'ptah-platform-cards',
@@ -28,11 +30,11 @@ import { DesktopOs, LATEST_RELEASE_URL, PLATFORM_ORDER, PlatformInfo } from '../
             class="dl-button"
             [class.is-solid]="os() === platform.id"
             [attr.data-testid]="os() === platform.id ? 'download-primary' : null"
-            [href]="latestUrl"
+            [href]="href(platform)"
             target="_blank"
             rel="noopener noreferrer"
           >
-            Download for {{ platform.name }}
+            {{ label(platform) }}
           </a>
         </li>
       }
@@ -46,7 +48,6 @@ export class PlatformCardsComponent {
   public readonly latest = input<ParsedRelease | null>(null);
 
   protected readonly platforms = PLATFORM_ORDER;
-  protected readonly latestUrl = LATEST_RELEASE_URL;
 
   /** The latest release's installers for this platform, read from the API when it loaded. */
   protected detail(platform: PlatformInfo): string {
@@ -55,5 +56,15 @@ export class PlatformCardsComponent {
     const assets = release[platform.id];
     if (assets.length > 0) return assets.map((asset) => asset.label).join(' · ');
     return platform.id === 'windows' ? 'Get it from the Microsoft Store' : `No ${platform.name} builds`;
+  }
+
+  /** Windows always goes to the Store; macOS and Linux jump straight to the latest asset once it loaded. */
+  protected href(platform: PlatformInfo): string {
+    if (platform.id === 'windows') return MICROSOFT_STORE_URL;
+    return this.latest()?.[platform.id][0]?.downloadUrl ?? LATEST_RELEASE_URL;
+  }
+
+  protected label(platform: PlatformInfo): string {
+    return platform.id === 'windows' ? 'Get it from Microsoft Store' : `Download for ${platform.name}`;
   }
 }

@@ -20,8 +20,8 @@ describe('detectDesktopOs', () => {
 });
 
 describe('platform metadata', () => {
-  it('lists the platform links as Windows, macOS, Linux', () => {
-    expect(PLATFORM_ORDER.map((p) => p.name)).toEqual(['Windows', 'macOS', 'Linux']);
+  it('lists the platform links as macOS, Windows, Linux, so Windows sits under the beam', () => {
+    expect(PLATFORM_ORDER.map((p) => p.name)).toEqual(['macOS', 'Windows', 'Linux']);
   });
 
   it('formats release dates as the release list always has', () => {

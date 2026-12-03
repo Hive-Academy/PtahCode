@@ -7,6 +7,7 @@ import { GitHubReleaseService, ParsedRelease, SeoService } from '@ptah-web/core'
 import { DownloadPageComponent } from './download-page.component';
 
 const latestReleaseUrl = 'https://github.com/Hive-Academy/PtahCode/releases/latest';
+const storeUrl = 'https://apps.microsoft.com/detail/9N80K3HFX0JT';
 
 function makeRelease(overrides: Partial<ParsedRelease> = {}): ParsedRelease {
   return {
@@ -76,11 +77,11 @@ describe('DownloadPageComponent release fallback', () => {
     const links = platformLinks(root);
 
     expect(links.map((link) => link.textContent?.trim())).toEqual([
-      'Download for Windows',
       'Download for macOS',
+      'Get it from Microsoft Store',
       'Download for Linux',
     ]);
-    expect(links.map((link) => link.href)).toEqual(Array(3).fill(latestReleaseUrl));
+    expect(links.map((link) => link.href)).toEqual([latestReleaseUrl, storeUrl, latestReleaseUrl]);
     expect(links.every((link) => link.getAttribute('rel') === 'noopener noreferrer')).toBe(true);
     if (!loading && !error) {
       expect(root.textContent).toContain('No release details are available right now');
