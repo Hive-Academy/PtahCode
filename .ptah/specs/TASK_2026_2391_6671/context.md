@@ -53,3 +53,11 @@ Reports (git-ignored, main checkout): `/home/amun/ptah-extension/.ptah/tmp/lane-
   User told to restart that session to rotate the token. Follow-up task (security): keep MCP bearers out of
   child-process argv (env or config file with 0600). Not fixed in this PR.
 - Follow-up: Pi MCP transport + Copilot stdio bridge (decision 10).
+- 2026-12-03 live finding: the user's 3 Ptah-installed MCP servers (context7, playwright, next-devtools) were
+  in a v1 `~/.ptah/mcp-installed.json`, which McpIntentStore reads as `retired` (mcp-intent-store.ts:17-22,
+  D-D3): never served by the gateway, no UI notice. User decision: restore all 3 for workspace
+  /home/amun/ptah-extension only. Done by the orchestrator (v2 workspace buckets, configs unchanged; backup
+  `~/.ptah/mcp-installed.json.bak-v1-20261203`); prod host lists them as `ptah-intent (workspace)`.
+- Follow-up (user decision): surface retired v1 servers with a Restore action (separate task, not this PR).
+- Follow-up (user decision): retire Smithery connector support ("completely changed").
+- Connectors: none configured on this machine (no smithery-installed.json / mcp-oauth-installed.json).
