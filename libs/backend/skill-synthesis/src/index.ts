@@ -153,6 +153,16 @@ export {
   type TaskHarvestResult,
   type ClearStaleResult,
 } from './lib/spec-harvester.service';
+export type {
+  MergedLedgerRead,
+  MergedTaskRecord,
+  TaskCompletionLedger,
+} from './lib/completion/task-completion-ledger.port';
+export {
+  resolveCompletion,
+  type CompletionResolution,
+  type LedgerState,
+} from './lib/completion/resolve-completion';
 export {
   extractSpec,
   parseBatchVerdicts,

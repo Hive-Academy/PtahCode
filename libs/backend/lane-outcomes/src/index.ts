@@ -57,7 +57,11 @@ export {
   reportedSubagentStopRow,
 } from './lib/lane-outcome-recorder.service';
 export type { LaneCompletionOutcomeInput } from './lib/lane-outcome-recorder.service';
-export { resolveTaskKind } from './lib/task-kind-mapping';
+export {
+  resolveTaskKind,
+  taskKindForRole,
+  phaseKindForTaskKind,
+} from './lib/task-kind-mapping';
 export {
   REVIEW_DELIVERABLE_MAX_CHARS,
   REVIEW_DELIVERABLE_MAX_FILES,

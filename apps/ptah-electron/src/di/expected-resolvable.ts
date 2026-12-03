@@ -30,7 +30,7 @@ import {
   RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
 } from '@ptah-extension/rpc-handlers';
-import { SKILL_FILE_WRITER_TOKEN } from '@ptah-extension/skill-synthesis';
+import { SKILL_FILE_WRITER_TOKEN, SKILL_SYNTHESIS_TOKENS } from '@ptah-extension/skill-synthesis';
 import { CHAT_TOKENS, SESSION_DELETE_TOKENS } from '@ptah-extension/rpc-handlers';
 import {
   SKILL_RECOMMENDATION_SERVICE,
@@ -179,6 +179,7 @@ export const EXPECTED_TASK_END_TOKENS = [
   ['TASK_END_STORE', TASK_END_TOKENS.STORE],
   ['TASK_END_WORKER', TASK_END_TOKENS.WORKER],
   ['TASK_END_RUN_READER', TASK_END_TOKENS.RUN_READER],
+  ['TASK_COMPLETION_LEDGER', SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER],
 ] as const;
 
 /** Runtime-owned message services, available after phase 2 registration. */

@@ -155,27 +155,58 @@ export interface CloseOutStepRecord {
   readonly state: CloseOutStepState;
   readonly reason: string | null;
   readonly attempts: number;
+  readonly waits: number;
+  readonly detail: string | null;
+}
+
+export type CloseOutConflictField = 'prUrl' | 'mainRoot';
+
+export interface CloseOutIdentityConflict {
+  readonly fields: readonly {
+    readonly field: CloseOutConflictField;
+    readonly stored: string;
+    readonly incoming: string;
+  }[];
+  readonly observedAt: number;
 }
 
 export interface CloseOutRunRecord extends CloseOutIdentity {
   readonly runId: string;
+  readonly identityConflict: CloseOutIdentityConflict | null;
   readonly steps: readonly CloseOutStepRecord[];
 }
+
+export type CloseOutLookup =
+  | { readonly kind: 'run'; readonly record: CloseOutRunRecord }
+  | {
+      readonly kind: 'conflict';
+      readonly record: CloseOutRunRecord;
+      readonly fields: readonly CloseOutConflictField[];
+    };
 
 export interface ITaskCloseOutStore {
   /** Task IDs with a verified merged PR identity for this repository. */
   mergedTaskIds(repoId: string): ReadonlySet<string>;
   /** Atomic identity lookup/create; concurrent callers join the same run. */
-  getOrCreateCloseOut(identity: CloseOutIdentity): CloseOutRunRecord;
+  getOrCreateCloseOut(identity: CloseOutIdentity): CloseOutLookup;
+  clearIdentityConflict(runId: string): boolean;
+  listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   getCloseOut(runId: string): CloseOutRunRecord | null;
-  getCloseOutForTask(repoId: string, taskId: string): CloseOutRunRecord | null;
+  getCloseOutForTask(repoId: string, taskId: string, prNumber?: number): CloseOutRunRecord | null;
   /** A step is checkpointed before its side effect. */
   startCloseOutStep(runId: string, step: CloseOutStep): void;
+  deferCloseOutStep(
+    runId: string,
+    step: CloseOutStep,
+    reason: string,
+    detail?: string | null,
+  ): void;
   finishCloseOutStep(
     runId: string,
     step: CloseOutStep,
     state: Exclude<CloseOutStepState, 'pending' | 'running'>,
     reason: string | null,
+    detail?: string | null,
   ): void;
 }
 

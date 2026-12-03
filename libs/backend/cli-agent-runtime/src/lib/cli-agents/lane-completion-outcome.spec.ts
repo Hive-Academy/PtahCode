@@ -3,12 +3,12 @@ import {
   LaneOutcomeRecorder,
   OutcomeWritePipeline,
 } from '@ptah-extension/lane-outcomes';
-import { AgentId, type AgentProcessInfo, type LaneCompletionSignal } from '@ptah-extension/shared';
+import { AgentId, type AgentProcessInfo, type LaneCompletionSignal, type PhaseKind } from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { SessionUsageSink, SessionUsageContribution } from '@ptah-extension/platform-core';
 import { enqueueLaneCompletionOutcome, recordLaneUsageOutcome } from './lane-completion-outcome';
 
-describe('enqueueLaneCompletionOutcome routing facts', () => {
+describe('enqueueLaneCompletionOutcome', () => {
   const info: AgentProcessInfo = {
     agentId: AgentId.create(), cli: 'claude', task: 'test',
     workingDirectory: '/workspace', status: 'completed',
@@ -42,6 +42,40 @@ describe('enqueueLaneCompletionOutcome routing facts', () => {
       await pipeline.dispose();
     }
   }
+
+  it('stores working directory case on case-sensitive hosts', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    try {
+      expect(await writeOutcome({ workingDirectory: '/work/Repo' })).toMatchObject({
+        workspaceRoot: '/work/Repo',
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  const phaseCases: { overrides: Partial<AgentProcessInfo>; expected: PhaseKind | null }[] = [
+    { overrides: { taskKind: 'implement' }, expected: 'implement' },
+    { overrides: { taskKind: 'review', phaseKind: 'visual-review' }, expected: 'visual-review' },
+    { overrides: {}, expected: null },
+  ];
+
+  it.each(phaseCases)('records phase $expected for $overrides', async ({ overrides, expected }) => {
+    const outcome = await writeOutcome(overrides);
+    expect(outcome).toMatchObject({ phaseKind: expected, verdict: 'delivered', failureClass: null });
+    expect(outcome).not.toHaveProperty('declaredSkills');
+
+    const logger = Object.create(Logger.prototype) as Logger;
+    const recordUsage = jest.fn<void, [SessionUsageContribution]>();
+    recordLaneUsageOutcome({ recordUsage }, logger, { ...info, ...overrides }, signal.completedAt, {
+      inputTokens: 1, outputTokens: 1,
+    });
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    const [contribution] = recordUsage.mock.calls[0];
+    expect(contribution.sessionId).toBe(String(info.agentId));
+    expect(contribution.phaseKind ?? null).toBe(expected);
+  });
 
   it.each([
     ['verified override', { ...routeFacts, source: 'pin', pinOverride: true }, 'route-1', 'phase-1'],

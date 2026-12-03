@@ -1,8 +1,9 @@
 import 'reflect-metadata';
+import { setImmediate } from 'node:timers';
 import { container } from 'tsyringe';
-import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
+import { TASK_END_TOKENS, type CloseOutRunRecord } from '@ptah-extension/task-end-hook';
 import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS, normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import { SESSION_ORGANIZATION_TOKENS } from '@ptah-extension/session-organization';
 import { startTaskEndHook } from './task-end-hook.activation';
 
@@ -32,6 +33,8 @@ function scopeWithHook(
     ),
     subscribe: jest.fn(() => order.push('subscribe')),
     cachedRepoId: jest.fn(() => 'repo-1'),
+    resolveRepoId: jest.fn(async (): Promise<string | null> => 'repo-1'),
+    resolveMainRoot: jest.fn(async (): Promise<string | null> => null),
     dispose: jest.fn(() => order.push('detector.dispose')),
     whenIdle: jest.fn(async () => {
       order.push('detector.whenIdle');
@@ -50,100 +53,156 @@ function scopeWithHook(
   return { scope, detector, worker, listeners };
 }
 
+const taskId = 'TASK_2026_898_c1a5';
+const flushScans = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function scopeWithPrScan(roots = ['/repo']) {
+  const { scope, detector } = scopeWithHook([]);
+  const logger = { error: jest.fn(), info: jest.fn(), warn: jest.fn() };
+  const reconcile = jest.fn(async (): Promise<{ kind: string; lookupFailed?: boolean }> => ({ kind: 'open' }));
+  const disposeReconciler = jest.fn();
+  const watchLearningWait = jest.fn();
+  const listIncompleteRuns = jest.fn((): readonly CloseOutRunRecord[] => []);
+  const run = jest.fn();
+  const unsubscribe = jest.fn();
+  const list = jest.fn(async (_root: string) => ({
+    tasks: [{ id: taskId, status: 'in_progress', frontmatterValid: true }],
+  }));
+  const listTaskLinks = jest.fn(() => [{ sessionId: 's1' }]);
+  const getConfiguration = jest.fn(() => false);
+  const onDidChangeIndex = jest.fn((_listener: (event: { workspaceRoot: string }) => void) => ({
+    dispose: unsubscribe,
+  }));
+  scope.register(TASK_END_TOKENS.STORE, { useValue: {
+    getCloseOutForTask: () => null, listIncompleteRuns, mergedTaskIds: () => new Set(),
+  } });
+  scope.register(TASK_END_TOKENS.CLOSE_OUT_SERVICE, { useValue: { run } });
+  scope.register(TASK_END_TOKENS.PR_RECONCILER, { useValue: { reconcile, watchLearningWait, dispose: disposeReconciler } });
+  scope.register(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { useValue: { list, onDidChangeIndex } });
+  scope.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+    useValue: { getWorkspaceFolders: () => roots, getConfiguration },
+  });
+  scope.register(SESSION_ORGANIZATION_TOKENS.STORE, { useValue: {
+    listTaskLinks,
+    getOrganization: () => ({ worktreePath: '/tree', branch: 'feat/task' }),
+  } });
+  return {
+    scope, detector, logger, reconcile, disposeReconciler, unsubscribe, list, listTaskLinks, getConfiguration,
+    listIncompleteRuns, run, watchLearningWait,
+    notify: (workspaceRoot: string) => onDidChangeIndex.mock.calls[0][0]({ workspaceRoot }),
+  };
+}
+
 describe('startTaskEndHook', () => {
-  it('logs a missing session link once for the skipped task', async () => {
-    const { scope } = scopeWithHook([]);
-    const logger = { error: jest.fn(), info: jest.fn(), warn: jest.fn() };
-    const reconcile = jest.fn();
-    scope.register(TASK_END_TOKENS.STORE, { useValue: { getCloseOutForTask: () => null, mergedTaskIds: () => new Set() } });
-    scope.register(TASK_END_TOKENS.PR_RECONCILER, { useValue: { reconcile, dispose: jest.fn() } });
-    scope.register(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { useValue: {
-      list: async () => ({ tasks: [{ id: 'TASK_2026_898_c1a5', status: 'in_progress', frontmatterValid: true }] }),
-      onDidChangeIndex: () => ({ dispose: jest.fn() }),
-    } });
-    scope.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { useValue: {
-      getWorkspaceFolders: () => ['/repo'], getConfiguration: () => false,
-    } });
-    scope.register(SESSION_ORGANIZATION_TOKENS.STORE, { useValue: {
-      listTaskLinks: () => [], getOrganization: jest.fn(),
-    } });
+  it('logs one scan summary for skipped tasks', async () => {
+    const { scope, logger, reconcile, listTaskLinks } = scopeWithPrScan();
+    listTaskLinks.mockReturnValue([]);
     const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushScans();
+
     expect(reconcile).not.toHaveBeenCalled();
-    expect(logger.info).toHaveBeenCalledWith('Task PR reconcile skipped',
-      { taskId: 'TASK_2026_898_c1a5', reason: 'no-session-link' });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith('Task PR reconcile scan', {
+      scanned: 1, resumed: 0, merged: 0, skipped: { 'no-session-link': 1 }, failed: {},
+    });
     handle?.dispose();
   });
-  it('aggregates PR lookup failures into one scan warning', async () => {
-    const { scope } = scopeWithHook([]);
-    const logger = { error: jest.fn(), info: jest.fn(), warn: jest.fn() };
-    const reconcile = jest.fn(async () => ({ kind: 'unknown', lookupFailed: true }));
-    scope.register(TASK_END_TOKENS.STORE, { useValue: { getCloseOutForTask: () => null, mergedTaskIds: () => new Set() } });
-    scope.register(TASK_END_TOKENS.PR_RECONCILER, { useValue: { reconcile, dispose: jest.fn() } });
-    scope.register(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { useValue: {
-      list: async () => ({ tasks: ['TASK_2026_898_c1a5', 'TASK_2026_899_c1a5'].map((id) =>
-        ({ id, status: 'in_progress', frontmatterValid: true })) }),
-      onDidChangeIndex: () => ({ dispose: jest.fn() }),
-    } });
-    scope.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { useValue: {
-      getWorkspaceFolders: () => ['/repo'], getConfiguration: () => false,
-    } });
-    scope.register(SESSION_ORGANIZATION_TOKENS.STORE, { useValue: {
-      listTaskLinks: () => [{ sessionId: 's1' }],
-      getOrganization: () => ({ worktreePath: '/tree', branch: 'feat/task' }),
-    } });
+
+  it('logs one failure summary, retries after the delay, and clears the next retry on dispose', async () => {
+    jest.useFakeTimers();
+    try {
+      const { scope, logger, list, reconcile } = scopeWithPrScan();
+      reconcile.mockResolvedValue({ kind: 'unknown', lookupFailed: true } as const);
+      const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
+      await flushScans();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith('[task-pr-reconciler] scan failures', expect.objectContaining({
+        failed: { [taskId + ':pr-lookup-failed']: 1 },
+      }));
+      expect(logger.info).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(5 * 60_000);
+      expect(list).toHaveBeenCalledTimes(2);
+
+      handle?.dispose();
+      expect(jest.getTimerCount()).toBe(0);
+      await jest.advanceTimersByTimeAsync(5 * 60_000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('scans each startup root once, scans the changed root, and ignores events after disposal', async () => {
+    const { scope, detector, logger, reconcile, list, notify, getConfiguration, unsubscribe, disposeReconciler } =
+      scopeWithPrScan(['/repo', '/other']);
     const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(reconcile).toHaveBeenCalledTimes(2);
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith('Task PR lookup failed during scan', { count: 2 });
-    handle?.dispose();
-  });
-  it('starts PR reconciliation in the background and disposes its subscription', async () => {
-    const order: string[] = [];
-    const { scope } = scopeWithHook(order);
-    let notify: ((event: { workspaceRoot: string }) => void) | undefined;
-    const unsubscribe = jest.fn();
-    const reconcile = jest.fn(async () => { order.push('pr.reconcile'); });
-    const disposeReconciler = jest.fn();
-    scope.register(TASK_END_TOKENS.STORE, { useValue: { getCloseOutForTask: () => null, mergedTaskIds: () => new Set() } });
-    scope.register(TASK_END_TOKENS.PR_RECONCILER, {
-      useValue: { reconcile, dispose: disposeReconciler },
-    });
-    scope.register(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, {
-      useValue: {
-        list: async () => ({ tasks: [{ id: 'TASK_2026_898_c1a5', status: 'in_progress', frontmatterValid: true }] }),
-        onDidChangeIndex: (listener: (event: { workspaceRoot: string }) => void) => {
-          notify = listener;
-          return { dispose: unsubscribe };
-        },
-      },
-    });
-    scope.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
-      useValue: { getWorkspaceFolders: () => ['/repo'], getConfiguration: () => false },
-    });
-    scope.register(SESSION_ORGANIZATION_TOKENS.STORE, {
-      useValue: {
-        listTaskLinks: () => [{ sessionId: 's1' }],
-        getOrganization: () => ({ worktreePath: '/repo/.claude-worktrees/task', branch: 'feat/task' }),
-      },
-    });
-    const handle = await startTaskEndHook(scope, new AbortController().signal, { error: jest.fn() });
     expect(handle).not.toBeNull();
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushScans();
+
+    expect(list.mock.calls).toEqual([['/repo'], ['/other']]);
     expect(reconcile).toHaveBeenCalledWith(expect.objectContaining({
-      repoId: 'repo-1', taskId: 'TASK_2026_898_c1a5', branch: 'feat/task',
-      autoRemoveMergedWorktreeAndBranch: false,
-    }));
-    notify?.({ workspaceRoot: '/repo' });
+      repoId: 'repo-1', taskId, mainRoot: normalizeWorkspaceRoot('/repo'), branch: 'feat/task',
+      sessionIds: ['s1'], autoRemoveMergedWorktreeAndBranch: false,
+    }), expect.any(Function));
+    expect(logger.info).toHaveBeenCalledTimes(2);
+
+    getConfiguration.mockReturnValue(true);
+    detector.resolveMainRoot.mockResolvedValue('/main');
+    notify('/repo');
+    await flushScans();
+    expect(list.mock.calls).toEqual([['/repo'], ['/other'], ['/repo']]);
+    expect(reconcile).toHaveBeenLastCalledWith(expect.objectContaining({
+      mainRoot: normalizeWorkspaceRoot('/main'), autoRemoveMergedWorktreeAndBranch: true,
+    }), expect.any(Function));
+
     handle?.dispose();
+    notify('/repo');
+    await flushScans();
+    expect(list).toHaveBeenCalledTimes(3);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(disposeReconciler).toHaveBeenCalledTimes(1);
   });
+
+  it('resumes a stored merge without a carrier and registers its learning wait', async () => {
+    const { scope, logger, list, listIncompleteRuns, run, reconcile, watchLearningWait } = scopeWithPrScan();
+    list.mockResolvedValue({ tasks: [] });
+    const stored: CloseOutRunRecord = {
+      repoId: 'repo-1', taskId, prNumber: 42, prUrl: 'https://example.com/repo/pull/42',
+      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',
+      runId: 'stored-run', identityConflict: null,
+      steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0, waits: 1, detail: null }],
+    };
+    listIncompleteRuns.mockReturnValue([stored]);
+    run.mockResolvedValue(stored);
+    const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
+    await flushScans();
+
+    const request = {
+      repoId: 'repo-1', taskId, prNumber: 42, prUrl: stored.prUrl,
+      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',
+      merged: true, sessionIds: ['s1'], autoRemoveMergedWorktreeAndBranch: false, bypassBackoff: true,
+    };
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(request);
+    expect(watchLearningWait).toHaveBeenCalledWith(stored, request);
+    expect(reconcile).not.toHaveBeenCalled();
+    handle?.dispose();
+  });
+
+  it('waits for repository identity without warning', async () => {
+    const { scope, detector, logger, list, notify } = scopeWithPrScan();
+    detector.resolveRepoId.mockResolvedValueOnce(null);
+    const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
+    await flushScans();
+
+    expect(list).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+    notify('/repo');
+    await flushScans();
+    expect(list).toHaveBeenCalledTimes(1);
+    handle?.dispose();
+  });
+
   it('returns null when the hook is not registered (no SQLite)', async () => {
     const logger = { error: jest.fn() };
     const handle = await startTaskEndHook(

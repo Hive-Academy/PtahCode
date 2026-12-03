@@ -1,0 +1,163 @@
+import {
+  buildTaskCloseOutNamespace,
+  type CloseOutRunLike,
+  type TaskCloseOutServiceLike,
+} from './task-close-out.namespace';
+
+describe('task close-out namespace', () => {
+  const input = {
+    taskId: 'TASK_2026_2385_27d7',
+    workspaceRoot: process.cwd(),
+  };
+  const run: CloseOutRunLike = {
+    runId: 'stored-run',
+    taskId: input.taskId,
+    mainRoot: input.workspaceRoot,
+    steps: [],
+  };
+  const identityConflict = {
+    fields: [
+      { field: 'prUrl', stored: 'https://example.org/1', incoming: 'https://example.org/2' },
+      { field: 'mainRoot', stored: run.mainRoot, incoming: 'other-root' },
+    ],
+    observedAt: 123,
+  };
+  const conflictedRun = { ...run, identityConflict };
+
+  function setup() {
+    const start = jest.fn<
+      ReturnType<TaskCloseOutServiceLike['start']>,
+      Parameters<TaskCloseOutServiceLike['start']>
+    >();
+    const status = jest.fn<CloseOutRunLike | null, [string]>();
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status, cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: () => ({
+        ensureStarted: jest.fn().mockResolvedValue(undefined),
+        list: jest.fn(),
+        getDetail: async () => ({
+          id: input.taskId,
+          folderName: input.taskId,
+          title: 'Finished task',
+          type: null,
+          status: 'done',
+          dependsOn: [],
+          labels: [],
+          duplicates: [],
+          relatesTo: [],
+          created: null,
+          updated: null,
+          frontmatterValid: true,
+          validationIssues: [],
+          body: '',
+          artifacts: [],
+        }),
+      }),
+      getRepoId: () => 'repo',
+      getLinks: () => [
+        { sessionId: 'session', worktreePath: 'worktree', branch: 'task-branch' },
+      ],
+      getPrStatus: async () => ({ kind: 'merged', number: 2, url: 'https://example.org/2' }),
+    });
+    return { namespace, start, status };
+  }
+
+  it('accepts the stored run and starts with manual semantics', async () => {
+    const { namespace, start } = setup();
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'accepted',
+      runId: run.runId,
+    });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ repoId: 'repo', taskId: input.taskId, merged: true }),
+      true,
+    );
+  });
+
+  it('refuses an identity conflict with the stored run ID and field names only', async () => {
+    const { namespace, start } = setup();
+    start.mockReturnValue({
+      kind: 'conflict',
+      record: conflictedRun,
+      fields: ['prUrl', 'mainRoot'],
+    });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'refused',
+      reason: 'identity-conflict',
+      runId: run.runId,
+      fields: ['prUrl', 'mainRoot'],
+    });
+  });
+
+  it('returns a retryable failure when storage throws', async () => {
+    const { namespace, start } = setup();
+    start.mockImplementation(() => {
+      throw new Error('Storage unavailable');
+    });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'retryable-failure',
+      reason: 'Task close-out is temporarily unavailable.',
+    });
+  });
+
+  it('returns the conflict and nullable step details in status', async () => {
+    const { namespace, status } = setup();
+    const detail = '{"feeds":2}';
+    status.mockReturnValue({
+      ...conflictedRun,
+      steps: [
+        { step: 'memory', state: 'ok', reason: null, attempts: 1, waits: 0, detail: null },
+        { step: 'learning', state: 'pending', reason: 'waiting', attempts: 0, waits: 1, detail },
+      ],
+    });
+
+    await expect(namespace.closeOutStatus({ runId: run.runId })).resolves.toMatchObject({
+      status: 'found',
+      runId: run.runId,
+      identityConflict,
+      outcomes: {
+        memory: { state: 'succeeded', detail: null },
+        learning: { state: 'pending', reason: 'waiting', detail },
+        worktree: { detail: null },
+        branch: { detail: null },
+      },
+    });
+    expect(status).toHaveBeenCalledWith(run.runId);
+  });
+
+  it('returns an explicit null for a run without an identity conflict', async () => {
+    const { namespace, status } = setup();
+    status.mockReturnValue(run);
+
+    await expect(namespace.closeOutStatus({ runId: run.runId })).resolves.toMatchObject({
+      status: 'found',
+      identityConflict: null,
+    });
+  });
+
+  it('returns not-found for an unknown run', async () => {
+    const { namespace, status } = setup();
+    status.mockReturnValue(null);
+
+    await expect(namespace.closeOutStatus({ runId: 'unknown' })).resolves.toEqual({
+      status: 'not-found',
+    });
+  });
+
+  it('returns unavailable when the host supplies no close-out service', async () => {
+    const namespace = buildTaskCloseOutNamespace({
+      getIndex: () => undefined,
+      getWorkspaceRoot: () => input.workspaceRoot,
+    });
+
+    await expect(namespace.closeOut(input)).resolves.toMatchObject({ status: 'unavailable' });
+    await expect(namespace.closeOutStatus({ runId: run.runId })).resolves.toMatchObject({
+      status: 'unavailable',
+    });
+  });
+});
