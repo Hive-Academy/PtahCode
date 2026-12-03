@@ -10,7 +10,13 @@
  *       summary block bounded by `0.9 × budget`. Used by `SdkQueryOptionsBuilder`
  *       when `sessionConfig.corpusName` is set.
  *
- * Always returns '' on error or 0 hits — never throws.
+ * Bot runs use `buildBotBlock(query, access)` and
+ * `buildBotSessionStartBlock(access, ...)`, which read only the admitted
+ * partition through `IBotMemoryAccess`.
+ *
+ * Returns '' on error or 0 hits. The one exception is `MemoryOwnershipError`:
+ * an ownership refusal is never degraded to an empty block and always
+ * propagates (bot entries also throw it for a missing access or port).
  *
  * Privacy invariant for buildSessionStartBlock and buildCorpusBlock:
  *   - only subject, 5-field summaries, type, corpus name/count cross the boundary
@@ -23,9 +29,16 @@ import { PromptReadCache } from './prompt-read-cache';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  assertAdmitted,
+  type AdmittedBotAccess,
+  type IBotMemoryAccess,
   type IMemoryReader,
   type IMemoryLister,
   type IMemoryUsageRecorder,
+  type MemoryHit,
+  type MemoryListPage,
+  type MemoryPartition,
 } from '@ptah-extension/memory-contracts';
 import {
   PLATFORM_TOKENS,
@@ -100,6 +113,8 @@ export class MemoryPromptInjector {
     private readonly usage: IMemoryUsageRecorder | null = null,
     @inject(CORPUS_STORE_TOKEN, { isOptional: true })
     private readonly corpus: CorpusReader | null = null,
+    @inject(MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS, { isOptional: true })
+    private readonly botMemory: IBotMemoryAccess | null = null,
   ) {}
 
   /**
@@ -116,26 +131,7 @@ export class MemoryPromptInjector {
       );
       const hits = result.hits.filter((h) => h.score >= MIN_SCORE);
       if (hits.length === 0) return '';
-      const lines = hits.map((h, i) => {
-        const label = h.subject ? `[${h.subject}]` : '[memory]';
-        const raw = h.chunkText;
-        const text =
-          raw.length > MAX_CHUNK_CHARS
-            ? raw.slice(
-                0,
-                raw.lastIndexOf(' ', MAX_CHUNK_CHARS) || MAX_CHUNK_CHARS,
-              ) + '…'
-            : raw;
-        return `${i + 1}. ${label}: ${text}`;
-      });
-      const block = [
-        '## Recalled Memory Context',
-        'The following facts were recalled from your persistent memory based on this session:',
-        '',
-        ...lines,
-        '',
-        '---',
-      ].join('\n');
+      const block = formatRecallBlock(hits);
       try {
         this.usage?.recordUse(hits.map((hit) => hit.memoryId));
       } catch (err: unknown) {
@@ -148,6 +144,7 @@ export class MemoryPromptInjector {
       }
       return block;
     } catch (err: unknown) {
+      if (err instanceof MemoryOwnershipError) throw err;
       // degradation-audit: optional-capability - recalled memory is additive
       // prompt context; '' omits the block and the turn runs without recall,
       // the same answer an empty or low-scoring search already produces.
@@ -159,6 +156,110 @@ export class MemoryPromptInjector {
       );
       return '';
     }
+  }
+
+  /**
+   * Per-turn recall for a bot run. Reads only the admitted partition through
+   * `IBotMemoryAccess` and records usage through the same port with the same
+   * access (never through `IMemoryUsageRecorder`).
+   *
+   * Throws `MemoryOwnershipError` before any I/O for a missing or invalid
+   * access (`OWNER_CONTEXT_MISSING`) or an unwired port (`MEMORY_UNAVAILABLE`),
+   * and rethrows every ownership refusal of the port (e.g. `OWNER_NOT_LIVE`).
+   * Other failures degrade to '' like `buildBlock`.
+   */
+  async buildBotBlock(
+    query: string,
+    access: AdmittedBotAccess,
+  ): Promise<string> {
+    const botMemory = this.requireBotMemory(access);
+    if (query.trim().length < MIN_QUERY_LENGTH) return '';
+    try {
+      const result = await botMemory.search(access, query, MAX_HITS);
+      const hits = result.hits.filter((h) => h.score >= MIN_SCORE);
+      if (hits.length === 0) return '';
+      const block = formatRecallBlock(hits);
+      try {
+        botMemory.recordUse(
+          access,
+          hits.map((hit) => hit.memoryId),
+        );
+      } catch (err: unknown) {
+        if (err instanceof MemoryOwnershipError) throw err;
+        // degradation-audit: reported - usage counting is a side effect of an
+        // already-authorised read; logged at warn and the block is still served.
+        this.logger.warn(
+          '[MemoryPromptInjector] Bot memory use recording failed; continuing injection',
+          { error: err instanceof Error ? err.message : String(err) },
+        );
+      }
+      return block;
+    } catch (err: unknown) {
+      if (err instanceof MemoryOwnershipError) throw err;
+      // degradation-audit: optional-capability - recalled memory is additive
+      // prompt context; '' omits the block, as for ordinary recall failures.
+      this.logger.warn(
+        '[MemoryPromptInjector] Bot memory search failed; skipping injection',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+      return '';
+    }
+  }
+
+  /**
+   * Session-start snapshot for a bot run, listed only from the admitted
+   * partition. The cache key carries `['bot', principalBotId]` and the
+   * partition scope, so two bots sharing a root and the ordinary block never
+   * share an entry. The revision is re-read through the access port, which
+   * checks liveness, before any cached block is served.
+   *
+   * Throws `MemoryOwnershipError` like `buildBotBlock`.
+   */
+  async buildBotSessionStartBlock(
+    access: AdmittedBotAccess,
+    observationCount?: number,
+    corpusCount?: number,
+    corpora: readonly CorpusSummary[] = [],
+  ): Promise<string> {
+    const botMemory = this.requireBotMemory(access);
+    let revision: number;
+    try {
+      revision = botMemory.getRevision(access);
+    } catch (err: unknown) {
+      if (err instanceof MemoryOwnershipError) throw err;
+      // degradation-audit: reported - logged at warn; the bot session starts
+      // without a memory block, as on the ordinary path.
+      this.logger.warn('[MemoryPromptInjector] Bot SessionStart revision read failed',
+        { error: err instanceof Error ? err.message : String(err) });
+      return '';
+    }
+    const key = JSON.stringify([
+      ['bot', access.principalBotId],
+      partitionScope(access.partition),
+      observationCount,
+      corpusCount,
+      corpora,
+      revision,
+    ]);
+    return this.sessionStartCache.run(key, () =>
+      this.buildSessionStartBlockUncached(
+        (limit) => botMemory.listSnapshot(access, limit),
+        observationCount,
+        corpusCount,
+        corpora,
+      ));
+  }
+
+  /** Admission check shared by the bot entries; runs before any I/O. */
+  private requireBotMemory(access: AdmittedBotAccess): IBotMemoryAccess {
+    assertAdmitted(access);
+    if (!this.botMemory) {
+      throw new MemoryOwnershipError(
+        'MEMORY_UNAVAILABLE',
+        'Bot memory is not available on this host',
+      );
+    }
+    return this.botMemory;
   }
 
   /**
@@ -184,24 +285,42 @@ export class MemoryPromptInjector {
     try {
       revision = this.memoryLister.getRevision?.();
     } catch (err: unknown) {
+      if (err instanceof MemoryOwnershipError) throw err;
       // degradation-audit: reported - logged at warn; the session starts
       // without a memory block, as for the injector's other read failures.
       this.logger.warn('[MemoryPromptInjector] SessionStart revision read failed',
         { error: err instanceof Error ? err.message : String(err) });
       return '';
     }
-    const key = JSON.stringify([workspaceRoot, observationCount, corpusCount, corpora, revision]);
+    const key = JSON.stringify([
+      ['ordinary'],
+      ['unowned', workspaceRoot],
+      observationCount,
+      corpusCount,
+      corpora,
+      revision,
+    ]);
     return this.sessionStartCache.run(key, () =>
-      this.buildSessionStartBlockUncached(workspaceRoot, observationCount, corpusCount, corpora));
+      this.buildSessionStartBlockUncached(
+        (limit) =>
+          this.memoryLister.listSnapshot?.(workspaceRoot, limit) ??
+          this.memoryLister.listAll(workspaceRoot, undefined, limit, 0),
+        observationCount,
+        corpusCount,
+        corpora,
+      ));
   }
 
+  /**
+   * Builds the snapshot block from `listPage`, which reads one partition:
+   * the ordinary workspace listing or a bot's admitted partition.
+   */
   private async buildSessionStartBlockUncached(
-    workspaceRoot?: string,
+    listPage: (limit: number) => MemoryListPage | Promise<MemoryListPage>,
     observationCount?: number,
     corpusCount?: number,
     corpora: readonly CorpusSummary[] = [],
   ): Promise<string> {
-    if (!workspaceRoot) return '';
     const injectionEnabled =
       this.workspace.getConfiguration<boolean>(
         SESSION_START_SECTION,
@@ -238,12 +357,12 @@ export class MemoryPromptInjector {
     let subjects: string[] = [];
     if (memoryLimit > 0) {
       try {
-        const page = await (this.memoryLister.listSnapshot?.(workspaceRoot, memoryLimit)
-          ?? this.memoryLister.listAll(workspaceRoot, undefined, memoryLimit, 0));
+        const page = await listPage(memoryLimit);
         subjects = page.memories
           .map((m) => (m.subject ?? '').trim())
           .filter((s) => s.length > 0);
       } catch (err: unknown) {
+        if (err instanceof MemoryOwnershipError) throw err;
         // degradation-audit: optional-capability - the SessionStart subject
         // list is additive prompt context; '' omits the whole block and the
         // session starts unprimed rather than with a partial listing.
@@ -366,6 +485,39 @@ export class MemoryPromptInjector {
     }
     sections.push('', '---');
     return sections.join('\n');
+  }
+}
+
+function formatRecallBlock(hits: readonly MemoryHit[]): string {
+  const lines = hits.map((h, i) => {
+    const label = h.subject ? `[${h.subject}]` : '[memory]';
+    const raw = h.chunkText;
+    const text =
+      raw.length > MAX_CHUNK_CHARS
+        ? raw.slice(0, raw.lastIndexOf(' ', MAX_CHUNK_CHARS) || MAX_CHUNK_CHARS) +
+          '…'
+        : raw;
+    return `${i + 1}. ${label}: ${text}`;
+  });
+  return [
+    '## Recalled Memory Context',
+    'The following facts were recalled from your persistent memory based on this session:',
+    '',
+    ...lines,
+    '',
+    '---',
+  ].join('\n');
+}
+
+/** Cache-key scope of an admitted partition; distinct per owner and root. */
+function partitionScope(partition: MemoryPartition): readonly unknown[] {
+  switch (partition.kind) {
+    case 'owned':
+      return ['owned', partition.ownerBotId, partition.root];
+    case 'workspace':
+      return ['workspace', partition.root];
+    case 'unowned':
+      return ['unowned', partition.root ?? null];
   }
 }
 
