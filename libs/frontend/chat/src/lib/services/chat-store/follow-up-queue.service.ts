@@ -69,6 +69,8 @@ export function takePendingManualWrapUpNotice(sessionId: string): boolean {
     rememberPendingManualWrapUp(sessionId, false);
     return true;
   } catch {
+    // degradation-audit: optional-capability - session storage can be
+    // unavailable in an embedded renderer; the reload notice is then skipped.
     return false;
   }
 }

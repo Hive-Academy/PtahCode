@@ -4164,6 +4164,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         turnInFlight: query.turnInFlight,
       };
     } catch {
+      // degradation-audit: optional-capability - an unreadable work state is
+      // `undefined`, which the retirement check treats as "work may be
+      // live": the child stays open and the deferral is logged.
       return undefined;
     }
   }

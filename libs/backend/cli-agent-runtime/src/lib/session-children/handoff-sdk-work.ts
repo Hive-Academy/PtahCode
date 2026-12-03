@@ -8,7 +8,9 @@ export function readHandoffSdkWork(
   try {
     return hold.readLiveWork?.();
   } catch {
-    // A failed inventory read must have the same effect as a missing one.
+    // degradation-audit: optional-capability - a failed inventory read has the
+    // same effect as a missing one: `undefined` means "work may be live",
+    // so the caller keeps the predecessor open and reports the deferral.
     return undefined;
   }
 }

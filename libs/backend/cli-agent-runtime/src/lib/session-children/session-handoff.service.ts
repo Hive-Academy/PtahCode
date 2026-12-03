@@ -999,6 +999,9 @@ export class SessionHandoffService
         ? readHandoffSdkWork(sdkRecord)
         : undefined;
     } catch {
+      // degradation-audit: optional-capability - an unreadable work state is
+      // `undefined`, which callers treat as "work may be live": the
+      // predecessor stays open and the deferral is logged and shown.
       return undefined;
     }
   }
