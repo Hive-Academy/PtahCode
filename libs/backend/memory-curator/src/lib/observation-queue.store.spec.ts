@@ -1291,7 +1291,13 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
         botId: FIXTURE_BOT_A,
         viaAlias: null,
       });
-      expect(fixture.association.get('s-to')).toBeNull();
+      // A refused bot re-key records the unknown destination as refused, so
+      // it never resolves as an ordinary session (review fix 1).
+      expect(fixture.association.get('s-to')).toMatchObject({
+        state: 'refused',
+        role: 'root',
+        refusalReason: 'rekey-refused:PROVENANCE_UNRESOLVED',
+      });
     });
 
     it('throws on a re-key target registered to another bot and leaves the queue unchanged', () => {

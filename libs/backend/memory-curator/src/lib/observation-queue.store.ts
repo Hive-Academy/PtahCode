@@ -856,8 +856,12 @@ export class ObservationQueueStore {
    * - a refused row: every row, because the association keeps `to` refused and
    *   a refused session is never drained.
    * A `MemoryOwnershipError` is rethrown after the rollback; the caller's
-   * re-key handler logs it. Without an association the re-key is unscoped, as
-   * before.
+   * re-key handler logs it. Before it is rethrown, a refused bot re-key whose
+   * destination has no provenance row records `to` as refused, so the final
+   * id can never resolve as an ordinary session (TASK_2026_2391 review
+   * fix 1). Any other failure is logged and rethrown: the caller moves no
+   * capture state onto `to` unless this returns. Without an association the
+   * re-key is unscoped, as before.
    *
    * @returns the number of rows re-pointed.
    */
@@ -880,13 +884,16 @@ export class ObservationQueueStore {
       db.exec('COMMIT');
     } catch (error: unknown) {
       db.exec('ROLLBACK');
-      if (error instanceof MemoryOwnershipError) throw error;
+      if (error instanceof MemoryOwnershipError) {
+        this.refuseUnknownDestination(from, to, error);
+        throw error;
+      }
       this.logger.warn('[memory-curator] observation-queue rekey failed', {
         fromId: from,
         toId: to,
         error: error instanceof Error ? error.message : String(error),
       });
-      return 0;
+      throw error;
     }
     if (changes > 0) {
       this.logger.info('[memory-curator] observation-queue rows re-pointed', {
@@ -896,6 +903,29 @@ export class ObservationQueueStore {
       });
     }
     return changes;
+  }
+
+  /**
+   * After a refused re-key has rolled back: when `from` is a bot session and
+   * `to` has no provenance row, store `to` as refused. Without it `to` would
+   * resolve as ordinary, and a late hook or a boot scan under the final id
+   * would capture the bot session as ordinary memory. A `to` that already has
+   * a row resolves through that row and is left alone.
+   */
+  private refuseUnknownDestination(
+    from: string,
+    to: string,
+    refusal: MemoryOwnershipError,
+  ): void {
+    const association = this.association;
+    if (association === null) return;
+    const source = association.get(from);
+    if (source === null || association.get(to) !== null) return;
+    association.markUnresolved({
+      sessionId: to,
+      role: source.role,
+      reason: `rekey-refused:${refusal.code}`,
+    });
   }
 
   /** The queue half of {@link backfillSessionId}; runs inside its transaction. */

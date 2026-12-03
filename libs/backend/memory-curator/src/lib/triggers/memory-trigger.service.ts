@@ -478,6 +478,28 @@ export class MemoryTriggerService {
     const to = blankToUndefined(toId);
     if (from === undefined || to === undefined || from === to) return;
 
+    // 0 — the durable half FIRST (TASK_2026_2391 review fix 1). Rows captured
+    // under the tabId are un-drainable by the UUID-keyed drain until they are
+    // re-pointed, and `to` has no bot identity until the association commits.
+    // No capture state moves onto `to` before that.
+    try {
+      this.observationQueue.backfillSessionId(from, to);
+    } catch (error: unknown) {
+      // Any other failure propagates with nothing moved: the state stays
+      // under `from`, where it was armed.
+      if (!(error instanceof MemoryOwnershipError)) throw error;
+      // degradation-audit: reported - logged at warn. Only a bot session can
+      // be refused here. The store rolled back, left the rows under `from`
+      // and stored a previously unknown `to` as refused, so `to` defers.
+      this.logger.warn('[memory-curator] queue re-key deferred', {
+        from,
+        to,
+        code: error.code,
+      });
+      this.dropRefusedCapture(from);
+      return;
+    }
+
     // 1 — curate suppression first (R-Q3). `inFlightCurates` is a Set, so
     // "keep toId" and "add toId" are the same operation.
     if (this.inFlightCurates.delete(from)) this.inFlightCurates.add(to);
@@ -525,22 +547,20 @@ export class MemoryTriggerService {
         this.sessions.set(to, state);
       }
     }
+  }
 
-    // 4 — the durable half. Rows captured under the tabId are un-drainable by
-    // the UUID-keyed drain until they are re-pointed.
-    try {
-      this.observationQueue.backfillSessionId(from, to);
-    } catch (error: unknown) {
-      if (!(error instanceof MemoryOwnershipError)) throw error;
-      // degradation-audit: reported - logged at warn. The store rolled back
-      // both the re-key and the row move, so the rows stay under `from`:
-      // deferred, never re-pointed into another owner's scope.
-      this.logger.warn('[memory-curator] queue re-key deferred', {
-        from,
-        to,
-        code: error.code,
-      });
-    }
+  /**
+   * A refused bot re-key: the provisional session's buffered episode and idle
+   * timer are dropped, never curated and never moved onto the final id. The
+   * curate-suppression state stays under `from`, so a pass already running
+   * there keeps its claim and resolves its own (refused) owner.
+   */
+  private dropRefusedCapture(from: string): void {
+    this.episodes.detach(from);
+    const state = this.sessions.get(from);
+    if (!state) return;
+    if (state.idleTimer) clearTimeout(state.idleTimer);
+    this.sessions.delete(from);
   }
 
   /**

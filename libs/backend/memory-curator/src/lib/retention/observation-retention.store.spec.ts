@@ -160,11 +160,13 @@ describe('ObservationRetentionStore (real SQLite)', () => {
       expect(planOf(t, sql.PROCESSED_IDS_FOR_SESSION_SQL).join('|')).toContain(
         'USING INDEX idx_obs_queue_session (session_id=? AND processed_at>? AND processed_at<?)',
       );
+      // Not covering since bots phase 2a: the public probes filter
+      // `owner_bot_id IS NULL`, which reads the row behind the drain seek.
       expect(planOf(t, sql.STUCK_ELIGIBLE_COUNT_SQL).join('|')).toContain(
-        'USING COVERING INDEX idx_obs_queue_drain',
+        'USING INDEX idx_obs_queue_drain',
       );
       expect(planOf(t, sql.PENDING_SUMMARY_SQL).join('|')).toContain(
-        'USING COVERING INDEX idx_obs_queue_drain',
+        'USING INDEX idx_obs_queue_drain',
       );
       expect(planOf(t, sql.PENDING_BYTES_SQL).join('|')).toContain(
         'USING INDEX idx_obs_queue_drain',
@@ -761,6 +763,35 @@ describe('ObservationRetentionStore (real SQLite)', () => {
         quarantineLedgerRows: 0,
         bootScanFailuresPending: 0,
         bootScanFailuresGivenUp: 0,
+        readErrors: [],
+      });
+    });
+
+    it('excludes a private bot pending row from the pending, byte and stuck probes', () => {
+      const { t, store } = fresh();
+      seedObservations(t.raw, [
+        {
+          sessionId: 'a',
+          kind: 'tool-use',
+          capturedAt: NOW - 2 * DAY,
+          processedAt: null,
+          toolResponseText: 'ab',
+        },
+      ]);
+      // An older, larger, stuck-eligible private row that must not show up.
+      t.raw
+        .prepare(
+          `INSERT INTO observation_queue
+             (session_id, workspace_root, kind, tool_response_text, captured_at,
+              processed_at, owner_bot_id, acting_bot_id)
+           VALUES ('bot-s', NULL, 'tool-use', ?, ?, NULL, 'bot-a', 'bot-a')`,
+        )
+        .run('p'.repeat(64), NOW - 40 * DAY);
+      expect(store.readLiveStorage(NOW - 14 * DAY)).toMatchObject({
+        pendingRows: 1,
+        pendingBytes: 2,
+        oldestPendingAt: NOW - 2 * DAY,
+        stuckEligibleRows: 0,
         readErrors: [],
       });
     });

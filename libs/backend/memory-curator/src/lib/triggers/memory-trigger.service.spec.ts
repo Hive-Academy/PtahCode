@@ -2779,6 +2779,13 @@ describe('MemoryTriggerService — rekeySession (TASK_2026_296)', () => {
       REAL_ID,
     );
     expect(h.curator.rekeySession).toHaveBeenCalledWith(TAB_ID, REAL_ID);
+    // The durable re-key commits before any in-memory state moves.
+    expect(
+      (h.queue.store.backfillSessionId as unknown as jest.Mock).mock
+        .invocationCallOrder[0],
+    ).toBeLessThan(
+      (h.curator.rekeySession as jest.Mock).mock.invocationCallOrder[0],
+    );
   });
 
   // Paired-isolation siblings.
@@ -3875,24 +3882,95 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
   });
 
   describe('queue re-key', () => {
-    it('an ownership refusal from the store is logged and does not throw', () => {
-      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
-      (
-        h.queue.store.backfillSessionId as unknown as jest.Mock
-      ).mockImplementationOnce(() => {
-        throw new MemoryOwnershipError('ROOT_RULE_VIOLATION', 'cross-owner');
+    /**
+     * A bot session armed under `tab-1` (idle timer + episode). The resolver
+     * reads `real-1` as the refused row the store records on a refused re-key.
+     */
+    function armedBot() {
+      const queue = makeObservationQueue();
+      const resolver = resolverReturning(() => BOT_OWNER);
+      resolver.resolveForSession.mockImplementation((sessionId: string) => {
+        if (sessionId === 'real-1') {
+          throw new MemoryOwnershipError(
+            'PROVENANCE_UNRESOLVED',
+            'refused (rekey-refused:OWNER_NOT_LIVE)',
+          );
+        }
+        return BOT_OWNER;
+      });
+      const built = buildService({
+        observationQueue: queue,
+        ownerResolver: resolver,
+        workspace: makeWorkspace({
+          'memory.enabled': true,
+          'memory.triggers.idleMs': 100_000,
+          'memory.triggers.turnThreshold': 0,
+          'memory.triggers.maxCuratesPerHour': 100,
+        }),
+      });
+      (built.curator.curate as jest.Mock).mockResolvedValue(STATS);
+      built.service.start();
+      built.stop.fire(
+        stopPayload({ sessionId: 'tab-1', lastAssistantMessage: 'private' }),
+      );
+      built.activity.registry.notifyAll({
+        sessionId: 'tab-1',
+        workspaceRoot: '/ws',
+        role: 'user',
+        timestamp: Date.now(),
+      });
+      const sessions = (): Map<string, unknown> =>
+        (built.service as unknown as { sessions: Map<string, unknown> })
+          .sessions;
+      return { ...built, queue, resolver, sessions };
+    }
+
+    it('a refused bot re-key drops the provisional capture and never captures the final id as ordinary', async () => {
+      const h = armedBot();
+      const backfill = h.queue.store.backfillSessionId as unknown as jest.Mock;
+      backfill.mockImplementationOnce(() => {
+        throw new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot deleted');
       });
 
-      expect(() => h.service.rekeySession('tab-1', 'real-1')).not.toThrow();
+      expect(() =>
+        h.sessionIdResolved.fire({
+          tabId: 'tab-1',
+          realSessionId: 'real-1',
+          timestamp: Date.now(),
+        }),
+      ).not.toThrow();
       expect(h.logger.warn).toHaveBeenCalledWith(
         '[memory-curator] queue re-key deferred',
-        { from: 'tab-1', to: 'real-1', code: 'ROOT_RULE_VIOLATION' },
+        { from: 'tab-1', to: 'real-1', code: 'OWNER_NOT_LIVE' },
       );
-      expect(h.curator.rekeySession).toHaveBeenCalledWith('tab-1', 'real-1');
+      // Nothing moved onto the final id; the provisional state is dropped.
+      expect(h.curator.rekeySession).not.toHaveBeenCalled();
+      expect(h.sessions().has('tab-1')).toBe(false);
+      expect(h.sessions().has('real-1')).toBe(false);
+
+      // A late hook under the final id writes no observation.
+      const enqueue = h.queue.store.enqueue as unknown as jest.Mock;
+      enqueue.mockClear();
+      h.stop.fire(
+        stopPayload({ sessionId: 'real-1', lastAssistantMessage: 'late' }),
+      );
+      h.activity.registry.notifyAll({
+        sessionId: 'real-1',
+        workspaceRoot: '/ws',
+        role: 'user',
+        timestamp: Date.now(),
+      });
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(h.queue.rowsBySession.get('real-1')).toBeUndefined();
+
+      // No idle pass curates anything, under either id.
+      jest.advanceTimersByTime(500_000);
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(h.curator.curate).not.toHaveBeenCalled();
     });
 
-    it('an untyped store error still propagates', () => {
-      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+    it('a transient store failure propagates and moves no capture state', () => {
+      const h = armedBot();
       (
         h.queue.store.backfillSessionId as unknown as jest.Mock
       ).mockImplementationOnce(() => {
@@ -3902,6 +3980,9 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow(
         'disk full',
       );
+      expect(h.curator.rekeySession).not.toHaveBeenCalled();
+      expect(h.sessions().has('tab-1')).toBe(true);
+      expect(h.sessions().has('real-1')).toBe(false);
     });
   });
 

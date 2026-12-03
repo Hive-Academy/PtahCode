@@ -65,9 +65,15 @@ const PRUNE_LEDGER_BY_COUNT_SQL = `DELETE FROM observation_quarantine
  WHERE id NOT IN (SELECT id FROM observation_quarantine
                    ORDER BY last_quarantined_at DESC, id DESC LIMIT @maxRows)`;
 
+// The pending, byte and stuck probes feed the ordinary `memory:diagnostics`
+// payload and the retention run's stuck count. Both cover ordinary rows only:
+// bot-owned rows are outside retention (see DELETE_IDS_SQL) and their volume,
+// age and size are private to their bot (bots phase 2a). The fixed
+// `owner_bot_id IS NULL` filter reads the row, so the drain index seek is no
+// longer covering; the seek itself is unchanged.
 const PENDING_SUMMARY_SQL = `SELECT COUNT(*) AS n, MIN(captured_at) AS oldest
  FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL`;
+ WHERE processed_at IS NULL AND owner_bot_id IS NULL`;
 
 /**
  * Payload columns are absent from `idx_obs_queue_drain`, so every matching row
@@ -81,11 +87,11 @@ const PENDING_BYTES_SQL = `SELECT COALESCE(SUM(
  + COALESCE(octet_length(assistant_message),0) + COALESCE(octet_length(user_prompt),0)
  + COALESCE(octet_length(file_path),0)), 0) AS bytes
  FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL`;
+ WHERE processed_at IS NULL AND owner_bot_id IS NULL`;
 
 const STUCK_ELIGIBLE_COUNT_SQL = `SELECT COUNT(*) AS n
  FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL AND captured_at < @cutoff`;
+ WHERE processed_at IS NULL AND captured_at < @cutoff AND owner_bot_id IS NULL`;
 
 const LEDGER_COUNT_SQL = `SELECT COUNT(*) AS n FROM observation_quarantine`;
 

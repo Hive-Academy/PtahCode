@@ -159,6 +159,14 @@ interface ChunkRow {
   created_at: number;
 }
 
+/** One chunk as the vector rebuild saw it before embedding. */
+interface RebuildChunkSnapshot {
+  rowid: number;
+  id: string;
+  text: string;
+  owned: number;
+}
+
 function parseStringArrayJson(
   raw: string | null | undefined,
 ): readonly string[] {
@@ -1470,28 +1478,72 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       db.exec(`DELETE FROM memory_chunks_vec`);
       const chunkRows = db
         .prepare(
-          `SELECT rowid AS rowid, text FROM memory_chunks ORDER BY rowid ASC`,
+          `SELECT rowid AS rowid, id, text, owned FROM memory_chunks ORDER BY rowid ASC`,
         )
-        .all() as Array<{ rowid: number; text: string }>;
+        .all() as RebuildChunkSnapshot[];
       const batch = 32;
-      const insertVecStmt = db.prepare(
-        `INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
-      );
       for (let i = 0; i < chunkRows.length; i += batch) {
         const slice = chunkRows.slice(i, i + batch);
         const vectors = await this.embedderEmbed(slice.map((r) => r.text));
-        for (let j = 0; j < slice.length; j++) {
-          const v = vectors[j];
-          if (!v || v.length !== this.embedder.dim) continue;
-          insertVecStmt.run(
-            slice[j].rowid,
-            Buffer.from(v.buffer, v.byteOffset, v.byteLength),
-          );
-        }
+        this.publishRebuiltVectors(slice, vectors);
       }
       rebuiltVec = true;
     }
     return { rebuiltFts: true, rebuiltVec };
+  }
+
+  /**
+   * Publish one embedded rebuild batch in a single write transaction. The
+   * embedder ran outside any transaction, so a purge or delete may have
+   * committed meanwhile, and the vec table has no foreign key to undo it.
+   * Each snapshot is revalidated against the live chunk row (same id, rowid,
+   * text and owned flag) and skipped when it changed, so a deleted chunk's
+   * vector is never recreated and a reused rowid never inherits it. A rowid
+   * that already has a vector (a concurrent write embedded it) is skipped too.
+   */
+  private publishRebuiltVectors(
+    slice: readonly RebuildChunkSnapshot[],
+    vectors: readonly Float32Array[],
+  ): void {
+    const db = this.connection.db;
+    const liveChunkStmt = db.prepare(
+      `SELECT rowid AS rowid, text, owned FROM memory_chunks WHERE id = ?`,
+    );
+    const existingVecStmt = db.prepare(
+      `SELECT rowid FROM memory_chunks_vec WHERE rowid = CAST(? AS INTEGER)`,
+    );
+    const insertVecStmt = db.prepare(
+      `INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
+    );
+    const publish = db.transaction((() => {
+      for (let j = 0; j < slice.length; j++) {
+        const v = vectors[j];
+        if (!v || v.length !== this.embedder.dim) continue;
+        const snapshot = slice[j];
+        const live = liveChunkStmt.get(snapshot.id) as
+          | { rowid: number | bigint; text: string; owned: number | bigint }
+          | undefined;
+        if (
+          !live ||
+          Number(live.rowid) !== Number(snapshot.rowid) ||
+          live.text !== snapshot.text ||
+          Number(live.owned) !== Number(snapshot.owned)
+        ) {
+          continue;
+        }
+        if (existingVecStmt.get(snapshot.rowid) !== undefined) continue;
+        insertVecStmt.run(
+          snapshot.rowid,
+          Buffer.from(v.buffer, v.byteOffset, v.byteLength),
+        );
+      }
+    }) as (...args: unknown[]) => unknown) as unknown as () => void;
+    try {
+      publish();
+    } catch (err: unknown) {
+      this.connection.handleFatalWriteError(err);
+      throw err;
+    }
   }
 
   /**

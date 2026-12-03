@@ -1,10 +1,13 @@
 import 'reflect-metadata';
 import {
   MemoryOwnershipError,
+  type IBotMemoryAdmission,
   type MemoryOwnershipErrorCode,
 } from '@ptah-extension/memory-contracts';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { MemoryOwnerResolver } from './memory-owner-resolver';
+import { ObservationQueueStore } from './observation-queue.store';
 import { SqliteBotSessionProvenance } from './sqlite-bot-session-provenance';
 import {
   FIXTURE_BOT_A as BOT_A,
@@ -382,6 +385,68 @@ describe('SqliteBotSessionProvenance', () => {
         sessionId: 'c1',
         refusalReason: 'orphan',
         viaAlias: 'c0',
+      });
+    });
+
+    describe('through the observation queue re-key', () => {
+      const queueStore = (): ObservationQueueStore =>
+        new ObservationQueueStore(
+          logger,
+          fixture.connection,
+          fixture.liveness,
+          store,
+        );
+
+      it('stores a refused final id when the bot was tombstoned before the id resolved', () => {
+        store.registerRoot({ sessionId: 's1', botId: BOT_A, workspaceRoot: W1 });
+        fixture.tombstoneOnSecondConnection(BOT_A, 'keep');
+        const queue = queueStore();
+
+        expect(codeOf(() => queue.backfillSessionId('s1', 's2'))).toBe(
+          'OWNER_NOT_LIVE',
+        );
+        expect(raw('s1')).toMatchObject({ state: 'active', alias_of: null });
+        expect(raw('s2')).toMatchObject({
+          role: 'root',
+          state: 'refused',
+          refusal_reason: 'rekey-refused:OWNER_NOT_LIVE',
+        });
+        expect(db.inTransaction).toBe(false);
+
+        // The resolver (and the boot scan through it) refuses the final id
+        // rather than reading it as an ordinary session.
+        const resolver = new MemoryOwnerResolver(
+          store,
+          { admit: jest.fn() } as unknown as IBotMemoryAdmission,
+          { assertAvailable: jest.fn() } as unknown as ConstructorParameters<
+            typeof MemoryOwnerResolver
+          >[2],
+          logger as unknown as Logger,
+        );
+        expect(codeOf(() => resolver.resolveForSession('s2', W1))).toBe(
+          'PROVENANCE_UNRESOLVED',
+        );
+        queue.dispose();
+      });
+
+      it('leaves a final id that already has provenance unchanged on refusal', () => {
+        store.registerRoot({ sessionId: 's1', botId: BOT_A, workspaceRoot: W1 });
+        store.registerRoot({ sessionId: 's2', botId: BOT_C, workspaceRoot: W1 });
+        const queue = queueStore();
+
+        expect(codeOf(() => queue.backfillSessionId('s1', 's2'))).toBe(
+          'PROVENANCE_UNRESOLVED',
+        );
+        expect(raw('s2')).toMatchObject({ state: 'active', bot_id: BOT_C });
+        queue.dispose();
+      });
+
+      it('records nothing for an ordinary session and re-keys it as before', () => {
+        const queue = queueStore();
+
+        expect(queue.backfillSessionId('o1', 'o2')).toBe(0);
+        expect(raw('o2')).toBeUndefined();
+        queue.dispose();
       });
     });
 
