@@ -79,10 +79,10 @@ describe('message builders', () => {
 
   it('formats the exact budget ask texts', () => {
     expect(formatBudgetAskWritable(context, '.ptah/notes/a.md')).toBe(
-      `Ptah budget monitor asked for a handoff because ${because}. Finish the current step, write progress and remaining work to .ptah/notes/a.md, then return normally.`,
+      `Ptah budget monitor advisory: ${because}. This is advice, not a stop. Do not stop mid-task. Finish your current task or milestone and its deliverables. Return only at that boundary. If work remains after it, write progress and remaining work to .ptah/notes/a.md before you return.`,
     );
     expect(formatBudgetAskReadOnly(context)).toBe(
-      `Ptah budget monitor asked for a handoff because ${because}. Finish the current step and return your progress, findings, and remaining work in your final report.`,
+      `Ptah budget monitor advisory: ${because}. This is advice, not a stop. Do not stop mid-task. Finish your current task or milestone. Return only at that boundary, with your findings and any remaining work in your final report.`,
     );
   });
 
@@ -174,13 +174,13 @@ describe('Ptah actor labels and tool gate notice', () => {
   const watchdog = notice('lane-inactive', { actor: 'ptah-watchdog', measured: 3_600_000, unit: 'milliseconds' });
 
   it('labels watchdog notices as the Ptah watchdog', () => {
-    expect(formatBudgetAskReadOnly(watchdog)).toMatch(/^Ptah watchdog asked for a handoff because the lane produced no output for 60 minutes\./);
+    expect(formatBudgetAskReadOnly(watchdog)).toMatch(/^Ptah watchdog advisory: the lane produced no output for 60 minutes\./);
     expect(formatBudgetCeilingDeny({ ...watchdog, action: 'paused' })).toMatch(/^Ptah watchdog paused new work tools/);
     expect(formatBudgetPauseNotice({ ...watchdog, action: 'paused' }, 'agent-1')).toMatch(/^Ptah watchdog paused new work for agent-1/);
   });
 
   it('keeps the budget monitor label for budget notices', () => {
-    expect(formatBudgetAskReadOnly(notice('repeat-call'))).toMatch(/^Ptah budget monitor asked/);
+    expect(formatBudgetAskReadOnly(notice('repeat-call'))).toMatch(/^Ptah budget monitor advisory:/);
   });
 
   it('formats the parent notice for a paused lane without a tool gate', () => {
@@ -236,9 +236,17 @@ describe('P2 watchdog and child cap copy', () => {
       nextStep: 'write-notes-and-return',
       limit: 120,
     };
-    expect(formatChildRuntimeAsk({ ...ask, limit: 7_200_000, unit: 'milliseconds' }, 'notes/n.md')).toBe(
-      'Ptah budget monitor asked for a handoff because this child session is approaching its 120-minute runtime cap. Write the current state, remaining work, verification and active lane IDs to notes/n.md, call ptah_session_handoff, then return normally.',
-    );
+    const measured = { ...ask, measured: 6_000_000, limit: 7_200_000, unit: 'milliseconds' as const };
+    const notesPath = 'notes/HANDOFF.md';
+    const advisory = 'This session has run for about 100 minutes. This is advice, not a stop. ' +
+      'Nothing will be paused or interrupted. Do not stop mid-task. Finish your current task or milestone. ' +
+      'If the whole task is complete, report the result and stay idle. No handoff is needed. ' +
+      'Only if substantial work remains after your current milestone, write HANDOFF.md at notes/HANDOFF.md ' +
+      'and call ptah_session_handoff at that boundary.';
+    expect(formatChildRuntimeAsk(measured, notesPath)).toBe(advisory);
+    expect(formatAgentActionNotice(measured, { childSession: true, notesPath })).toBe(advisory);
+    expect(formatChildRuntimeAsk(ask, undefined)).toContain('This session has run for about 120 minutes.');
+    expect(formatChildRuntimeAsk(ask, undefined)).toContain('write HANDOFF.md and call ptah_session_handoff');
     const pause: AgentActionNotice = { ...ask, action: 'paused', nextStep: 'review-live-agent', measured: 135 };
     expect(formatChildPauseNotice(pause, 'c1')).toBe(
       'Ptah budget monitor paused new work for c1 because runtime reached 135 minutes. Review its notes and worktree. Continue after choosing a successor or explicitly resuming work.',
@@ -281,8 +289,8 @@ describe('notice copy for the UI (TASK_2026_2310)', () => {
       measured: 130_000,
       limit: 150_000,
     };
-    const text = formatBudgetAskNotice(ask, 'a1');
-    expect(text).toContain('asked a1 for a handoff');
-    expect(text).toContain('The execution remains live.');
+    expect(formatBudgetAskNotice(ask, 'a1')).toBe(
+      'Ptah budget monitor advised a1 to hand off at its next milestone because context reached 130000 of 150000 tokens. The execution continues.',
+    );
   });
 });

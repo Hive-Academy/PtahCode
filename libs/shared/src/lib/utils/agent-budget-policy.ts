@@ -8,10 +8,10 @@ import type { AgentActionNotice, AgentActionReason } from '../types/agent-action
 export const REFERENCE_INPUT_USD_PER_TOKEN = 0.000003;
 /** Verified cache reads contribute 10% to the lifetime token floor. */
 export const VERIFIED_CACHE_READ_WEIGHT = 0.1;
-/** Existing stop threshold, and the pause threshold of cooperative admission: consecutive completed turns without usage telemetry. */
+/** Stop threshold for turn evaluation: consecutive completed turns without usage telemetry. */
 export const MAX_CONSECUTIVE_UNAVAILABLE_TURNS = 3;
 export interface AgentBudgetPolicyOptions { readonly laneAccounting?: boolean; }
-/** A pause lands at this multiple of each configured limit. The ask lands at `warnRatio` x the limit. */
+/** Compatibility multiplier for `pauseAt`. Admission no longer uses it. */
 export const AGENT_BUDGET_PAUSE_MULTIPLIER = 2;
 
 export const agentBudgetSettingsSchema = z.object({
@@ -67,7 +67,7 @@ export interface AgentBudgetTransition {
   readonly cost: AgentBudgetCost;
 }
 export type AgentAdmissionPhase = 'running' | 'asked-handoff' | 'paused';
-/** Dimensions that drive admission; the values are the notice reasons they report. */
+/** Notice reasons supported by the admission types. */
 export type AgentAdmissionDimension = Extract<AgentActionReason,
   'weighted-budget' | 'raw-budget' | 'context-budget' | 'duration' | 'telemetry-unavailable'>;
 export interface AgentAdmissionAssessment {
@@ -77,10 +77,11 @@ export interface AgentAdmissionAssessment {
   readonly limit?: number;
   readonly unit?: Extract<NonNullable<AgentActionNotice['unit']>, 'tokens' | 'milliseconds' | 'turns'>;
 }
-/** Ask and pause points of one dimension. `limit` is the configured value shown to the agent. */
+/** Thresholds for one dimension. `limit` is the configured value shown to the agent. */
 export interface AgentAdmissionLimits {
   readonly limit: number;
   readonly askAt: number;
+  /** Retained for compatibility. Admission no longer uses this threshold. */
   readonly pauseAt: number;
   readonly unit: 'tokens' | 'milliseconds';
 }
@@ -153,15 +154,13 @@ export class AgentBudgetPolicy {
     return { warning, stopReason, handoff: contextTokens !== undefined && contextTokens >= this.settings.handoffContextTokens };
   }
 
-  /** Ask and pause points per dimension for this policy's settings. */
+  /** Thresholds per dimension for this policy's settings. */
   admissionLimits(): AgentAdmissionLimitMap { return agentBudgetAdmissionLimits(this.settings); }
 
   /**
-   * Cooperative admission phase. Never stops anything: `asked-handoff` advises a handoff and
-   * `paused` denies new work tools. Boundaries are inclusive and the highest phase wins; among
-   * equal phases the first of weighted, raw, context, duration and telemetry is reported.
-   * The caller latches the phase; `snapshot.stopped` is deliberately ignored here. Lane
-   * accounting tracks weighted tokens only, so its raw dimension is skipped.
+   * Advises a handoff at the first reached threshold in weighted, raw, context, duration order.
+   * Thresholds are inclusive. Admission ignores missing telemetry and the legacy stopped bit.
+   * Lane accounting tracks weighted tokens only, so its raw dimension is skipped.
    */
   assessAdmission(snapshot: AgentBudgetSnapshot, elapsedMs: number, contextTokens?: number): AgentAdmissionAssessment {
     const limits = this.admissionLimits();
@@ -171,20 +170,13 @@ export class AgentBudgetPolicy {
       ['context-budget', contextTokens],
       ['duration', elapsedMs],
     ];
-    let best: AgentAdmissionAssessment = { phase: 'running' };
-    const consider = (candidate: AgentAdmissionAssessment): void => {
-      if (candidate.phase === 'paused' ? best.phase !== 'paused' : candidate.phase === 'asked-handoff' && best.phase === 'running') best = candidate;
-    };
     for (const [reason, measured] of candidates) {
-      if (measured === undefined) continue;
-      const { limit, askAt, pauseAt, unit } = limits[reason];
-      const phase: AgentAdmissionPhase = measured >= pauseAt ? 'paused' : measured >= askAt ? 'asked-handoff' : 'running';
-      consider({ phase, reason, measured, limit, unit });
+      const { limit, askAt, unit } = limits[reason];
+      if (measured !== undefined && measured >= askAt) {
+        return { phase: 'asked-handoff', reason, measured, limit, unit };
+      }
     }
-    const unavailable = snapshot.unavailableTurns ?? 0;
-    const telemetryPhase: AgentAdmissionPhase = unavailable >= MAX_CONSECUTIVE_UNAVAILABLE_TURNS ? 'paused' : unavailable >= 1 ? 'asked-handoff' : 'running';
-    consider({ phase: telemetryPhase, reason: 'telemetry-unavailable', measured: unavailable, limit: MAX_CONSECUTIVE_UNAVAILABLE_TURNS, unit: 'turns' });
-    return best;
+    return { phase: 'running' };
   }
 
   private decideTurn(snapshot: AgentBudgetSnapshot, previousWeightedTokens: number, elapsedMs: number, duplicate: boolean,

@@ -191,12 +191,12 @@ export function formatAgentActorLabel(notice: AgentActionNotice): string {
 
 /** Budget ask, writable. */
 export function formatBudgetAskWritable(notice: AgentActionNotice, notesPath: string): string {
-  return `${formatAgentActorLabel(notice)} asked for a handoff because ${formatAgentActionReason(notice)}. Finish the current step, write progress and remaining work to ${notesPath}, then return normally.`;
+  return `${formatAgentActorLabel(notice)} advisory: ${formatAgentActionReason(notice)}. This is advice, not a stop. Do not stop mid-task. Finish your current task or milestone and its deliverables. Return only at that boundary. If work remains after it, write progress and remaining work to ${notesPath} before you return.`;
 }
 
 /** Budget ask, read-only role or notes path unavailable. */
 export function formatBudgetAskReadOnly(notice: AgentActionNotice): string {
-  return `${formatAgentActorLabel(notice)} asked for a handoff because ${formatAgentActionReason(notice)}. Finish the current step and return your progress, findings, and remaining work in your final report.`;
+  return `${formatAgentActorLabel(notice)} advisory: ${formatAgentActionReason(notice)}. This is advice, not a stop. Do not stop mid-task. Finish your current task or milestone. Return only at that boundary, with your findings and any remaining work in your final report.`;
 }
 
 /** Budget ceiling deny, for a role that may write handoff notes. */
@@ -211,7 +211,7 @@ export function formatBudgetReadOnlyCeilingDeny(notice: AgentActionNotice): stri
 
 /** Parent and UI copy for an execution that was asked for a handoff. */
 export function formatBudgetAskNotice(notice: AgentActionNotice, id: string): string {
-  return `${formatAgentActorLabel(notice)} asked ${id} for a handoff because ${formatAgentActionReason(notice)}. The execution remains live.`;
+  return `${formatAgentActorLabel(notice)} advised ${id} to hand off at its next milestone because ${formatAgentActionReason(notice)}. The execution continues.`;
 }
 
 /** Parent and UI copy for a paused execution. */
@@ -305,12 +305,16 @@ export function formatProviderInputClosed(): string {
   return 'The provider input channel closed. Ptah ended the affected turn for recovery. Review the current state and send a new message to retry.';
 }
 
-/** Child session approaching its runtime cap. */
+/** Runtime advisory for a child session. */
 export function formatChildRuntimeAsk(notice: AgentActionNotice, notesPath: string | undefined): string {
-  const capMinutes = minutes(notice.limit, notice.unit);
-  const cap = capMinutes === undefined ? 'configured' : `${capMinutes}-minute`;
-  const target = notesPath ?? 'your final report';
-  return `Ptah budget monitor asked for a handoff because this child session is approaching its ${cap} runtime cap. Write the current state, remaining work, verification and active lane IDs to ${target}, call ptah_session_handoff, then return normally.`;
+  const elapsed = minutes(notice.measured, notice.unit) ?? minutes(notice.limit, notice.unit);
+  const runtime = elapsed === undefined ? '' : `This session has run for about ${elapsed} minutes. `;
+  const target = notesPath === undefined ? 'HANDOFF.md' : `HANDOFF.md at ${notesPath}`;
+  return runtime + 'This is advice, not a stop. Nothing will be paused or interrupted. ' +
+    'Do not stop mid-task. Finish your current task or milestone. ' +
+    'If the whole task is complete, report the result and stay idle. No handoff is needed. ' +
+    `Only if substantial work remains after your current milestone, write ${target} ` +
+    'and call ptah_session_handoff at that boundary.';
 }
 
 /** Child session paused at the runtime cap plus grace, or its successor is blocked. */
