@@ -435,6 +435,49 @@ describe('CodexRuntime', () => {
     await expect(runtime.open(profile)).resolves.toBeDefined();
   });
 
+  it.each(['failed', 'aborted'] as const)(
+    'reports the observed exit at acquisition for a %s open even after the close deadline',
+    async (outcome) => {
+      jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'] });
+      try {
+        jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
+          const child = new FakeChild('opening-thread');
+          Object.defineProperty(child, 'pid', { value: undefined });
+          jest.spyOn(child.stdin, 'end').mockReturnValue(child.stdin);
+          jest.spyOn(child, 'kill').mockReturnValue(true);
+          if (outcome === 'failed') child.failMethod = 'initialize';
+          else child.holdMethod = 'initialize';
+          children.push(child);
+          return child;
+        });
+        const onProcessAcquired = jest.fn<void, [Promise<void>]>();
+        runtime = new CodexRuntime({ ...options, onProcessAcquired });
+        const controller = new AbortController();
+        const opening = expect(runtime.open(profile, undefined, undefined, undefined, {
+          signal: controller.signal,
+        })).rejects.toThrow(
+          outcome === 'failed' ? 'Codex context could not be opened' : CodexRuntimeClosedError,
+        );
+        const child = await waitForSpawnedChild();
+        expect(onProcessAcquired).toHaveBeenCalledTimes(1);
+        const receipt = onProcessAcquired.mock.calls[0][0];
+        const observedExit = jest.fn();
+        void receipt.then(observedExit);
+        if (outcome === 'aborted') controller.abort();
+        await jest.advanceTimersByTimeAsync(1000);
+        await opening;
+        await runtime.close();
+        expect(observedExit).not.toHaveBeenCalled();
+
+        child.emit('close', 0, null);
+        await receipt;
+        expect(observedExit).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
   it('drains executable fallback without spawning the bundle after shutdown', async () => {
     const { selected: installed } = await options.selectionSnapshot.selectForOpen();
     const bundled = { ...installed, source: 'bundled' as const };

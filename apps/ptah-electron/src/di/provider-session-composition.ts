@@ -10,6 +10,10 @@
  * caller and leaves `providerSessions: []`; Claude and Codex are unaffected.
  */
 import { randomUUID } from 'node:crypto';
+import { accessSync, constants } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import which from 'which';
 import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -25,6 +29,7 @@ import {
 } from '@ptah-extension/settings-core';
 import {
   SDK_TOKENS,
+  type IBackgroundNativeRunnerRegistry,
   ProviderSessionChatAdapterError,
   type ProviderSessionChatAdapter,
   type ProviderSessionHistoryPort,
@@ -40,8 +45,11 @@ import {
   prewarmAntigravityCliUsage,
 } from '@ptah-extension/auth-providers';
 import {
+  createProviderSessionBackgroundRunner,
   laneAcpBaseEnv,
   laneAcpCommandPreparer,
+  type BackgroundAcpProviderId,
+  type ProviderSessionBackgroundRunnerOptions,
   type CliDetectionService,
 } from '@ptah-extension/cli-agent-runtime';
 import {
@@ -87,6 +95,7 @@ import type {
 import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
 import { trackElectronProviderSessionBinding } from './provider-session-binding-registry';
+import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
 /** The profiles this host admits for native chat. */
 export const ELECTRON_PROVIDER_SESSION_PROFILES = [
@@ -145,6 +154,38 @@ function isAdmittedProfile(
   return (
     ELECTRON_PROVIDER_SESSION_PROFILES as readonly ProviderSessionProfileId[]
   ).includes(profile);
+}
+
+const BACKGROUND_PROVIDER_IDS = {
+  antigravity: 'antigravity-cli',
+  copilot: 'copilot-cli',
+  kimi: 'kimi-cli',
+} as const satisfies Record<AdmittedProfile, BackgroundAcpProviderId>;
+
+const BACKGROUND_COMMANDS = {
+  antigravity: 'agy',
+  copilot: 'copilot',
+  kimi: 'kimi',
+} as const satisfies Record<AdmittedProfile, string>;
+
+function findBackgroundBinary(profile: AdmittedProfile): string | null {
+  // A PATH lookup avoids opening a version or ACP process just to detect installation.
+  const path = which.sync(BACKGROUND_COMMANDS[profile], { nothrow: true });
+  if (path) return path;
+  if (profile === 'kimi') {
+    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
+    const names = process.platform === 'win32' ? ['kimi.exe', 'kimi.cmd'] : ['kimi'];
+    for (const name of names) {
+      const candidate = join(home, '.kimi-code', 'bin', name);
+      try {
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      } catch {
+        // Try the next executable name from the installer.
+      }
+    }
+  }
+  return null;
 }
 
 export interface ElectronProviderSessionBindingInput {
@@ -678,8 +719,11 @@ export function bindElectronProviderSessionChat(
 
   let registered = false;
   let untrack: (() => void) | undefined;
+  let unregisterBackground: (() => void) | undefined;
   const dispose = (): Promise<void> => {
     if (!disposed) {
+      unregisterBackground?.();
+      unregisterBackground = undefined;
       const refresh = copilotRefresh;
       refresh?.controller.abort();
       disposed = pool.dispose()
@@ -693,7 +737,30 @@ export function bindElectronProviderSessionChat(
     register() {
       if (registered)
         throw new Error('Provider-session chat binding is already registered');
-      registered = true;
+      if (disposed) throw new Error('Provider-session chat binding is disposed');
+      const registry = container.resolve<IBackgroundNativeRunnerRegistry>(
+        SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+      );
+      const providers: ProviderSessionBackgroundRunnerOptions['providers'] = Object.fromEntries(
+        profiles.map((profile) => [
+          BACKGROUND_PROVIDER_IDS[profile],
+          {
+            profile: PROFILE_TABLE[profile].acp,
+            detect: async (signal: AbortSignal) => {
+              signal.throwIfAborted();
+              const path = findBackgroundBinary(profile);
+              return path ? { installed: true, path } : { installed: false };
+            },
+            isInstalled: () => findBackgroundBinary(profile) !== null,
+          },
+        ]),
+      );
+      const runner = createProviderSessionBackgroundRunner({
+        providers,
+        mcpFactory: createElectronBackgroundMcpAttachmentFactory(container),
+        logger,
+        spawner,
+      });
       container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, {
         useValue: ports,
       });
@@ -712,6 +779,11 @@ export function bindElectronProviderSessionChat(
         useValue: deleteRelease,
       });
       untrack = trackElectronProviderSessionBinding({ dispose });
+      registry.register(runner);
+      unregisterBackground = () => {
+        if (registry.get(runner.kind) === runner) registry.unregister(runner.kind);
+      };
+      registered = true;
     },
     dispose,
   };

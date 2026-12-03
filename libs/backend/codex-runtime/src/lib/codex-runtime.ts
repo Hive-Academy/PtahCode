@@ -85,6 +85,8 @@ type RuntimeOptions = CodexRuntimeOptions & {
   readonly usage?: CodexRuntimeUsageNotifications | null;
   /** When set, each opened context gets exactly one child-budget observer. */
   readonly childBudget?: CodexChildBudgetPort | null;
+  /** Called synchronously after each context process spawns, before initialization. */
+  readonly onProcessAcquired?: (exited: Promise<void>) => void;
 };
 
 const limitsUpdatedEnvelope = z.object({
@@ -374,15 +376,6 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     const mcpConfig = buildCodexThreadConfig(profile, secrets);
     const openedSelection = selection ?? await this.options.selectionSnapshot.selectForOpen();
     let executable: CodexExecutableSelection = openedSelection.selected;
-    const guardedOptions: RuntimeOptions = {
-      ...this.options,
-      spawner: {
-        spawnProcess: (request) => {
-          this.assertOpen(signal);
-          return this.options.spawner.spawnProcess(request);
-        },
-      },
-    };
     for (let attempt = 0; attempt < 2; attempt++) {
       this.assertOpen(signal);
       const generation =
@@ -391,6 +384,22 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
           resume?.processGeneration ?? 0,
         ) + 1;
       this.generations.set(profile.contextId, generation);
+      const guardedOptions: RuntimeOptions = {
+        ...this.options,
+        spawner: {
+          spawnProcess: (request) => {
+            this.assertOpen(signal);
+            const child = this.options.spawner.spawnProcess(request);
+            try {
+              this.options.onProcessAcquired?.(context.exited);
+            } catch {
+              // The process must retain its child handle even if the observer fails.
+              this.options.logger.warn('Codex process acquisition observer failed');
+            }
+            return child;
+          },
+        },
+      };
       const observer = this.options.usage?.onRateLimitsUpdated
         ? new RateLimitsObserver(guardedOptions, profile)
         : undefined;

@@ -42,6 +42,7 @@ import type { DependencyContainer } from 'tsyringe';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   SDK_TOKENS,
+  type IBackgroundNativeRunnerRegistry,
   type SdkPermissionHandler,
   createCodexThreadIdentityStore,
   createCodexChatMetadataPort,
@@ -53,10 +54,12 @@ import {
   type CodexChatScope,
 } from '@ptah-extension/agent-sdk';
 import {
+  buildCodexAccountProbeProfile,
   buildCodexExecutionProfile,
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
   CODEX_RUNTIME_TOKENS,
+  CodexAccountProbe,
   CodexAccountUsageClient,
   CodexSessionHistoryError,
   registerCodexRuntime,
@@ -64,13 +67,16 @@ import {
   createNodeCodexExecutableProbes,
   type ApprovalSink,
   type CodexSelectionSnapshotPort,
-  type CodexRuntime,
+  CodexRuntime,
   type CodexHistoryReader,
   type CodexSessionHistory,
   type CodexExecutionProfile,
   type CodexThreadIdentity,
   type CodexRuntimeRegistrationPorts,
 } from '@ptah-extension/codex-runtime';
+import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
+import { electronCodexAccountHome } from './codex-account-probe-composition';
+import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
 import type {
   ElectronCodexBinding,
@@ -985,6 +991,103 @@ function registerElectronCodexBinding(
   });
 }
 
+function createElectronCodexBackgroundRunner(context: BindingContext) {
+  const { container, input, logger } = context;
+  const spawner = container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER);
+  // Runtime messages and their metadata can contain provider diagnostics.
+  const runtimeLogger = {
+    debug: () => logger.debug('Background Codex runtime diagnostic'),
+    info: () => logger.info('Background Codex runtime diagnostic'),
+    warn: () => logger.warn('Background Codex runtime diagnostic'),
+    error: () => logger.error('Background Codex runtime diagnostic'),
+  };
+  const accountProbe = CodexAccountProbe.forHost({
+    spawner,
+    executable: async () => (await input.selectionSnapshot.selectForOpen()).selected,
+    profileForHome: buildCodexAccountProbeProfile,
+    logger: runtimeLogger,
+  });
+  const runner = new CodexBackgroundRunner({
+    attachmentFactory: createElectronBackgroundMcpAttachmentFactory(container),
+    resolveExecutable: async (signal) => {
+      signal.throwIfAborted();
+      const { selected } = await input.selectionSnapshot.selectForOpen();
+      return { selected };
+    },
+    capturePaths: async (cwd, signal) => {
+      signal.throwIfAborted();
+      const codexHome = electronCodexAccountHome();
+      const absoluteCwd = resolve(cwd);
+      const realCwd = realpathSync(absoluteCwd);
+      if (!statSync(realCwd).isDirectory()) throw new Error('Invalid background Codex working directory');
+      const homeEntry = statSync(codexHome, { throwIfNoEntry: false })?.isDirectory()
+        ? { kind: 'directory' as const, realpath: codexHome }
+        : { kind: 'missing' as const };
+      return {
+        codexHome,
+        paths: {
+          platform: process.platform === 'win32' ? 'win32' : 'posix',
+          baseDirectory: absoluteCwd,
+          entries: {
+            [codexHome]: homeEntry,
+            [absoluteCwd]: { kind: 'directory', realpath: realCwd },
+          },
+        },
+      };
+    },
+    readAccount: async ({ codexHome, selection, signal }) => {
+      signal.throwIfAborted();
+      const { status } = await accountProbe.probe(codexHome, { executable: selection.selected });
+      return { status };
+    },
+    createScope: ({ approvalSink, signal }) => {
+      signal.throwIfAborted();
+      const receipts: Promise<void>[] = [];
+      let seal!: () => void;
+      const exited = new Promise<void>((resolve) => { seal = resolve; }).then(async () => {
+        const outcomes = await Promise.allSettled(receipts);
+        if (outcomes.some(({ status }) => status === 'rejected')) {
+          throw new Error('Background Codex process settlement failed');
+        }
+      });
+      const runtime = new CodexRuntime({
+        spawner,
+        sink: approvalSink,
+        selectionSnapshot: {
+          // The runner supplies the job's selected executable explicitly to open.
+          selectForOpen: async () => { throw new Error('Background Codex executable selection required'); },
+          current: () => undefined,
+          markUnsupported: () => undefined,
+          activateFallback: async () => { throw new Error('Background Codex startup fallback is disabled'); },
+        },
+        store: {
+          persist: async () => undefined,
+          markInactive: async () => undefined,
+          read: async () => undefined,
+        },
+        clock: {
+          now: Date.now,
+          setTimeout: (callback, delay) => {
+            const timer = setTimeout(callback, delay);
+            timer.unref();
+            return { dispose: () => clearTimeout(timer) };
+          },
+        },
+        logger: runtimeLogger,
+        onProcessAcquired: (receipt) => { receipts.push(receipt); },
+      });
+      let closing: Promise<void> | undefined;
+      return {
+        runtime,
+        exited,
+        // Once close fences pending opens, the receipt set is complete.
+        dispose: () => (closing ??= runtime.close().finally(seal)),
+      };
+    },
+  });
+  return { runner, closeProbe: () => accountProbe.close() };
+}
+
 /**
  * Bind the Codex ports before resolving either adapter. The identity lookup
  * comes from the native chat core, which outlives a failed Codex binding:
@@ -1010,6 +1113,8 @@ export async function bindElectronCodexChat(
   };
   let record: ElectronCodexSettingsRecord | undefined;
   let binding: ElectronCodexBinding | undefined;
+  let unregisterBackground: (() => void) | undefined;
+  let closeBackgroundProbe: (() => Promise<void>) | undefined;
   try {
     record = createCodexSessionSettingsRecord({
       identities: lookup,
@@ -1046,16 +1151,22 @@ export async function bindElectronCodexChat(
       lifecycle,
     );
     const baseBinding = createElectronCodexBindingHandle(context);
-    binding = {
-      ...baseBinding,
+    const disposeBaseBinding = baseBinding.dispose;
+    let closing: Promise<void> | undefined;
+    // Shutdown tracks this same handle, so both disposal paths unregister the runner.
+    binding = Object.assign(baseBinding, {
       dispose: async () => {
-        try {
-          await baseBinding.dispose();
-        } finally {
-          await scope.closeSharedUsage();
-        }
+        closing ??= (async () => {
+          unregisterBackground?.();
+          try {
+            await disposeBaseBinding();
+          } finally {
+            await Promise.all([scope.closeSharedUsage(), closeBackgroundProbe?.()]);
+          }
+        })();
+        await closing;
       },
-    };
+    });
     const historyPort = createElectronCodexHistoryPort({
       currentHome: () =>
         container.resolve<CodexHomeResolver>(
@@ -1076,12 +1187,22 @@ export async function bindElectronCodexChat(
       ...built,
       register: () => {
         if (bound) throw new Error('Codex chat binding is already registered');
+        if (context.disposed) throw new Error('Codex chat binding is disposed');
+        const registry = container.resolve<IBackgroundNativeRunnerRegistry>(
+          SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+        );
+        const { runner, closeProbe } = createElectronCodexBackgroundRunner(context);
+        closeBackgroundProbe = closeProbe;
         registerElectronCodexBinding(
           context,
           adapterPorts,
           sessionControls,
           historyPort,
         );
+        registry.register(runner);
+        unregisterBackground = () => {
+          if (registry.get(runner.kind) === runner) registry.unregister(runner.kind);
+        };
         bound = true;
       },
     };
