@@ -19,7 +19,8 @@ export interface PendingRekey {
 }
 
 interface Entry {
-  readonly rekey: PendingRekey;
+  /** `null` for an id held refused from the start (see `holdRefused`). */
+  readonly rekey: PendingRekey | null;
   state: 'pending' | 'refused';
   attempt: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -46,6 +47,24 @@ export class PendingRekeyHold {
     const entry: Entry = { rekey, state: 'pending', attempt: 0, timer: null };
     this.entries.set(finalId, entry);
     this.schedule(finalId, entry);
+  }
+
+  /**
+   * Hold `finalId` refused for the life of the process, with no retry: a
+   * typed re-key refusal whose durable marker could not be written
+   * (TASK_2026_2391 review fix 5). A pending hold of `finalId` is refused.
+   */
+  holdRefused(finalId: string): void {
+    if (this.entries.has(finalId)) {
+      this.refuse(finalId);
+      return;
+    }
+    this.entries.set(finalId, {
+      rekey: null,
+      state: 'refused',
+      attempt: 0,
+      timer: null,
+    });
   }
 
   isHeld(sessionId: string): boolean {
@@ -90,18 +109,23 @@ export class PendingRekeyHold {
 
   private runRetry(finalId: string, entry: Entry): void {
     entry.timer = null;
-    if (this.entries.get(finalId) !== entry || entry.state !== 'pending') {
+    const rekey = entry.rekey;
+    if (
+      this.entries.get(finalId) !== entry ||
+      entry.state !== 'pending' ||
+      rekey === null
+    ) {
       return;
     }
     entry.attempt += 1;
     let outcome: 'committed' | 'refused';
     try {
-      outcome = entry.rekey.retry();
+      outcome = rekey.retry();
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the id stays held and
       // the next retry runs, or the exhausted path refuses it.
       this.logger.warn('[memory-curator] held re-key retry failed', {
-        from: entry.rekey.from,
+        from: rekey.from,
         to: finalId,
         attempt: entry.attempt,
         error: error instanceof Error ? error.message : String(error),
@@ -111,7 +135,7 @@ export class PendingRekeyHold {
         return;
       }
       this.refuse(finalId);
-      if (!entry.rekey.exhausted()) this.release(finalId);
+      if (!rekey.exhausted()) this.release(finalId);
       return;
     }
     if (outcome === 'committed') this.release(finalId);

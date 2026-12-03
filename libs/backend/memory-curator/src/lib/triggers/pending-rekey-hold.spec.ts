@@ -91,6 +91,37 @@ describe('PendingRekeyHold', () => {
     expect(hold.isHeld('real-1')).toBe(true);
   });
 
+  it('holdRefused() holds the id with no retry scheduled', () => {
+    const hold = new PendingRekeyHold(makeLogger());
+    hold.holdRefused('real-1');
+    expect(hold.isHeld('real-1')).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    jest.advanceTimersByTime(600_000);
+    expect(hold.isHeld('real-1')).toBe(true);
+  });
+
+  it('holdRefused() refuses a pending hold: its retry never runs', () => {
+    const hold = new PendingRekeyHold(makeLogger());
+    const r = rekey(['committed']);
+    hold.hold('real-1', r);
+    hold.holdRefused('real-1');
+    expect(jest.getTimerCount()).toBe(0);
+    jest.advanceTimersByTime(60_000);
+    expect(r.retry).not.toHaveBeenCalled();
+    expect(r.exhausted).not.toHaveBeenCalled();
+    expect(hold.isHeld('real-1')).toBe(true);
+  });
+
+  it('a later hold() of a refused id schedules nothing', () => {
+    const hold = new PendingRekeyHold(makeLogger());
+    hold.holdRefused('real-1');
+    const r = rekey(['committed']);
+    hold.hold('real-1', r);
+    jest.advanceTimersByTime(60_000);
+    expect(r.retry).not.toHaveBeenCalled();
+    expect(hold.isHeld('real-1')).toBe(true);
+  });
+
   it('ignores a second hold of the same id and release() cancels its retry', () => {
     const hold = new PendingRekeyHold(makeLogger());
     const first = rekey(['committed']);

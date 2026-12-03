@@ -71,6 +71,7 @@ import {
   curateCoalesceKey,
   eligibleMergeTarget,
   resolveCaptureOwner,
+  sameCaptureOwner,
 } from './curator-bot-access';
 import { PreCompactThrottle } from './precompact-throttle';
 import type { MemoryCuratorEvent } from './diagnostics.types';
@@ -202,6 +203,8 @@ export class MemoryCuratorService {
   private readonly admission: CuratorPassAdmission;
   /** Tier-1 plus tier-2 resolve candidates; constructed like {@link windowRunner}. */
   private readonly mergeCandidates: MergeCandidateCollector;
+  /** Whether a session id is under a pending re-key hold. Default: none is. */
+  private captureHeld: (sessionId: string) => boolean = () => false;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -275,15 +278,20 @@ export class MemoryCuratorService {
       this.running = (async () => {
         const cwd =
           typeof data.cwd === 'string' && data.cwd.length > 0 ? data.cwd : null;
-        // Resolve the owner before the transcript read. A refusal defers the
-        // pass: `stalled` releases the reservation without a watermark.
-        const owner = resolveCaptureOwner(
-          this.ownerResolver,
-          data.sessionId,
-          cwd,
-          this.logger,
-          'precompact',
-        );
+        // Check the re-key hold, then resolve the owner, before the transcript
+        // read. Either refusal defers the pass: `stalled` releases the
+        // reservation without a watermark.
+        const resolveOwner = () =>
+          this.captureHeld(data.sessionId)
+            ? null
+            : resolveCaptureOwner(
+                this.ownerResolver,
+                data.sessionId,
+                cwd,
+                this.logger,
+                'precompact',
+              );
+        const owner = resolveOwner();
         if (owner === null) return { ...EMPTY_RUN, outcome: 'stalled' as const };
         let transcript = '';
         if (cwd) {
@@ -296,6 +304,15 @@ export class MemoryCuratorService {
               error: message,
             });
           }
+        }
+        // A re-key hold or an ownership change can land during the read:
+        // re-check both before any pass is queued.
+        if (!sameCaptureOwner(owner, resolveOwner())) {
+          this.logger.warn(
+            '[memory-curator] PreCompact capture deferred; session held or owner changed during the read',
+            { sessionId: data.sessionId },
+          );
+          return { ...EMPTY_RUN, outcome: 'stalled' as const };
         }
         if (!transcript && owner.kind === 'bot') {
           // A bot partition never gets a placeholder memory: defer instead.
@@ -366,6 +383,15 @@ export class MemoryCuratorService {
         });
     });
     this.logger.info('[memory-curator] started — subscribed to PreCompact');
+  }
+
+  /**
+   * Install the pending re-key hold check. `MemoryTriggerService` passes its
+   * hold's `isHeld`, so a PreCompact under a held id defers like an owner
+   * refusal: no transcript read, no pass, no watermark.
+   */
+  setCaptureHoldCheck(check: (sessionId: string) => boolean): void {
+    this.captureHeld = check;
   }
 
   /**

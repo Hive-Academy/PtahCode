@@ -34,6 +34,7 @@ function makeLogger(): Logger {
 
 function makeCurator(): MemoryCuratorService {
   return {
+    setCaptureHoldCheck: jest.fn(),
     curate: jest.fn().mockResolvedValue({
       outcome: 'ran',
       extracted: 0,

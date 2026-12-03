@@ -3207,6 +3207,104 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
     expect(h.curate).toHaveBeenCalledTimes(1);
   });
 
+  describe('the pending re-key hold', () => {
+    const ORDINARY_INPUT = {
+      sessionId: 's-bot',
+      workspaceRoot: FIXTURE_ROOT_W1,
+      transcript: TRANSCRIPT,
+      maxWindows: undefined,
+    };
+
+    it('a held session is deferred before the owner lookup and the read, with no watermark', async () => {
+      const resolve = jest.fn(() => ({ kind: 'none' }));
+      const h = harness(resolve);
+      let held = true;
+      const check = jest.fn(() => held);
+      h.svc.setCaptureHoldCheck(check);
+      await h.fire();
+      expect(check).toHaveBeenCalledWith('s-bot');
+      expect(resolve).not.toHaveBeenCalled();
+      expect(h.read).not.toHaveBeenCalled();
+      expect(h.curate).not.toHaveBeenCalled();
+      // Stalled, not stamped: once the hold lifts an immediate PreCompact runs.
+      held = false;
+      await h.fire();
+      expect(h.curate).toHaveBeenCalledWith(ORDINARY_INPUT);
+    });
+
+    it('a hold installed during the read defers the pass, with no watermark', async () => {
+      const h = harness(jest.fn(() => ({ kind: 'none' })));
+      let held = false;
+      h.svc.setCaptureHoldCheck(() => held);
+      h.read.mockImplementationOnce(async () => {
+        held = true;
+        return TRANSCRIPT;
+      });
+      await h.fire();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        '[memory-curator] PreCompact capture deferred; session held or owner changed during the read',
+        { sessionId: 's-bot' },
+      );
+      held = false;
+      await h.fire();
+      expect(h.curate).toHaveBeenCalledTimes(1);
+    });
+
+    it('an owner that becomes a bot during the read defers the pass', async () => {
+      const access = botAccess();
+      const resolve = jest.fn((): unknown => ({ kind: 'none' }));
+      const h = harness(resolve);
+      h.svc.setCaptureHoldCheck(() => false);
+      h.read.mockImplementationOnce(async () => {
+        resolve.mockImplementation(() => ({ kind: 'bot', access }));
+        return TRANSCRIPT;
+      });
+      await h.fire();
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(h.curate).not.toHaveBeenCalled();
+      // The next PreCompact resolves the bot up front and curates in its partition.
+      await h.fire();
+      expect(h.curate.mock.calls[0][0].access).toBe(access);
+    });
+
+    it('a bot owner whose partition changes during the read defers the pass', async () => {
+      const first = botAccess();
+      const moved = createAdmittedBotAccess({
+        principalBotId: FIXTURE_BOT_A,
+        partition: { kind: 'workspace', root: FIXTURE_ROOT_W1 },
+        runRoot: FIXTURE_ROOT_W1,
+      });
+      const resolve = jest.fn(() => ({ kind: 'bot', access: first }));
+      const h = harness(resolve);
+      h.read.mockImplementationOnce(async () => {
+        resolve.mockImplementation(() => ({ kind: 'bot', access: moved }));
+        return TRANSCRIPT;
+      });
+      await h.fire();
+      expect(h.curate).not.toHaveBeenCalled();
+    });
+
+    it('a registered check that holds nothing leaves the pass unchanged', async () => {
+      const h = harness(jest.fn(() => ({ kind: 'none' })));
+      const check = jest.fn(() => false);
+      h.svc.setCaptureHoldCheck(check);
+      await h.fire();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.curate).toHaveBeenCalledWith(ORDINARY_INPUT);
+    });
+
+    it('with no check registered a bot pass is unchanged', async () => {
+      const access = botAccess();
+      const h = harness(jest.fn(() => ({ kind: 'bot', access })));
+      await h.fire();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.curate.mock.calls[0][0].access).toBe(access);
+    });
+  });
+
   it('an ownership refusal raised mid-pass is a deferral, not a curator error', async () => {
     const access = botAccess();
     const h = harness(jest.fn(() => ({ kind: 'bot', access })));

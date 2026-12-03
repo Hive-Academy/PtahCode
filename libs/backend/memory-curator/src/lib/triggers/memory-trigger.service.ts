@@ -60,6 +60,7 @@ import { BootScanFailureLedger } from './boot-scan-failure-ledger';
 import { BootScanScheduler } from './boot-scan-scheduler';
 import { EpisodeTracker, type EpisodeBuffer } from './episode-tracker';
 import { PendingRekeyHold } from './pending-rekey-hold';
+import { sameCaptureOwner } from '../curator-bot-access';
 import { redactSecrets } from './redact-secrets';
 import {
   MEMORY_TRIGGER_DEFAULTS,
@@ -293,6 +294,9 @@ export class MemoryTriggerService {
     private readonly ownerResolver: IMemoryOwnerResolver | null = null,
   ) {
     this.rekeyHold = new PendingRekeyHold(logger);
+    // PreCompact curates through the curator's own listener, not this
+    // trigger, so it shares the hold to defer a held id too (review fix 5).
+    this.curator.setCaptureHoldCheck((id) => this.rekeyHold.isHeld(id));
   }
 
   start(): void {
@@ -519,11 +523,42 @@ export class MemoryTriggerService {
         code: error.code,
       });
       this.dropRefusedCapture(from);
+      this.protectRefusedDestination(from, to);
       return false;
     }
     this.rekeyHold.release(to);
     this.moveSessionState(from, to);
     return true;
+  }
+
+  /**
+   * After a typed re-key refusal: the refusal is durable only when `to` now
+   * has a provenance row. The store's refusal marker can fail itself (the
+   * same `MEMORY_UNAVAILABLE` gate, or an association that cannot store a
+   * refusal), and a typed error then reads like a completed refusal. When `to`
+   * has no row and `from` is a bot session, or either lookup fails, hold `to`
+   * refused in memory for the life of the process (review fix 5).
+   */
+  private protectRefusedDestination(from: string, to: string): void {
+    try {
+      if (this.observationQueue.hasBotProvenance(to)) return;
+      if (!this.observationQueue.hasBotProvenance(from)) return;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the destination is held.
+      this.logger.warn(
+        '[memory-curator] refused re-key lookup failed; final id held',
+        {
+          from,
+          to,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+    this.logger.warn(
+      '[memory-curator] refused re-key destination unprotected; final id held',
+      { from, to },
+    );
+    this.rekeyHold.holdRefused(to);
   }
 
   /**
@@ -802,6 +837,16 @@ export class MemoryTriggerService {
           kind: 'stalled',
           reason: 'network-backoff',
           transcript: 'not-read',
+        };
+      }
+      // A held final id defers before the hourly slot (review fix 5): the
+      // same result the pass's own owner check returns, with no slot spent.
+      if (this.rekeyHold.isHeld(sessionId)) {
+        return {
+          kind: 'failed',
+          reason: null,
+          observations: 'kept',
+          transcript: 'read-failed',
         };
       }
       const decision = this.rateLimiter.tryAcquire(
@@ -1103,6 +1148,7 @@ export class MemoryTriggerService {
     // Before the slot is spent and before the buffer is detached: the episode
     // stays where it is and the next boundary tries again.
     if (this.heldByNetworkBackoff(sessionId, source)) return null;
+    if (this.rekeyHold.isHeld(sessionId)) return null;
 
     const decision = this.rateLimiter.tryAcquire(
       RATE_LIMIT_KEY,
@@ -1297,6 +1343,28 @@ export class MemoryTriggerService {
     }
   }
 
+  /**
+   * Re-resolve a pass's owner after its transcript read. False (defer) when
+   * the id is now held, the resolver defers, or the owner differs from the
+   * one resolved before the read (review fix 5).
+   */
+  private ownerStillCurrent(
+    sessionId: string,
+    cwd: string,
+    stage: string,
+    before: CaptureOwnerResolution,
+  ): boolean {
+    const after = this.resolveCaptureOwner(sessionId, cwd, stage);
+    if (after === null) return false;
+    if (sameCaptureOwner(before, after)) return true;
+    this.logger.warn('[memory-curator] capture deferred', {
+      sessionId,
+      stage,
+      code: 'OWNER_CHANGED',
+    });
+    return false;
+  }
+
   /** Enqueue one observation under its owner's queue scope; a deferral drops it. */
   private enqueueObservation(row: ObservationQueueInsert): void {
     const owner = this.resolveCaptureOwner(
@@ -1397,7 +1465,9 @@ export class MemoryTriggerService {
     const owner = this.resolveCaptureOwner(sessionId, workspaceRoot, source);
     if (owner === null) {
       // Same release the `finally` below performs; this exit precedes it.
+      // Every caller spent a slot; nothing is dispatched, so return it.
       this.inFlightCurates.delete(sessionId);
+      this.rateLimiter.refund(RATE_LIMIT_KEY);
       return this.deferPass(sessionId, source, detachedEpisode, 'read-failed');
     }
     let jsonlText: string;
@@ -1417,6 +1487,18 @@ export class MemoryTriggerService {
       transcriptRead = 'read-failed';
     }
     try {
+      // The owner can change during the read: a failed bot re-key holds the
+      // id, or a retry commits it to a bot. Nothing drained or curated; the
+      // `finally` releases the claim and the undispatched slot is returned.
+      if (!this.ownerStillCurrent(sessionId, workspaceRoot, source, owner)) {
+        this.rateLimiter.refund(RATE_LIMIT_KEY);
+        return this.deferPass(
+          sessionId,
+          source,
+          detachedEpisode,
+          transcriptRead,
+        );
+      }
       // A bot pass with no transcript defers instead of consuming its rows
       // (plan 3.1 "Deferral, not consumption"); ordinary passes are unchanged.
       if (owner.kind === 'bot' && transcriptRead === 'read-failed') {
@@ -1699,6 +1781,19 @@ export class MemoryTriggerService {
                 error: err instanceof Error ? err.message : String(err),
               },
             );
+          }
+          // Re-check the hold and the owner after the read (review fix 5):
+          // a re-key can fail or commit while the read is pending.
+          if (
+            !this.ownerStillCurrent(
+              scanSessionId,
+              scanWorkspaceRoot,
+              'boot',
+              owner,
+            )
+          ) {
+            this.rateLimiter.refund(RATE_LIMIT_KEY);
+            return 'failed';
           }
           if (
             owner.kind === 'bot' &&

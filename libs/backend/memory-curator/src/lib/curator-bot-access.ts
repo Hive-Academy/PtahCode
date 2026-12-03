@@ -58,6 +58,32 @@ export function resolveCaptureOwner(
   }
 }
 
+/**
+ * Whether a re-resolution names the same capture owner as the first one: the
+ * same kind and, for a bot, the same principal, partition kind, owner and
+ * root. `null` (a refusal or a hold) never matches. A capture entry that
+ * resolved its owner before an `await` re-resolves after it and defers on a
+ * mismatch.
+ */
+export function sameCaptureOwner(
+  before: CaptureOwnerResolution,
+  after: CaptureOwnerResolution | null,
+): boolean {
+  if (after === null) return false;
+  if (before.kind === 'none' || after.kind === 'none') {
+    return before.kind === after.kind;
+  }
+  const a = before.access.partition;
+  const b = after.access.partition;
+  return (
+    before.access.principalBotId === after.access.principalBotId &&
+    a.kind === b.kind &&
+    a.root === b.root &&
+    (a.kind === 'owned' ? a.ownerBotId : '') ===
+      (b.kind === 'owned' ? b.ownerBotId : '')
+  );
+}
+
 /** The fields of a curate input the bot binding reads and rewrites. */
 interface PartitionBoundInput {
   readonly sessionId: string;

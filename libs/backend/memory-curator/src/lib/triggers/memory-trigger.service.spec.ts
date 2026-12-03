@@ -254,6 +254,7 @@ function makeCurator(): MemoryCuratorService {
     lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
     forgetSession: jest.fn(),
     rekeySession: jest.fn(),
+    setCaptureHoldCheck: jest.fn(),
   } as unknown as MemoryCuratorService;
 }
 
@@ -2376,6 +2377,7 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
       recentEvents: jest.fn(() => []),
       lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
       forgetSession: jest.fn(),
+      setCaptureHoldCheck: jest.fn(),
     } as unknown as MemoryCuratorService;
     const { service, stop, queue } = buildService({
       curator: failingCurator,
@@ -2434,6 +2436,7 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
         lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
         forgetSession: jest.fn(),
         rekeySession: jest.fn(),
+        setCaptureHoldCheck: jest.fn(),
       } as unknown as MemoryCuratorService;
     }
 
@@ -2559,6 +2562,7 @@ describe('MemoryTriggerService — invokeCurate transcript composition + queue l
       recentEvents: jest.fn(() => []),
       lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
       forgetSession: jest.fn(),
+      setCaptureHoldCheck: jest.fn(),
     } as unknown as MemoryCuratorService;
     const { service, stop } = buildService({
       curator: blockingCurator,
@@ -3044,6 +3048,7 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
       lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
       forgetSession: jest.fn(),
       rekeySession: jest.fn(),
+      setCaptureHoldCheck: jest.fn(),
     } as unknown as MemoryCuratorService;
   }
 
@@ -3689,6 +3694,26 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
     expect(h.inFlight()).toBe(false);
   }
 
+  /** Runs `runBootScan` against a stubbed runner and returns its options. */
+  async function captureBootOptions(
+    h: ReturnType<typeof harness>,
+  ): Promise<BootScanRunnerOptions> {
+    let captured: BootScanRunnerOptions | undefined;
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockImplementation(async (options) => {
+        captured = options;
+        return {} as Awaited<ReturnType<BootScanRunner['run']>>;
+      });
+    await (
+      h.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+    if (!captured) throw new Error('BootScanRunner.run was not reached');
+    return captured;
+  }
+
   describe('live path', () => {
     it('an ordinary session keeps the exact call arguments of today', async () => {
       const resolver = resolverReturning(() => ({ kind: 'none' }));
@@ -3819,7 +3844,8 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       });
 
       await h.service.curateSessionForTaskEnd('s1', '/ws');
-      expect(order).toEqual(['resolve', 'read']);
+      // Resolved again after the read (review fix 5).
+      expect(order).toEqual(['resolve', 'read', 'resolve']);
     });
 
     it('a bot with an empty transcript defers; an ordinary one still curates', async () => {
@@ -4173,26 +4199,6 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       owner?: CaptureOwnerResolution,
     ) => Promise<BootScanItemOutcome>;
 
-    /** Runs `runBootScan` against a stubbed runner and returns its options. */
-    async function captureBootOptions(
-      h: ReturnType<typeof harness>,
-    ): Promise<BootScanRunnerOptions> {
-      let captured: BootScanRunnerOptions | undefined;
-      jest
-        .spyOn(BootScanRunner.prototype, 'run')
-        .mockImplementation(async (options) => {
-          captured = options;
-          return {} as Awaited<ReturnType<BootScanRunner['run']>>;
-        });
-      await (
-        h.service as unknown as {
-          runBootScan(signal: AbortSignal, generation: number): Promise<void>;
-        }
-      ).runBootScan(new AbortController().signal, 1);
-      if (!captured) throw new Error('BootScanRunner.run was not reached');
-      return captured;
-    }
-
     it('hands the bound resolver to the runner, and nothing when unbound', async () => {
       const resolver = resolverReturning(() => BOT_OWNER);
       const bound = await captureBootOptions(harness({ resolver }));
@@ -4202,21 +4208,20 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       expect(unbound.ownerResolver).toBeUndefined();
     });
 
-    it('an ordinary 3-argument call curates without access and never resolves', async () => {
-      const resolver = resolverReturning(() => BOT_OWNER);
+    it('an ordinary 3-argument call curates without access after one re-check', async () => {
+      const resolver = resolverReturning(() => ({ kind: 'none' }));
       const h = harness({ resolver });
       const run = (await captureBootOptions(h)).run as BootRun;
 
       await expect(run('s1', '/ws')).resolves.toBe('ran');
       expect(h.curate).toHaveBeenCalledTimes(1);
       expect(h.curate.mock.calls[0][0]).not.toHaveProperty('access');
-      expect(resolver.resolveForSession).not.toHaveBeenCalled();
+      // Only the post-read re-check (review fix 5).
+      expect(resolver.resolveForSession).toHaveBeenCalledTimes(1);
     });
 
-    it('a bot 4th argument passes its access to curate and never resolves again', async () => {
-      const resolver = resolverReturning(() => {
-        throw new Error('must not be called');
-      });
+    it('a bot 4th argument passes its access to curate after one re-check', async () => {
+      const resolver = resolverReturning(() => BOT_OWNER);
       const h = harness({ resolver });
       const run = (await captureBootOptions(h)).run as BootRun;
 
@@ -4224,7 +4229,7 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       expect(h.curate.mock.calls[0][0].access).toBe(
         (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>).access,
       );
-      expect(resolver.resolveForSession).not.toHaveBeenCalled();
+      expect(resolver.resolveForSession).toHaveBeenCalledTimes(1);
     });
 
     it('a bot with an empty or unreadable transcript returns its slot and fails', async () => {
@@ -4260,6 +4265,207 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       await expect(run('s2', '/ws', undefined, BOT_OWNER)).rejects.toThrow(
         'provider down',
       );
+    });
+  });
+
+  describe('owner change and held ids (review fix 5)', () => {
+    type StoreMocks = Record<
+      'backfillSessionId' | 'hasBotProvenance',
+      jest.Mock
+    >;
+    const SLOTS = (h: ReturnType<typeof harness>): number =>
+      h.rateLimiter.snapshot('memory.curate')?.count ?? 0;
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+
+    /**
+     * An ordinary `s1` whose transcript read is suspended until
+     * `resolveRead` runs. `committed` flips the resolver to the bot owner.
+     */
+    function suspended() {
+      let committed = false;
+      const resolver = resolverReturning(() =>
+        committed ? BOT_OWNER : { kind: 'none' },
+      );
+      const h = harness({ resolver });
+      const store = h.queue.store as unknown as StoreMocks;
+      store.hasBotProvenance.mockReturnValue(true);
+      const moveRows = store.backfillSessionId.getMockImplementation() as (
+        from: string,
+        to: string,
+      ) => number;
+      let failuresLeft = 1;
+      store.backfillSessionId.mockImplementation((from: string, to: string) => {
+        if (failuresLeft > 0) {
+          failuresLeft -= 1;
+          throw new Error('SQLITE_BUSY: database is locked');
+        }
+        committed = true;
+        return moveRows(from, to);
+      });
+      let resolveRead: (text: string) => void = () => undefined;
+      h.read.mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveRead = resolve;
+          }),
+      );
+      return {
+        ...h,
+        store,
+        resolver,
+        resolveRead: (text = 'user: hi\nassistant: did work') =>
+          resolveRead(text),
+      };
+    }
+
+    it('task-end: a re-key failing during the read defers, releases the claim and refunds the slot', async () => {
+      const h = suspended();
+      const pass = h.service.curateSessionForTaskEnd('s1', '/ws');
+      await flush();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.inFlight()).toBe(true);
+      expect(SLOTS(h)).toBe(1);
+
+      expect(() => h.service.rekeySession('tab-1', 's1')).toThrow(
+        'SQLITE_BUSY',
+      );
+      h.resolveRead();
+
+      await expect(pass).resolves.toMatchObject({
+        kind: 'failed',
+        observations: 'kept',
+      });
+      expect(h.drain).not.toHaveBeenCalled();
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      expect(h.inFlight()).toBe(false);
+      expect(SLOTS(h)).toBe(0);
+      h.service.stop();
+    });
+
+    it('boot callback: a re-key failing during the read returns failed and refunds the slot', async () => {
+      const h = suspended();
+      const options = await captureBootOptions(h);
+      const run = options.run as (
+        sessionId: string,
+        workspaceRoot: string,
+      ) => Promise<BootScanItemOutcome>;
+      const item = run('s1', '/ws');
+      await flush();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(SLOTS(h)).toBe(1);
+
+      expect(() => h.service.rekeySession('tab-1', 's1')).toThrow(
+        'SQLITE_BUSY',
+      );
+      h.resolveRead();
+
+      await expect(item).resolves.toBe('failed');
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(SLOTS(h)).toBe(0);
+      h.service.stop();
+    });
+
+    it('a retry that commits the re-key to a bot before the read resolves defers the pass', async () => {
+      const h = suspended();
+      const pass = h.service.curateSessionForTaskEnd('s1', '/ws');
+      await flush();
+      expect(() => h.service.rekeySession('tab-1', 's1')).toThrow(
+        'SQLITE_BUSY',
+      );
+      jest.advanceTimersByTime(1_000); // the retry commits; the hold lifts
+      expect(h.store.backfillSessionId).toHaveBeenCalledTimes(2);
+      h.resolveRead();
+
+      await expect(pass).resolves.toMatchObject({ kind: 'failed' });
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        '[memory-curator] capture deferred',
+        expect.objectContaining({ sessionId: 's1', code: 'OWNER_CHANGED' }),
+      );
+      expect(h.drain).not.toHaveBeenCalled();
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(h.inFlight()).toBe(false);
+      expect(SLOTS(h)).toBe(0);
+      h.service.stop();
+    });
+
+    /** A typed refusal of `tab-1` → `s1` whose durable marker did not land. */
+    function typedRefusal(provenance: (id: string) => boolean) {
+      const h = harness({ resolver: resolverReturning(() => ({ kind: 'none' })) });
+      const store = h.queue.store as unknown as StoreMocks;
+      store.hasBotProvenance.mockImplementation(provenance);
+      store.backfillSessionId.mockImplementation(() => {
+        throw new MemoryOwnershipError('MEMORY_UNAVAILABLE', 'gate closed');
+      });
+      h.service.start();
+      expect(() => h.service.rekeySession('tab-1', 's1')).not.toThrow();
+      h.enqueue.mockClear();
+      return h;
+    }
+
+    it('a typed refusal with no destination row holds the final id', () => {
+      const h = typedRefusal((id) => id === 'tab-1');
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        '[memory-curator] refused re-key destination unprotected; final id held',
+        { from: 'tab-1', to: 's1' },
+      );
+      h.stop.fire(stopPayload());
+      expect(h.enqueue).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0); // a refused hold has no retry
+      h.service.stop();
+    });
+
+    it('a typed refusal whose provenance lookup fails holds the final id', () => {
+      const h = typedRefusal(() => {
+        throw new Error('SQLITE_BUSY: database is locked');
+      });
+      h.stop.fire(stopPayload());
+      expect(h.enqueue).not.toHaveBeenCalled();
+      h.service.stop();
+    });
+
+    it('a durably protected destination (provenance row exists) is not held', () => {
+      const h = typedRefusal(() => true);
+      expect(h.logger.warn).not.toHaveBeenCalledWith(
+        '[memory-curator] refused re-key destination unprotected; final id held',
+        expect.anything(),
+      );
+      h.stop.fire(stopPayload());
+      expect(h.enqueue).toHaveBeenCalledTimes(1);
+      h.service.stop();
+    });
+
+    it('task-end for a held id takes no hourly slot', async () => {
+      const h = typedRefusal((id) => id === 'tab-1');
+      const acquire = jest.spyOn(h.rateLimiter, 'tryAcquire');
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toEqual(DEFERRED);
+      expect(acquire).not.toHaveBeenCalled();
+      expect(SLOTS(h)).toBe(0);
+      expect(h.read).not.toHaveBeenCalled();
+      expect(h.curate).not.toHaveBeenCalled();
+      expect(h.inFlight()).toBe(false);
+      h.service.stop();
+    });
+
+    it('the ordinary path is unchanged: one curate, one slot spent', async () => {
+      const resolver = resolverReturning(() => ({ kind: 'none' }));
+      const h = harness({ resolver });
+      h.seedRow();
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.curate).toHaveBeenCalledTimes(1);
+      expect(h.queue.markProcessed).toHaveBeenCalledTimes(1);
+      expect(SLOTS(h)).toBe(1);
+      // Resolved before and re-checked after the read.
+      expect(resolver.resolveForSession).toHaveBeenCalledTimes(2);
+      expect(h.inFlight()).toBe(false);
     });
   });
 });
