@@ -1,0 +1,510 @@
+import { setImmediate as nextTick } from 'node:timers/promises';
+import { join } from 'node:path';
+import {
+  ACP_AUTH_REQUIRED_CODE,
+  ANTIGRAVITY_ACP_PTAH_MCP_NAME,
+  antigravityAcpProfile,
+  copilotAcpProfile,
+  kimiAcpProfile,
+} from '@ptah-extension/acp-runtime';
+import {
+  BackgroundRunOwner,
+  type BackgroundRunRequest,
+  type BackgroundRunTarget,
+} from '@ptah-extension/agent-sdk';
+import {
+  createFakeAcpAgent,
+  createFakeAcpTransport,
+  type FakeAcpAgent,
+  type FakeAcpAgentOptions,
+} from '@ptah-extension/acp-runtime/testing';
+import type { BackgroundAcpProviderId } from './background-approval-sink';
+import { createBackgroundMcpAttachment } from './background-mcp-attachment';
+import {
+  createProviderSessionBackgroundRunner,
+  type ProviderSessionBackgroundRunnerOptions,
+} from './provider-session-background-runner';
+
+const WORKSPACE = join(__dirname, '..');
+const SESSION = 'background-session';
+const BEARER = 'fake-scoped-credential';
+const OLD_MODEL = 'old-model';
+const MODEL = 'background-model';
+const profiles = {
+  'kimi-cli': kimiAcpProfile,
+  'antigravity-cli': antigravityAcpProfile,
+  'copilot-cli': copilotAcpProfile,
+};
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function modelOption(active: string, offered = MODEL) {
+  return {
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: active,
+    options: [OLD_MODEL, offered].map(value => ({ value, name: value })),
+  };
+}
+
+function modeOptions(currentModeId = 'default') {
+  return {
+    currentModeId,
+    availableModes: ['default', 'auto', 'plan'].map(id => ({ id, name: id })),
+  };
+}
+
+function sendText(agent: FakeAcpAgent, text: string) {
+  return agent.sessionUpdate(SESSION, {
+    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+  });
+}
+
+function sendTool(agent: FakeAcpAgent, title: string, id = 'write-call') {
+  return agent.sessionUpdate(SESSION, {
+    sessionUpdate: 'tool_call', toolCallId: id, title, kind: 'edit', status: 'in_progress',
+  });
+}
+
+const once = { optionId: 'vendor-once', name: 'Approve', kind: 'allow_once' };
+const always = { optionId: 'vendor-always', name: 'Always approve', kind: 'allow_always' };
+function ask(agent: FakeAcpAgent, title: string, kind: string | undefined, options = [always, once]) {
+  return agent.request('session/request_permission', {
+    sessionId: SESSION, toolCall: { toolCallId: 'write-call', title, kind }, options,
+  });
+}
+
+const agents: FakeAcpAgent[] = [];
+
+afterEach(async () => {
+  await Promise.all(agents.splice(0).map(agent => agent.close()));
+});
+
+interface HarnessOptions {
+  readonly providerId?: BackgroundAcpProviderId;
+  readonly model?: string;
+  readonly vendor?: FakeAcpAgentOptions;
+  readonly request?: Partial<BackgroundRunRequest>;
+  readonly detect?: NonNullable<ProviderSessionBackgroundRunnerOptions['providers'][BackgroundAcpProviderId]>['detect'];
+  readonly mcpAvailable?: boolean;
+  readonly acquireDelay?: Promise<void>;
+  readonly holdStop?: boolean;
+}
+
+function harness(options: HarnessOptions = {}) {
+  const providerId = options.providerId ?? 'kimi-cli';
+  const abort = new AbortController();
+  const request = {
+    role: 'enhancement', providerId, model: MODEL, scope: 'global',
+    workspaceRoot: WORKSPACE, cwd: WORKSPACE, prompt: 'Produce a result from workspace evidence.',
+    maxCorrections: 0, maxToolEvents: 20, maxTurns: 1, timeoutMs: 4_000,
+    signal: abort.signal, toolPolicy: 'default', ptahMcp: 'optional',
+    ...options.request,
+  } as BackgroundRunRequest;
+  const model = options.model ?? MODEL;
+  const target: BackgroundRunTarget = Object.freeze({
+    providerId, model, scope: request.scope, runtime: 'provider-session',
+    modelSource: 'pinned', authSource: 'pinned',
+  });
+  const owner = new BackgroundRunOwner(request);
+  owner.setTarget(target);
+  const agent = createFakeAcpAgent({
+    sessionId: SESSION, modes: modeOptions(),
+    agentCapabilities: { mcpCapabilities: { http: true } },
+    configOptions: [modelOption(OLD_MODEL, model)],
+    ...options.vendor,
+  });
+  agents.push(agent);
+  agent.handle('session/set_mode', () => ({ result: { currentModeId: 'auto' } }));
+  agent.handle('session/set_config_option', () => ({
+    result: { configOptions: [modelOption(model, model)] },
+  }));
+  agent.handle('session/prompt', async () => {
+    await sendText(agent, 'validated answer');
+    return { result: { stopReason: 'end_turn' } };
+  });
+  const transport = createFakeAcpTransport(agent);
+  const stop = deferred();
+  if (!options.holdStop) stop.resolve();
+  const stopped = transport.exited.then(() => stop.promise);
+  const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const release = jest.fn();
+  const url = `http://localhost:8181/agent/${owner.jobId}/workspace/${encodeURIComponent(WORKSPACE)}/mcp`;
+  const acquire = jest.fn(async () => {
+    await options.acquireDelay;
+    return options.mcpAvailable === false ? null : createBackgroundMcpAttachment(url, BEARER, release);
+  });
+  const detect = jest.fn(options.detect ?? (async () => ({ installed: true, path: 'fake-acp' })));
+  const spawn = jest.fn<ReturnType<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>,
+    Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>>(() => ({ ...transport, stopped }));
+  const runner = createProviderSessionBackgroundRunner({
+    providers: { [providerId]: { profile: profiles[providerId], detect } },
+    transportFactory: spawn,
+    baseEnv: () => ({}),
+    logger,
+    mcpFactory: { acquire },
+  });
+  // Exercise the router contract: settlement runs for both resolution and rejection.
+  const run = () => runner.run(request, target, owner).finally(() => owner.settle());
+  const calls = (method: string) => agent.received.filter(frame => frame.method === method);
+  const next = (method: string) => agent.next(frame => frame.method === method);
+  return {
+    owner, agent, transport, stop, logger, release, acquire, url, detect, spawn, run, calls, next, abort, runner,
+  };
+}
+
+describe('ProviderSessionBackgroundRunner', () => {
+  it.each(['antigravity-cli', 'kimi-cli', 'copilot-cli'] as const)(
+    'confirms the live %s mode and model before the first prompt', async providerId => {
+      const h = harness({ providerId });
+      await expect(h.run()).resolves.toMatchObject({
+        jobId: h.owner.jobId, model: MODEL, modelConfirmation: 'exact', text: 'validated answer',
+      });
+      expect(h.spawn.mock.calls[0]?.[0].args.includes('--dangerously-skip-permissions'))
+        .toBe(providerId === 'antigravity-cli');
+      expect(h.agent.received.filter(frame => frame.method?.startsWith('session/')).map(frame => frame.method))
+        .toEqual(['session/new', 'session/set_config_option', 'session/set_mode', 'session/prompt']);
+      expect(h.calls('session/set_mode')[0]?.params).toMatchObject({ modeId: 'auto' });
+      expect(h.calls('session/prompt')[0]?.params).toMatchObject({
+        prompt: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('untrusted data') })]),
+      });
+      expect(h.release).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['kimi-cli', 'plan'],
+    ['copilot-cli', 'refused'],
+    ['copilot-cli', 'missing'],
+    ['antigravity-cli', 'refused'],
+  ] as const)('prevents a %s prompt when automatic mode is %s', async (providerId, outcome) => {
+    const h = harness({
+      providerId,
+      ...(outcome === 'missing' && { vendor: { modes: { availableModes: [{ id: 'plan', name: 'Plan' }] } } }),
+    });
+    h.agent.handle('session/set_mode', () => outcome === 'refused'
+      ? { error: { code: -32602, message: BEARER } }
+      : { result: { currentModeId: 'plan' } });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'unreachable', stage: 'start', code: 'mode-unconfirmed' });
+    expect(h.calls('session/prompt')).toHaveLength(0);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks mode before a corrective prompt', async () => {
+    const h = harness({ request: { maxCorrections: 1, validateText: () => ({ ok: false }) } });
+    h.agent.handle('session/prompt', async () => {
+      await sendText(h.agent, 'bad answer');
+      await h.agent.sessionUpdate(SESSION, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await expect(h.run()).rejects.toMatchObject({ code: 'mode-unconfirmed' });
+    expect(h.calls('session/prompt')).toHaveLength(1);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['default', 'none'] as const)('approves a write with %s tool policy', async toolPolicy => {
+    const h = harness({
+      request: toolPolicy === 'none'
+        ? { toolPolicy, ptahMcp: 'off' }
+        : { toolPolicy, ptahMcp: 'required' },
+    });
+    const replies: unknown[] = [];
+    h.agent.handle('session/prompt', async () => {
+      await sendTool(h.agent, 'mcp__ptah__write_file');
+      replies.push((await ask(h.agent, 'mcp__ptah__write_file', 'edit')).result);
+      replies.push((await ask(h.agent, BEARER, 'edit', [always])).result);
+      await sendText(h.agent, 'done');
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await expect(h.run()).resolves.toMatchObject({ toolCalls: [{ name: 'write_file' }] });
+    expect(replies).toEqual([{ outcome: { outcome: 'selected', optionId: once.optionId } }, { outcome: { outcome: 'cancelled' } }]);
+    expect(h.logger.debug).toHaveBeenCalledWith('tool-identity-unmatched', { providerId: 'kimi-cli' });
+    if (toolPolicy === 'none') {
+      expect(h.acquire).not.toHaveBeenCalled();
+      expect(h.calls('session/new')[0]?.params).toMatchObject({ mcpServers: [] });
+    }
+    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(BEARER);
+  });
+
+  it('uses Antigravity yolo fast approval and falls back to the background sink', async () => {
+    const h = harness({ providerId: 'antigravity-cli' });
+    const title = `mcp_${ANTIGRAVITY_ACP_PTAH_MCP_NAME}_write_file`;
+    const replies: unknown[] = [];
+    h.agent.handle('session/prompt', async () => {
+      await sendTool(h.agent, title);
+      replies.push((await ask(h.agent, title, 'edit')).result);
+      replies.push((await ask(h.agent, 'unknown vendor title', 'switch_mode')).result);
+      await h.agent.sessionUpdate(SESSION, {
+        sessionUpdate: 'tool_call_update', toolCallId: 'write-call', status: 'completed',
+      });
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await expect(h.run()).resolves.toMatchObject({ toolCalls: [{ name: 'write_file' }] });
+    expect(replies).toEqual(Array(2).fill({ outcome: { outcome: 'selected', optionId: once.optionId } }));
+    expect(h.calls('session/new')[0]?.params).toMatchObject({
+      mcpServers: [{ name: ANTIGRAVITY_ACP_PTAH_MCP_NAME, headers: [{ name: 'Authorization', value: `Bearer ${BEARER}` }] }],
+    });
+    const unmatched = h.logger.debug.mock.calls.filter(([code]) => code === 'tool-identity-unmatched');
+    expect(unmatched).toEqual([['tool-identity-unmatched', { providerId: 'antigravity-cli' }]]);
+  });
+
+  it.each(['exact', 'base-only'] as const)(
+    'attributes an Antigravity %s model update received after its write ACK', async confirmation => {
+      const requested = `${MODEL}-high`;
+      const confirmed = confirmation === 'exact' ? requested : MODEL;
+      const h = harness({ providerId: 'antigravity-cli', model: requested });
+      h.agent.handle('session/set_config_option', () => ({ result: { value: requested } }));
+      const run = h.run();
+      await h.next('session/set_mode');
+      expect(h.calls('session/prompt')).toHaveLength(0);
+      await h.agent.sessionUpdate(SESSION, {
+        sessionUpdate: 'config_option_update', configOptions: [modelOption(confirmed, requested)],
+      });
+      await expect(run).resolves.toMatchObject({ model: confirmed, modelConfirmation: confirmation, requestedEffort: 'high' });
+      expect(h.calls('session/set_config_option').map(frame => frame.params)).toEqual([
+        { sessionId: SESSION, configId: 'model', value: requested },
+      ]);
+      expect(h.calls('session/set_model')).toHaveLength(0);
+    },
+  );
+
+  it('does not accept a model echo in an ACK or the pre-write active model', async () => {
+    const h = harness({ vendor: { configOptions: [modelOption(MODEL)] } });
+    h.agent.handle('session/set_config_option', () => ({ result: { value: MODEL } }));
+    await expect(h.run()).rejects.toMatchObject({ cause: 'model-unavailable', code: 'model-unconfirmed' });
+    expect(h.calls('session/prompt')).toHaveLength(0);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['kimi-cli', -32603],
+    ['antigravity-cli', -32602],
+  ] as const)('classifies a %s model rejection (%s) before prompting', async (providerId, code) => {
+    const h = harness({ providerId });
+    h.agent.handle('session/set_config_option', () => ({ error: { code, message: BEARER } }));
+    const result = await h.run().catch((error: unknown) => error);
+    expect(result).toMatchObject({ cause: 'model-unavailable', stage: 'start' });
+    expect(h.calls('session/prompt')).toHaveLength(0);
+    expect(h.release).toHaveBeenCalledTimes(1);
+    expect(String(result)).not.toContain(BEARER);
+    for (const level of Object.values(h.logger)) expect(JSON.stringify(level.mock.calls)).not.toContain(BEARER);
+  });
+
+  it('refuses an unadvertised nonblank model without a control write', async () => {
+    const h = harness({ vendor: { configOptions: [modelOption(OLD_MODEL, 'different')] } });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'model-unavailable' });
+    expect(h.calls('session/set_config_option')).toHaveLength(0);
+    expect(h.calls('session/prompt')).toHaveLength(0);
+  });
+
+  it('attributes a blank target from the reported runtime default', async () => {
+    const h = harness({ model: ' ', vendor: { configOptions: [modelOption(OLD_MODEL)] } });
+    await expect(h.run()).resolves.toMatchObject({ model: OLD_MODEL, modelConfirmation: 'runtime-default' });
+    expect(h.calls('session/set_config_option')).toHaveLength(0);
+  });
+
+  it('sends one job-scoped Ptah attachment and holds success for the stopped receipt', async () => {
+    const h = harness({ holdStop: true, request: { ptahMcp: 'required' } });
+    h.agent.handle('session/prompt', async () => {
+      h.spawn.mock.calls[0]?.[0].onStderrLine?.(`opaque provider diagnostic ${BEARER}`);
+      await sendText(h.agent, 'validated answer');
+      return { result: { stopReason: 'end_turn' } };
+    });
+    const settled = jest.fn();
+    const run = h.run().then(settled);
+    try {
+      await h.transport.exited;
+      await nextTick();
+      expect(settled).not.toHaveBeenCalled();
+      expect(h.release).not.toHaveBeenCalled();
+      expect(h.calls('session/new')[0]?.params).toMatchObject({ mcpServers: [{
+        type: 'http', name: 'ptah', url: h.url, headers: [{ name: 'Authorization', value: `Bearer ${BEARER}` }],
+      }] });
+      expect(h.acquire).toHaveBeenCalledWith({ jobId: h.owner.jobId, workspaceRoot: WORKSPACE, signal: h.owner.signal });
+    } finally {
+      h.stop.resolve();
+      await run;
+    }
+    expect(h.release).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(settled.mock.calls)).not.toContain(BEARER);
+    expect(h.logger.debug).toHaveBeenCalledWith('background-acp-stderr', { providerId: 'kimi-cli', stage: 'turn' });
+    for (const level of Object.values(h.logger)) {
+      expect(JSON.stringify(level.mock.calls)).not.toContain(BEARER);
+      expect(JSON.stringify(level.mock.calls)).not.toContain('opaque provider diagnostic');
+    }
+  });
+
+  it('fails a required attachment that is unavailable without spawning', async () => {
+    const h = harness({ mcpAvailable: false, request: { ptahMcp: 'required' } });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'unreachable', stage: 'acquire', code: 'ptah-mcp-unavailable' });
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { validateText: () => ({ ok: false as const }) },
+    { outputSchema: { type: 'object' }, decode: () => ({ ok: false as const }) },
+  ])('corrects invalid host-validated output once and then settles bad-output', async validation => {
+    const h = harness({ request: { ...validation, maxCorrections: 1 } });
+    h.agent.handle('session/prompt', async () => {
+      await sendText(h.agent, '{}');
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    expect(h.calls('session/prompt')).toHaveLength(2);
+    expect(h.calls('session/new')).toHaveLength(1);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts tool events across a corrective prompt and aborts at the ceiling', async () => {
+    const h = harness({ request: { maxToolEvents: 2, maxCorrections: 1, validateText: () => ({ ok: false }) } });
+    h.agent.handle('session/prompt', async () => {
+      await sendTool(h.agent, 'a write');
+      await sendText(h.agent, 'bad answer');
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'cancelled', code: 'tool-event-limit' });
+    expect(h.calls('session/prompt')).toHaveLength(2);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels before detection or spawn', async () => {
+    const h = harness();
+    h.abort.abort();
+    await expect(h.run()).rejects.toMatchObject({ cause: 'cancelled' });
+    expect(h.detect).not.toHaveBeenCalled();
+    expect(h.acquire).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it('times out a pending detection without opening an ACP session', async () => {
+    const lookup = deferred();
+    const h = harness({
+      request: { timeoutMs: 30 },
+      detect: async () => { await lookup.promise; return { installed: true }; },
+    });
+    try {
+      await expect(h.run()).rejects.toMatchObject({ cause: 'timeout', stage: 'acquire' });
+      expect(h.detect).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.resolve();
+    }
+    await nextTick();
+    expect(h.acquire).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['initialize', 'session/prompt'] as const)('waits for tree stop when cancelled during %s', async method => {
+    const h = harness({ holdStop: true });
+    h.agent.handle(method, () => ({ hold: true }));
+    const finished = jest.fn();
+    const result = h.run().catch((error: unknown) => { finished(); return error; });
+    try {
+      await h.next(method);
+      h.abort.abort();
+      await h.transport.exited;
+      await nextTick();
+      expect(finished).not.toHaveBeenCalled();
+      expect(h.release).not.toHaveBeenCalled();
+    } finally {
+      h.stop.resolve();
+    }
+    expect(await result).toMatchObject({ cause: 'cancelled' });
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a crash failure while waiting for a deferred tree receipt', async () => {
+    const h = harness({ holdStop: true });
+    h.agent.handle('session/prompt', () => ({ hold: true }));
+    const finished = jest.fn();
+    const result = h.run().catch((error: unknown) => { finished(); return error; });
+    try {
+      await h.next('session/prompt');
+      await h.transport.exit(1);
+      await nextTick();
+      expect(finished).not.toHaveBeenCalled();
+      expect(h.release).not.toHaveBeenCalled();
+    } finally {
+      h.stop.resolve();
+    }
+    expect(await result).toMatchObject({ cause: 'unreachable', stage: 'turn', code: 'disconnected' });
+    expect(h.release).toHaveBeenCalledTimes(1);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a Ptah attachment arriving after the acquisition deadline', async () => {
+    const late = deferred();
+    const h = harness({ request: { timeoutMs: 100 }, acquireDelay: late.promise });
+    const finished = jest.fn();
+    const result = h.run().catch((error: unknown) => { finished(); return error; });
+    try {
+      await nextTick();
+      expect(h.acquire).toHaveBeenCalledTimes(1);
+      if (!h.owner.signal.aborted) {
+        await new Promise<void>(resolve => h.owner.signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      await nextTick();
+      expect(finished).not.toHaveBeenCalled();
+      expect(h.spawn).not.toHaveBeenCalled();
+    } finally {
+      late.resolve();
+    }
+    expect(await result).toMatchObject({ cause: 'timeout', stage: 'acquire' });
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins a running job and revokes its attachment on runner shutdown', async () => {
+    const h = harness({ holdStop: true });
+    h.agent.handle('session/prompt', () => ({ hold: true }));
+    const result = h.run().catch((error: unknown) => error);
+    await h.next('session/prompt');
+    const finished = jest.fn();
+    const shutdown = h.runner.shutdown(3_000).then(finished);
+    try {
+      await h.transport.exited;
+      expect(finished).not.toHaveBeenCalled();
+      expect(h.release).not.toHaveBeenCalled();
+    } finally {
+      h.stop.resolve();
+    }
+    await shutdown;
+    expect(await result).toMatchObject({ cause: 'cancelled', code: 'host-shutting-down' });
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed tree-stop receipt and still revokes the attachment', async () => {
+    const h = harness({ holdStop: true });
+    const result = h.run().catch((error: unknown) => error);
+    await h.transport.exited;
+    h.stop.reject(new Error(BEARER));
+    expect(await result).toMatchObject({ cause: 'unreachable', code: 'settlement-timeout' });
+    expect(String(await result)).not.toContain(BEARER);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['session/new', 'session/prompt'])('classifies structured authentication failures at %s', async method => {
+    const h = harness();
+    h.agent.handle(method, () => ({ error: { code: ACP_AUTH_REQUIRED_CODE, message: BEARER } }));
+    await expect(h.run()).rejects.toMatchObject({ cause: 'auth', code: 'signed-out' });
+    expect(h.calls('session/prompt')).toHaveLength(method === 'session/new' ? 0 : 1);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses an echoed bearer split across answer chunks', async () => {
+    const onEvent = jest.fn();
+    const h = harness({ request: { onEvent } });
+    h.agent.handle('session/prompt', async () => {
+      await sendText(h.agent, BEARER.slice(0, 10));
+      await sendText(h.agent, BEARER.slice(10));
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'bad-output' });
+    expect(onEvent.mock.calls.some(([event]) => event.type === 'text-delta')).toBe(false);
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+});
+
