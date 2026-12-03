@@ -64,7 +64,14 @@ const LIGHT: Partial<LightfallOptions> = {
               <p>Loading the latest release...</p>
             </div>
           } @else if (latest(); as release) {
-            <ptah-release-card class="dl-cards" [release]="release" [isLatest]="true" [expanded]="true" [collapsible]="false" />
+            <ptah-release-card
+              class="dl-cards"
+              [release]="release"
+              [isLatest]="true"
+              [expanded]="true"
+              [collapsible]="false"
+              [hero]="true"
+            />
           } @else {
             <div class="dl-landing-state">
               <p>{{ error() ?? 'No release details are available right now.' }}</p>

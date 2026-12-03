@@ -18,7 +18,7 @@ const COLUMNS = [PLATFORMS.macos, PLATFORMS.windows, PLATFORMS.linux];
   standalone: true,
   imports: [LucideAngularModule, ReleasePlatformComponent],
   template: `
-    <article class="dl-card rl-release" [class.is-latest]="isLatest()">
+    <article class="dl-card rl-release" [class.is-latest]="isLatest()" [class.is-hero]="hero()">
       @if (collapsible()) {
         <button
           type="button"
@@ -77,6 +77,8 @@ export class ReleaseCardComponent {
   /** False for the hero card: no chevron, no click target, always expanded. */
   public readonly collapsible = input(true);
   public readonly toggled = output<void>();
+  /** The download stage's compact, narrower card variant. */
+  public readonly hero = input(false);
 
   protected readonly ChevronDownIcon = ChevronDown;
   protected readonly ChevronUpIcon = ChevronUp;
