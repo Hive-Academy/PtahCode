@@ -1,0 +1,95 @@
+import {
+  BACKGROUND_ROLES_SHIPPED,
+  BACKGROUND_ROLE_CELLS,
+  BACKGROUND_ROLE_MATRIX,
+  getBackgroundRoleCell,
+} from './background-role-matrix';
+import {
+  ANTHROPIC_PROVIDERS,
+  PROVIDER_SESSION_PROVIDER_IDS,
+  clearCustomProviderEntries,
+  setCustomProviderEntries,
+} from './provider-registry';
+
+const CELLS = ['setup-tools', 'setup-tools-off', 'memory-curator', 'enhancement'] as const;
+const NATIVE_IDS = ['openai-codex', ...PROVIDER_SESSION_PROVIDER_IDS] as const;
+const REGISTRY_IDS = new Set([
+  ...ANTHROPIC_PROVIDERS.map(({ id }) => id),
+  ...PROVIDER_SESSION_PROVIDER_IDS,
+]);
+
+describe('Phase 1 background role matrix', () => {
+  it('ships all four policy cells across three roles', () => {
+    expect(BACKGROUND_ROLES_SHIPPED).toBe(true);
+    expect(Object.values(BACKGROUND_ROLE_CELLS).flat()).toEqual(CELLS);
+    expect(Object.keys(BACKGROUND_ROLE_MATRIX).sort()).toEqual([...CELLS].sort());
+  });
+
+  it.each(CELLS)('covers every built-in provider in %s', (roleCell) => {
+    const providers = BACKGROUND_ROLE_MATRIX[roleCell];
+    expect(Object.keys(providers).sort()).toEqual([...REGISTRY_IDS].sort());
+    expect(Object.values(providers).map((cell) => cell?.status)).not.toContain('approved-exception');
+
+    for (const providerId of NATIVE_IDS) {
+      const cell = providers[providerId];
+      expect(cell?.evidence).toEqual(expect.arrayContaining([expect.stringMatching(/^(P\d|Q\d|Capability decision \d)/)]));
+      expect(['observed', 'inferred']).toContain(cell?.observation);
+    }
+  });
+
+  it.each(CELLS)('keeps Codex ephemeral, Copilot unverified, and excluded providers deferred in %s', (roleCell) => {
+    const providers = BACKGROUND_ROLE_MATRIX[roleCell];
+
+    expect(providers['openai-codex']?.disclosures).toEqual(['native-automatic-mode']);
+    expect(providers['copilot-cli']?.status).toBe('supported-unverified');
+    for (const providerId of ['kimi-cli', 'antigravity-cli', 'copilot-cli']) {
+      expect(providers[providerId]?.disclosures).toEqual(expect.arrayContaining([
+        'vendor-retains-history',
+        'native-automatic-mode',
+      ]));
+    }
+    for (const providerId of ['grok-cli', 'opencode-cli']) {
+      expect(providers[providerId]?.status).toBe('deferred');
+    }
+  });
+
+  it('records tools-off workspace access for all three Phase 1 ACP providers', () => {
+    const cells = BACKGROUND_ROLE_MATRIX['setup-tools-off'];
+    for (const providerId of ['kimi-cli', 'antigravity-cli']) {
+      expect(cells[providerId]).toMatchObject({
+        status: 'supported-with-difference',
+        disclosures: expect.arrayContaining(['tools-off-reads-workspace']),
+      });
+    }
+    expect(cells['copilot-cli']?.disclosures).toEqual(expect.arrayContaining([
+      'native-automatic-mode',
+      'vendor-retains-history',
+      'not-verified',
+      'tools-off-reads-workspace',
+    ]));
+  });
+
+  it('resolves a registered custom provider through the SDK class', () => {
+    const providerId = 'test-background-sdk';
+    setCustomProviderEntries([{
+      id: providerId,
+      name: 'Test background SDK',
+      lane: 'anthropic',
+      authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+      baseUrl: 'https://example.test',
+      keyPrefix: '',
+      helpUrl: '',
+    }]);
+    try {
+      for (const roleCell of CELLS) {
+        expect(getBackgroundRoleCell(roleCell, providerId)).toBe(
+          BACKGROUND_ROLE_MATRIX[roleCell]['claude-cli'],
+        );
+      }
+    } finally {
+      clearCustomProviderEntries();
+    }
+    expect(getBackgroundRoleCell('setup-tools', providerId)).toBeUndefined();
+    expect(getBackgroundRoleCell('setup-tools', 'constructor')).toBeUndefined();
+  });
+});
