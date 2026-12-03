@@ -1419,6 +1419,15 @@ function formatSetupResolutionError(
       return `${scopeLabel} provider "${failure.provider ?? 'unknown'}" is not signed in (${failure.cause}). Sign in and try again.`;
     case 'provider-unavailable':
       return `${scopeLabel} (${target}) is unavailable (${failure.cause}). Retry when the provider is reachable.`;
+    case 'deferred-provider':
+    case 'role-exception':
+      return `${scopeLabel} provider "${failure.provider}" cannot run this step (${failure.cause}). Choose a provider.`;
+    case 'not-installed':
+      return `${scopeLabel} provider "${failure.provider}" is not installed (${failure.cause}). Install it or choose a provider.`;
+    case 'runtime-unavailable':
+      return `${scopeLabel} provider "${failure.provider}" cannot start (${failure.cause}). Retry or choose a provider.`;
+    case 'cooling-down':
+      return `${scopeLabel} provider "${failure.provider}" is cooling down after a usage limit (${failure.cause}). Retry later.`;
   }
 }
 
