@@ -162,13 +162,53 @@ describe('TaskCloseOutService', () => {
     expect(stored.steps).toEqual(expect.arrayContaining([
       expect.objectContaining({ step: 'learning', state: 'failed', attempts: 5 }),
       expect.objectContaining({
-        step: 'worktree', state: 'refused', reason: 'pending-user-approval', attempts: 1,
+        step: 'worktree', state: 'refused', reason: 'pending-user-approval', attempts: 2,
       }),
     ]));
     const start = jest.spyOn(store, 'startCloseOutStep');
 
     await expect(service.run(input)).resolves.toEqual(stored);
     expect(start).not.toHaveBeenCalled();
+    expect(inspectTaskWorktree).not.toHaveBeenCalled();
+  });
+
+  it('holds opted-in cleanup while failed learning can retry', async () => {
+    const store = new Store();
+    const harvestTask = jest.fn()
+      .mockResolvedValueOnce({ outcome: 'harvest-failed' })
+      .mockResolvedValueOnce({ outcome: 'harvested' });
+    const inspectTaskWorktree = jest.fn().mockResolvedValue({ kind: 'already-removed' });
+    const deleteBranch = jest.fn().mockResolvedValue({ kind: 'ok' });
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
+      { harvestTask }, { inspectTaskWorktree, removeWorktree: jest.fn(), deleteBranch }, logger());
+    const request = { ...input, autoRemoveMergedWorktreeAndBranch: true };
+
+    const failed = await service.run(request);
+    expect(failed.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ step: 'learning', state: 'failed', reason: 'harvest-failed', attempts: 1 }),
+      expect.objectContaining({ step: 'worktree', state: 'refused', reason: 'learning-pending' }),
+    ]));
+    expect(inspectTaskWorktree).not.toHaveBeenCalled();
+    expect(deleteBranch).not.toHaveBeenCalled();
+
+    const retried = await service.run(request);
+    expect(retried.steps.find(({ step }) => step === 'learning')?.state).toBe('ok');
+    expect(retried.steps.find(({ step }) => step === 'worktree')?.state).toBe('ok');
+    expect(deleteBranch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['pending', 'refused'] as const)('holds manual cleanup when learning is %s', async (state) => {
+    const store = new Store();
+    const { record } = store.getOrCreateCloseOut(input);
+    if (state === 'refused') store.finishCloseOutStep(record.runId, 'learning', state, 'fixture');
+    const inspectTaskWorktree = jest.fn();
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn() }, { inspectTaskWorktree, removeWorktree: jest.fn(), deleteBranch: jest.fn() }, logger());
+
+    const result = await service.cleanupCompleted(record.runId, true);
+    expect(result?.steps.find(({ step }) => step === 'worktree')).toMatchObject({
+      state: 'refused', reason: 'learning-pending',
+    });
     expect(inspectTaskWorktree).not.toHaveBeenCalled();
   });
 

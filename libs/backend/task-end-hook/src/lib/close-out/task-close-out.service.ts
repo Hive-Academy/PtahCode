@@ -77,6 +77,24 @@ export class TaskCloseOutService {
    */
   start(input: TaskCloseOutRequest, manual = false): CloseOutStartResult {
     const request = requestSchema.parse(input);
+    const result = this.recordMerge(request);
+    const { record } = result;
+    if (result.kind === 'conflict' || this.active.has(record.runId)) return result;
+    const work = Promise.resolve().then(() => this.execute(
+      record.runId, request, manual,
+    ));
+    this.track(record.runId, work);
+    void work.catch((error: unknown) => {
+      this.logger.error(
+        '[task-close-out] run failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    });
+    return result;
+  }
+
+  /** Persist the merge identity without starting close-out steps. */
+  recordMerge(request: TaskCloseOutRequest): CloseOutStartResult {
     const alreadyRecorded = Boolean(
       this.store.getCloseOutForTask(request.repoId, request.taskId),
     );
@@ -95,17 +113,6 @@ export class TaskCloseOutService {
     if (!alreadyRecorded) {
       this.index?.notifyStatusOverlayChanged(record.mainRoot, record.taskId);
     }
-    if (this.active.has(record.runId)) return result;
-    const work = Promise.resolve().then(() => this.execute(
-      record.runId, request, manual,
-    ));
-    this.track(record.runId, work);
-    void work.catch((error: unknown) => {
-      this.logger.error(
-        '[task-close-out] run failed',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-    });
     return result;
   }
 
@@ -234,7 +241,7 @@ export class TaskCloseOutService {
     const learningTerminal = learning?.state === 'ok' || learning?.state === 'skipped' ||
       (learning?.state === 'failed' && !this.canStartStep(learning, false, false));
     await this.step(runId, 'worktree', async () => {
-      if (learning?.state === 'pending' || learning?.state === 'running')
+      if (!learningTerminal)
         return { state: 'refused', reason: 'learning-pending' };
       if (!allowRemoval)
         return { state: 'refused', reason: 'pending-user-approval' };

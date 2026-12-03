@@ -438,21 +438,15 @@ export class SpecHarvesterService implements SpecFindingsPort {
           (review.runId === null && review.sessionId !== null && review.sessionId === attribution.sessionId && siblings.length === 1) ||
           (review.runId === null && review.sessionId === null && siblings.length === 1 && attribution.kind === 'agent'))));
         const selected = latestWorkReviewRounds(matching);
-        const latest = cli ? [] : latestReviews(selected);
         const laneVerdict = attribution.finalReview === 'approved' ? 'pass' : attribution.finalReview === 'rejected' ? 'fail' : null;
         if (!cli && !batch && !laneVerdict && new Set(selected.map((review) => review.verdict)).size > 1) {
-          if (new Set(latest.map((review) => review.verdict)).size > 1) {
-            this.logger.warn('[spec-harvester] conflicting review verdicts', { taskId: spec.taskId, slug: attribution.slug.slice(0, 80) });
-            continue;
-          }
-          this.logger.debug('[spec-harvester] conflicting review verdicts resolved to the latest review', {
-            taskId: spec.taskId, slug: attribution.slug.slice(0, 80), file: latest.at(-1)?.file,
-          });
+          this.logger.warn('[spec-harvester] conflicting review verdicts', { taskId: spec.taskId, slug: attribution.slug.slice(0, 80) });
+          continue;
         }
         const cliOutcome = cli ? taskVerdict(matching) : null;
         const cliVerdict = cliOutcome === 'succeeded' ? 'pass' : cliOutcome === 'failed' ? 'fail' : null;
         const cliSources = selected.filter((item) => item.verdict === cliVerdict);
-        const review = cli ? (cliVerdict && cliSources.length === 1 ? cliSources[0] : undefined) : latest.at(-1);
+        const review = cli ? (cliVerdict && cliSources.length === 1 ? cliSources[0] : undefined) : latestReviews(selected).at(-1);
         const verdict = batch ? (batch.status === 'COMPLETE' ? 'pass' : 'fail') : laneVerdict ?? (cli ? cliVerdict : review?.verdict);
         if (!verdict) continue;
         grades.push({

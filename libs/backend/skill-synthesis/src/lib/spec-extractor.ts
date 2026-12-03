@@ -246,6 +246,11 @@ export function isDocumentReview(file: string): boolean {
   return subjectEnd > 0 && DOCUMENT_REVIEW_PATTERN.test(file.slice(0, subjectEnd));
 }
 
+function reviewArtifactPriority(file: string): number {
+  if (/^judge-round-/i.test(file)) return 2;
+  return Number(isDocumentReview(file));
+}
+
 function reviewRound(file: string): { chain: string; rank: number } {
   const stem = file.toLowerCase().replace(/\.(?:md|json)$/, '');
   const suffix = /(?:(?:-re-?review)?(?:-(?:round-?|delta|r|v)?(\d+)|\.[br](\d+)[a-z]?)|-(final|fix(?:es)?|re-?review))$/.exec(stem);
@@ -443,7 +448,7 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
   const entries = await readdir(dir).catch(() => [] as string[]);
   const discovered = entries.filter((name) => REVIEW_FILE_PATTERN.test(name) && !FIX_REPORT_PATTERN.test(name));
   const reviewFiles = discovered.sort((a, b) =>
-    Number(/^judge-round-/i.test(a)) - Number(/^judge-round-/i.test(b)) ||
+    reviewArtifactPriority(a) - reviewArtifactPriority(b) ||
     (a < b ? -1 : a > b ? 1 : 0),
   ).slice(0, MAX_ARTIFACTS);
   if (discovered.length > MAX_ARTIFACTS) diagnostics.push('review artifact count exceeds limit');

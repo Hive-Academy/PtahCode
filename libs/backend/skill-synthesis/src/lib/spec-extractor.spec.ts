@@ -539,13 +539,32 @@ describe('extractSpec', () => {
     const spec = await extractSpec(specDir);
     expect(spec?.reviews.map((review) => [review.file, review.verdict, review.modifiedAt])).toEqual([
       ['code-logic-review-phase-a.md', null, 1_000_000],
-      ['implementation-plan-review.md', 'fail', 9_000_000],
       ['test-report-batch-2.md', 'pass', 3_000_000],
       ['visual-review-home.md', 'pass', 2_000_000],
+      ['implementation-plan-review.md', 'fail', 9_000_000],
     ]);
     expect(spec?.reviewFindings).not.toContain('research-report.md');
     expect(spec?.reviewOutcome).toBe('conflicting-verdicts');
     expect(spec && taskVerdict(spec)).toBeNull();
+  });
+
+  it('caps review artifacts with work reviews ahead of document reviews and judge rounds', async () => {
+    const id = 'TASK_2026_304';
+    const specDir = await makeSpec(id);
+    await writeFile(join(specDir, 'task.md'), taskMd(id, 'done'), 'utf8');
+    await writeFile(join(specDir, 'code-review.md'), 'Verdict: PASS', 'utf8');
+    await writeFile(join(specDir, 'review.md'), 'Verdict: REJECTED', 'utf8');
+    await writeFile(join(specDir, 'judge-round-1.json'), '{"pass":true}', 'utf8');
+    await Promise.all(Array.from({ length: 63 }, (_, index) =>
+      writeFile(join(specDir, `design-review-${index + 1}.md`), 'Verdict: PASS', 'utf8'),
+    ));
+
+    const spec = await extractSpec(specDir);
+    expect(spec?.reviews).toHaveLength(64);
+    expect(spec?.reviews.slice(0, 2).map(({ file }) => file)).toEqual(['code-review.md', 'review.md']);
+    expect(spec?.reviewFindings).not.toContain('judge-round-1.json');
+    expect(spec?.reviewOutcome).toBe('failed');
+    expect(spec?.diagnostics).toContain('review artifact count exceeds limit');
   });
 
   it('rejects a task folder outside the supplied specs root', async () => {

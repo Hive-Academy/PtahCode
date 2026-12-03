@@ -511,32 +511,29 @@ describe('SpecHarvesterService', () => {
       kind: 'agent', slug: 'backend-developer', runId: 'run-1',
       sessionId: 'session-1', attributionKey: 'run:run-1', finalReview: null,
     }]);
-    // Conflicting reviews resolve to the latest one by mtime.
+    // An unambiguous higher-ranked round wins despite its older mtime.
     const latestDir = await writeSpec('TASK_2026_098', {
       tasksMd: '## Batch 1: Backend — IN PROGRESS\n\n**Recommended Executor**: backend-developer\n',
-      review: 'Verdict: PASS',
+      review: 'Verdict: FAIL',
     });
-    await writeFile(join(latestDir, 'code-style-review.md'), 'Verdict: FAIL', 'utf8');
+    await writeFile(join(latestDir, 'code-logic-review-2.md'), 'Verdict: PASS', 'utf8');
     await utimes(join(latestDir, 'code-logic-review.md'), 2_000, 2_000);
-    await utimes(join(latestDir, 'code-style-review.md'), 1_000, 1_000);
+    await utimes(join(latestDir, 'code-logic-review-2.md'), 1_000, 1_000);
     await svc.harvest();
     expect(grades.writeGrades).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), [expect.objectContaining({
-      taskId: 'TASK_2026_098', verdict: 'pass', sourceFile: 'code-logic-review.md', evidenceSource: 'task-review',
+      taskId: 'TASK_2026_098', verdict: 'pass', sourceFile: 'code-logic-review-2.md', evidenceSource: 'task-review',
     })], undefined);
-    expect(logger.debug).toHaveBeenCalledWith(
-      '[spec-harvester] conflicting review verdicts resolved to the latest review',
-      expect.objectContaining({ taskId: 'TASK_2026_098', file: 'code-logic-review.md' }),
-    );
     expect(logger.warn).not.toHaveBeenCalledWith('[spec-harvester] conflicting review verdicts', expect.anything());
 
-    // A tie on the latest mtime stays ambiguous: no grade is written.
+    // Equal-ranked rounds disagree even though the passing file is newer.
     const reviewDir = await writeSpec('TASK_2026_095', {
       tasksMd: '## Batch 1: Backend — IN PROGRESS\n\n**Recommended Executor**: backend-developer\n',
       review: 'Verdict: FAIL',
     });
-    await writeFile(join(reviewDir, 'code-style-review.md'), 'Verdict: PASS', 'utf8');
-    await utimes(join(reviewDir, 'code-logic-review.md'), 3_000, 3_000);
-    await utimes(join(reviewDir, 'code-style-review.md'), 3_000, 3_000);
+    await writeFile(join(reviewDir, 'code-logic-review-2.md'), 'Verdict: PASS', 'utf8');
+    await writeFile(join(reviewDir, 'code-logic-review-r2.md'), 'Verdict: FAIL', 'utf8');
+    await utimes(join(reviewDir, 'code-logic-review-2.md'), 3_000, 3_000);
+    await utimes(join(reviewDir, 'code-logic-review-r2.md'), 2_000, 2_000);
     const priorWrites = grades.writeGrades.mock.calls.length;
     grades.removeAbsent.mockReturnValueOnce(2);
     await svc.harvest();

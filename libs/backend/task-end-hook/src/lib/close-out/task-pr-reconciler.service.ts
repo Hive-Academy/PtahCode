@@ -2,6 +2,7 @@ import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { TASK_END_TOKENS } from '../di/tokens';
+import type { TaskEndHookSettingsReader } from '../config/task-end-hook-config';
 import type { CloseOutPrStatusPort, TaskCloseOutPrStatus } from '../ports/pr-status.port';
 import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
 import { closeOutTaskIdSchema, TaskCloseOutService, type TaskCloseOutRequest } from './task-close-out.service';
@@ -35,7 +36,8 @@ const LOOKUP_TIMEOUT_MS = 15_000;
 type CloseOutLookup = (prNumber: number) => boolean;
 type WatchedTask = { task: TaskPrReconcileTask; due: number; backoff: number; hasCloseOut?: CloseOutLookup };
 
-type LearningWait = { readonly request: TaskCloseOutRequest; due: number; backoff: number };
+type LearningRetryRequest = Omit<TaskCloseOutRequest, 'autoRemoveMergedWorktreeAndBranch'>;
+type LearningWait = { readonly request: LearningRetryRequest; due: number; backoff: number };
 
 @injectable()
 export class TaskPrReconcilerService {
@@ -48,6 +50,7 @@ export class TaskPrReconcilerService {
     @inject(TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT) private readonly prs: CloseOutPrStatusPort,
     @inject(TASK_END_TOKENS.CLOSE_OUT_SERVICE) private readonly closeOut: TaskCloseOutService,
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
+    @inject(TASK_END_TOKENS.SETTINGS_READER) private readonly settings: Pick<TaskEndHookSettingsReader, 'read'>,
   ) {}
 
   /** Called on startup and task-index changes; one host timer serves all review tasks. */
@@ -80,13 +83,16 @@ export class TaskPrReconcilerService {
     this.watched.delete(key);
     this.arm();
     if (task.status === 'cancelled') return { kind: 'merged', number: pr.number };
-    if (hasCloseOut?.(pr.number)) return { kind: 'already-recorded', number: pr.number };
     const request: TaskCloseOutRequest = {
       repoId: task.repoId, taskId: task.taskId, prNumber: pr.number,
       prUrl: pr.url, mainRoot: task.mainRoot, worktreePath: task.worktreePath,
       branch: task.branch, merged: true, sessionIds: task.sessionIds,
       autoRemoveMergedWorktreeAndBranch: task.autoRemoveMergedWorktreeAndBranch,
     };
+    if (hasCloseOut?.(pr.number)) {
+      this.closeOut.recordMerge(request);
+      return { kind: 'already-recorded', number: pr.number };
+    }
     // The close-out service persists the merge and owns conflict warnings.
     void this.closeOut.run(request).then((record) => {
       this.watchLearningWait(record, request);
@@ -96,7 +102,7 @@ export class TaskPrReconcilerService {
     return { kind: 'merged', number: pr.number };
   }
 
-  watchLearningWait(record: CloseOutRunRecord, request: TaskCloseOutRequest): void {
+  watchLearningWait(record: CloseOutRunRecord, request: Pick<TaskCloseOutRequest, 'sessionIds'>): void {
     if (this.disposed) return;
     if (record.steps.some(({ step, state, reason }) =>
       step === 'learning' && state === 'pending' && reason === 'awaiting-main-update',
@@ -108,7 +114,6 @@ export class TaskPrReconcilerService {
           worktreePath: record.worktreePath, branch: record.branch,
           prNumber: record.prNumber, prUrl: record.prUrl, merged: true,
           sessionIds: request.sessionIds,
-          autoRemoveMergedWorktreeAndBranch: request.autoRemoveMergedWorktreeAndBranch,
         },
         due: previous?.due ?? Date.now() + POLL_MS,
         backoff: previous?.backoff ?? POLL_MS,
@@ -189,9 +194,12 @@ export class TaskPrReconcilerService {
     }, Math.max(1, due - Date.now()));
     this.timer.unref();
   }
-  private async retryLearningWait(runId: string, request: TaskCloseOutRequest): Promise<void> {
+  private async retryLearningWait(runId: string, request: LearningRetryRequest): Promise<void> {
     try {
-      const record = await this.closeOut.run(request);
+      const record = await this.closeOut.run({
+        ...request,
+        autoRemoveMergedWorktreeAndBranch: this.settings.read().taskCloseOut?.autoRemoveMergedWorktreeAndBranch === true,
+      });
       const entry = this.learningWaits.get(runId);
       if (!entry) return;
       this.deferLearningPoll(entry);
