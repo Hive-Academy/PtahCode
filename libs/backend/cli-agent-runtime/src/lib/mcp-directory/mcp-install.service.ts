@@ -588,8 +588,8 @@ export class McpInstallService {
         return this.intents.has(serverKey);
       } catch (error: unknown) {
         if (!(error instanceof McpIntentPersistError)) throw error;
-        // degradation-audit: reported - logged here; the Installed list
-        // reports the same file through `assertIntentsReadable`.
+        // Logged here; the Installed list reports the same file through
+        // `assertIntentsReadable`.
         unreadable = true;
         this.options.warn?.(
           '[mcp-install] The MCP intent store could not be read',
