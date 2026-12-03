@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2391_a792
-status: in_progress
+status: in_review
 type: REFACTORING
 title: Redesign review run detail sections as stat-focused visuals
 depends_on: []
