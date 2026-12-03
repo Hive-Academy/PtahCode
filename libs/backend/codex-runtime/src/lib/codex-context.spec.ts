@@ -879,11 +879,21 @@ describe('CodexContext thread frame boundary', () => {
       buildCodexThreadConfig(profile),
       jest.fn(),
     );
+    const exited = Promise.resolve();
     Reflect.set(context, 'process', {
-      start: jest.fn(), close: jest.fn(), request, verifiedCodexHome: '/home',
+      start: jest.fn(), close: jest.fn(), request, exited, verifiedCodexHome: '/home',
     });
-    return { context, request, store };
+    return { context, request, store, exited };
   }
+
+  it('forwards the process exit receipt', () => {
+    const profile = buildCodexExecutionProfile({
+      ...profileInput,
+      session: { ...profileInput.session, consumer: 'chat' },
+    });
+    const { context, exited } = wireContext(profile);
+    expect(context.exited).toBe(exited);
+  });
 
   it.each(['default', 'none'] as const)(
     'opens and runs an ephemeral background thread with tool policy %s',

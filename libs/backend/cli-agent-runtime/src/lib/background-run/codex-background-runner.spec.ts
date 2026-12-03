@@ -1,0 +1,528 @@
+import {
+  BackgroundRunOwner,
+  type BackgroundRunRequest,
+  type BackgroundRunTarget,
+} from '@ptah-extension/agent-sdk';
+import {
+  buildCodexBackgroundThreadConfig,
+  type ApprovalSink,
+  type CodexBackgroundExecutionProfile,
+  type CodexRuntime,
+  type CodexRuntimeEvent,
+  type CodexSelection,
+} from '@ptah-extension/codex-runtime';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createBackgroundMcpAttachment } from './background-mcp-attachment';
+import { CodexBackgroundRunner, type CodexBackgroundRunnerPorts } from './codex-background-runner';
+
+const TARGET: BackgroundRunTarget = Object.freeze({
+  runtime: 'codex-app-server',
+  providerId: 'openai-codex',
+  model: 'the-model',
+  scope: 'mainAgent',
+  modelSource: 'pinned',
+  authSource: 'pinned',
+});
+const SELECTION: CodexSelection = {
+  selected: { path: '/fake/codex', version: 'test', source: 'bundled', reason: 'test' },
+};
+const SECRET = 'fixture-private-bearer';
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+const identity = { contextId: 'job', processGeneration: 1, threadId: 'root', sequence: 1 };
+
+function textEvent(text: string, turnId = 'turn'): CodexRuntimeEvent {
+  return { ...identity, turnId, type: 'textFinal', itemId: 'answer', text };
+}
+
+function terminal(
+  status: 'completed' | 'failed' = 'completed',
+  error?: { code: string; message: string; retryable: boolean },
+  turnId = 'turn',
+): CodexRuntimeEvent {
+  return { ...identity, turnId, type: 'terminal', status, error };
+}
+
+describe('CodexBackgroundRunner', () => {
+  let root: string;
+  let home: string;
+  let cwd: string;
+
+  beforeEach(async () => {
+    root = realpathSync.native(await mkdtemp(join(tmpdir(), 'codex-background-')));
+    home = join(root, 'home');
+    cwd = join(root, 'workspace');
+    await mkdir(home);
+    await mkdir(cwd);
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  function rig(overrides: Partial<BackgroundRunRequest> = {}) {
+    const caller = new AbortController();
+    const shutdown = new AbortController();
+    const request: BackgroundRunRequest = {
+      role: 'enhancement',
+      scope: TARGET.scope,
+      workspaceRoot: cwd,
+      cwd,
+      providerId: TARGET.providerId,
+      model: TARGET.model,
+      toolPolicy: 'default',
+      ptahMcp: 'required',
+      prompt: 'Return the result.',
+      maxCorrections: 1,
+      maxTurns: 2,
+      maxToolEvents: 10,
+      timeoutMs: 5000,
+      signal: caller.signal,
+      ...overrides,
+    } as BackgroundRunRequest;
+    const owner = new BackgroundRunOwner(request, shutdown.signal);
+    owner.setTarget(TARGET);
+    const processExit = deferred();
+    const scopeExit = deferred();
+    const release = jest.fn().mockResolvedValue(undefined);
+    const attachmentFactory = {
+      acquire: jest.fn().mockResolvedValue(
+        createBackgroundMcpAttachment('http://localhost:3999/mcp/agent/job/workspace/root', SECRET, release),
+      ),
+    };
+    const dispose = jest.fn(async () => { scopeExit.resolve(); });
+    const close = jest.fn(async () => { processExit.resolve(); });
+    const startTurn = jest.fn().mockResolvedValue({ threadId: 'root', turnId: 'turn', revision: 0 });
+    const context = {
+      identity: {
+        ...identity, normalizedHome: home, workspaceId: cwd,
+        providerId: TARGET.providerId, profileFingerprint: 'test',
+      },
+      exited: processExit.promise,
+      close,
+      listModels: jest.fn().mockResolvedValue([{ id: 'catalogue-key', model: TARGET.model }]),
+      reportedSettings: jest.fn().mockReturnValue({ model: TARGET.model, effort: null }),
+      startTurn,
+      events: jest.fn(async function* (_signal: AbortSignal): AsyncIterable<CodexRuntimeEvent> {
+        yield textEvent('Answer');
+        yield terminal();
+      }),
+    };
+    const configs: ReturnType<typeof buildCodexBackgroundThreadConfig>[] = [];
+    const open = jest.fn(async (...[profile, , secrets]: Parameters<CodexRuntime['open']>) => {
+      if (profile.consumer !== 'background') throw new Error('Wrong profile');
+      configs.push(buildCodexBackgroundThreadConfig(profile as CodexBackgroundExecutionProfile, secrets));
+      return context;
+    });
+    let sink: ApprovalSink;
+    type CreateScope = CodexBackgroundRunnerPorts['createScope'];
+    const createScope = jest.fn<ReturnType<CreateScope>, Parameters<CreateScope>>(
+      ({ approvalSink }) => {
+        sink = approvalSink;
+        return {
+          runtime: { open },
+          dispose,
+          exited: scopeExit.promise,
+        };
+      },
+    );
+    type ResolveExecutable = CodexBackgroundRunnerPorts['resolveExecutable'];
+    type ReadAccount = CodexBackgroundRunnerPorts['readAccount'];
+    const resolveExecutable = jest.fn<ReturnType<ResolveExecutable>, Parameters<ResolveExecutable>>()
+      .mockResolvedValue(SELECTION);
+    const readAccount = jest.fn<ReturnType<ReadAccount>, Parameters<ReadAccount>>()
+      .mockResolvedValue({ status: 'signed-in' });
+    const runner = new CodexBackgroundRunner({
+      createScope, resolveExecutable, readAccount, attachmentFactory,
+      capturePaths: async () => ({
+        codexHome: home,
+        paths: {
+          platform: process.platform === 'win32' ? 'win32' : 'posix',
+          baseDirectory: root,
+          entries: {
+            [cwd]: { kind: 'directory', realpath: cwd },
+            [home]: { kind: 'directory', realpath: home },
+          },
+        },
+      }),
+    });
+    // The production router always drains the owner's receipts before returning.
+    const run = async (target = TARGET) => {
+      try {
+        return await runner.run(request, target, owner);
+      } finally {
+        await owner.settle();
+      }
+    };
+    return {
+      run, request, owner, caller, shutdown, runner, resolveExecutable, readAccount, createScope,
+      attachmentFactory, dispose, close, processExit, scopeExit, startTurn, open,
+      context, configs, release, sink: () => sink,
+    };
+  }
+
+  it('opens the ephemeral workspace-write thread with scoped MCP and approves a scripted request once', async () => {
+    const onProviderSubmit = jest.fn();
+    const f = rig({ onProviderSubmit });
+    const productionOpen = f.open.getMockImplementation();
+    const approval = jest.fn();
+    f.open.mockImplementationOnce(async (...args) => {
+      approval(await f.sink().request({
+        ...identity,
+        turnId: 'turn', requestId: 1, kind: 'fileChange', workspaceId: cwd,
+        normalizedHome: home, providerId: TARGET.providerId, message: 'Write', details: {},
+      }, new AbortController().signal));
+      if (!productionOpen) throw new Error('Missing fixture');
+      return productionOpen(...args);
+    });
+
+    const result = await f.run();
+    expect(result).toMatchObject({ jobId: f.owner.jobId, model: TARGET.model, modelConfirmation: 'exact', text: 'Answer' });
+    expect(approval.mock.calls).toEqual([['accept']]);
+    expect(f.configs).toEqual([expect.objectContaining({
+      ephemeral: true,
+      sandbox: 'workspace-write',
+      config: expect.objectContaining({
+        approval_policy: 'never',
+        sandbox_workspace_write: expect.objectContaining({ network_access: false, writable_roots: [cwd] }),
+        mcp_servers: { ptah: expect.objectContaining({
+          default_tools_approval_mode: 'approve',
+          http_headers: { Authorization: `Bearer ${SECRET}` },
+        }) },
+      }),
+    })]);
+    expect(f.attachmentFactory.acquire).toHaveBeenCalledWith({
+      jobId: f.owner.jobId, workspaceRoot: cwd, signal: f.owner.signal,
+    });
+    expect(f.open).toHaveBeenCalledWith(expect.objectContaining({ contextId: f.owner.jobId }), undefined,
+      expect.any(Map), SELECTION, { signal: f.owner.signal });
+    expect(onProviderSubmit).toHaveBeenCalledWith({ provider: TARGET.providerId, model: TARGET.model });
+    expect(f.startTurn).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringContaining('untrusted data'), signal: f.owner.signal,
+    }));
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it('disables every configured MCP server and shell tool for an ephemeral tools-off thread', async () => {
+    await writeFile(join(home, 'config.toml'),
+      '[mcp_servers.ptah]\ncommand = "node"\n[mcp_servers.user]\ncommand = "node"\n');
+    const f = rig({ toolPolicy: 'none', ptahMcp: 'off' });
+    await f.run();
+    expect(f.configs).toEqual([expect.objectContaining({
+      ephemeral: true,
+      sandbox: 'read-only',
+      config: expect.objectContaining({
+        approval_policy: 'never',
+        features: expect.objectContaining({ shell_tool: false, unified_exec: false, apply_patch_freeform: false }),
+        mcp_servers: { ptah: { enabled: false }, user: { enabled: false } },
+      }),
+    })]);
+    expect(f.attachmentFactory.acquire).not.toHaveBeenCalled();
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed on incomplete tools-off discovery', async () => {
+    await writeFile(join(home, 'config.toml'), 'mcp_servers = { remote = { command = "node" } }');
+    const f = rig({ toolPolicy: 'none', ptahMcp: 'off' });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'unreachable', stage: 'acquire' });
+    expect(f.createScope).not.toHaveBeenCalled();
+    expect(f.startTurn).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing required attachment before creating a scope or sending any prompt', async () => {
+    const f = rig();
+    f.attachmentFactory.acquire.mockResolvedValueOnce(null);
+    await expect(f.run()).rejects.toMatchObject({ cause: 'unreachable', code: 'ptah-mcp-unavailable' });
+    expect(f.createScope).not.toHaveBeenCalled();
+    expect(f.open).not.toHaveBeenCalled();
+  });
+
+  it('maps binary absence and signed-out account before open', async () => {
+    const missing = rig();
+    missing.resolveExecutable.mockResolvedValueOnce(null);
+    await expect(missing.run()).rejects.toMatchObject({ cause: 'not-installed', stage: 'acquire' });
+    expect(missing.readAccount).not.toHaveBeenCalled();
+    const signedOut = rig();
+    signedOut.readAccount.mockResolvedValueOnce({ status: 'signed-out' });
+    await expect(signedOut.run()).rejects.toMatchObject({ cause: 'auth', code: 'signed-out' });
+    expect(signedOut.createScope).not.toHaveBeenCalled();
+  });
+
+  it('filters startup errors and releases the attachment while awaiting scope exit', async () => {
+    const f = rig();
+    const disposed = deferred();
+    const disposal = deferred();
+    const released = deferred();
+    f.dispose.mockImplementationOnce(() => {
+      disposed.resolve();
+      return disposal.promise;
+    });
+    f.release.mockImplementationOnce(async () => { released.resolve(); });
+    f.open.mockRejectedValueOnce(new Error(SECRET));
+    const finished = jest.fn();
+    const run = f.run().catch((error: unknown) => { finished(error); return error; });
+    await disposed.promise;
+    await released.promise;
+    expect(finished).not.toHaveBeenCalled();
+    f.scopeExit.resolve();
+    disposal.resolve();
+    const error = await run;
+    expect(error).toMatchObject({ cause: 'unreachable', stage: 'start', jobId: f.owner.jobId });
+    expect(String(error)).not.toContain(SECRET);
+    expect(f.release).toHaveBeenCalledTimes(1);
+    expect(f.startTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['model-not-in-catalogue', 'absent'],
+    ['model-catalogue-unavailable', 'unreadable'],
+    ['model-unconfirmed', 'mismatch'],
+  ])('fails the %s gate before a prompt', async (code, failure) => {
+    const f = rig();
+    if (failure === 'absent') f.context.listModels.mockResolvedValueOnce([]);
+    if (failure === 'unreadable') f.context.listModels.mockRejectedValueOnce(new Error(SECRET));
+    if (failure === 'mismatch') f.context.reportedSettings.mockReturnValueOnce({ model: 'another' });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'model-unavailable', stage: 'start', code });
+    expect(f.context.listModels).toHaveBeenCalledTimes(1);
+    expect(f.startTurn).not.toHaveBeenCalled();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('attributes a blank target to the reported runtime default', async () => {
+    const f = rig();
+    await expect(f.run({ ...TARGET, model: '' })).resolves.toMatchObject({
+      modelConfirmation: 'runtime-default', model: TARGET.model,
+    });
+    expect(f.context.listModels).not.toHaveBeenCalled();
+  });
+
+  it('honors cancellation before executable lookup', async () => {
+    const f = rig();
+    f.caller.abort();
+    await expect(f.run()).rejects.toMatchObject({ cause: 'cancelled' });
+    expect(f.resolveExecutable).not.toHaveBeenCalled();
+    expect(f.open).not.toHaveBeenCalled();
+  });
+
+  it('honors the job timeout during binary lookup without allocating resources', async () => {
+    const f = rig({ timeoutMs: 10 });
+    f.resolveExecutable.mockReturnValueOnce(deferred<CodexSelection>().promise);
+    await expect(f.run()).rejects.toMatchObject({ cause: 'timeout', stage: 'acquire' });
+    expect(f.resolveExecutable).toHaveBeenCalledWith(f.owner.signal);
+    expect(f.createScope).not.toHaveBeenCalled();
+    expect(f.attachmentFactory.acquire).not.toHaveBeenCalled();
+  });
+
+  it('reaps a late attachment after cancellation without opening a scope', async () => {
+    const f = rig();
+    const acquiring = deferred();
+    const pending = deferred<ReturnType<typeof createBackgroundMcpAttachment>>();
+    f.attachmentFactory.acquire.mockImplementationOnce(() => {
+      acquiring.resolve();
+      return pending.promise;
+    });
+    const outcome = expect(f.run()).rejects.toMatchObject({ cause: 'cancelled' });
+    await acquiring.promise;
+    f.caller.abort();
+    pending.resolve(createBackgroundMcpAttachment('http://localhost:3999/mcp', SECRET, f.release));
+    await outcome;
+    expect(f.createScope).not.toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('disposes a scope arriving after a startup timeout and releases its attachment', async () => {
+    jest.useFakeTimers();
+    try {
+      const f = rig({ timeoutMs: 100 });
+      const creating = deferred();
+      const late = deferred<Awaited<ReturnType<CodexBackgroundRunnerPorts['createScope']>>>();
+      f.createScope.mockImplementationOnce(() => {
+        creating.resolve();
+        return late.promise;
+      });
+      const outcome = expect(f.run()).rejects.toMatchObject({ cause: 'timeout', stage: 'start' });
+      await creating.promise;
+      await jest.advanceTimersByTimeAsync(100);
+      late.resolve({ runtime: { open: f.open }, dispose: f.dispose, exited: f.scopeExit.promise });
+      await outcome;
+      expect(f.open).not.toHaveBeenCalled();
+      expect(f.dispose).toHaveBeenCalledTimes(1);
+      expect(f.release).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('closes a context arriving after abort and waits for its observed exit', async () => {
+    const f = rig();
+    const opening = deferred();
+    const late = deferred<typeof f.context>();
+    const closed = deferred();
+    f.open.mockImplementationOnce(() => { opening.resolve(); return late.promise; });
+    f.close.mockImplementationOnce(async () => { closed.resolve(); });
+    const settled = jest.fn();
+    const run = f.run().catch((error: unknown) => { settled(); return error; });
+    await opening.promise;
+    f.caller.abort();
+    late.resolve(f.context);
+    await closed.promise;
+    expect(settled).not.toHaveBeenCalled();
+    f.processExit.resolve();
+    expect(await run).toMatchObject({ cause: 'cancelled' });
+    expect(f.startTurn).not.toHaveBeenCalled();
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['caller', 'shutdown'] as const)('interrupts an in-flight turn on %s abort', async (source) => {
+    const f = rig();
+    const starting = deferred();
+    f.context.events.mockImplementationOnce(async function* (signal) {
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      yield terminal('failed');
+    });
+    f.startTurn.mockImplementationOnce(async () => {
+      starting.resolve();
+      return { threadId: 'root', turnId: 'turn', revision: 0 };
+    });
+    const result = expect(f.run()).rejects.toMatchObject({
+      cause: 'cancelled', stage: 'turn',
+      ...(source === 'shutdown' && { code: 'host-shutting-down' }),
+    });
+    await starting.promise;
+    f[source].abort();
+    await result;
+    expect(f.owner.signal.aborted).toBe(true);
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles successful jobs on observed exit even after close and scope disposal return', async () => {
+    const f = rig();
+    const close = deferred();
+    f.close.mockImplementationOnce(async () => { close.resolve(); });
+    const returned = jest.fn();
+    const run = f.run().then(returned);
+    await close.promise;
+    expect(returned).not.toHaveBeenCalled();
+    f.processExit.resolve();
+    await run;
+    expect(returned).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a rejected exit receipt as a settlement failure', async () => {
+    const f = rig();
+    f.close.mockImplementationOnce(async () => { f.processExit.reject(new Error(SECRET)); });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'unreachable', code: 'settlement-timeout' });
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails a crash without retrying the process or forwarding error text or a bearer', async () => {
+    const onEvent = jest.fn();
+    const f = rig({ onEvent });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent(SECRET);
+      yield terminal('failed', { code: 'codexContextClosed', message: SECRET, retryable: false });
+    });
+    const logs = ['debug', 'info', 'warn', 'error', 'log'].map((method) =>
+      jest.spyOn(console, method as 'log').mockImplementation(() => undefined));
+    try {
+      const error: unknown = await f.run().catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ cause: 'unreachable', stage: 'turn' });
+      expect(JSON.stringify({ logCalls: logs.map((spy) => spy.mock.calls), events: onEvent.mock.calls, error }))
+        .not.toContain(SECRET);
+      expect(String(error)).not.toContain(SECRET);
+    } finally {
+      logs.forEach((spy) => spy.mockRestore());
+    }
+    expect(f.open).toHaveBeenCalledTimes(1);
+    expect(f.startTurn).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps a structured model-not-found turn failure without exposing provider text', async () => {
+    const f = rig();
+    f.context.events.mockImplementationOnce(async function* () {
+      yield terminal('failed', { code: 'modelNotFound', message: SECRET, retryable: false });
+    });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'model-unavailable', stage: 'turn' });
+  });
+
+  it('withholds an answer that echoes the attachment bearer across deltas', async () => {
+    const onEvent = jest.fn();
+    const f = rig({ onEvent });
+    f.context.events.mockImplementationOnce(async function* () {
+      const delta = { ...identity, turnId: 'turn', type: 'textDelta', itemId: 'answer' } as const;
+      yield { ...delta, delta: SECRET.slice(0, 5) };
+      yield { ...delta, delta: SECRET.slice(5) };
+      yield terminal();
+    });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('corrects failed host validation on the same thread using the same output schema', async () => {
+    const outputSchema = { type: 'object' };
+    const decode = jest.fn()
+      .mockReturnValueOnce({ ok: false })
+      .mockReturnValueOnce({ ok: true, value: { valid: true } });
+    const f = rig({ outputSchema, decode });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent('{}');
+      yield terminal();
+    }).mockImplementationOnce(async function* () {
+      yield textEvent('{"valid":true}', 'second');
+      yield terminal('completed', undefined, 'second');
+    });
+    f.startTurn.mockResolvedValueOnce({ threadId: 'root', turnId: 'turn' })
+      .mockResolvedValueOnce({ threadId: 'root', turnId: 'second' });
+    await expect(f.run()).resolves.toMatchObject({ json: { valid: true } });
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(f.open).toHaveBeenCalledTimes(1);
+    expect(f.startTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      text: expect.stringContaining('previous response was invalid'), outputSchema,
+    }));
+  });
+
+  it('counts tool events across a plain-text correction and aborts at the job ceiling', async () => {
+    const onEvent = jest.fn();
+    const validateText = jest.fn().mockReturnValue({ ok: false });
+    const f = rig({ maxToolEvents: 2, onEvent, validateText });
+    const tool = (turnId: string): CodexRuntimeEvent => ({
+      ...identity, turnId, type: 'toolStarted', toolId: 'tool', toolName: 'read', input: null,
+    });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield tool('turn');
+      yield textEvent('invalid');
+      yield terminal();
+    }).mockImplementationOnce(async function* () {
+      yield tool('second');
+      yield terminal('completed', undefined, 'second');
+    });
+    f.startTurn.mockResolvedValueOnce({ threadId: 'root', turnId: 'turn' })
+      .mockResolvedValueOnce({ threadId: 'root', turnId: 'second' });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'cancelled', code: 'tool-event-limit' });
+    expect(validateText).toHaveBeenCalledWith('invalid');
+    expect(onEvent).toHaveBeenCalledWith({ type: 'tool-start', name: 'read' });
+    expect(f.startTurn).toHaveBeenCalledTimes(2);
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  });
+});

@@ -277,6 +277,10 @@ class RuntimeContext implements CodexContext {
     return this.process.stderrTail(maxBytes);
   }
 
+  get exited(): Promise<void> {
+    return this.process.exited;
+  }
+
   setUserInputAnswerHandler(
     handler: ((answer: CodexUserInputAnswer) => Promise<void>) | undefined,
   ): void {
