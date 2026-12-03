@@ -165,6 +165,13 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       return null;
     }
 
+    return this.resolveIsolatedAuth(providerId, scope);
+  }
+
+  private resolveIsolatedAuth(
+    providerId: string,
+    scope: ProviderTierScope,
+  ): OneShotAuthOverride | Promise<OneShotAuthOverride> {
     if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
       return this.resolveDirectAnthropic();
     }
