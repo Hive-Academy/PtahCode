@@ -18,7 +18,7 @@ describe('AgentBudgetCoordinator', () => {
     coordinator.accept({ status: 'reported', usage: { ...usage, inputTokens: 30, outputTokens: 10 } }, 2_000);
     expect(coordinator.updateSettings({ ...settings, stopWeightedTokens: 60 }, 3_000).phase).toBe('running');
     expect(coordinator.updateSettings({ ...settings, stopWeightedTokens: 50 }, 3_000)).toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
-    expect(coordinator.updateSettings({ ...settings, stopWeightedTokens: 15 }, 4_000)).toMatchObject({ phase: 'paused', reason: 'weighted-budget' });
+    expect(coordinator.updateSettings({ ...settings, stopWeightedTokens: 15 }, 4_000)).toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget' });
     expect(coordinator.counters.stopped).toBe(false);
     expect(coordinator.turnCount).toBe(1);
     expect(coordinator.counters.rawTokens).toBe(40);
@@ -31,20 +31,19 @@ describe('AgentBudgetCoordinator', () => {
     expect(coordinator.updateSettings({ ...settings, maxDurationMin: 1 }, 61_000)).toMatchObject({
       phase: 'asked-handoff', reason: 'duration', unit: 'milliseconds', limit: 60_000,
     });
-    // Ask at 0.8 x 60 s, pause at 2 x 60 s, both from the original start.
-    expect(coordinator.nextAdmissionDeadlineMs(61_000)).toBe(60_000);
-    expect(coordinator.admission(121_000)).toMatchObject({ phase: 'paused', reason: 'duration' });
+    expect(coordinator.nextAdmissionDeadlineMs(61_000)).toBeUndefined();
+    expect(coordinator.admission(121_000)).toMatchObject({ phase: 'asked-handoff', reason: 'duration' });
     expect(coordinator.nextAdmissionDeadlineMs(121_000)).toBeUndefined();
   });
 
-  it('schedules the next duration point: ask first, then pause', () => {
+  it('schedules only the duration advisory threshold', () => {
     const coordinator = new AgentBudgetCoordinator(settings, 1_000);
     expect(coordinator.nextAdmissionDeadlineMs(2_000)).toBe(95_000);
-    expect(coordinator.nextAdmissionDeadlineMs(97_000)).toBe(144_000);
+    expect(coordinator.nextAdmissionDeadlineMs(97_000)).toBeUndefined();
     expect(coordinator.nextAdmissionDeadlineMs(0)).toBe(96_000);
   });
 
-  it('asks at the threshold, deduplicates turn IDs, and pauses at twice the limit', () => {
+  it('asks at the threshold and deduplicates turn IDs past twice the limit', () => {
     const coordinator = new AgentBudgetCoordinator(settings, 0);
     const first = coordinator.accept({ status: 'reported', usage }, 10);
     expect(first.admission).toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget', measured: 80, limit: 100 });
@@ -56,24 +55,24 @@ describe('AgentBudgetCoordinator', () => {
     expect(coordinator.accept({ status: 'reported', usage: { ...usage, turnId: 'turn-2' } }, 12).admission.phase).toBe('asked-handoff');
     expect(coordinator.turnCount).toBe(2);
     expect(coordinator.accept({ status: 'reported', usage: { ...usage, turnId: 'turn-3' } }, 13).admission)
-      .toMatchObject({ phase: 'paused', reason: 'weighted-budget', measured: 240 });
+      .toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget', measured: 240 });
     expect(coordinator.turnCount).toBe(3);
   });
 
-  it('keeps accounting after a pause', () => {
+  it('keeps accounting past twice the budget limit', () => {
     const coordinator = new AgentBudgetCoordinator(settings, 0);
     coordinator.accept({ status: 'reported', usage: { ...usage, inputTokens: 200 } }, 10);
-    expect(coordinator.admission(10).phase).toBe('paused');
+    expect(coordinator.admission(10).phase).toBe('asked-handoff');
     coordinator.accept({ status: 'reported', usage: { ...usage, turnId: 'turn-2' } }, 20);
     expect(coordinator.counters.stopped).toBe(false);
     expect(coordinator.counters.rawTokens).toBe(300);
     expect(coordinator.turnCount).toBe(2);
   });
 
-  it('asks after one missing total', () => {
+  it('records a missing total while admission stays running', () => {
     const coordinator = new AgentBudgetCoordinator(settings, 1_000);
     expect(coordinator.accept({ status: 'unavailable', turnId: 'missing', modelId: 'unknown', source: 'stream', reason: 'missing' }, 2_000).admission)
-      .toMatchObject({ phase: 'asked-handoff', reason: 'telemetry-unavailable', measured: 1, unit: 'turns' });
+      .toMatchObject({ phase: 'running' });
     expect(coordinator.record().unavailableTurns).toBe(1);
   });
 
@@ -90,9 +89,9 @@ describe('AgentBudgetCoordinator', () => {
     expect(resumed.counters.unavailableTurns).toBe(2);
     expect(resumed.record().turnIds).toEqual(['old', 'new']);
     expect(resumed.turnCount).toBe(2);
-    expect(resumed.accept(missingTurn('last'), 2_300).admission).toMatchObject({ phase: 'paused', reason: 'telemetry-unavailable' });
+    expect(resumed.accept(missingTurn('last'), 2_300).admission).toMatchObject({ phase: 'running' });
     expect(resumed.counters.unavailableTurns).toBe(3);
-    resumed.accept(missingTurn('after-pause'), 2_400);
+    resumed.accept(missingTurn('another'), 2_400);
     expect(resumed.counters.unavailableTurns).toBe(4);
   });
 

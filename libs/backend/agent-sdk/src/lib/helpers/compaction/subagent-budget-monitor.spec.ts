@@ -187,7 +187,7 @@ function makeHarness(
     records?: SubagentHandoffRecordsPort;
     index?: SubagentHandoffIndexPort;
     lookupTranscript?: typeof resolveSubagentTranscriptPath;
-    /** Model the SDK ending the agent: SubagentStop right after a message that asked or paused it. */
+    /** Model the SDK ending the agent: SubagentStop right after an advisory. */
     returnWhenAsked?: boolean;
   } = {},
 ) {
@@ -307,7 +307,7 @@ function makeHarness(
   };
 }
 
-/** A harness whose subagent returns normally as soon as it is asked or paused. */
+/** A harness whose subagent returns normally as soon as it receives an advisory. */
 function makeReturningHarness(
   record: Partial<SubagentRecord> | null = {},
   opts: Parameters<typeof makeHarness>[1] = {},
@@ -763,7 +763,7 @@ describe('SubagentBudgetMonitor', () => {
       for (const status of ['stopped', 'failed', 'completed'] as const) {
         await h.monitor.recordTaskTerminal(SESSION, 'task-1', status, 'run-1', TOOL_CALL);
       }
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       expect(h.recordStore.writeOnce).not.toHaveBeenCalled();
 
       await h.monitor.recordTaskTerminal(SESSION, 'task-1', 'completed', 'run-2', TOOL_CALL);
@@ -790,7 +790,7 @@ describe('SubagentBudgetMonitor', () => {
     expect(h.recordStore.withdraw).toHaveBeenCalledWith(TOOL_CALL, path.join(workspace, 'old.md'));
     expect(h.index.publish).not.toHaveBeenCalled();
     expect(h.registry.update).not.toHaveBeenCalled();
-    expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+    expect(h.monitor.notesGatePhase('a1')).toBe('asked');
     await h.monitor.recordTaskTerminal(SESSION, 'new-task', 'completed');
     expect(h.recordStore.writeOnce.mock.calls[1][1]).not.toBe(TOOL_CALL);
     expect(h.index.publish).toHaveBeenCalledTimes(1);
@@ -983,10 +983,10 @@ describe('SubagentBudgetMonitor handoff records', () => {
     expect(new Set(h.index.publish.mock.calls.map(([, name]) => name))).toEqual(
       new Set(files),
     );
-    // Each parent session gets its own pause notice: the gate is scoped by session.
-    // Nothing else is delivered twice: the two pause notices are all that streamed.
-    expect(h.streamed).toHaveLength(2);
-    expect(h.streamed.every((text) => text.includes('paused new work'))).toBe(true);
+    // Each parent session gets its own advisory. The final handoff is deduplicated.
+    expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(2);
+    expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
+    expect(h.streamed).toHaveLength(0);
   });
 
   describe('handoffPointer', () => {
@@ -1049,7 +1049,7 @@ describe('SubagentBudgetMonitor handoff records', () => {
   });
 });
 
-describe('cooperative budget: ask, pause and normal return', () => {
+describe('advisory budget and normal return', () => {
   let workspace: string;
   beforeEach(() => {
     workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-coop-'));
@@ -1080,7 +1080,7 @@ describe('cooperative budget: ask, pause and normal return', () => {
   });
 
   describe('thresholds', () => {
-    it.each([false, true])('pauses an unbound foreground agent before its tool result (late hook: %s)', async (late) => {
+    it.each([false, true])('advises an unbound foreground agent without denying tools (late hook: %s)', async (late) => {
       const h = makeHarness(null);
       h.monitor.recordTaskStarted(SESSION, TOOL_CALL, 'a1');
       h.registry.hasHeldUnboundStart.mockReturnValue(!late);
@@ -1089,12 +1089,14 @@ describe('cooperative budget: ask, pause and normal return', () => {
         await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
         h.registry.hasHeldUnboundStart.mockReturnValue(true);
       }
-      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toMatch(/Ptah budget monitor paused/);
-      await expect(h.monitor.checkPausedTool(SESSION, 'a1', 'Bash', {})).resolves.toMatch(/Ptah budget monitor paused/);
+      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
+      await expect(h.monitor.checkPausedTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
+      expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
       expect(h.registry.hasHeldUnboundStart).toHaveBeenCalledWith('a1', SESSION);
     });
 
-    it('asks at 85% of the handoff context and pauses at twice the limit', async () => {
+    it('advises at 85% of the handoff context and keeps tools available at twice the limit', async () => {
       const h = makeHarness();
       await h.monitor.observe(SESSION, ctx(120_000, 'c0'));
       expect(h.monitor.notesGatePhase('a1')).toBeUndefined();
@@ -1105,35 +1107,34 @@ describe('cooperative budget: ask, pause and normal return', () => {
       await h.monitor.observe(SESSION, ctx(299_999, 'c2'));
       expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       await h.monitor.observe(SESSION, ctx(300_000, 'c3'));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
-      expect(h.dispatcher.postMainThreadNotice).toHaveBeenCalledTimes(1);
-      expect(h.dispatcher.postMainThreadNotice.mock.calls[0][1]).toContain('a1');
-      expect(h.monitor.getAgentBudgetState('a1', SESSION)?.admission).toBe('paused');
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
+      expect(h.monitor.getAgentBudgetState('a1', SESSION)?.admission).toBe('asked-handoff');
     });
 
-    it('scopes a paused gate to its parent session and survives a rekey', async () => {
+    it('scopes an advisory gate to its parent session and survives a rekey', async () => {
       const h = makeHarness();
       await h.monitor.observe(SESSION, ctx(300_000, 'c0'));
-      expect(h.monitor.notesGatePhase('a1', SESSION)).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1', SESSION)).toBe('asked');
       // The same agent id under another parent session the monitor tracks never reads this gate.
       await h.monitor.observe('session-2', ctx(10, 'other-1'));
       expect(h.monitor.notesGatePhase('a1', 'session-2')).toBeUndefined();
       expect(h.monitor.hasNotesGate('a1', 'session-2')).toBe(false);
       await expect(h.monitor.checkNotesTool('session-2', 'a1', 'Bash', {})).resolves.toBeUndefined();
-      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toMatch(/Ptah budget monitor paused/);
+      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
       // Without a session, or with an id the monitor does not know (a tab id), the unique gate answers.
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
-      expect(h.monitor.notesGatePhase('a1', 'unknown-tab-id')).toBe('paused');
-      await expect(h.monitor.checkNotesTool('unknown-tab-id', 'a1', 'Bash', {})).resolves.toMatch(/Ptah budget monitor paused/);
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
+      expect(h.monitor.notesGatePhase('a1', 'unknown-tab-id')).toBe('asked');
+      await expect(h.monitor.checkNotesTool('unknown-tab-id', 'a1', 'Bash', {})).resolves.toBeUndefined();
       h.monitor.rekey(SESSION, 'session-rekeyed');
-      expect(h.monitor.notesGatePhase('a1', 'session-rekeyed')).toBe('paused');
-      expect(h.monitor.notesGatePhase('a1', SESSION)).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1', 'session-rekeyed')).toBe('asked');
+      expect(h.monitor.notesGatePhase('a1', SESSION)).toBe('asked');
       h.monitor.release('session-rekeyed');
       expect(h.monitor.hasNotesGate('a1')).toBe(false);
     });
 
-    it('announces the ask and the pause to the UI without stopping the agent', async () => {
+    it('announces one advisory to the UI and keeps the agent running', async () => {
       const h = makeHarness();
       await h.monitor.observe(SESSION, ctx(127_500, 'c1'));
       expect(h.dispatcher.announceSubagentNotice).toHaveBeenCalledTimes(1);
@@ -1141,16 +1142,11 @@ describe('cooperative budget: ask, pause and normal return', () => {
         SESSION,
         'a1',
         expect.objectContaining({ action: 'asked-handoff', reason: 'context-budget' }),
-        expect.stringContaining('asked a1 for a handoff'),
+        expect.stringContaining('advised a1 to hand off at its next milestone'),
       );
       await h.monitor.observe(SESSION, ctx(300_000, 'c3'));
-      expect(h.dispatcher.announceSubagentNotice).toHaveBeenCalledTimes(2);
-      expect(h.dispatcher.announceSubagentNotice).toHaveBeenLastCalledWith(
-        SESSION,
-        'a1',
-        expect.objectContaining({ action: 'paused' }),
-        expect.stringContaining('The execution remains live'),
-      );
+      expect(h.dispatcher.announceSubagentNotice).toHaveBeenCalledTimes(1);
+      expect(h.monitor.getAgentBudgetState('a1', SESSION)?.running).toBe(true);
     });
 
     it('keeps the agent running when the UI sink throws', async () => {
@@ -1163,30 +1159,34 @@ describe('cooperative budget: ask, pause and normal return', () => {
       expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
     });
 
-    it('asks and pauses on weighted usage (weighted = 5 x output)', async () => {
+    it('advises on weighted usage and allows work tools far beyond twice the limit', async () => {
       const h = makeHarness();
       await h.monitor.observe(SESSION, assistant({ output: 500_000 }, { id: 'w0' }));
       expect(h.monitor.notesGatePhase('a1')).toBeUndefined();
       await h.monitor.observe(SESSION, assistant({ output: 10_000 }, { id: 'w1' }));
       expect(h.monitor.notesGatePhase('a1')).toBe('asked');
-      await h.monitor.observe(SESSION, assistant({ output: 690_000 }, { id: 'w2' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
-      expect(h.dispatcher.postMainThreadNotice).toHaveBeenCalledTimes(1);
+      await h.monitor.observe(SESSION, assistant({ output: 6_000_000 }, { id: 'w2' }));
+      expect(h.monitor.getSnapshot(SESSION, TOOL_CALL)?.weightedUsed).toBeGreaterThan(10 * STOP_WEIGHTED);
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
+      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
+      await expect(h.monitor.checkPausedTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
+      expect(h.dispatcher.announceSubagentNotice).toHaveBeenCalledTimes(1);
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
     });
 
-    it('asks and pauses on raw usage when weighted usage stays low', async () => {
+    it('advises on raw usage when weighted usage stays low', async () => {
       const h = makeHarness();
       for (let i = 0; i < 25; i += 1) await h.monitor.observe(SESSION, assistant({ cacheRead: 100_000 }, { id: `r${i}` }));
       expect(h.monitor.notesGatePhase('a1')).toBeUndefined();
       await h.monitor.observe(SESSION, assistant({ cacheRead: 100_000 }, { id: 'r25' }));
       expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       for (let i = 26; i < 60; i += 1) await h.monitor.observe(SESSION, assistant({ cacheRead: 100_000 }, { id: `r${i}` }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
-      expect(h.dispatcher.postMainThreadNotice).toHaveBeenCalledTimes(1);
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
     });
 
-    it('asks and pauses on duration without stopping the agent', async () => {
+    it('advises once on duration without interrupting the agent', async () => {
       jest.useFakeTimers();
       const h = makeHarness();
       await h.monitor.observe(SESSION, ctx(10, 'd0'));
@@ -1196,62 +1196,69 @@ describe('cooperative budget: ask, pause and normal return', () => {
       expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(104 * 60_000);
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
-      const notices = h.dispatcher.postMainThreadNotice.mock.calls.map(([, text]) => text);
-      expect(notices.filter((text) => text.includes('paused new work'))).toHaveLength(1);
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
+      expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalledWith(
+        SESSION, expect.stringContaining('paused new work'),
+      );
+      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
       expect(h.monitor.hasNotesGate('a1')).toBe(true);
     });
 
-    it('asks on the first unavailable turn and pauses on the third consecutive one', async () => {
+    it('logs missing telemetry once and leaves the budget and tools alone', async () => {
       const h = makeHarness();
-      await h.monitor.observe(SESSION, assistant(null, { id: 't1' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
-      await h.monitor.observe(SESSION, assistant(null, { id: 't1' }));
-      await h.monitor.observe(SESSION, assistant(null, { id: 't2' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
-      await h.monitor.observe(SESSION, assistant(null, { id: 't3' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
-      expect(h.dispatcher.postMainThreadNotice).toHaveBeenCalledTimes(1);
+      for (const id of ['t1', 't1', 't2', 't3', 't4', 't5']) {
+        await h.monitor.observe(SESSION, assistant(null, { id }));
+      }
+      expect(h.monitor.getSnapshot(SESSION, TOOL_CALL)?.weightedUsed).toBe(0);
+      expect(h.monitor.getAgentBudgetState('a1', SESSION)?.admission).toBe('running');
+      expect(h.monitor.notesGatePhase('a1')).toBeUndefined();
+      expect(h.dispatcher.postSubagentNotice).not.toHaveBeenCalled();
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
+      await expect(h.monitor.checkNotesTool(SESSION, 'a1', 'Bash', {})).resolves.toBeUndefined();
+      const warnings = h.logger.warn.mock.calls.filter(([message]) => String(message).includes('usage telemetry unavailable'));
+      expect(warnings).toEqual([[
+        expect.stringContaining('This request is not counted toward the token budget.'),
+        { sessionId: SESSION, toolCallId: TOOL_CALL },
+      ]]);
     });
 
-    it('counts interleaved missing blocks by request id and clears the streak on valid usage', async () => {
+    it('counts reported usage once among interleaved missing blocks for the same requests', async () => {
       const h = makeHarness();
       for (const id of ['A', 'B', 'A']) await h.monitor.observe(SESSION, assistant(null, { id }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       await h.monitor.observe(SESSION, assistant({ input: 1_000 }, { id: 'B' }));
-      for (const id of ['B', 'C', 'D', 'C']) await h.monitor.observe(SESSION, assistant(null, { id }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
-      await h.monitor.observe(SESSION, assistant(null, { id: 'E' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
-      expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
+      for (const id of ['B', 'C', 'D', 'C', 'E']) await h.monitor.observe(SESSION, assistant(null, { id }));
+      expect(h.monitor.getSnapshot(SESSION, TOOL_CALL)?.weightedUsed).toBe(1_000);
+      expect(h.monitor.notesGatePhase('a1')).toBeUndefined();
+      expect(h.dispatcher.postSubagentNotice).not.toHaveBeenCalled();
     });
 
-    it('keeps later requests unresolved when usage arrives late for an earlier request', async () => {
+    it('counts usage arriving late without issuing an advisory for later missing requests', async () => {
       const h = makeHarness();
       for (const id of ['A', 'B']) await h.monitor.observe(SESSION, assistant(null, { id }));
       await h.monitor.observe(SESSION, assistant({ input: 1_000 }, { id: 'A' }));
-      await h.monitor.observe(SESSION, assistant(null, { id: 'C' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
-      await h.monitor.observe(SESSION, assistant(null, { id: 'D' }));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+      for (const id of ['C', 'D']) await h.monitor.observe(SESSION, assistant(null, { id }));
+      expect(h.monitor.getSnapshot(SESSION, TOOL_CALL)?.weightedUsed).toBe(1_000);
+      expect(h.monitor.notesGatePhase('a1')).toBeUndefined();
+      expect(h.dispatcher.postSubagentNotice).not.toHaveBeenCalled();
     });
 
-    it('a jump across both thresholds posts one ask and one parent pause notice', async () => {
+    it('a jump beyond twice the limit posts one advisory', async () => {
       const h = makeHarness();
       await h.monitor.observe(SESSION, ctx(310_000, 'j1'));
       await h.monitor.observe(SESSION, ctx(320_000, 'j2'));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       expect(h.dispatcher.postSubagentNotice).toHaveBeenCalledTimes(1);
-      expect(h.dispatcher.postMainThreadNotice).toHaveBeenCalledTimes(1);
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
     });
 
-    it('a paused agent stays paused when the settings later grow', async () => {
+    it('an advisory stays latched when the settings later grow', async () => {
       const h = makeHarness();
       await h.monitor.observe(SESSION, ctx(300_000, 'l1'));
       h.config.getAgentBudgetSettings.mockReturnValue(settings(1_000_000));
       await h.monitor.observe(SESSION, ctx(1_000, 'l2'));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
-      expect(h.dispatcher.postMainThreadNotice).toHaveBeenCalledTimes(1);
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
+      expect(h.dispatcher.postMainThreadNotice).not.toHaveBeenCalled();
     });
   });
 
@@ -1281,26 +1288,26 @@ describe('cooperative budget: ask, pause and normal return', () => {
       expect(gate.notesReady(key)).toBe(true);
     });
 
-    it('reports a single target as asked, paused, finalizing, then settled', async () => {
+    it('allows a target to resume after its advisory handoff has settled', async () => {
       const h = makeHarness({}, { workspace });
       await launched(h);
-      h.monitor.recordTaskStarted(SESSION, TOOL_CALL, 'task-1');
+      h.monitor.recordTaskStarted(SESSION, TOOL_CALL, 'task-1', undefined, 'run-1');
       const budgetState = () => {
-        const state = h.monitor.getAgentBudgetState('a1', SESSION);
+        const state = h.monitor.getAgentBudgetState(TOOL_CALL, SESSION);
         if (!state) throw new Error('Expected budget state for a1');
         return state;
       };
       await h.monitor.observe(SESSION, ctx(130_000, 'asked'));
       expect(budgetState().lifecycle).toBe('asked');
       expect(buildBudgetResumeRefusal(budgetState())).toBeNull();
-      await h.monitor.observe(SESSION, ctx(310_000, 'paused'));
+      await h.monitor.observe(SESSION, ctx(310_000, 'over-limit'));
       await h.monitor.observe(SESSION, ctx(1_000, 'later'));
-      expect(budgetState().lifecycle).toBe('paused');
-      expect(buildBudgetResumeRefusal(budgetState())).toContain('context reached 310000 of 150000 tokens');
+      expect(budgetState().lifecycle).toBe('asked');
+      expect(buildBudgetResumeRefusal(budgetState())).toBeNull();
 
       let finishWrite: (value: HandoffRecordWrite) => void = () => undefined;
       h.recordStore.writeOnce.mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }));
-      const finishing = h.monitor.recordTaskTerminal(SESSION, 'task-1', 'completed');
+      const finishing = h.monitor.recordTaskTerminal(SESSION, 'task-1', 'completed', 'run-1');
       await waitUntil(() => h.recordStore.writeOnce.mock.calls.length === 1);
       expect(budgetState().lifecycle).toBe('finalizing');
       expect(buildBudgetResumeRefusal(budgetState())).toContain('is returning its handoff');
@@ -1309,7 +1316,15 @@ describe('cooperative budget: ask, pause and normal return', () => {
       await finishing;
 
       expect(budgetState()).toMatchObject({ lifecycle: 'settled', recordPath, stopped: true });
-      expect(buildBudgetResumeRefusal(budgetState())).toContain(`handoff record: ${recordPath}`);
+      expect(buildBudgetResumeRefusal(budgetState())).toBeNull();
+
+      h.monitor.recordTaskStarted(SESSION, undefined, 'task-1', undefined, 'run-2');
+      expect(budgetState()).toMatchObject({ lifecycle: 'running', stopped: false });
+      expect(h.monitor.getSnapshot(SESSION, TOOL_CALL)?.contextTokens).toBe(0);
+      await h.monitor.recordTaskTerminal(SESSION, 'task-1', 'failed', 'run-1', TOOL_CALL);
+      expect(buildBudgetResumeRefusal(budgetState())).toBeNull();
+      await h.monitor.observe(SESSION, ctx(130_000, 'resumed'));
+      expect(budgetState().lifecycle).toBe('asked');
     });
 
     it('parallel returns finish once: one record, one push, normal-return wording', async () => {
@@ -1449,31 +1464,31 @@ describe('cooperative budget: ask, pause and normal return', () => {
     });
   });
 
-  describe('gate rights at pause', () => {
+  describe('tool access after an advisory', () => {
     it.each([
       ['Explore', 'Explore'],
       ['an empty type', ''],
       ['a missing type', undefined],
-    ])('a read-only role (%s) keeps Read, Grep and Glob and gets no notes path', async (_label, agentType) => {
+    ])('a read-only role (%s) gets a report advisory without budget tool denials', async (_label, agentType) => {
       const h = makeHarness({ agentType }, { workspace });
       await h.monitor.observe(SESSION, ctx(300_000, 'ro'));
-      expect(h.monitor.notesGatePhase('a1')).toBe('paused');
+      expect(h.monitor.notesGatePhase('a1')).toBe('asked');
       for (const tool of ['Read', 'Grep', 'Glob']) {
         expect(await h.monitor.checkNotesTool(SESSION, 'a1', tool, {})).toBeUndefined();
       }
       for (const tool of ['Write', 'Edit', 'Bash']) {
-        expect(await h.monitor.checkNotesTool(SESSION, 'a1', tool, { file_path: notesPath() })).toEqual(expect.any(String));
+        expect(await h.monitor.checkNotesTool(SESSION, 'a1', tool, { file_path: notesPath() })).toBeUndefined();
       }
       expect(h.dispatcher.postSubagentNotice.mock.calls[0][1]).not.toContain('subagent-handoffs');
     });
 
-    it('a writable role may touch only the notes path', async () => {
+    it('a writable role gets a notes advisory and can continue work', async () => {
       const h = makeHarness({ agentType: 'general-purpose' }, { workspace });
       await h.monitor.observe(SESSION, ctx(300_000, 'rw'));
       expect(h.dispatcher.postSubagentNotice.mock.calls[0][1]).toContain(notesPath());
       expect(await h.monitor.checkNotesTool(SESSION, 'a1', 'Write', { file_path: notesPath() })).toBeUndefined();
-      expect(await h.monitor.checkNotesTool(SESSION, 'a1', 'Write', { file_path: path.join(workspace, 'src', 'x.ts') })).toEqual(expect.any(String));
-      expect(await h.monitor.checkPausedTool(SESSION, 'a1', 'Bash', { command: 'ls' })).toEqual(expect.any(String));
+      expect(await h.monitor.checkNotesTool(SESSION, 'a1', 'Write', { file_path: path.join(workspace, 'src', 'x.ts') })).toBeUndefined();
+      expect(await h.monitor.checkPausedTool(SESSION, 'a1', 'Bash', { command: 'ls' })).toBeUndefined();
       expect(h.monitor.takeInterruptedHandoff()).toBeUndefined();
     });
   });
@@ -1534,8 +1549,6 @@ describe('adviseSubagentResume', () => {
   it.each<[string, Partial<SubagentResumeAdviceInput>]>([
     ['stopped', { stopped: true }],
     ['cold', { cacheState: 'cold' }],
-    ['context at the handoff size', { contextTokens: HANDOFF_TOKENS }],
-    ['budget reached', { budgetReached: true }],
   ])('is fresh when %s', (_label, change) => {
     expect(adviseSubagentResume({ ...warm, ...change })).toBe('fresh');
   });
@@ -1545,5 +1558,10 @@ describe('adviseSubagentResume', () => {
     expect(adviseSubagentResume({ ...warm, contextTokens: undefined })).toBe(
       'resume',
     );
+  });
+
+  it('is resume for a warm agent at its context or weighted budget', () => {
+    expect(adviseSubagentResume({ ...warm, contextTokens: HANDOFF_TOKENS })).toBe('resume');
+    expect(adviseSubagentResume({ ...warm, budgetReached: true })).toBe('resume');
   });
 });

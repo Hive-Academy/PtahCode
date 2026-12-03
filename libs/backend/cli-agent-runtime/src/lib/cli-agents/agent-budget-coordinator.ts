@@ -18,10 +18,8 @@ export function turnCountOf(record: AgentBudgetRecord): number {
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
- * Lifetime accounting for one CLI session, including resumed turns. It never stops a lane:
- * each change returns the admission assessment (ask at the threshold, pause at twice it) and
- * the caller decides what to send. The stored snapshot keeps `stopped: false` so accounting
- * continues after a pause.
+ * Lifetime accounting for one CLI session, including resumed turns. Each change returns
+ * an advisory assessment and the ledger continues accounting across threshold crossings.
  */
 export class AgentBudgetCoordinator {
   private snapshot: AgentBudgetSnapshot;
@@ -45,20 +43,32 @@ export class AgentBudgetCoordinator {
   get turnCount(): number { return this._turnCount; }
   get counters(): AgentBudgetSnapshot { return this.snapshot; }
 
-  /** Current ask/pause phase of the lifetime ledger and the elapsed runtime. */
+  /** Current advisory assessment of the lifetime ledger and elapsed runtime. */
   admission(nowMs = Date.now()): AgentAdmissionAssessment {
     return this.policy.assessAdmission(this.snapshot, Math.max(0, nowMs - this.startedAtMs));
   }
 
+  /** Assess the duration deadline independently of any earlier token advisory. */
+  durationAdmission(nowMs = Date.now(), startedAtMs = this.startedAtMs): AgentAdmissionAssessment {
+    return this.policy.assessAdmission(initialAgentBudgetSnapshot, Math.max(0, nowMs - startedAtMs));
+  }
+
+  /** Assess the prior ledger before merging usage from this run. */
+  resumedAdmissions(record: AgentBudgetRecord, nowMs: number): AgentAdmissionAssessment[] {
+    return [
+      this.policy.assessAdmission({ ...initialAgentBudgetSnapshot, weightedTokens: record.weightedTokens }, 0),
+      this.durationAdmission(nowMs, record.startedAtMs),
+    ];
+  }
+
   /**
-   * Milliseconds until the next duration ask or pause point, or undefined once the runtime is
-   * past the pause point. Bounded to the longest delay a timer accepts.
+   * Milliseconds until the duration advisory, or undefined at or beyond its threshold.
+   * Bounded to the longest delay a timer accepts.
    */
   nextAdmissionDeadlineMs(nowMs = Date.now()): number | undefined {
-    const { askAt, pauseAt } = agentBudgetAdmissionLimits(this.settings).duration;
+    const { askAt } = agentBudgetAdmissionLimits(this.settings).duration;
     const elapsed = Math.max(0, nowMs - this.startedAtMs);
-    const next = elapsed < askAt ? askAt : elapsed < pauseAt ? pauseAt : undefined;
-    return next === undefined ? undefined : Math.min(next - elapsed, MAX_TIMER_MS);
+    return elapsed < askAt ? Math.min(askAt - elapsed, MAX_TIMER_MS) : undefined;
   }
 
   updateSettings(settings: AgentBudgetSettings, nowMs = Date.now()): AgentAdmissionAssessment {

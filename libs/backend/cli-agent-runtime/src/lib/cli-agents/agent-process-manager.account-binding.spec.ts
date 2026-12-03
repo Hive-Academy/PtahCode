@@ -352,7 +352,8 @@ describe('AgentProcessManager account reference lifecycle', () => {
     expect(laneAccountFields(manager.findAgentInfo(manager.listTrackedAgents()[0].agentId)!)).toEqual(reference);
   });
 
-  it('starts an over-ceiling fresh handoff on the original named account with selection omitted', async () => {
+  // The budget is advisory: an over-budget ledger never forces a fresh session on resume.
+  it('resumes an over-budget lane on the original named account with selection omitted', async () => {
     const registry = port();
     const { manager, adapter } = harness(registry);
     manager.restoreAgents([ref({
@@ -365,11 +366,10 @@ describe('AgentProcessManager account reference lifecycle', () => {
 
     const result = await manager.spawn({ cli: CLAUDE, task: 'next', resumeSessionId: 'sdk-session', timeout: 0 });
 
-    expect(result.resumeDecision?.decision).toBe('fresh');
+    expect(result.resumeDecision?.decision).toBe('resumed');
     expect(registry.validateResume).toHaveBeenCalledWith(reference);
     expect(adapter.runSdk).toHaveBeenCalledWith(expect.objectContaining({
-      resumeSessionId: undefined,
-      accountAdmission: expect.objectContaining({ selection: { kind: 'named', profileId: binding.profileId } }),
+      resumeSessionId: 'sdk-session',
     }));
   });
 

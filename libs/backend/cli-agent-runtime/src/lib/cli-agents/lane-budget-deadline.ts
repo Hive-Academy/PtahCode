@@ -19,10 +19,9 @@ export function createLaneBudget(settings: AgentBudgetSettings, startedAt: strin
 }
 
 /**
- * Arm one timer at the lane's next duration ask or pause point (measured from its original
- * start). When it fires for the current running lane, `onDeadline` re-assesses admission and
- * the timer re-arms for the following point. Re-arming clears the prior timer, so a settings
- * change can call it again. No timer is armed once the lane is past the pause point.
+ * Arm one timer at the lane's duration advisory threshold, measured from its original
+ * start. Re-arming clears the prior timer. The callback re-assesses the current running
+ * lane and the timer only re-arms if the threshold is still in the future.
  */
 export function armLaneBudgetDeadline(tracked: TrackedAgent, isCurrent: () => boolean, onDeadline: () => void): void {
   if (!tracked.budget) return;

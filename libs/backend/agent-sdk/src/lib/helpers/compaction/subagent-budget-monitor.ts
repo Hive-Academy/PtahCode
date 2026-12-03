@@ -1,5 +1,5 @@
 /**
- * SubagentBudgetMonitor — hands a Task subagent off before it grows too large
+ * SubagentBudgetMonitor — advises a Task subagent when it reaches a budget threshold
  * (TASK_2026_597 A5, component 19; addendum component 10 parts 10.1 and 10.2).
  *
  * Fed with the subagent assistant messages the parent stream forwards (each
@@ -10,16 +10,10 @@
  * - `weightedUsed`: the running total evaluated by the shared AgentBudgetPolicy,
  *   including its raw-token floor and catalog pricing when available.
  *
- * Cooperative admission, latched per subagent and moving only forward
- * (`running` -> `asked-handoff` -> `paused`), decided by
- * `AgentBudgetPolicy.assessAdmission` after each counted request, on a missing
- * telemetry turn, and from the duration timer:
- *
- * - `asked-handoff`: the subagent is asked once, on its own next tool result
- *   (`SubagentNoticeQueue`, keyed by the SDK agent id of its registry record),
- *   to write its handoff notes (writable role) or return its report (read-only
- *   role), and then to return normally.
- * - `paused`: the notes gate denies new work tools and the parent gets one notice.
+ * The admission policy advises a handoff once per subagent after a request
+ * or at the duration threshold. The advice arrives on the next tool result
+ * (`SubagentNoticeQueue`, keyed by the SDK agent id). It asks the agent to
+ * finish its task or milestone before returning with notes or a report.
  *
  * A successful Agent result paired with its stop hook, or a completed SDK task
  * notification, confirms normal return and allows the monitor to publish the handoff.
@@ -43,7 +37,6 @@ import {
   AgentBudgetPolicy,
   formatBudgetAskReadOnly,
   formatBudgetAskWritable,
-  formatBudgetPauseNotice,
   formatBudgetAskNotice,
   formatHandoffNormalReturn,
   formatHandoffNotesDelay,
@@ -148,7 +141,7 @@ export interface AgentBudgetState {
   readonly stopped: boolean;
   readonly stopReason?: StopReason;
   readonly recordPath?: string;
-  /** Latched admission phase of a live agent; `paused` never reads as `stopped`. */
+  /** Latched admission phase of a live agent. */
   readonly admission?: AgentAdmissionPhase;
   readonly lifecycle?: 'running' | 'asked' | 'paused' | 'finalizing' | 'settled' | 'stopped';
   readonly pauseNotice?: AgentActionNotice;
@@ -168,7 +161,6 @@ const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set(['Agent', 'Task']);
  * and `task_started` is treated as read-only too: recovery never adds write rights.
  */
 const READ_ONLY_AGENT_TYPES: ReadonlySet<string> = new Set(['explore', 'plan', 'web-fetch']);
-const ADMISSION_RANK: Readonly<Record<AgentAdmissionPhase, number>> = { running: 0, 'asked-handoff': 1, paused: 2 };
 /** Longest delay `setTimeout` accepts. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 /** Prompt characters the handoff restates; the full prompt is in the transcript. */
@@ -414,11 +406,10 @@ interface SubagentState extends SubagentContextState {
   sdkOutcome?: AgentBudgetState['sdkOutcome'];
   stopState: 'none' | 'pending' | 'stopped';
   /** Latched admission phase; only moves forward. */
-  admission: AgentAdmissionPhase;
-  /** The assessments that moved the phase (`asked` is also set on a jump to `paused`). */
-  admissionReasons: { asked?: AgentAdmissionAssessment; paused?: AgentAdmissionAssessment };
-  /** Highest phase already enacted (gate entered, notices posted). */
-  admissionEnacted: AgentAdmissionPhase;
+  admission: 'running' | 'asked-handoff';
+  /** The assessment that triggered the advisory. */
+  admissionAssessment?: AgentAdmissionAssessment;
+  admissionEnacted: boolean;
   admissionDeferredLogged: boolean;
   /** API message id of the request whose record write last failed; its other blocks do not retry. */
   failedAttemptMessageId?: string;
@@ -628,13 +619,9 @@ export class SubagentBudgetMonitor {
     const policy = new AgentBudgetPolicy(settings);
     if (!usage) {
       trackSubagentRequest(state, invocationKey(toolCallId, state), asObject(msg['message'])?.['id']);
-      if (state.admission === 'paused') {
-        this.enactAdmission(session, toolCallId, state);
-        return;
-      }
       if (!state.telemetryUnavailableLogged) {
         state.telemetryUnavailableLogged = true;
-        this.logger.warn('[SubagentBudgetMonitor] Subagent turn telemetry unavailable; asking for a handoff', { sessionId, toolCallId });
+        this.logger.warn('[SubagentBudgetMonitor] Subagent usage telemetry unavailable. This request is not counted toward the token budget.', { sessionId, toolCallId });
       }
       this.applyAdmission(session, toolCallId, state, policy);
       return;
@@ -645,10 +632,7 @@ export class SubagentBudgetMonitor {
   }
 
   /**
-   * Latch the admission phase from the shared policy. It only moves forward; a
-   * jump from `running` to `paused` records both transitions. The effect (gate,
-   * notices) is enacted by {@link enactAdmission} once the agent id is known.
-   * Nothing here ends the subagent.
+   * Latch the advisory from the shared policy. Enact it once the agent id is known.
    */
   private applyAdmission(
     session: SessionState,
@@ -658,7 +642,7 @@ export class SubagentBudgetMonitor {
   ): void {
     if (isFinalized(state)) return;
     const assessment = policy.assessAdmission(
-      { ...state.policySnapshot, unavailableTurns: state.requestOrder.size - state.lastResolvedRequest },
+      state.policySnapshot,
       Date.now() - state.startedAt,
       state.contextTokens,
     );
@@ -672,9 +656,10 @@ export class SubagentBudgetMonitor {
     state: SubagentState,
     assessment: AgentAdmissionAssessment,
   ): void {
-    if (ADMISSION_RANK[assessment.phase] <= ADMISSION_RANK[state.admission]) return;
-    if (state.admission === 'running') state.admissionReasons.asked = assessment;
-    if (assessment.phase === 'paused') state.admissionReasons.paused = assessment;
+    if (state.admission !== 'running' || assessment.phase !== 'asked-handoff') return;
+    state.admissionAssessment = assessment;
+    if (state.deadlineTimer) clearTimeout(state.deadlineTimer);
+    state.deadlineTimer = undefined;
     this.logger.info('[SubagentBudgetMonitor] Subagent admission phase changed', {
       sessionId: session.sessionId,
       toolCallId,
@@ -694,14 +679,12 @@ export class SubagentBudgetMonitor {
   }
 
   /**
-   * Apply the latched phase once the SDK agent id of the registry record is known:
-   * enter the notes gate and ask for the handoff, then (when paused) pause the gate and
-   * queue one parent notice. A jump to `paused` asks first, so the agent sees one
-   * instruction. Without the agent id this is retried on the next message and on
-   * {@link recordTaskStarted}.
+   * Enter the notes gate and post the advisory once the SDK agent id is known.
+   * Without the id this is retried on the next message and on {@link recordTaskStarted}.
    */
   private enactAdmission(session: SessionState, toolCallId: string, state: SubagentState): void {
-    if (isFinalized(state) || ADMISSION_RANK[state.admissionEnacted] >= ADMISSION_RANK[state.admission]) return;
+    const asked = state.admissionAssessment;
+    if (isFinalized(state) || state.admissionEnacted || !asked) return;
     const { record } = this.resolveRegistryRecord(session, toolCallId);
     const taskId = session.startedTasks.get(toolCallId)?.taskId;
     const agentId = record?.agentId ??
@@ -715,24 +698,9 @@ export class SubagentBudgetMonitor {
       }
       return;
     }
-    const asked = state.admissionReasons.asked;
     const nextStep = this.enterAdmissionGate(session, toolCallId, state, agentId);
-    if (state.admissionEnacted === 'running' && asked) {
-      this.postAsk(session, toolCallId, state, agentId, asked, nextStep);
-      state.admissionEnacted = 'asked-handoff';
-    }
-    const paused = state.admissionReasons.paused;
-    if (state.admission === 'paused' && paused) {
-      const notice = admissionNotice('paused', paused, nextStep);
-      if (this.notesGate.pause(scopedAgentKey(session.sessionId, agentId), notice)) {
-        this.dispatcher.postMainThreadNotice(session.sessionId, redactBudgetSecrets(formatBudgetPauseNotice(notice, agentId)));
-        this.announce(session.sessionId, agentId, notice, redactBudgetSecrets(formatBudgetPauseNotice(notice, agentId)));
-        this.logger.info('[SubagentBudgetMonitor] Subagent paused; new tool calls are denied until it returns', {
-          sessionId: session.sessionId, toolCallId, reason: paused.reason,
-        });
-      }
-      state.admissionEnacted = 'paused';
-    }
+    this.postAsk(session, toolCallId, state, agentId, asked, nextStep);
+    state.admissionEnacted = true;
   }
 
   /** Enter the notes gate (idempotent) and return the next step the agent is asked to take. */
@@ -776,7 +744,7 @@ export class SubagentBudgetMonitor {
     asked: AgentAdmissionAssessment,
     nextStep: AgentActionNotice['nextStep'],
   ): void {
-    const notice = admissionNotice('asked-handoff', asked, nextStep);
+    const notice = admissionNotice(asked, nextStep);
     const text = nextStep === 'write-notes-and-return' && state.handoffPaths
       ? formatBudgetAskWritable(notice, state.handoffPaths.notes)
       : formatBudgetAskReadOnly(notice);
@@ -788,8 +756,8 @@ export class SubagentBudgetMonitor {
   }
 
   /**
-   * The paused phase denies new work tools for the admitted agent only; an absent
-   * agent id is the parent. Never stops anything: the agent returns on its own.
+   * Check successor launches and reconcile deferred advisories for the scoped agent.
+   * The advisory enters the notes gate in its permissive asked phase.
    */
   async checkNotesTool(
     sessionId: string | undefined,
@@ -1269,19 +1237,17 @@ export class SubagentBudgetMonitor {
         const { record } = this.resolveRegistryRecord(session, toolCallId);
         if (toolCallId !== agentId && session.startedTasks.get(toolCallId)?.taskId !== agentId && record?.taskId !== agentId && state.stoppedTaskId !== agentId && state.stoppedAgentId !== agentId && state.stoppedTeammateName !== agentId && state.warnedAgentId !== agentId && record?.agentId !== agentId && !(state.stopState === 'none' && (record?.teammateName === agentId || session.tasks.get(toolCallId)?.name === agentId))) continue;
         const lifecycle = budgetLifecycle(state);
-        const paused = state.admissionReasons.paused;
         const match: AgentBudgetState = {
           contextTokens: state.lastMessageId === undefined ? null : state.contextTokens,
           handoffTokens: this.contextLimits.settings(this.config.getAgentBudgetSettings(), state).handoffContextTokens,
           warningRatio: this.config.getAgentBudgetSettings().warnRatio,
           warned: state.policySnapshot.warned || state.warnedAgentId !== undefined,
-          running: lifecycle === 'running' || lifecycle === 'asked' || lifecycle === 'paused',
+          running: lifecycle === 'running' || lifecycle === 'asked',
           stopState: lifecycle === 'finalizing' ? 'pending' : state.stopState,
           ...(state.sdkOutcome ? { sdkOutcome: state.sdkOutcome } : {}),
           stopped: state.stopState !== 'none' || state.stopFired || lifecycle === 'finalizing',
           lifecycle,
           admission: state.admission,
-          ...(paused ? { pauseNotice: admissionNotice('paused', paused, 'review-live-agent') } : {}),
           ...(state.stopReason ? { stopReason: state.stopReason } : {}),
           ...(state.stoppedRecordPath ? { recordPath: state.stoppedRecordPath } : {}),
         };
@@ -1532,8 +1498,7 @@ export class SubagentBudgetMonitor {
         stopInFlight: false,
         stopState: 'none',
         admission: 'running',
-        admissionReasons: {},
-        admissionEnacted: 'running',
+        admissionEnacted: false,
         admissionDeferredLogged: false,
         recordFailures: 0,
         recordGaveUp: false,
@@ -1548,20 +1513,18 @@ export class SubagentBudgetMonitor {
   }
 
   /**
-   * Arm the duration timer of one subagent: it asks for a handoff at warnRatio of
-   * maxDurationMin and pauses at twice that, counted from the original start (across
-   * resumes). The timer only latches admission; nothing is stopped. It is cleared once
-   * the subagent is finalized or released, and re-armed on a live settings change.
+   * Arm the duration advisory at warnRatio of maxDurationMin, counted from the
+   * original start across resumes. Clear the timer after an advisory or when
+   * the subagent is finalized or released.
    */
   private armDeadline(session: SessionState, toolCallId: string, state: SubagentState, liveSettings?: AgentBudgetSettings): void {
     if (state.deadlineTimer) clearTimeout(state.deadlineTimer);
     state.deadlineTimer = undefined;
-    if (isFinalized(state) || state.admission === 'paused') return;
+    if (isFinalized(state) || state.admission !== 'running') return;
     const settings = liveSettings ?? this.config.getAgentBudgetSettings();
-    const { askAt, pauseAt } = new AgentBudgetPolicy(settings).admissionLimits().duration;
+    const { askAt } = new AgentBudgetPolicy(settings).admissionLimits().duration;
     const elapsed = Date.now() - state.startedAt;
-    const nextAt = state.admission === 'running' ? askAt : pauseAt;
-    const delay = Math.max(1, Math.min(nextAt - elapsed, MAX_TIMER_DELAY_MS));
+    const delay = Math.max(1, Math.min(askAt - elapsed, MAX_TIMER_DELAY_MS));
     state.deadlineTimer = setTimeout(() => {
       state.deadlineTimer = undefined;
       const live = this.liveSession(session);
@@ -1973,13 +1936,12 @@ function trackSpawn(session: SessionState, toolUseId: string): void {
 
 /** The trusted notice for one admission transition; copy comes from the shared builders. */
 function admissionNotice(
-  action: 'asked-handoff' | 'paused',
   assessment: AgentAdmissionAssessment,
   nextStep: AgentActionNotice['nextStep'],
 ): AgentActionNotice {
   return {
     actor: 'ptah-budget',
-    action,
+    action: 'asked-handoff',
     reason: assessment.reason ?? 'weighted-budget',
     nextStep,
     ...(assessment.measured !== undefined ? { measured: assessment.measured } : {}),
