@@ -212,6 +212,11 @@ function expectExactRates(metrics: Record<string, number | null>): void {
 }
 
 describe('snapshot audits (synthetic SQLite)', () => {
+  // Each test migrates a fresh database through every product migration in
+  // beforeEach, and some migrate a second one in the test body. On a loaded
+  // CI runner that exceeds Jest's 5 s default (TASK_2026_2391 CI).
+  jest.setTimeout(30_000);
+
   let root: string;
   let home: string;
   let file: string;

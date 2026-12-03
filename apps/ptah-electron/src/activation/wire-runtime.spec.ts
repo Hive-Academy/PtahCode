@@ -275,6 +275,7 @@ function buildTestContainer(): DependencyContainer {
     useValue: {
       start: jest.fn(),
       stop: jest.fn(),
+      setCaptureHoldCheck: jest.fn(),
       curate: jest.fn().mockResolvedValue({
         outcome: 'ran',
         success: true,
