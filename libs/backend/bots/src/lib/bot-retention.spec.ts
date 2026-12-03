@@ -113,6 +113,61 @@ function application(
     },
   });
 }
+/**
+ * A memory owner over a stand-in table on the bot repository's connection, so
+ * its purge shares the real tombstone transaction.
+ */
+function memoryOwner(
+  raw: DatabaseSync,
+  options: {
+    supported?: boolean;
+    history?: number;
+    beforeReturn?: (botId: string) => void;
+  } = {},
+) {
+  raw.exec(
+    'CREATE TABLE IF NOT EXISTS fake_memory (id INTEGER PRIMARY KEY, owner TEXT)',
+  );
+  const afterCommit = jest.fn();
+  const participant: BotRetentionParticipant = {
+    ownsMemory: true,
+    inspect: (bot) => ({
+      memory: Number(
+        (
+          raw
+            .prepare('SELECT COUNT(*) AS n FROM fake_memory WHERE owner = ?')
+            .get(bot.id) as { n: number }
+        ).n,
+      ),
+      history: options.history ?? 0,
+      activeWork: false,
+      supported: options.supported ?? true,
+    }),
+    applyInTransaction: (botId, retention) => {
+      if (retention.memory === 'keep') return { memoryRemoved: 0 };
+      const memoryRemoved = Number(
+        raw.prepare('DELETE FROM fake_memory WHERE owner = ?').run(botId)
+          .changes,
+      );
+      options.beforeReturn?.(botId);
+      return { memoryRemoved, afterCommit };
+    },
+  };
+  return { participant, afterCommit };
+}
+function emptyOwnership() {
+  return { memory: 0, history: 0, activeWork: false, supported: true };
+}
+function emptyParticipant(): BotRetentionParticipant {
+  return { inspect: emptyOwnership };
+}
+function seedMemory(raw: DatabaseSync, owner: string | null, count: number) {
+  for (let i = 0; i < count; i++)
+    raw.prepare('INSERT INTO fake_memory (owner) VALUES (?)').run(owner);
+}
+function memoryRows(raw: DatabaseSync) {
+  return raw.prepare('SELECT id, owner FROM fake_memory ORDER BY id').all();
+}
 function threeRevisions(
   repo: SqliteBotRepository,
   first: BotDefinition = definition(),
@@ -176,17 +231,29 @@ describe('bot retention with real SQLite snapshots', () => {
         activeWork: false,
         supported: true,
       }));
-      const service = application(store.repo, [{ inspect }]);
+      const owner = memoryOwner(store.raw);
+      seedMemory(store.raw, bot.id, 2);
+      seedMemory(store.raw, unrelated.id, 1);
+      seedMemory(store.raw, null, 1);
+      const service = application(store.repo, [{ inspect }, owner.participant]);
       const result = await service.delete(
         { id: bot.id, expectedRevision: 3, retention },
         root,
       );
+      const purged = retention.memory === 'purge';
       expect(result).toMatchObject({
         tombstoned: true,
         retention,
-        removed: { memory: 0, history: retention.history === 'keep' ? 0 : 3 },
+        removed: {
+          memory: purged ? 2 : 0,
+          history: retention.history === 'keep' ? 0 : 3,
+        },
       });
       expect(inspect).toHaveBeenCalledWith(bot);
+      expect(owner.afterCommit).toHaveBeenCalledTimes(purged ? 1 : 0);
+      expect(memoryRows(store.raw).map((row) => row['owner'])).toEqual(
+        purged ? [unrelated.id, null] : [bot.id, bot.id, unrelated.id, null],
+      );
       const retained = store.raw
         .prepare(
           'SELECT definition_json FROM bot_revisions WHERE bot_id = ? ORDER BY revision',
@@ -271,6 +338,7 @@ describe('bot retention with real SQLite snapshots', () => {
       const remove = jest.spyOn(store.repo, 'delete');
       const service = application(store.repo, [
         { inspect: () => ({ ...ownership, activeWork: false }) },
+        memoryOwner(store.raw).participant,
       ]);
       await expect(
         service.delete(
@@ -287,6 +355,147 @@ describe('bot retention with real SQLite snapshots', () => {
       expect(store.repo.get(bot.id, scope)?.definition).toEqual(bot);
     },
   );
+
+  it.each<[string, (raw: DatabaseSync) => BotRetentionParticipant[]]>([
+    ['no participant', () => []],
+    ['only a non-memory participant', () => [emptyParticipant()]],
+    [
+      'an unsupported memory owner (availability gate incomplete)',
+      (raw) => [memoryOwner(raw, { supported: false }).participant],
+    ],
+    [
+      'a memory owner reporting history',
+      (raw) => [memoryOwner(raw, { history: 1 }).participant],
+    ],
+    [
+      'a memory owner without an in-transaction step',
+      () => [{ ownsMemory: true, inspect: () => emptyOwnership() }],
+    ],
+    [
+      'two supported memory owners',
+      (raw) => [memoryOwner(raw).participant, memoryOwner(raw).participant],
+    ],
+    [
+      'a supported and an unsupported memory owner',
+      (raw) => [
+        memoryOwner(raw).participant,
+        memoryOwner(raw, { supported: false }).participant,
+      ],
+    ],
+  ])(
+    'refuses BOT_RETENTION_UNAVAILABLE with %s before any deletion',
+    async (_label, participants) => {
+      const bot = threeRevisions(store.repo);
+      const before = store.raw.prepare('SELECT * FROM bots').all();
+      const remove = jest.spyOn(store.repo, 'delete');
+      const service = application(store.repo, participants(store.raw));
+      for (const memory of ['keep', 'purge'] as const)
+        await expect(
+          service.delete(
+            {
+              id: bot.id,
+              expectedRevision: 3,
+              retention: { memory, history: 'keep' },
+            },
+            root,
+          ),
+        ).rejects.toMatchObject({ code: 'BOT_RETENTION_UNAVAILABLE' });
+      expect(remove).not.toHaveBeenCalled();
+      expect(store.raw.prepare('SELECT * FROM bots').all()).toEqual(before);
+    },
+  );
+
+  it('rolls back the tombstone and every purge when the hook throws after its first delete', async () => {
+    const bot = threeRevisions(store.repo);
+    const owner = memoryOwner(store.raw, {
+      beforeReturn: () => {
+        throw new Error('vec trigger failed');
+      },
+    });
+    seedMemory(store.raw, bot.id, 2);
+    seedMemory(store.raw, null, 1);
+    const bots = store.raw.prepare('SELECT * FROM bots').all();
+    const rows = memoryRows(store.raw);
+    const revisions = snapshots(store.repo, bot.id);
+    await expect(
+      application(store.repo, [owner.participant]).delete(
+        {
+          id: bot.id,
+          expectedRevision: 3,
+          retention: { memory: 'purge', history: 'purge' },
+        },
+        root,
+      ),
+    ).rejects.toMatchObject({ code: 'BOT_RETENTION_UNAVAILABLE' });
+    expect(store.raw.prepare('SELECT * FROM bots').all()).toEqual(bots);
+    expect(memoryRows(store.raw)).toEqual(rows);
+    expect(snapshots(store.repo, bot.id)).toEqual(revisions);
+    expect(owner.afterCommit).not.toHaveBeenCalled();
+    expect(store.repo.get(bot.id, scope)?.definition).toEqual(bot);
+  });
+
+  it('restores purged rows when the tombstone step fails after the hook succeeded', async () => {
+    const bot = threeRevisions(store.repo);
+    // Injected revision race: the tombstone UPDATE then matches no row.
+    const owner = memoryOwner(store.raw, {
+      beforeReturn: (botId) => {
+        store.raw
+          .prepare('UPDATE bots SET revision = revision + 1 WHERE id = ?')
+          .run(botId);
+      },
+    });
+    seedMemory(store.raw, bot.id, 2);
+    const bots = store.raw.prepare('SELECT * FROM bots').all();
+    const rows = memoryRows(store.raw);
+    await expect(
+      application(store.repo, [owner.participant]).delete(
+        {
+          id: bot.id,
+          expectedRevision: 3,
+          retention: { memory: 'purge', history: 'purge' },
+        },
+        root,
+      ),
+    ).rejects.toMatchObject({ code: 'BOT_REVISION_CONFLICT' });
+    expect(store.raw.prepare('SELECT * FROM bots').all()).toEqual(bots);
+    expect(memoryRows(store.raw)).toEqual(rows);
+    expect(snapshots(store.repo, bot.id)).toHaveLength(3);
+    expect(owner.afterCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the committed delete when the post-commit step throws', async () => {
+    const bot = threeRevisions(store.repo);
+    const owner = memoryOwner(store.raw);
+    owner.afterCommit.mockImplementation(() => {
+      throw new Error('cache bump failed');
+    });
+    seedMemory(store.raw, bot.id, 1);
+    const result = await application(store.repo, [owner.participant]).delete(
+      {
+        id: bot.id,
+        expectedRevision: 3,
+        retention: { memory: 'purge', history: 'keep' },
+      },
+      root,
+    );
+    expect(result.removed.memory).toBe(1);
+    expect(owner.afterCommit).toHaveBeenCalledTimes(1);
+    expect(store.repo.get(bot.id, scope)).toBeNull();
+  });
+
+  it('archives and restores without touching owned memory', async () => {
+    const bot = threeRevisions(store.repo);
+    const owner = memoryOwner(store.raw);
+    const apply = jest.spyOn(owner.participant, 'applyInTransaction');
+    seedMemory(store.raw, bot.id, 2);
+    const rows = memoryRows(store.raw);
+    const service = application(store.repo, [owner.participant]);
+    await service.archive({ id: bot.id, expectedRevision: 3 }, root);
+    await service.restore({ id: bot.id, expectedRevision: 4 }, root);
+    expect(memoryRows(store.raw)).toEqual(rows);
+    expect(apply).not.toHaveBeenCalled();
+    expect(owner.afterCommit).not.toHaveBeenCalled();
+  });
 
   it('resolves a Windows repository root case-insensitively and authorizes changed-case application input', async () => {
     const original = Object.getOwnPropertyDescriptor(process, 'platform');
