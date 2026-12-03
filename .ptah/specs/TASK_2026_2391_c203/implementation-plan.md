@@ -27,14 +27,17 @@ export interface MemoryOwnerContext {
 }
 export type MemoryPartition =
   | { readonly kind: 'unowned'; readonly root: string | null | undefined } // today's semantics
-  | { readonly kind: 'owned'; readonly ownerBotId: string; readonly root: string };
+  | { readonly kind: 'owned'; readonly ownerBotId: string; readonly root: string }
+  // Round 3 F6: an admitted workspace-memory bot (C/D). Unowned rows at exactly `root` in EVERY
+  // RootMode, 'id' included. Only `resolveMemoryPartition` with a bot context produces it.
+  | { readonly kind: 'workspace'; readonly root: string };
 export type MemoryOwnershipErrorCode =
   | 'OWNER_CONTEXT_MISSING' | 'ROOT_RULE_VIOLATION' | 'OWNER_NOT_LIVE'
   | 'PROVENANCE_UNRESOLVED' | 'DELEGATE_ADMISSION_REFUSED' | 'MEMORY_UNAVAILABLE';
 export class MemoryOwnershipError extends Error {
   constructor(readonly code: MemoryOwnershipErrorCode, message: string);
 }
-/** Pure. private -> owned(botId, ctx.workspaceRoot); workspace W -> unowned(W) and
+/** Pure. private -> owned(botId, ctx.workspaceRoot); workspace W -> workspace(W) and
  *  requires canonical(ctx.workspaceRoot) === canonical(W); empty/missing root -> ROOT_RULE_VIOLATION.
  *  undefined ctx -> unowned(rootArg) (non-bot caller, today's semantics minus owned rows). */
 export function resolveMemoryPartition(
@@ -53,7 +56,10 @@ export interface IBotSessionProvenance {
 }
 /** Capture-time resolution: none = ordinary session (today's behaviour). */
 export type CaptureOwnerResolution =
-  | { readonly kind: 'none' } | { readonly kind: 'owned'; readonly owner: MemoryOwnerContext };
+  | { readonly kind: 'none' }
+  // Round 3 F5: carries the admitted access (partition AND principalBotId), not a bare context,
+  // so C/D keep their liveness principal through curate (3.1 Liveness, Capture).
+  | { readonly kind: 'bot'; readonly access: AdmittedBotAccess };
 export interface IMemoryOwnerResolver {
   /** Throws MemoryOwnershipError (PROVENANCE_UNRESOLVED | OWNER_NOT_LIVE |
    *  DELEGATE_ADMISSION_REFUSED | ROOT_RULE_VIOLATION); never returns 'none' for a session
@@ -72,17 +78,22 @@ Tokens added to `MEMORY_CONTRACT_TOKENS` (`memory-contracts/src/lib/tokens.ts:1-
 
 ### 1.2 Port changes (non-breaking trailing optional parameter)
 
-- `IMemoryReader.search(query, topK?, workspaceRoot?, owner?: MemoryOwnerContext)`;
-  `IMemoryLister.listSnapshot?(…, owner?)`, `getRevision?(owner?)`, `listAll(…, owner?)`
-  (`memory-reader.port.ts:31-49`). Absent owner = unowned partition.
+- Superseded by 3.1 (F2) and round 3 F7: `IMemoryReader`, `IMemoryLister` and
+  `IMemoryUsageRecorder` (`memory-reader.port.ts:31-49`, `memory-usage-recorder.port.ts:9-11`)
+  keep their current signatures with no trailing `owner?`; they always mean the unowned
+  partition. Bot reads, revision and usage go through `IBotMemoryAccess` only.
 - Null implementations (`null-implementations.ts`): when `owner` is defined, throw
   `MemoryOwnershipError('MEMORY_UNAVAILABLE')` (req 9.2); without owner, unchanged.
-- `ISqliteSearchWorker` (`search-worker.port.ts`): every memory method gains
-  `partition: MemoryPartition` in place of the bare `workspaceRoot` (searchMemory, listMemories,
-  graphMemories, getChunks). Protocol schemas `search-worker.protocol.ts:68,93,101,108` gain a zod
-  `partition` discriminated union; `'chunks'` carries it too (A15).
+- `ISqliteSearchWorker` (`search-worker.port.ts:33-55`): every memory method (searchMemory,
+  listMemories, graphMemories, getChunks) keeps its current positional arguments and gains a
+  trailing optional `partition?: MemoryPartition` (round 3 F10, seam S4). Absent → the runtime
+  applies `unowned(<positional root>)` in that method's today mode ('search', 'exact', 'exact',
+  'id'), i.e. today's semantics minus owned rows. Present → the partition is authoritative and the
+  positional root is ignored (callers pass the partition root there). Protocol schemas
+  `search-worker.protocol.ts:68,93,101,108` gain an optional zod `partition` discriminated union
+  (`unowned` | `owned` | `workspace`); `'chunks'` carries it too (A15).
 - `MemoryStore` / `MemorySearchService` public methods take `partition: MemoryPartition` (or
-  `owner?` at the outer API) instead of raw root, so no call site can skip the filter.
+  the admitted access at `IBotMemoryAccess`, 3.1) instead of raw root, so no call site can skip the filter.
 
 ### 1.3 Bots and persistence ports
 
@@ -127,13 +138,76 @@ CREATE TABLE bot_session_provenance (
   session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, workspace_root TEXT NOT NULL,
   parent_session_id TEXT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX idx_bot_session_provenance_bot ON bot_session_provenance(bot_id);
+-- Round 3 F1: owner-isolated lexical index. Owned chunk text never enters memory_chunks_fts.
+-- Round 4 F1: durable routing metadata. Index membership is never inferred from FTS contents.
+ALTER TABLE memory_chunks ADD COLUMN owned INTEGER NOT NULL DEFAULT 0 CHECK (owned IN (0, 1));
+CREATE TRIGGER memory_chunks_owned_consistent BEFORE INSERT ON memory_chunks
+  WHEN new.owned IS NOT ((SELECT owner_bot_id FROM memories WHERE id = new.memory_id) IS NOT NULL)
+  BEGIN SELECT RAISE(ABORT, 'memory_chunks.owned must match the parent owner'); END;
+CREATE VIRTUAL TABLE memory_chunks_owned_fts USING fts5(text, tokenize='porter unicode61');
+CREATE TRIGGER memories_owner_immutable BEFORE UPDATE OF owner_bot_id ON memories
+  WHEN old.owner_bot_id IS NOT new.owner_bot_id
+  BEGIN SELECT RAISE(ABORT, 'memories.owner_bot_id is immutable'); END;
+DROP TRIGGER memory_chunks_ai;
+DROP TRIGGER memory_chunks_ad;
+DROP TRIGGER memory_chunks_au;
+CREATE TRIGGER memory_chunks_ai AFTER INSERT ON memory_chunks BEGIN
+  INSERT INTO memory_chunks_fts(rowid, text) SELECT new.rowid, new.text
+    WHERE (SELECT owner_bot_id FROM memories WHERE id = new.memory_id) IS NULL;
+  INSERT INTO memory_chunks_owned_fts(rowid, text) SELECT new.rowid, new.text
+    WHERE (SELECT owner_bot_id FROM memories WHERE id = new.memory_id) IS NOT NULL;
+END;
+CREATE TRIGGER memory_chunks_ad AFTER DELETE ON memory_chunks BEGIN
+  INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, text)
+    SELECT 'delete', old.rowid, old.text
+    WHERE old.owned = 0;
+  DELETE FROM memory_chunks_owned_fts WHERE rowid = old.rowid AND old.owned = 1;
+END;
+CREATE TRIGGER memory_chunks_au AFTER UPDATE ON memory_chunks BEGIN
+  INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, text)
+    SELECT 'delete', old.rowid, old.text
+    WHERE old.owned = 0;
+  DELETE FROM memory_chunks_owned_fts WHERE rowid = old.rowid AND old.owned = 1;
+  INSERT INTO memory_chunks_fts(rowid, text) SELECT new.rowid, new.text
+    WHERE (SELECT owner_bot_id FROM memories WHERE id = new.memory_id) IS NULL;
+  INSERT INTO memory_chunks_owned_fts(rowid, text) SELECT new.rowid, new.text
+    WHERE (SELECT owner_bot_id FROM memories WHERE id = new.memory_id) IS NOT NULL;
+END;
 ```
 
 - No FK to `bots`: tombstones keep the id (req 1.4, 8.2); a FK `ON DELETE SET NULL` would violate it.
-- Chunks/FTS/vec get no column: owner resolves through the parent join (req 1.3). Purge cascades via
-  `memory_chunks` FK `ON DELETE CASCADE`, FTS trigger `memory_chunks_ad` (0002) and
-  `memory_chunks_vec_ad` (`0019_memory_chunks_vec_cleanup.ts:16`), `foreign_keys = ON`
+- Chunks/vec get no owner column: owner resolves through the parent join (req 1.3). Purge cascades via
+  `memory_chunks` FK `ON DELETE CASCADE` (`0002_memory.ts:39`), the rewritten `memory_chunks_ad`
+  above and `memory_chunks_vec_ad` (`0019_memory_chunks_vec_cleanup.ts:16`), `foreign_keys = ON`
   (`sqlite-connection.service.ts:107`).
+- Owner-isolated FTS (round 3 F1). Verified current shape: `memory_chunks_fts` is an
+  external-content FTS5 table over `memory_chunks` (`0010_fts5_porter.ts:20-29`, columns
+  `chunk_id UNINDEXED, text`), maintained by `memory_chunks_ai/_ad/_au` (`0002_memory.ts:53-62`),
+  which 0010 keeps by name (`0010_fts5_porter.ts:10-14`); 0017 adds only `memory_concepts_fts` and
+  `memories_concepts_ad` (`0017_memory_schema_v2.ts:36-43`); 0019 adds only the vec trigger. 0088
+  replaces the three chunk triggers with the bodies above (same names, so 0019 and every
+  `DROP TRIGGER` elsewhere stay valid) and adds `memory_chunks_owned_fts`, a regular (not
+  external-content) FTS5 table holding owned chunk text keyed by the chunk rowid.
+  - Routing: the AI/AU triggers read the parent's `owner_bot_id`; the parent always exists at chunk
+    insert (FK, `0002_memory.ts:39`). The AD trigger cannot read the parent under a cascade (the
+    parent is already gone), so it routes by membership in `memory_chunks_owned_fts` (rowid
+    lookup), and the external-content `'delete'` is issued only for a rowid that the unowned index
+    holds. Trigger statements run in body order, so the membership test precedes the owned delete.
+  - Immutability: `memories_owner_immutable` makes routing stable for a row's lifetime; lifecycle,
+    compaction and re-key never write `owner_bot_id` (3, 3.1), and the insert path sets it once.
+  - Existing data: every pre-0088 row is unowned, so `memory_chunks_fts` content, `_docsize`,
+    `_data` and therefore every unowned BM25 statistic is byte-identical after the migration; the
+    owned table starts empty; no backfill and no `('rebuild')`
+    (`[[project_fts5_external_content_column_mismatch]]`, `memory.store.ts:1053`).
+  - Statistics: unowned BM25 (document count, average length, term frequency) is computed over
+    unowned chunks only, exactly as today; owned rows can never move an unowned rank, score,
+    `LIMIT` page or RRF fusion. Owned BM25 is computed over all owned chunks of all bots: another
+    bot's rows can shift an owned score or order but never visibility, because the partition
+    predicate filters before `LIMIT` (risk K6, accepted).
+  - Migration spec additions: trigger routing (owned insert lands only in the owned table, unowned
+    only in the shared one), cascade purge leaves both `_docsize` tables consistent, an
+    `UPDATE memory_chunks SET text` round-trips in the right table, the owner-update trigger aborts,
+    and a pre-0088 fixture keeps `memory_chunks_fts_docsize`/`_data` byte-identical.
 - Compatibility: additive nullable columns, existing rows NULL (req 1.1); `Migration` has no down
   (`migrations/index.ts:120`). Downgrade (corrected, F8): an older build refuses to open a DB whose
   ledger is ahead of its bundle (`migration-runner.ts:88-98`, "Refusing to downgrade"), so a pre-0088
@@ -160,12 +234,14 @@ export type RootMode =
   | 'exact'  // list/stats/listQuarantined/graph: undefined -> all; null -> IS NULL;
              //   any string INCLUDING '' -> IS s (memory.store.ts:521-525, 883-889, 926-930;
              //   memory-graph.ts:157-162)
-  | 'id';    // ID reads/mutations: no root clause (today's id-only lookup)
+  | 'id';    // ID reads/mutations: no root clause for `unowned` (today's id-only lookup)
 export function partitionPredicate(p: MemoryPartition, mode: RootMode, alias = 'm'):
   { readonly sql: string; readonly params: readonly unknown[] };
-// unowned: `${alias}.owner_bot_id IS NULL` + the root clause of `mode`
-// owned:   `${alias}.owner_bot_id = ? AND ${alias}.workspace_root = ?` (mode ignored; the
-//          root rule already refused omitted/''/null/global for a bot, so '' never reaches here)
+// unowned:   `${alias}.owner_bot_id IS NULL` + the root clause of `mode` ('id' adds none)
+// owned:     `${alias}.owner_bot_id = ? AND ${alias}.workspace_root = ?` (mode ignored; the
+//            root rule already refused omitted/''/null/global for a bot, so '' never reaches here)
+// workspace: `${alias}.owner_bot_id IS NULL AND ${alias}.workspace_root = ?` (mode ignored,
+//            'id' INCLUDED; round 3 F6), so a C/D ID call never reaches W2 or NULL-root rows
 /** Rowid set of eligible chunks, for the vec0 pre-filter (F1). */
 export function eligibleChunkRowidsSql(p: MemoryPartition, mode: RootMode):
   { readonly sql: string; readonly params: readonly unknown[] };
@@ -176,6 +252,11 @@ export type PartitionCacheScope =
   | readonly ['unowned', 'named', string] | readonly ['owned', string, string];
 export function partitionCacheScope(p: MemoryPartition, mode: RootMode): PartitionCacheScope;
 // replaces cacheScope :202-208; a structured tuple, JSON-encoded into the key (no string concat)
+// `workspace(W)` reads the data revision of `['unowned','named',W]` (same rows). This tuple is
+// the DATA-REVISION scope only; the caller identity is a separate key field (round 3 F7):
+export type CacheKeyPrincipal = readonly ['ordinary'] | readonly ['bot', string /* principalBotId */];
+// ordinary path → ['ordinary']; IBotMemoryAccess → ['bot', access.principalBotId]. So C and D at
+// workspace(W1) share the revision scope with ordinary W1 but never a cache key.
 ```
 
 `sql` is always non-empty (owner clause), is AND-ed inside the WHERE of the innermost SELECT before
@@ -186,6 +267,23 @@ where the anchor read at `:760` is itself partition-filtered ('id'), then applie
 spec `MC/memory-partition.spec.ts` asserts each mode against today's helper outputs for
 `undefined`, `null`, `''` and `'W1'`, so `''` stays "all" for 'search' and stays literal for
 'exact'.
+
+**Workspace-memory ID access (round 3 F6).** The 'id' mode is root-free only for `unowned`, the
+ordinary path, whose ID semantics stay byte-identical. An admitted C/D call carries `workspace(W1)`
+(3.1 Admission), and every ID site applies `partitionPredicate(p, 'id')`, which for that kind emits
+`owner_bot_id IS NULL AND workspace_root = ?`. The sites are worker `'chunks'`
+(`search-worker-runtime.ts:353-354`) and local `getChunks` (`memory.store.ts:617`), `getById`/
+`getActiveById` (`:406,418`), setPinned (`:633`), forget (`:643`), both recordUse statements
+(`:742,750`), the appendChunks eligibility check and parent UPDATE (`:789,816`),
+restoreQuarantined (`:1012`), `lookupPartition` (`:1108`), the merge-target lookup used by
+capture (`getMergeTarget`, `memory-curator.service.ts:977`), the timeline anchor
+(`memory-search.service.ts:761`) and the getObservations parent-memory lookup
+(`memory-search.service.ts:812-821`). The queue peek then runs only for sessions of the parents
+that this lookup returned, under the admitted `QueueScope`. A miss gives today's not-found shape:
+`null`, `[]`, `changes===0`, or a silent no-op for recordUse. Probes (isolation spec): C@W1 with
+a known unowned W2 id, a known unowned NULL-root id and a missing id, on each site above, worker
+and local, yields not-found and changes no row or counter. The same W2 and NULL-root ids through
+the ordinary path (`unowned`, no root) still resolve exactly as today (compat spec).
 
 ### 2.3 SQL sites covered (all non-test `memories`/`observation_queue` statements; implementer re-greps
 `FROM memories|UPDATE memories|INTO memories|JOIN memories|observation_queue|FROM memory_chunks|JOIN memory_chunks|memory_chunks_vec|memory_chunks_fts|memory_concepts`
@@ -211,11 +309,11 @@ were missing. `recordUse` (`memory.store.ts:742,750`) had no root or owner claus
 | memory.store.ts ID mutations | 633 setPinned, 643 forget, 742/750 recordUse, 789 + 816 appendChunks (eligibility check and parent UPDATE), 1012 restoreQuarantined, 1108 lookupWorkspaceRoot | 'id' predicate in WHERE; `changes===0` = today's not-found; recordUse silently skips ids outside the partition (port promises no throw) |
 | memory.store.ts bulk maintenance | 662, 712, 713 (deleteBySubjectPrefix/purgeBySubjectPattern) | fixed `owner_bot_id IS NULL` (req 5.3) |
 | memory.store.ts aggregates | 893, 904 (stats, 'exact'), 941, 947 (listQuarantined, 'exact'), 1042 | predicate in WHERE/COUNT/GROUP BY |
-| memory.store.ts rebuildIndex | 1048-1082 | partition-agnostic (index maintenance only, no result leaves the store) |
-| memory-search.service.ts | 480 (bm25, 'search'), 543/547 + 559 (vector, 'search'), 761 (timeline anchor, 'id'), 772, 784 (timeline, 'exact' on resolved root), 818 (getObservations, 'id'), 849 (queue peek: see F4, pending part 2), 944, 972 (searchIndex filter, 'search'), 1009 (bm25ByMemory, 'search'), 1058/1063 + 1074 (vector byMemory, 'search') | predicate before LIMIT; both vector paths use the vec0 pre-filter of 3 (Search), never a capped post-filter |
+| memory.store.ts rebuildIndex | 1065-1082 | index maintenance only, no result leaves the store. Round 3 F1: the FTS step (`:1068-1071`) rebuilds both lexical tables by owner: `'delete-all'` on `memory_chunks_fts` then reinsert `SELECT mc.rowid, mc.id, mc.text FROM memory_chunks mc JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL`; `DELETE FROM memory_chunks_owned_fts` then reinsert the `IS NOT NULL` complement. Round 4 F1: both lexical rebuilds run in ONE `db.transaction`; today `:1066-1071` runs them outside a transaction. The reinserts select by `mc.owned` (0 or 1) instead of joining the parent. A failed refill rolls both tables back to their prior contents. Delete routing uses `old.owned`. The insert path sets it from the partition, and `memory_chunks_owned_consistent` enforces it. Because `owner_bot_id` is immutable, `owned` never goes stale. Legacy chunks backfill to `owned = 0` through the column default. Specs (B2/B3a): a purge whose owned FTS entry is absent leaves `memory_chunks_fts` untouched; a refill failure injected mid-rebuild leaves both lexical tables as they were; an insert with a mismatched `owned` aborts. The vec step stays partition-agnostic |
+| memory-search.service.ts | 480 (bm25, 'search'; round 3 F1: an owned or workspace(W) partition selects its FTS table, 3 Lexical ranking), 543/547 + 559 (vector, 'search'), 761 (timeline anchor, 'id'), 772, 784 (timeline, 'exact' on resolved root), 818 (getObservations, 'id'), 849 (queue peek: see F4, pending part 2), 944, 972 (searchIndex filter, 'search'), 1009 (bm25ByMemory, 'search', same FTS-table selection), 1058/1063 + 1074 (vector byMemory, 'search') | predicate before LIMIT; both vector paths use the vec0 pre-filter of 3 (Search), never a capped post-filter |
 | memory-graph.ts | 180, 186 ('exact') | predicate on node selection; edges are built only from the selected node ids |
 | memory-graph.ts | 252-253 (chunk embeddings) | no predicate needed: `ids` are the node ids returned by the filtered select at :184-190 in the same synchronous call (`:244-246`); spec asserts a foreign chunk vector is never read (owned row sharing a session/subject with a W1 node) |
-| diagnostics.service.ts | 66-89 (`safeCount`/`safeVecCount` → `count()` :174) | public counts `memories`, `memory_chunks`, `memory_chunks_fts`, `memory_chunks_vec` become unowned-only via parent join (`owner_bot_id IS NULL`; FTS through `memory_chunks_fts_docsize.id = mc.rowid`, vec through `memory_chunks_vec_rowids.rowid = mc.rowid`). The coherence check (:91-115) keeps raw internal totals, which never leave the service; only `coherent` and mismatch names do. `code_symbols*` unchanged |
+| diagnostics.service.ts | 66-89 (`safeCount`/`safeVecCount` → `count()` :174) | public counts `memories`, `memory_chunks`, `memory_chunks_vec` become unowned-only via parent join (`owner_bot_id IS NULL`; vec through `memory_chunks_vec_rowids.rowid = mc.rowid`); `memory_chunks_fts` stays a plain `memory_chunks_fts_docsize` count, which after 0088 holds unowned chunks only (round 3 F1). The coherence check (:91-115) keeps raw internal totals, which never leave the service; only `coherent` and mismatch names do. Round 3 F1: the FTS pair becomes unowned chunks vs `memory_chunks_fts_docsize` plus owned chunks vs `memory_chunks_owned_fts_docsize`, both under the existing mismatch name `memory_chunks/memory_chunks_fts` (no shared type change, `rpc-curator-diagnostics.types.ts:145`). `code_symbols*` unchanged |
 | control/indexing-control.service.ts | 459 | `memoryChunkCount` = unowned chunks via parent join |
 | observation-queue.store.ts | 136 (insert), 146 drain, 151 peek, 156 mark, 158 backfill, 160 count | owner column written; reads/marks AND `owner_bot_id IS ?` |
 | retention/memory-lifecycle.store.ts | 12-68 (10 statements) | decay/expiry operate on all rows but never SET owner/root; restore keeps owner (req 5.2) |
@@ -241,17 +339,20 @@ and `listQuarantined.total` are unchanged.
   the stored `memoryScope` and the provenance `workspaceRoot`, check `cwd` canonical-equal to it
   (else `ROOT_RULE_VIOLATION`), then `resolveMemoryPartition`. A refusal is logged and the pass
   returns a deferred outcome: no placeholder (req 2.4), no row, no `processed_at`. `CurateInput`
-  gains `partition: MemoryPartition`; the curator `coalesceKey` (`:471`) includes the owner. Because
+  gains `access?: AdmittedBotAccess` (round 3 F5; partition and `principalBotId` together, see 3.1
+  Liveness, Capture); absent = ordinary, `unowned(workspaceRoot)`. The curator `coalesceKey`
+  (`:471`, `:582`) includes the partition. Because
   provenance is durable and re-resolved on each pass, restart, boot replay and ledger retry recover
   the owner instead of falling back to unowned (fail-closed). Re-key: `observation-queue` backfill
   (`:158`) runs with `IBotSessionProvenance.rekey` in one transaction; owner tags unchanged; differing
   provenance refuses (req 2.5).
 - **Delegated admission (req 6).** A provenance row with `parent_session_id` resolves through the
   parent: parent row missing/tombstoned/root differs → `DELEGATE_ADMISSION_REFUSED` before any input
-  is read. Private parent → owned(parent bot, root); workspace parent → unowned(W). Host-neutral,
+  is read. Private parent → owned(parent bot, root); workspace parent → workspace(W). Host-neutral,
   exercised by seeded provenance rows only (no delegation runtime in 2a).
 - **Search (A6, A12, req 3).** `MemorySearchService.search/searchRich/searchIndex/timeline/
-  getObservations` take `owner?`; liveness check, then `resolveMemoryPartition` (bot with omitted/
+  getObservations` take an internal partition (bot callers reach them only through
+  `IBotMemoryAccess`, 3.1, which passes the admitted access); liveness check, then `resolveMemoryPartition` (bot with omitted/
   NULL/mismatched root or `global:true` → `ROOT_RULE_VIOLATION`, req 3.3). MCP `global:true` and
   `ptah.memory` API pass no owner → unowned partition.
   **Vector pre-filter (F1).** Today both paths cap before filtering: `scopedVectorCandidates`
@@ -274,19 +375,31 @@ and `listQuarantined.total` are unchanged.
   `partial` flag stay for code symbols; memory paths never set them. Assumption (check at B3a start):
   the Electron-bundled sqlite-vec is the same 0.1.9 build; the B3a spec runs the pre-filter against
   the real extension and fails if vec0 ignores the constraint.
-  **Lexical ranking.** Both FTS paths already filter before LIMIT (`:480-485`, `:1005-1018`).
-  FTS5 `bm25()` uses table-wide statistics (document count, average length, term frequency), so
-  any row in the shared FTS table, owned or another workspace's, can shift raw scores. This is
-  today's cross-workspace behaviour. Raw bm25 never leaves the service: hits carry partition-local
-  ranks and RRF scores (`:440-442`, `:614-630`). Exact order invariance under foreign rows would
-  need one FTS table per partition (rejected: storage shape, triggers, migration of every chunk).
-  The compat spec therefore asserts byte-identical output on single-term queries over equal-length
-  unowned fixtures (order invariant under IDF and avgdl change), and hit-set and page-fill equality
-  on multi-term queries; risk K6 records the residual.
+  **Lexical ranking (round 3 F1: owner-isolated).** Both FTS paths filter before LIMIT
+  (`memory-search.service.ts:470-485` `searchFts`, `:1001-1018` bm25-by-memory) and both apply a
+  rank-dependent `LIMIT`, whose ranks feed RRF (`:614-630`). FTS5 `bm25()` uses table-wide
+  statistics, so a shared table would let owned rows move unowned pages. 0088 (2.1) therefore
+  keeps owned chunk text out of `memory_chunks_fts`: the table an ordinary (`unowned`) request
+  scores against holds exactly the rows it held before 2a, and ordinary SQL is unchanged except
+  for the partition predicate, which is a no-op on that table (every row in it is unowned). Both
+  FTS methods take the table name from a closed two-value map keyed by partition kind, never from
+  caller text: `unowned` and `workspace(W)` → `memory_chunks_fts` (workspace memory reads unowned
+  rows at W, 2.2); `owned(bot, root)` → `memory_chunks_owned_fts`, joined `mc.rowid = fts.rowid`
+  → `memories m` with the owned predicate (`m.owner_bot_id = ? AND m.workspace_root = ?`) and
+  `ACTIVE_MEMORY` before `ORDER BY bm25(memory_chunks_owned_fts) LIMIT ?`; `chunk_id` comes from
+  `mc.id` (the owned table has no `chunk_id` column). The MATCH plan (`buildFtsQueryPlan`) and the
+  MATERIALIZED CTE shape of the by-memory path are reused unchanged. Result: ordinary BM25 ranks,
+  raw scores, LIMIT pages and RRF output are identical to today for any query, single- or
+  multi-term, with any number of owned rows present. Accepted limitation (K6): owned scores use
+  statistics over all bots' owned rows, so bot B's rows can shift A's owned scores and order; they
+  cannot add, remove or expose a row (requirement 3 visibility stays exact). Rejected: one FTS
+  table per bot (dynamic DDL per bot, unbounded schema) and BM25 recomputed in SQL from
+  `fts5vocab` (reimplements the ranker, slow on large corpora).
 - **Snapshot (A8, req 4).** `MemoryPromptInjector.buildSessionStartBlock` and `buildBlock`
-  (`memory-prompt-injector.ts:105,176`) take `owner?`; when present, `resolveMemoryPartition` runs
+  (`memory-prompt-injector.ts:105,176`) keep their ordinary signatures; the bot entries
+  `buildBotSessionStartBlock`/`buildBotBlock` (3.1) take the admitted access, and admission runs
   before the no-root return (`:182`) and outside the optional-listing catch, so the refusal propagates.
-  Session-start cache key (`:191`) and `getRevision` include `partitionCacheScope`.
+  Session-start cache key (`:191`) carries the principal and `partitionCacheScope` (Cache keys below).
 - **Compaction/curation (A9, req 5).** Merge candidates and targets use the partition predicate;
   `findBySubjectAndTier` gains it. Lifecycle never writes `owner_bot_id`.
 - **ID-based reads/mutations (A15).** Store methods take a partition; outside → today's not-found
@@ -322,26 +435,45 @@ and `listQuarantined.total` are unchanged.
   collects `{owner, root}` pairs from the rows it touched; bulk maintenance bumps unowned only; the
   purge hook returns the purged `[botId, root]` pairs and the participant calls
   `markPartitionsChanged` after commit (an in-transaction bump would survive a rollback).
-  Cache keys: `makeCacheKey`/`makeIndexCacheKey` become
-  `JSON.stringify([query, partitionCacheScope(p, mode), limit, getPartitionRevision(p, mode)])`.
-  `IMemoryLister.getRevision?(owner?)` returns `getPartitionRevision` of the resolved partition
-  ('exact' mode, the snapshot's root), and the injector session-start key (`:193`) becomes
-  `JSON.stringify([partitionCacheScope, observationCount, corpusCount, corpora, revision])`, with
-  the owned revision read through the same owner-aware lister before a cached block is served.
-- **Usage recorder (F7).** `IMemoryUsageRecorder.recordUse(memoryIds, owner?: MemoryOwnerContext)`
-  (`memory-contracts/src/lib/memory-usage-recorder.port.ts:9-11`, trailing optional). Store
-  `recordUse(ids, partition)` adds the 'id' predicate to both statements (`:742-756`), so an id
-  outside the partition is a silent no-op (the port promises no throw). Call sites: injector
-  `buildBlock` (`memory-prompt-injector.ts:140`) passes the same `owner` it searched with;
-  `mem-rpc.handlers.ts:156`, `memory-rpc.handlers.ts:376` and `memory-namespace.builder.ts:234`
-  pass none (unowned). `NullMemoryUsageRecorder` (`null-implementations.ts:28-29`) stays a no-op
-  with owner too (recording is a side effect, not access; req 9.2 refusal is on read/list).
+  Cache keys (round 3 F7): each key keeps its full current projection and adds two separate
+  fields, the caller principal (`CacheKeyPrincipal`, 2.2) and the data-revision scope
+  (`partitionCacheScope` + `getPartitionRevision`). `makeCacheKey` (`memory-search.service.ts:268-282`)
+  becomes `JSON.stringify([principal, partitionCacheScope(p, mode), getPartitionRevision(p, mode),
+  normalizedQuery, limit])`. `makeIndexCacheKey` (`:288-304`) becomes
+  `JSON.stringify([principal, partitionCacheScope(p, mode), getPartitionRevision(p, mode), {q, k, t,
+  c, f, d}])` with the existing projection object unchanged (query, topK clamp, sorted type,
+  concepts, files, date range), so two requests that differ in any filter never share a page.
+  The ordinary path passes `['ordinary']`, so its keys differ from today only by the added
+  principal and the new scope tuple, and its hit/miss pattern is unchanged. C and D (both
+  `workspace(W1)`) and ordinary W1 read the same revision but carry three different principals,
+  so none shares a key (req 3.4). Revision for the session-start snapshot: the ordinary
+  `IMemoryLister.getRevision?()` keeps its signature and returns the unowned aggregate; the bot
+  path calls `IBotMemoryAccess.getRevision(access)` (3.1), which returns
+  `getPartitionRevision(access.partition, 'exact')`. The injector session-start key (`:193`)
+  becomes `JSON.stringify([principal, partitionCacheScope, observationCount, corpusCount, corpora,
+  revision])`; `buildBotSessionStartBlock` re-reads the revision through the access port before
+  serving a cached block.
+- **Usage recorder (round 3 F7, matches 3.1 and B1/B4).** `IMemoryUsageRecorder.recordUse(memoryIds)`
+  (`memory-contracts/src/lib/memory-usage-recorder.port.ts:9-11`) keeps its current signature;
+  no owner parameter is added. Ordinary callers (`mem-rpc.handlers.ts:156`,
+  `memory-rpc.handlers.ts:376`, `memory-namespace.builder.ts:234`, and the injector's ordinary
+  `buildBlock` at `memory-prompt-injector.ts:140`) run the store's `recordUse(ids,
+  unowned-'id')`, so an owned id is a silent no-op (the port promises no throw).
+  `NullMemoryUsageRecorder` (`null-implementations.ts:28-29`) is unchanged. Bot usage goes only
+  through `IBotMemoryAccess.recordUse(access, ids)` (3.1), called by `buildBotBlock` with the
+  same access it searched with; it runs the store's `recordUse(ids, access.partition)` with the
+  'id' predicate on both statements (`memory.store.ts:742-756`) and the liveness guard of 3.1.
 - **Purge/keep (req 8).** `MemoryBotRetentionParticipant` (memory-curator) implements
   `BotRetentionParticipant` with `ownsMemory: true`: `inspect` counts owned `memories` rows,
   `activeWork` = false in 2a (no executor; queued rows are purged or made inert by P9); `supported` =
   store available. `applyInTransaction(botId, retention)`: purge → `DELETE FROM memories WHERE
   owner_bot_id = ?` (count = `changes`, R7) and `DELETE FROM observation_queue WHERE owner_bot_id = ?`;
-  keep → no-op, 0. `BotApplicationService.delete` (`:318-367`): refuses `BOT_RETENTION_UNAVAILABLE`
+  keep → no-op, 0. Round 3 F4: `owner_bot_id` is the only purge selector, for memories and queue
+  alike. Unowned queue rows (`owner_bot_id IS NULL`) are never deleted, including workspace-memory
+  rows whose `acting_bot_id` is the deleted bot (`task-description.md:256-267`: only owned rows are
+  removed, unowned rows unchanged); after the tombstone they stay unprocessed and inert, because
+  every later pass for that session resolves to `OWNER_NOT_LIVE` and defers. `acting_bot_id` is read
+  only by the liveness guards (flush, mark, re-key; 3.1), never by a purge. `BotApplicationService.delete` (`:318-367`): refuses `BOT_RETENTION_UNAVAILABLE`
   unless exactly one participant has `ownsMemory` and `supported`; a non-memory participant keeps the
   phase 1 rule (non-zero memory/history refuses, req 8.6); passes the memory participant's
   `applyInTransaction` as a `BotDeleteHook`; reports `removed.memory = memoryRemoved`. A throw in the
@@ -358,7 +490,7 @@ and `listQuarantined.total` are unchanged.
   `BotApplicationService.delete` maps the error to `BotDomainError('BOT_RETENTION_UNAVAILABLE')`.
   A trigger error raised mid-purge rolls back the same way. Keep, and purge with zero owned rows,
   never touch chunks, so they succeed when vec is degraded. Cleanup on the allowed path: chunks
-  through the FK cascade (`0002_memory.ts:39`), FTS through `memory_chunks_ad` (`0002_memory.ts:56`),
+  through the FK cascade (`0002_memory.ts:39`), owned FTS rows through the 0088 `memory_chunks_ad`, which deletes from `memory_chunks_owned_fts` by rowid and issues no external-content `'delete'` against `memory_chunks_fts` for an owned rowid (2.1, round 3 F1),
   concepts through the trigger at `0017_memory_schema_v2.ts:42-43`, and vec through
   `memory_chunks_vec_ad`. On a fresh vec-deferred DB the trigger is not installed (0019 is
   `requiresVec`), so purge is allowed and the vec rows do not exist.
@@ -392,8 +524,9 @@ and `listQuarantined.total` are unchanged.
   checked next: `global: true`, an omitted root, `null`, or a root different from `runRoot` is
   `ROOT_RULE_VIOLATION`. Last, `resolveMemoryPartition` runs. The frozen result is
   `{ brand, principalBotId, partition, runRoot }`. `principalBotId` is the liveness principal and is
-  kept separate from `partition` (F5). For C/D (workspace memory), `partition` is `unowned(W1)`
-  while `principalBotId` stays C or D. `MemoryOwnerContext` of 1.1 becomes the internal input of
+  kept separate from `partition` (F5). For C/D (workspace memory), `partition` is `workspace(W1)`
+  (round 3 F6: unowned rows at exactly W1 in every mode, ID access included, 2.2) while
+  `principalBotId` stays C or D. `MemoryOwnerContext` of 1.1 becomes the internal input of
   `resolveMemoryPartition` only.
 - 2a production callers: none. Only specs and the capture resolver (3.1 Provenance) call `admit`,
   and no RPC, CLI command or tool reaches it (9.3).
@@ -497,6 +630,30 @@ partition. Check points:
   That replaces the separate `forget` and `insert` calls of `memory-writer.adapter.ts:55-89` for
   the owned path. The store gains `upsertInPartitionTx(partition, principalBotId, prepared)`. A
   tombstone committed before the transaction writes nothing and throws `OWNER_NOT_LIVE`.
+- Capture (round 3 F5). The resolver returns `{ kind: 'bot', access }` (1.1). Both trigger paths
+  pass that same `access` into `curate`: the live pass `runCuratePass`
+  (`memory-trigger.service.ts:1201`) and the shared boot/retry callback (`:1424`). Neither rebuilds
+  a context from the partition, so C/D keep `principalBotId` = C/D although their partition is
+  `workspace(W1)`. `MemoryCuratorService.curate` forwards it to every store call it makes:
+  `getMergeTarget(candidateIds, access.partition)` (`memory-curator.service.ts:977`),
+  `appendChunks(target, chunks, opts, { partition, principalBotId })` (`:856`) and
+  `insertMemoryWithChunks(row, chunks, { partition, principalBotId })` (`:884`). The store
+  parameters are trailing optional (S2, B3a); absent = ordinary, no liveness check. A refusal at
+  commit throws `OWNER_NOT_LIVE`. `curate` stops its record loop on the first refusal and rethrows.
+  The trigger treats it as a deferral (3.1 Deferral): no `markProcessed` (`:1258`), no
+  placeholder, and the boot callback returns `'failed'`. Records committed before the tombstone
+  stay; they were written while the principal was live. Nothing commits after it.
+- Remaining bot mutations (round 3 F5). Each runs `liveness.isLive(principalBotId)` as the first
+  statement inside its own `db.transaction`, on the store connection, and throws `OWNER_NOT_LIVE`
+  with zero changes when it fails: setPinned, forget, restoreQuarantined (single and by reason),
+  recordUse (both statements of `:742-756` in one transaction), `markProcessed(ids, scope)` for a
+  bot scope (checks `scope.actingBotId`; its per-id UPDATEs (`MARK_PROCESSED_SQL`,
+  `observation-queue.store.ts:156,645`) become one transaction; a refusal marks nothing and the
+  trigger leaves the rows unprocessed), and the bot re-key (`rekeyInTransaction` checks the `from`
+  bot inside the existing `BEGIN IMMEDIATE`). The checks already specified are insert, append, owned
+  upsert and `flushBatch`. Revision bumps run after commit only. Ordinary calls (no principal, ordinary
+  scope) run no check and keep today's behaviour. The guard lives in B3a store methods, the callers
+  in B3b (access) and B5 (curator, trigger).
 - Injector fallbacks: `buildBlock`'s catch (`memory-prompt-injector.ts:150-160`), the revision
   catch (`:185-193`) and the listing catch (`:241-251`) rethrow `err instanceof
   MemoryOwnershipError` before their warn-and-return-'' fallback. The bot entries are new
@@ -572,9 +729,11 @@ partition. Check points:
 Risks:
 - K1 Memory vector search now runs the vec0 pre-filter (exact, no cap). The cost is the same full
   KNN scan plus an eligible-rowid subquery. Watch the `slow query` log (`memory-search.service.ts:550`).
-- K6 BM25 raw scores use FTS-table-wide statistics. Foreign rows (owned or another workspace) can
-  reorder multi-term lexical hits within a partition, as other workspaces do today. Hit sets,
-  page fill and exposed scores (partition-local ranks) are unaffected.
+- K6 (round 3 F1) Owned BM25 statistics are shared among all bots' owned rows in
+  `memory_chunks_owned_fts`, so bot B's rows can shift A's owned scores and order. Accepted:
+  visibility stays exact (partition predicate before `LIMIT`) and no owned row can move an
+  unowned rank, score, page or RRF result. Unowned rows of other workspaces still share
+  `memory_chunks_fts` statistics with W1, exactly as today (not a 2a change).
 - K2 Site drift: a new `memories` SQL added on main after this snapshot bypasses the helper; the
   re-grep count in 2.3 is the guard.
 - K3 Downgrade: a pre-0088 binary refuses to open a DB that has migration 88 applied
@@ -618,6 +777,12 @@ compile-safe seams make single ownership possible:
   actor liveness, and `backfillSessionId` calling `IBotSessionAssociation.rekeyInTransaction`
   through the B1 port (optional inject; absent → today's backfill). B5 supplies the association
   implementation and every caller. This replaces the 3.1 "B3 peek / B5 other queue signatures" split.
+- S4 (B3a, worker). B3a owns `search-worker.port.ts`, `search-worker.protocol.ts` and
+  `search-worker.client.ts` (+ `search-worker.client.spec.ts`): an additive trailing optional
+  `partition?` that the `memory.store.ts` callers (:179, :210, :216) forward. B3b owns
+  `search-worker-runtime.ts` (+spec), which consumes it, and the `memory-search.service.ts:344`
+  caller. Until B3b the runtime ignores the field, and no caller passes an owned or workspace
+  partition before B3b, so the boundary fails closed and compiles at each batch.
 
 **Order (acyclic).** B1 ∥ B2 → B3a (B1, B2) → B3b (B3a). B4 (B1) runs in parallel with B2-B3b.
 B5 (B3b), B6 (B3a, B3b) and B7 (B2, B3a) are file-disjoint and may be implemented in parallel,
@@ -648,12 +813,13 @@ B8 depends on B4, B5, B6 and B7. No batch exceeds 12 production files (count in 
 
 **B2 - Migration 0088 and bot repository hooks.** Projects: persistence-sqlite. Depends: none. [4 production]
 - Write: CREATE `persistence-sqlite/src/lib/migrations/0088_memory_owner.ts`, `0088_memory_owner.spec.ts`;
-  MODIFY `migrations/index.ts`, `bots/bot-repository.ts` (S1), `bots/sqlite-bot-repository.ts`,
+  MODIFY `migrations/index.ts` (0088 also carries the F1 round 3 FTS DDL; no extra file), `bots/bot-repository.ts` (S1), `bots/sqlite-bot-repository.ts`,
   `bots/sqlite-bot-repository.spec.ts`, `persistence-sqlite/src/lib/migration-runner.spec.ts`.
 - Read: plan 1.3, 2.1, 3.1 (F3 table, F4 queue column); `migrations/index.ts:110-130,540-570`;
   `0087_task_close_out_learning(.spec).ts`; `sqlite-bot-repository.ts:80-100,240-295,445-485`;
-  `bot-repository.ts:30-82`.
-- Reqs: 1.1, 1.2, 1.4, 8.2, 8.3 (hook inside `atomic()`).
+  `bot-repository.ts:30-82`; `0002_memory.ts:37-62`, `0010_fts5_porter.ts:1-30`,
+  `0019_memory_chunks_vec_cleanup.ts:1-20` (trigger names kept).
+- Reqs: 1.1, 1.2, 1.4, 8.2, 8.3 (hook inside `atomic()`), 3 (lexical isolation, F1 round 3).
 - Accept: legacy rows get NULL owner and keep all other columns (row-by-row). With the real
   `MIGRATIONS` registry, 88 (`0088_memory_owner`) follows 87, is the last entry, and a ledger at 87
   migrates to 88. A ledger at 88 against a registry truncated at 87 hits the downgrade refusal
@@ -662,21 +828,28 @@ B8 depends on B4, B5, B6 and B7. No batch exceeds 12 production files (count in 
   child row with no parent. `findLiveById` ignores tombstones and returns archived bots. Hooks run
   inside the transaction; a hook throw rolls back the tombstone, and a failure of the tombstone
   write after a successful hook rolls back the hook's statements. Coordinator rechecks that 0088
-  is still free (K4).
+  is still free (K4). Round 3 F1: 0088 also creates `memory_chunks_owned_fts`, the
+  `memories_owner_immutable` trigger and the rewritten `memory_chunks_ai/_ad/_au` (2.1); the 0088
+  spec proves owned chunks land only in the owned table and unowned only in `memory_chunks_fts`,
+  a cascade delete of an owned and of an unowned parent leaves both `_docsize` tables equal to
+  their chunk sets, an `UPDATE memory_chunks SET text` stays in its table, an owner update aborts,
+  and `memory_chunks_fts_docsize`/`_data` of a pre-0088 fixture are byte-identical after migrating.
 - Verify: `npm run verify -- --related -p @ptah-extension/persistence-sqlite`;
   `npm run verify -- -t lint,typecheck -p @ptah-extension/persistence-sqlite`.
 
-**B3a - Partition core, liveness and stores.** Projects: memory-curator. Depends: B1, B2. [10 production]
+**B3a - Partition core, liveness and stores.** Projects: memory-curator. Depends: B1, B2. [11 production]
 - Write: CREATE `MC/memory-partition.ts` (+spec), `MC/memory-owner-liveness.ts` (+spec; also the
   F9 availability gate, section 4), `MC/testing/memory-ownership.fixture.ts`. MODIFY
   `MC/di/tokens.ts` (`MEMORY_OWNERSHIP_GATE`; Assumption: `MEMORY_TOKENS` is declared there, the
   implementer confirms and whichever file declares it is this file), `MC/memory.store.ts` (partition
-  methods, revision maps, `upsertInPartitionTx`, bulk-purge `owner_bot_id IS NULL` filters),
+  methods, revision maps, `upsertInPartitionTx`, bulk-purge `owner_bot_id IS NULL` filters,
+  owner-split `rebuildIndex` FTS step of 2.3, F1 round 3),
   `MC/observation-queue.store.ts` (S3), `MC/scoped-vector-search.ts` (`prefilteredVectorCandidates`),
-  `MC/memory-graph.ts`, `MC/diagnostics.service.ts`, `MC/control/indexing-control.service.ts`, and
+  `MC/memory-graph.ts`, `MC/search-worker.port.ts`, `MC/search-worker.protocol.ts`,
+  `MC/search-worker.client.ts` (S4), and
   the specs `MC/memory.store.spec.ts` (including the bulk-purge cases formerly claimed by B6),
   `MC/observation-queue.store.spec.ts`, `MC/scoped-vector-search.spec.ts`, `MC/memory-graph.spec.ts`
-  (create if absent), `MC/diagnostics.service.spec.ts`, `MC/control/indexing-control.service.spec.ts`.
+  (create if absent), `MC/search-worker.client.spec.ts`.
 - Read: plan 2.2-2.3, 3 (Cache keys, Usage recorder), 3.1 (Queue scope, Liveness);
   `memory.store.ts:220-320,400-660,780-1110`; `observation-queue.store.ts:130-165,337-450,688-711`.
 - Reqs: 1.3, 3.x (store layer), 7.1, 7.3, A6-A12, A14, A15, R8.
@@ -689,24 +862,30 @@ B8 depends on B4, B5, B6 and B7. No batch exceeds 12 production files (count in 
   peek, count, mark and backfill, LIMIT after the predicate; `flushBatch` drops a tombstoned
   actor's entry while a co-batched ordinary row commits (second connection, case (e) after keep);
   a conflicting re-key through a fake association rolls back both tables. `upsertInPartitionTx`
-  re-checks liveness in its transaction. Liveness `assertAvailable()` refuses with
+  re-checks liveness in its transaction, and so do `setPinned`, `forget`, `restoreQuarantined`,
+  `recordUse` and bot-scope `markProcessed` (F5 round 3). Partition `workspace(W)` keeps the exact
+  root in every mode including `id` (F6 round 3). Liveness `assertAvailable()` refuses with
   `MEMORY_UNAVAILABLE` while the gate is incomplete or the connection is not open (F9).
+  `rebuildIndex` leaves owned text only in `memory_chunks_owned_fts` and unowned only in
+  `memory_chunks_fts` (F1 round 3). Ordinary `recordUse(ids)` on an owned id changes nothing;
+  `getPartitionRevision` for `workspace(W1)` equals the unowned W1 revision (F7 round 3).
 - Verify: `npm run verify -- --related -p @ptah-extension/memory-curator`;
   `npm run verify -- -t lint,typecheck -p @ptah-extension/memory-curator`.
 
 **B3b - Search, bot access, owned writer and read surface.** Projects: memory-curator,
-rpc-handlers. Depends: B3a. [10 production]
+rpc-handlers. Depends: B3a. [9 production]
 - Write: CREATE `MC/bot-memory-access.ts` (+spec), `MC/bot-memory-admission.ts` (+spec),
   `MC/memory-ownership.compat.spec.ts`, `MC/memory-ownership.isolation.spec.ts`. MODIFY
-  `MC/memory-search.service.ts`, `MC/search-worker.port.ts`, `MC/search-worker.protocol.ts`,
-  `MC/search-worker-runtime.ts`, `MC/search-worker.client.ts`, `MC/memory-writer.adapter.ts`
+  `MC/memory-search.service.ts`, `MC/search-worker-runtime.ts` (consumes S4),
+  `MC/diagnostics.service.ts`, `MC/control/indexing-control.service.ts`, `MC/memory-writer.adapter.ts`
   (unowned-only `upsert`, `upsertOwned` over `upsertInPartitionTx`; moved here from B6 because
   `IBotMemoryAccess.upsertOwned` delegates to it), and their specs
-  (`memory-search.service.spec.ts`, `search-worker-runtime.spec.ts`, `search-worker.client.spec.ts`,
+  (`memory-search.service.spec.ts`, `search-worker-runtime.spec.ts`, `diagnostics.service.spec.ts`,
+  `control/indexing-control.service.spec.ts`,
   `memory-writer.adapter.spec.ts`). rpc-handlers: `rpc-handlers/src/lib/handlers/memory-rpc.handlers.spec.ts`
   (RPC shape compat); `memory-rpc.handlers.ts` and `mem-rpc.handlers.ts` are owned here and are
   expected unchanged under S2.
-- Read: plan 3 (Search, ID-based), 3.1 (Entry paths, Liveness); `memory-search.service.ts:180-210,
+- Read: plan 2.1 (owned FTS), 2.2 (`CacheKeyPrincipal`), 3 (Search, Lexical ranking, Cache keys, ID-based), 3.1 (Entry paths, Liveness); `memory-search.service.ts:180-210,
   340-450,470-560,660-760,840-860,940-1080`; `memory-writer.adapter.ts:40-95`;
   `search-worker-runtime.ts:340-360`.
 - Reqs: 3.x, 2a.1-2a.3, 5.2, 5.3, 7.1, 7.3, A6-A12, A16, R3, R8; preserve items 1, 2 and 5.
@@ -720,6 +899,13 @@ rpc-handlers. Depends: B3a. [10 production]
   `{ status: 'replaced', id }` with a new id, and other partitions' rows are byte-identical
   (`memory-writer.interface.ts:20-23,58`); the 2a.3 collision set (A, B, ordinary; C vs A@W1,
   unowned W2, NULL root). Second-connection specs (a), (b), (d, append and upsert).
+  Lexical (F1 round 3): `searchFts` and the bm25-by-memory path select `memory_chunks_owned_fts`
+  only for an owned partition, from a closed map; the compat spec's exact BM25 case passes.
+  Diagnostics: `memory_chunks_fts` count and `coherent` are unchanged by owned rows, and a
+  missing owned FTS row reports the existing mismatch name. Cache keys (F7 round 3): the index
+  key keeps the full `{q,k,t,c,f,d}` projection (two requests differing only in type, concepts,
+  files or dates miss each other), and C@W1, D@W1 and ordinary W1 with identical query, filter and
+  limit produce three distinct keys over one shared revision.
 - Verify: `npm run verify -- --related -p @ptah-extension/memory-curator,@ptah-extension/rpc-handlers`;
   `npm run verify -- -t lint,typecheck -p @ptah-extension/memory-curator,@ptah-extension/rpc-handlers`.
 
@@ -730,11 +916,14 @@ B2-B3b. [1 production]
 - Reqs: 4.1, 4.2; preserve item 3.
 - Accept: `buildBotBlock(query, access)` (per-turn recall) and `buildBotSessionStartBlock(access, ...)`
   over `IBotMemoryAccess` (optional inject; absent → `MEMORY_UNAVAILABLE`). Each refuses `undefined`
-  access before I/O. Per-turn recall for A@W1 returns only A@W1 hits, passes the same access to
-  `recordUse`, and an A@W1 → B@W1 → A@W1 alternation gives no cross-owner cache hit. The three
+  access before I/O. Per-turn recall for A@W1 returns only A@W1 hits, records usage through
+  `IBotMemoryAccess.recordUse(access, ids)` with the same access (never through
+  `IMemoryUsageRecorder`, whose signature is unchanged), and an A@W1 → B@W1 → A@W1 alternation gives no cross-owner cache hit. The three
   fallback catches (`:150-160`, `:185-193`, `:241-251`) rethrow `MemoryOwnershipError`. A warm
-  block for a bot tombstoned from a second connection is not served (spec (c)). Without an owner,
-  the output is byte-identical to today's, including '' when no root is given.
+  block for a bot tombstoned from a second connection is not served (spec (c)). The session-start
+  key carries `['bot', principalBotId]`, so C and D at W1 and the ordinary W1 block never share a
+  cached block (F7 round 3). The ordinary methods' output is byte-identical to today's, including
+  '' when no root is given.
 - Verify: `npm run verify -- --related -p @ptah-extension/agent-sdk`;
   `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk`.
 
@@ -749,7 +938,9 @@ B2-B3b. [1 production]
   `memory-curator.service.ts:137-150,250-300,460-480`; `memory-trigger.service.ts:510-520,590-630,
   930-950,1180-1260,1377-1410`; `boot-scan-runner.ts:270-290,400-460`.
 - Reqs: 2.x, 5.1, 6.x, 7.2, 7.3 (enqueue callers, boot replay), A2-A4, A9.
-- Accept: every capture entry resolves the owner before it reads a transcript or drains the queue,
+- Accept: both trigger paths (live `memory-trigger.service.ts:1201` and boot/retry `:1424`) pass
+  the admitted `access` (including `principalBotId`) into `curate`, then append and insert (F5).
+  Every capture entry resolves the owner before it reads a transcript or drains the queue,
   and passes the resolved `QueueScope` to the B3a queue methods (drain, count, mark, enqueue,
   backfill callers at `memory-trigger.service.ts:516,1196,1258`). A refusal, a lookup error or an
   incomplete gate defers: no placeholder, no row, no `processed_at`; the resolver never returns
@@ -795,8 +986,10 @@ Depends: B2, B3a. [5 production]
 - Reqs: 8.1-8.8, 9.2 (delete refusal); preserve item 9.
 - Accept: delete refuses `BOT_RETENTION_UNAVAILABLE` unless exactly one supported memory-owning
   participant is registered; the participant reports `supported=false` while the F9 gate is
-  incomplete. Purge removes owned memories with chunk, FTS, concepts and vec rows and queue rows
-  by `acting_bot_id`, in the tombstone transaction, and bumps only purged `[botId, root]` counters
+  incomplete. Purge removes owned memories with chunk, FTS, concepts and vec rows and queue rows by `owner_bot_id` only, in the tombstone transaction; unowned queue rows, including
+  (owner NULL, actor = deleted C), stay. Selector fixture: queue rows (owner, actor) = (A,A),
+  (A,NULL), (NULL,C), (NULL,NULL), (B,B); purge A removes exactly (A,A) and (A,NULL); purge C
+  removes none. The purge, and bumps only purged `[botId, root]` counters
   after commit. Keep removes nothing; archive/restore leave rows unchanged. No-owner purge: an
   empty or blank `botId` throws `OWNER_CONTEXT_MISSING` before any statement. Rollback in both
   directions: (1) the hook throws after its first delete → tombstone and every memory row
@@ -847,13 +1040,16 @@ Host specs (B8) seed through the public ports instead, because they cannot impor
 | Null implementations refuse owned access (9.2) | `memory-contracts/src/lib/null-implementations.spec.ts` | B1 |
 | Matrix rows recall/search, get/chunks (worker + local), pin/unpin/forget/restore/appendChunks, graph/stats/listQuarantined: A@W1, A@W2, B@W1, C/D@W1, non-bot, no-owner-private | `MC/memory-ownership.isolation.spec.ts` (two bots × two workspaces) | B3a, B3b |
 | Liveness: tombstoned owner, warm cache serves nothing (7.3, 8.7) | `MC/memory-owner-liveness.spec.ts`; isolation spec | B3a, B3b |
-| Worker protocol carries partition; `'chunks'` dispatch | `MC/search-worker-runtime.spec.ts`, `search-worker.client.spec.ts` | B3a, B3b |
-| F1 page fill: real sqlite-vec, 2,100 foreign chunks closer to the query than 10 eligible ones (cases: B@W1 vs A@W1; A@W2 vs A@W1; owned rows vs unowned omitted-root and `global:true`; W2 vs W1 named). `searchRich` and `searchIndex`, worker and local paths, return a full page of eligible hits in exact distance order. `prefilteredVectorCandidates` unit case. Lexical: single-term byte-identical, multi-term hit-set equality after owned rows are added (K6) | `MC/scoped-vector-search.spec.ts`, `MC/memory-ownership.isolation.spec.ts`, `MC/memory-ownership.compat.spec.ts`, `MC/search-worker-runtime.spec.ts` | B3a, B3b |
+| Worker protocol carries partition; `'chunks'` dispatch | `MC/search-worker.client.spec.ts` (B3a, S4 forwarding), `MC/search-worker-runtime.spec.ts` (B3b) | B3a, B3b |
+| F6 round 3: workspace-memory bot C (partition `workspace(W1)`) on every ID site, worker and local (get, chunks, observations parent lookup, pin, forget, restore, recordUse): a W2 id, a NULL-root id and a missing id give the ordinary unavailable result and change nothing; ordinary ID calls are byte-identical to today | `MC/memory-ownership.isolation.spec.ts`, `MC/memory-ownership.compat.spec.ts`, `memory-contracts/src/lib/memory-owner.spec.ts` (workspace(W) mapping) | B1, B3a, B3b |
+| F5 round 3: second connection tombstones C while a workspace-memory capture awaits the LLM, on the live and boot paths: memories and chunks byte-identical, queue `processed_at` unchanged, outcome deferred. A tombstone between `curate` and `markProcessed` marks nothing. Store guards for pin/forget/restore/recordUse/markProcessed refuse after a tombstone | `MC/memory.store.spec.ts`, `MC/observation-queue.store.spec.ts` (B3a); `MC/triggers/memory-trigger.service.spec.ts`, `MC/memory-curator.service.spec.ts` (B5) | B3a, B5 |
+| F4 round 3: purge selector fixture (A,A), (A,NULL), (NULL,C), (NULL,NULL), (B,B); purge A removes (A,A) and (A,NULL) only; purge C removes none | `MC/retention/memory-bot-retention.participant.spec.ts` | B7 |
+| F1 page fill: real sqlite-vec, 2,100 foreign chunks closer to the query than 10 eligible ones (cases: B@W1 vs A@W1; A@W2 vs A@W1; owned rows vs unowned omitted-root and `global:true`; W2 vs W1 named). `searchRich` and `searchIndex`, worker and local paths, return a full page of eligible hits in exact distance order. `prefilteredVectorCandidates` unit case. Lexical (F1 round 3, exact): an unowned corpus with competing unequal-length chunks around the candidate boundary (`limit` and `limit+1` hits), single- and multi-term queries; after many owned rows sharing the query terms are added, `searchRich`, `searchIndex` and `search` output (ids, order, ranks, exposed scores, RRF) and the raw bm25 rows of both FTS paths are byte-identical to the pre-owned run. Owned recall for A@W1 returns only A@W1 hits; B's owned rows may change A's scores but not A's hit set (K6) | `MC/scoped-vector-search.spec.ts`, `MC/memory-ownership.isolation.spec.ts`, `MC/memory-ownership.compat.spec.ts`, `MC/search-worker-runtime.spec.ts` | B3a, B3b |
 | F6 root modes: `undefined`/`null`/`''`/`'W1'` per mode equal today's output for list, stats, listQuarantined, graph (`''` literal) and search/searchIndex (`''` = all). Foreign-row counts: diagnostics, `indexing:status.memoryChunkCount`, stats, list/quarantine totals are unchanged after owned rows are added. Graph never reads an owned chunk vector. Corpus join skips owned rows | `MC/memory-partition.spec.ts`, `MC/memory-ownership.compat.spec.ts`, `MC/diagnostics.service.spec.ts`, `MC/control/indexing-control.service.spec.ts`, `MC/knowledge-agents/corpus.store.spec.ts` | B3a, B6 |
-| A7/A14 alternation: identical query, root and limit for A@W1 then B@W1 then A@W1 (recall, searchIndex, session-start snapshot) gives no cross-owner cache hit. An A write invalidates only A@W1 entries. B's page, unowned pages, unowned counters and `getRevision()` without an owner stay stable. An unowned W1 write bumps W1 and the aggregate, not `[A,W1]`. A null-root write no longer bumps the named `''` key. `recordUse` with A's owner on B's id changes nothing | `MC/memory-ownership.isolation.spec.ts` (store and search), `agent-sdk/.../memory-prompt-injector.spec.ts` (snapshot and recordUse owner pass-through) | B3a, B3b, B4 |
+| A7/A14 alternation: identical query, root and limit for A@W1 then B@W1 then A@W1 (recall, searchIndex, session-start snapshot) gives no cross-owner cache hit. An A write invalidates only A@W1 entries. B's page, unowned pages, unowned counters and `getRevision()` without an owner stay stable. An unowned W1 write bumps W1 and the aggregate, not `[A,W1]`. A null-root write no longer bumps the named `''` key. `IBotMemoryAccess.recordUse` with A's access on B's id changes nothing; ordinary `recordUse(ids)` on an owned id changes nothing. C@W1, D@W1 and ordinary W1 never share a recall, index or session-start key; index requests differing only in type/concepts/files/dates never share a key (F7 round 3) | `MC/memory-ownership.isolation.spec.ts` (store and search), `agent-sdk/.../memory-prompt-injector.spec.ts` (snapshot and bot recordUse through the access port) | B3a, B3b, B4 |
 | Lifecycle and purge counter bumps: a lifecycle pass bumps only touched `{owner, root}` pairs; a purge bumps `[botId, root]` after commit and nothing on rollback | `MC/retention/memory-lifecycle.service.spec.ts`; participant spec | B6, B7 |
 | Migration 87→88 with the real registry; downgrade refusal | `0088_memory_owner.spec.ts`, `migration-runner.spec.ts` | B2 |
-| Vec-degraded purge: vec unavailable with the trigger installed → `BOT_RETENTION_UNAVAILABLE`, tombstone and rows unchanged. Keep, or purge with zero owned rows, succeeds there. Fresh vec-deferred DB → purge succeeds. Vec loaded → chunk, FTS (`memory_chunks_fts_docsize`), concepts (`memory_concepts_fts`) and vec rowids for the bot are gone, B's and unowned rows stay | `MC/retention/memory-bot-retention.participant.spec.ts` | B7 |
+| Vec-degraded purge: vec unavailable with the trigger installed → `BOT_RETENTION_UNAVAILABLE`, tombstone and rows unchanged. Keep, or purge with zero owned rows, succeeds there. Fresh vec-deferred DB → purge succeeds. Vec loaded → chunk, owned FTS (`memory_chunks_owned_fts_docsize`; `memory_chunks_fts_docsize` byte-identical), concepts (`memory_concepts_fts`) and vec rowids for the bot are gone, B's and unowned rows stay | `MC/retention/memory-bot-retention.participant.spec.ts` | B7 |
 | Before/after compatibility: `memory:list` first page, `memory:search`, `memory:stats`, `memory:graph` counts, `listQuarantined`, MCP `global:true`, byte-identical after owned rows added | `MC/memory-ownership.compat.spec.ts`; RPC shapes in `rpc-handlers/.../memory-rpc.handlers.spec.ts` | B3a, B3b |
 | Snapshot matrix row and session-start compat at its limit; '' without root; refusal before `:182` | `agent-sdk/src/lib/helpers/memory-prompt-injector.spec.ts` | B4 |
 | Capture matrix row; provenance probes (teardown, restart + boot replay, ledger retry, re-key, failed lookup); empty transcript with and without an owner | `MC/memory-owner-resolver.spec.ts`, `MC/sqlite-bot-session-provenance.spec.ts`, `MC/triggers/memory-trigger.service.spec.ts`, `MC/triggers/boot-scan-runner.spec.ts`, `MC/memory-curator.service.spec.ts` (B5); queue scope and re-key rollback `MC/observation-queue.store.spec.ts` (B3a) | B5, B3a |
@@ -863,7 +1059,7 @@ Host specs (B8) seed through the public ports instead, because they cannot impor
 | Lifecycle never changes owner; restore keeps owner; bulk purges skip owned rows | `MC/retention/memory-lifecycle.store.spec.ts` (create if absent, B6), `MC/memory.store.spec.ts` (purge cases, B3a) | B6, B3a |
 | Delete matrix: memory keep/purge × history keep/purge, non-zero history stub → refusal, chunk/FTS/vec/queue rows, B and unowned unchanged, injected-failure rollback, queued A write + warm cache, archive/restore | `MC/retention/memory-bot-retention.participant.spec.ts` (real `SqliteBotRepository` + `BotApplicationService`) | B7 |
 | Zero or unsupported participant → `BOT_RETENTION_UNAVAILABLE`; phase 1 rules kept | `bots/src/lib/bot-application.service.spec.ts`, `register-bots-services.spec.ts` | B7 |
-| Host parity: same implementation types for the owner tokens; the harness operation list gives identical results on copies of one pristine DB file; stale host | `apps/ptah-electron/src/di/memory-ownership-composition.spec.ts`, `cli-engine/src/lib/memory-ownership-parity.spec.ts` | B8 |
+| Host parity (F9 round 3): same implementation types for the owner tokens; private capture through `curateSessionForTaskEnd`, recall, foreign-ID get and the full delete matrix run through both compositions on one shared fixture DB path, pristine file restored before every case, identical normalised results; stale host on a second connection | `apps/ptah-electron/src/di/memory-ownership-composition.spec.ts`, `cli-engine/src/lib/memory-ownership-parity.spec.ts` | B8 |
 | CLI fallback refuses owned access and delete (9.2); no new surface (9.3) | `cli-engine/src/lib/thoth/register-thoth-libraries.spec.ts`; existing `rpc-surface.spec.ts`, `container.smoke.spec.ts` | B8 |
 
 Preserve list coverage. Items 1-2 (unowned search scope, per-API roots, unscoped ID calls) →
@@ -901,23 +1097,59 @@ the shared registrars: the Electron path calls `registerPersistenceSqliteService
 path calls `registerThothLibraries` (`register-thoth-libraries.ts:123,129-135`). Both then call
 `registerBotsServices`. `apps/ptah-electron/src/di/memory-ownership-composition.spec.ts`
 separately proves that the real Electron phase-2 container resolves the same implementation types.
-- Fixture: `beforeAll` builds one pristine DB file in an `mkdtempSync(os.tmpdir())` folder through
-  public ports only: `PERSISTENCE_TOKENS.BOT_REPOSITORY` `save` for A, B, C;
-  `BOT_SESSION_ASSOCIATION` `registerRoot`; `BOT_MEMORY_ADMISSION.admit` +
-  `BOT_MEMORY_ACCESS.upsertOwned` for owned rows; `PLATFORM_TOKENS.MEMORY_WRITER.upsert` for
-  unowned rows. D is inserted with direct SQL. The seeding container is then torn down (below).
-- Cases: each host gets a fresh copy of the pristine file (`copyFileSync`), so a destructive case
-  (delete keep, delete purge) is followed by a reseed. The same operation list runs on both
-  hosts: owned recall A@W1, foreign-id `getById` by B, `getObservations` of A's session by B,
-  B at W2 admission, owned upsert unchanged/replaced, delete keep, delete purge. Results are
-  normalised (ids, timestamps) and compared with `toEqual` between hosts.
-- Stale host: the Electron-path container stays open on one copy; a second CLI container on the
-  same file (a second SQLite connection) deletes A with purge. The first container's access for A
-  then throws `OWNER_NOT_LIVE` on recall and owned upsert and caches nothing.
+- Fixture (F9 round 3): `beforeAll` builds one pristine DB file `pristine.db` in an
+  `mkdtempSync(os.tmpdir())` folder through public ports only: `PERSISTENCE_TOKENS.BOT_REPOSITORY`
+  `save` for A, B, C; `BOT_SESSION_ASSOCIATION` `registerRoot` for A's and B's sessions;
+  `BOT_MEMORY_ADMISSION.admit` + `BOT_MEMORY_ACCESS.upsertOwned` for B's owned rows;
+  `PLATFORM_TOKENS.MEMORY_WRITER.upsert` for unowned rows; queued observation rows for A's session
+  through the trigger's public `enqueue` path. D is inserted with direct SQL. The seeding container
+  is torn down (below) before the pristine file is used. There is ONE shared fixture path,
+  `shared.db`, in the same folder; both compositions open that same path.
+- Restore between cases: before every case (and between the two hosts within a case) all
+  containers on `shared.db` are torn down (below), `shared.db`, `-wal` and `-shm` are removed, and
+  `copyFileSync(pristine.db, shared.db)` restores the pristine state. A case never reuses a state
+  another case or host mutated.
+- Composition paths: `composeElectronPath(dbPath)` and `composeCliPath(dbPath)` as above. Both bind
+  the same deterministic test doubles before registration: a stub `CURATOR_LLM`
+  (`Symbol.for('PtahCuratorLlm')`, `memory-contracts/src/lib/tokens.ts:6`) returning a fixed
+  extraction, settings with memory and session-end curation enabled, and a fixture transcript for
+  A's session. Assumption (check at B8 start): the transcript source that
+  `MemoryTriggerService.curateSessionForTaskEnd` (`memory-trigger.service.ts:646`) reads is a
+  container token both paths can override identically; if not, the harness writes the transcript
+  file at the path that source reads.
+- Cases, each run once per host on a freshly restored `shared.db`, results normalised (ids,
+  timestamps) and compared with `toEqual` between hosts:
+  Round 4 F9: cases 1-3 form ONE scenario per host: capture, then recall, then foreign-ID get, all on the
+  same restored DB with no restore in between. Every delete-matrix cell starts from the restored DB
+  and creates A's owned memory through case 1's capture entry, plus a second queued A observation
+  and a warm A recall. It asserts that A's `memories`, chunk, owned FTS, vec and queue rows and the
+  cache entry exist BEFORE it invokes delete.
+  1. Private capture: `MEMORY_TRIGGER_SERVICE.curateSessionForTaskEnd(sessionA, W1)` (the capture
+     entry: provenance → resolver → admitted access → curate → owned insert), never a direct
+     upsert. Assert the outcome and that the new rows have `owner_bot_id = A`, root W1.
+  2. Recall: `BOT_MEMORY_ACCESS.search(accessA@W1, q)` after case 1's capture in the same
+     restored DB returns the captured row and none of B's or unowned rows.
+  3. Foreign-ID get: `BOT_MEMORY_ACCESS.getById(accessB@W1, <A's id>)` and `getChunks` give the
+     ordinary not-found shape; the ordinary reader also does not see A's id.
+  4. B at W2 admission refused (`ROOT_RULE_VIOLATION`); owned upsert unchanged/replaced.
+  5. Delete matrix (`task-description.md:339-347`), one restored DB per cell: memory keep/purge ×
+     history keep/purge with zero history; stub history participant with non-zero history →
+     `BOT_RETENTION_UNAVAILABLE` and no memory change; each cell with an already queued A
+     observation and a warm A recall cache; assert A's `memories`, chunk, owned FTS, vec and queue
+     rows gone/kept and the reported count, B's and unowned rows byte-identical, then recall for A
+     refused. Injected-failure rollback (hook throw) leaves tombstone and rows unchanged. Archive A
+     → rows unchanged; restore → recallable.
+  6. CLI fallback composition (curator registration forced to fail): owned access, capture and
+     delete refuse; compared against the expected refusal, not against Electron.
+- Stale host (kept): the Electron-path container stays open on a restored `shared.db`; a second
+  CLI container on the same path (a second SQLite connection) deletes A with purge. The first
+  container's access for A then throws `OWNER_NOT_LIVE` on recall and owned upsert and caches
+  nothing.
 
 Teardown (every container in the harness and in both composition specs), mirroring
 `cli-engine/src/lib/bots-composition.spec.ts:294-343`:
-1. Await pending writers: `ObservationQueueStore.flushAll()` and any in-flight curate promise.
+1. Await pending writers: `ObservationQueueStore.flushAll()`, any in-flight curate promise and the
+   trigger service `stop()`; no case starts the next restore before this resolves.
 2. Close SQLite: `SqliteConnectionService.close()` (`sqlite-connection.service.ts:573`, idempotent).
 3. `await container.dispose()`.
 4. `rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })`.
@@ -928,7 +1160,7 @@ An open handle on Windows otherwise fails `rmSync` (EBUSY) or leaks the folder.
 - F1 (fixed): memory vector search pre-filters eligible chunk rowids inside the vec0 KNN
   (`rowid IN (subquery)`, verified on sqlite-vec 0.1.9). The result is the exact top-k with no cap
   and no post-filter, on all rich and index branches, including omitted-root and global
-  unowned search. BM25 stability is bounded (K6). The >2,048-foreign page-fill specs are added (3 Search, 2.2, B3, Test plan).
+  unowned search. BM25 stability is bounded (K6; superseded by F1 round 3: exact for unowned). The >2,048-foreign page-fill specs are added (3 Search, 2.2, B3, Test plan).
 - F2 (fixed): there are two host-only paths. The ordinary path keeps today's optional-argument
   ports, with `owner?` removed. The bot-required path is the `IBotMemoryAccess` port, whose
   `AdmittedBotAccess` argument is required and branded. It covers read, list, ID access, mutation
@@ -954,7 +1186,7 @@ An open handle on Windows otherwise fails `rmSync` (EBUSY) or leaks the folder.
   indexing 459, recordUse, dynamic SQL in the re-grep). `partitionPredicate` takes a per-API
   `RootMode`, which keeps each API's `''` semantics. Public counts are unowned-only; internal
   totals are listed (2.2, 2.3, B3, B6, Test plan).
-- F7 (fixed): the usage recorder gains a trailing `owner?` with its call sites. Cache keys are
+- F7 (fixed; recorder signature superseded by F7 round 3 below): the usage recorder gains a trailing `owner?` with its call sites. Cache keys are
   structured. Unowned and owned revision maps have exact bump rules for writes, lifecycle and
   purge, and the snapshot uses an owner-aware revision. A7/A14 alternation specs are added
   (3 Cache keys / Usage recorder, B1, B3, B4, B6, B7).
@@ -970,7 +1202,7 @@ An open handle on Windows otherwise fails `rmSync` (EBUSY) or leaks the folder.
   `di/register.ts:90-109`, CLI catch `register-thoth-libraries.ts:129-135`, fill-absent
   `:209-233`). A throw after the initial bindings is tested in `register.spec.ts` and
   `register-thoth-libraries.spec.ts`. The parity harness `cli-engine/src/lib/memory-ownership-parity.spec.ts`
-  composes both registration paths on copies of one pristine fixture DB seeded through public
+  (superseded by F9 round 3: one shared fixture path restored per case) composes both registration paths on copies of one pristine fixture DB seeded through public
   ports, reseeds after destructive cases, compares the same operation results, and opens a
   second connection for the stale host. Teardown awaits writers, calls
   `SqliteConnectionService.close()` (`:573`) and disposes the container before `rmSync`
@@ -987,3 +1219,25 @@ An open handle on Windows otherwise fails `rmSync` (EBUSY) or leaks the folder.
   B at W2, private write/purge without context, known foreign observations, restore isolation,
   B4 per-turn recall, exact `unchanged`/`replaced` results, no-owner purge and both rollback
   directions; D stays directly seeded. Batches: B1, B2, B3a, B3b, B4, B5, B6, B7, B8.
+- F6 (round 3): new `workspace(W)` partition keeps the exact root in every root mode including `id`; applied at every worker and local ID site, usage recording and observation parent lookup (2.2); W2, NULL-root and missing-id probes in the Test plan; ordinary ID semantics unchanged.
+- F5 (round 3): the capture resolver returns the admitted access with `principalBotId`; both trigger paths pass it through `curate` to merge lookup, append and insert; same-transaction liveness guards for setPinned, forget, restoreQuarantined, recordUse, bot-scope markProcessed and re-key (3.1); second-connection tombstone specs added (B3a, B5).
+- F4 (round 3): `owner_bot_id` is the single purge selector for memories and queue (3, B7 accept); unowned queue rows survive; `acting_bot_id` only feeds liveness guards; selector-separating fixture added.
+- F10 (round 3): seam S4 is an additive optional worker `partition?`; B3a owns port, protocol and client (11 production files), B3b owns the runtime plus diagnostics and indexing-control (9). Each file has one owner, and each batch boundary compiles.
+- F1 (round 3): owner-isolated lexical scoring. 0088 adds `memory_chunks_owned_fts` and rewrites
+  `memory_chunks_ai/_ad/_au` to route by parent owner (delete routed by owned-table membership,
+  since the parent is gone under cascade) plus an owner-immutability trigger. Unowned FTS
+  content and statistics are byte-identical, so ordinary BM25 ranks, scores, LIMIT pages and RRF
+  are exact; owned search queries the owned table under the owner+root predicate. Cross-bot owned
+  IDF influence is accepted (K6, scores only). `rebuildIndex` and diagnostics are owner-split;
+  compat spec is now exact for multi-term and unequal-length hits at the candidate boundary
+  (2.1, 2.3, 3 Lexical ranking, purge cleanup, B2, B3a, B3b, Test plan).
+- F7 (round 3): cache keys keep the full index projection (`memory-search.service.ts:288-304`) and
+  add a `CacheKeyPrincipal` field separate from the data-revision scope, so C, D and ordinary W1
+  never share a key. `IMemoryUsageRecorder.recordUse(ids)` and the ordinary reader/lister keep
+  their signatures; bot recall, revision and usage go only through `IBotMemoryAccess`
+  (1.2, 2.2, 3 Cache keys / Usage recorder, B3a, B3b, B4, Test plan).
+- F9 (round 3): the parity harness runs private capture through `curateSessionForTaskEnd`, recall,
+  foreign-ID get, admission and the full delete matrix through both compositions on one shared
+  `shared.db` path, restoring it from `pristine.db` before every case and host; the stale-host
+  case is kept; teardown awaits writers, calls `SqliteConnectionService.close()` and disposes
+  containers before `rmSync` (Test plan).
