@@ -9,7 +9,7 @@
  * migrated test names its source line.
  *
  * Not migrated here, by plan:
- *   - Smithery/OAuth status decoration (`connected-surface…spec.ts:366,394`)
+ *   - OAuth status decoration (`connected-surface…spec.ts:366,394`)
  *     moves to `ConnectorLinksStore.statusFor` (plan C4, Batch 6). This spec
  *     pins the other half: the inventory makes no decoration read at all.
  *   - Button labels, empty-state targets and the Ptah-plugin "Manage" link
@@ -145,18 +145,6 @@ function userServer(
     removal: 'none',
     removalBlockedReason: 'Declared in your Claude user config.',
     ...(fixCommand === undefined ? {} : { removalFixCommand: fixCommand }),
-  };
-}
-
-function smitheryServer(serverKey: string): InstalledMcpServer {
-  return {
-    serverKey,
-    configPath: '',
-    config: { type: 'http', url: 'https://smithery.example/mcp' },
-    managedByPtah: true,
-    origin: 'smithery',
-    originLabel: 'Smithery',
-    removal: 'smithery',
   };
 }
 
@@ -409,7 +397,7 @@ describe('MarketplaceInventoryStore', () => {
     // connected-surface.component.spec.ts:224
     it('populates all four slices from their own reads', async () => {
       responders.set('mcpDirectory:listInstalled', () =>
-        ok({ servers: [diskServer('ptah'), smitheryServer('hubspot')] }),
+        ok({ servers: [diskServer('ptah'), oauthServer('hubspot')] }),
       );
       responders.set('skillsSh:listInstalled', () =>
         ok({ skills: [skill('run-tests')] }),
@@ -557,7 +545,7 @@ describe('MarketplaceInventoryStore', () => {
 
     it('makes no status-decoration read (that moved to ConnectorLinksStore)', async () => {
       responders.set('mcpDirectory:listInstalled', () =>
-        ok({ servers: [smitheryServer('hubspot'), oauthServer('sentry')] }),
+        ok({ servers: [oauthServer('hubspot'), oauthServer('sentry')] }),
       );
 
       await store.ensure('installed');
@@ -878,7 +866,7 @@ describe('MarketplaceInventoryStore', () => {
       expect(lock && 'fixCommand' in lock).toBe(false);
     });
 
-    it.each(['ptah-managed', 'direct', 'smithery', 'oauth'] as const)(
+    it.each(['ptah-managed', 'direct', 'oauth'] as const)(
       'ignores a fix command on a removable %s row',
       (removal) => {
         const removable = group({
@@ -949,10 +937,10 @@ describe('MarketplaceInventoryStore', () => {
     // connected-surface.component.spec.ts:422
     it('routes an MCP group through its removal kind', async () => {
       responders.set('mcpDirectory:listInstalled', () =>
-        ok({ servers: [smitheryServer('hubspot'), oauthServer('sentry')] }),
+        ok({ servers: [diskServer('ptah'), oauthServer('sentry')] }),
       );
-      responders.set('mcpDirectory:uninstallSmithery', () =>
-        ok({ success: true }),
+      responders.set('mcpDirectory:uninstall', () =>
+        ok({ results: [{ target: 'claude', success: true }] }),
       );
       responders.set('mcpDirectory:disconnectOAuth', () =>
         ok({ success: true }),
@@ -961,11 +949,12 @@ describe('MarketplaceInventoryStore', () => {
       await settle();
       calls.length = 0;
 
-      await store.removeServer(groupFor('hubspot'));
+      await store.removeServer(groupFor('ptah'));
       await store.removeServer(groupFor('sentry'));
 
-      expect(paramsOf('mcpDirectory:uninstallSmithery')).toEqual({
-        serverKey: 'hubspot',
+      expect(paramsOf('mcpDirectory:uninstall')).toEqual({
+        serverKey: 'ptah',
+        targets: ['claude'],
       });
       expect(paramsOf('mcpDirectory:disconnectOAuth')).toEqual({
         serverKey: 'sentry',
@@ -1117,9 +1106,9 @@ describe('MarketplaceInventoryStore', () => {
 
     it('reports a thrown removal inline and keeps the row', async () => {
       responders.set('mcpDirectory:listInstalled', () =>
-        ok({ servers: [smitheryServer('hubspot')] }),
+        ok({ servers: [oauthServer('hubspot')] }),
       );
-      responders.set('mcpDirectory:uninstallSmithery', () => {
+      responders.set('mcpDirectory:disconnectOAuth', () => {
         throw new Error('socket closed');
       });
       await store.ensure('installed');
@@ -1171,14 +1160,14 @@ describe('MarketplaceInventoryStore', () => {
     it('keeps going after a failure and reports each item', async () => {
       responders.set('mcpDirectory:listInstalled', () =>
         ok({
-          servers: [smitheryServer('hubspot'), directServer('local-tool')],
+          servers: [oauthServer('hubspot'), directServer('local-tool')],
         }),
       );
       responders.set('skillsSh:listInstalled', () =>
         ok({ skills: [skill('run-tests'), skill('lint')] }),
       );
-      responders.set('mcpDirectory:uninstallSmithery', () =>
-        ok({ success: false, error: 'Smithery said no' }),
+      responders.set('mcpDirectory:disconnectOAuth', () =>
+        ok({ success: false, error: 'Provider said no' }),
       );
       responders.set('skillsSh:uninstall', () => ok({ success: true }));
       await store.ensure('installed');
@@ -1195,7 +1184,7 @@ describe('MarketplaceInventoryStore', () => {
       await settle();
 
       expect(results.map((r) => [r.id, r.outcome.status])).toEqual([
-        ['smithery:hubspot', 'failed'],
+        ['oauth:hubspot', 'failed'],
         ['harness-config:local-tool', 'refused'],
         ['community-skill:run-tests', 'removed'],
         ['community-skill:lint', 'removed'],
@@ -1204,7 +1193,7 @@ describe('MarketplaceInventoryStore', () => {
       expect(
         methodsCalled().filter((m) => !m.endsWith('listInstalled')),
       ).toEqual([
-        'mcpDirectory:uninstallSmithery',
+        'mcpDirectory:disconnectOAuth',
         'skillsSh:uninstall',
         'skillsSh:uninstall',
       ]);
@@ -1215,7 +1204,7 @@ describe('MarketplaceInventoryStore', () => {
       ).toHaveLength(1);
       // The failure survives the reload the successes triggered.
       expect(store.installed().state).toBe('ready');
-      expect(store.installed().actionError).toBe('Smithery said no');
+      expect(store.installed().actionError).toBe('Provider said no');
       expect(store.pendingIds().size).toBe(0);
     });
 
@@ -1659,13 +1648,13 @@ describe('MarketplaceInventoryStore', () => {
         workspaceServer('acme'),
         globalServer('home'),
         { ...directServer('hand'), scope: 'workspace' },
-        { ...smitheryServer('smith'), scope: 'workspace' },
+        { ...oauthServer('linked'), scope: 'workspace' },
       ]);
 
       expect(canMakeServerGlobal(groupFor('acme'))).toBe(true);
       expect(canMakeServerGlobal(groupFor('home'))).toBe(false);
       expect(canMakeServerGlobal(groupFor('hand'))).toBe(false);
-      expect(canMakeServerGlobal(groupFor('smith'))).toBe(false);
+      expect(canMakeServerGlobal(groupFor('linked'))).toBe(false);
       expect(canMakeSkillGlobal(workspaceSkill('a'))).toBe(true);
       expect(canMakeSkillGlobal(skill('b'))).toBe(false);
     });

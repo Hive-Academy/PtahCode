@@ -10,14 +10,8 @@ import type {
   HarnessTargetHealth,
   HarnessTargetId,
   SessionMcpServerEntry,
-  SmitheryConnectionStatus,
-  SmitheryConnectionSummary,
 } from '@ptah-extension/shared';
-import {
-  needsAttention,
-  type NeedsAttentionInputs,
-  type NeedsAttentionItem,
-} from './attention';
+import { needsAttention, type NeedsAttentionInputs } from './attention';
 import type { ProviderRow } from './provider-row';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -59,30 +53,6 @@ function oauthRow(
     connection: { source: 'oauth', state },
     removal: { kind: 'disconnect' },
   });
-}
-
-function smitheryRow(serverKey: string): ProviderRow {
-  return row(serverKey, {
-    ref: `smithery:${serverKey}`,
-    kind: 'connection',
-    origin: 'smithery',
-    originLabel: 'Smithery',
-    removal: { kind: 'disconnect' },
-  });
-}
-
-function connection(
-  connectionId: string,
-  status: SmitheryConnectionStatus,
-  serverKey?: string,
-): SmitheryConnectionSummary {
-  return {
-    connectionId,
-    name: `Connection ${connectionId}`,
-    status,
-    managedByPtah: serverKey !== undefined,
-    ...(serverKey === undefined ? {} : { serverKey }),
-  };
 }
 
 function harnessTarget(
@@ -135,14 +105,10 @@ function inputs(
   return {
     rows: [],
     harness: null,
-    smitheryConnections: [],
     sessionServers: [],
     ...overrides,
   };
 }
-
-const brief = (items: readonly NeedsAttentionItem[]) =>
-  items.map(({ id, severity, target }) => ({ id, severity, target }));
 
 // ── Nothing to report ─────────────────────────────────────────────────────────
 
@@ -165,7 +131,6 @@ describe('needsAttention — quiet inputs', () => {
             summary: summary('ok'),
             targets: [harnessTarget('claude')],
           },
-          smitheryConnections: [connection('c1', 'connected', 'exa')],
           sessionServers: [
             { name: 'ptah', status: 'connected' },
             { name: 'x', status: 'pending' },
@@ -299,57 +264,6 @@ describe('needsAttention — connections', () => {
         (item) => item.id,
       ),
     ).toEqual(['oauth:oauth:sentry']);
-  });
-
-  it.each<[SmitheryConnectionStatus, 'error' | 'warning']>([
-    ['disconnected', 'warning'],
-    ['auth_required', 'warning'],
-    ['input_required', 'warning'],
-    ['error', 'error'],
-    ['unknown', 'warning'],
-  ])('flags a Smithery connection that is %s', (status, severity) => {
-    const [item] = needsAttention(
-      inputs({ smitheryConnections: [connection('c1', status)] }),
-    );
-    expect(item).toMatchObject({
-      id: 'smithery:c1',
-      source: 'connection',
-      severity,
-      title: 'Connection c1',
-    });
-  });
-
-  it('links a Ptah-managed Smithery connection to its row, any other to the source', () => {
-    expect(
-      brief(
-        needsAttention(
-          inputs({
-            rows: [smitheryRow('exa')],
-            smitheryConnections: [
-              connection('mine', 'auth_required', 'exa'),
-              connection('theirs', 'auth_required'),
-              connection('orphan', 'auth_required', 'gone'),
-            ],
-          }),
-        ),
-      ),
-    ).toEqual([
-      {
-        id: 'smithery:mine',
-        severity: 'warning',
-        target: { kind: 'server', ref: 'smithery:exa' },
-      },
-      {
-        id: 'smithery:theirs',
-        severity: 'warning',
-        target: { kind: 'smithery' },
-      },
-      {
-        id: 'smithery:orphan',
-        severity: 'warning',
-        target: { kind: 'smithery' },
-      },
-    ]);
   });
 });
 
@@ -504,7 +418,6 @@ describe('needsAttention — ordering', () => {
             }),
           ],
         },
-        smitheryConnections: [connection('c1', 'error')],
         sessionServers: [
           { name: 'ptah', status: 'failed' },
           { name: 'other', status: 'needs-auth' },
@@ -513,7 +426,6 @@ describe('needsAttention — ordering', () => {
     );
     expect(items.map((item) => item.id)).toEqual([
       'harness:cursor',
-      'smithery:c1',
       'session:ptah',
       'harness:claude',
       'oauth:oauth:sentry',

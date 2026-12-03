@@ -180,6 +180,24 @@ export class ElectronSecretStorage implements ISecretStorage {
     });
   }
 
+  async deleteKeysWithPrefix(prefix: string): Promise<number> {
+    if (prefix === '') return 0;
+    let removed: readonly string[] = [];
+    await this.enqueueWrite(async () => {
+      const matches = Object.keys(this.secrets).filter((key) =>
+        key.startsWith(prefix),
+      );
+      if (matches.length === 0) return;
+      const next = { ...this.secrets };
+      for (const key of matches) delete next[key];
+      await this.persist(next);
+      this.secrets = next;
+      removed = matches;
+    });
+    for (const key of removed) this.fireChange({ key });
+    return removed.length;
+  }
+
   private enqueueWrite(write: () => Promise<void>): Promise<void> {
     this.writePromise = this.writePromise.then(write, write);
     return this.writePromise;

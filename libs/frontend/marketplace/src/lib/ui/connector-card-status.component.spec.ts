@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Component, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
 import { PTAH_CONNECTORS, type PtahConnector } from '@ptah-extension/shared';
 
 import {
@@ -21,14 +20,12 @@ function connectorById(id: string): PtahConnector {
 }
 
 const SENTRY = connectorById('sentry'); // oauth-dcr, devops
-const HUBSPOT_SMITHERY = connectorById('hubspot-smithery'); // smithery
 
 const input = (
   overrides: Partial<ConnectorCardInput> = {},
 ): ConnectorCardInput => ({
   status: 'not-connected',
   busy: false,
-  polling: false,
   ...overrides,
 });
 
@@ -38,8 +35,6 @@ const input = (
   template: `
     <ptah-connector-card-status
       [card]="card()"
-      [smitheryKeyLink]="keyLink()"
-      (retry)="retries = retries + 1"
       (dismissError)="dismissals = dismissals + 1"
     />
   `,
@@ -48,8 +43,6 @@ class HostComponent {
   public readonly card = signal<ConnectorCardState>(
     connectorCardState(SENTRY, input()),
   );
-  public readonly keyLink = signal<readonly string[] | null>(null);
-  public retries = 0;
   public dismissals = 0;
 }
 
@@ -72,7 +65,6 @@ describe('ConnectorCardStatusComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HostComponent],
-      providers: [provideRouter([])],
     });
     fixture = TestBed.createComponent(HostComponent);
     host = fixture.componentInstance;
@@ -81,45 +73,23 @@ describe('ConnectorCardStatusComponent', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it('renders the pill, "managed outside Ptah" and the reason', () => {
-    show(HUBSPOT_SMITHERY, {
+  it('renders the pill and the reason', () => {
+    show(SENTRY, {
       status: 'error',
-      detail: 'Smithery reported an error.',
-      managedElsewhere: true,
+      detail: 'The server reported an error.',
     });
     expect(q('status-pill')?.getAttribute('data-status')).toBe('failed');
-    expect(q('connector-card-managed')?.textContent).toContain(
-      'Managed outside Ptah',
-    );
     expect(q('connector-card-detail')?.textContent).toContain(
-      'Smithery reported an error.',
+      'The server reported an error.',
     );
   });
 
   it('renders the in-flight line as a status', () => {
-    show(SENTRY, { busy: true, polling: true });
+    show(SENTRY, { busy: true });
     const activity = q('connector-card-activity');
     expect(activity?.getAttribute('role')).toBe('status');
-    expect(activity?.getAttribute('data-activity')).toBe('polling');
-  });
-
-  it('renders a timed-out setup whose Retry emits', () => {
-    show(HUBSPOT_SMITHERY, { status: 'needs-auth', timedOut: true });
-    expect(q('connector-card-timeout')?.textContent).toContain(
-      'not confirmed within 5 minutes',
-    );
-    q('connector-card-timeout-retry')?.click();
-    expect(host.retries).toBe(1);
-  });
-
-  it('draws the Smithery key link only when the host passes one', () => {
-    show(HUBSPOT_SMITHERY, { smitheryUnavailable: 'No key' });
-    expect(q('connector-card-smithery-key')).toBeNull();
-    host.keyLink.set(['/', 'marketplace', 'servers', 'smithery']);
-    fixture.detectChanges();
-    expect(q('connector-card-smithery-key')?.getAttribute('href')).toBe(
-      '/marketplace/servers/smithery',
-    );
+    expect(activity?.getAttribute('data-activity')).toBe('busy');
+    expect(activity?.textContent).toContain('Working');
   });
 
   it('renders the action error as an alert whose Dismiss emits', () => {

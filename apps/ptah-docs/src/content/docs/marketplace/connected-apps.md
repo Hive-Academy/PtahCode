@@ -53,5 +53,5 @@ An authorized app gives the agent the access that its OAuth scopes allow. This i
 ## Next steps
 
 - [Connectors](/marketplace/connectors/)
-- [Smithery](/marketplace/smithery/)
+- [MCP Registry](/marketplace/mcp-registry/) to find servers in the official registry.
 - [Marketplace overview](/marketplace/)

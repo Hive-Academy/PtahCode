@@ -51,10 +51,6 @@ describe('gateway tool naming', () => {
       ).toBe('zernio');
     });
 
-    it('strips the smithery- prefix', () => {
-      expect(connectorAliasBase('smithery-exa')).toBe('exa');
-    });
-
     it('drops leading mcp./api./www. labels and the public suffix', () => {
       expect(connectorAliasBase('oauth-api.github.com-mcp')).toBe('github');
       expect(connectorAliasBase('oauth-www.example.co.uk-v1-mcp')).toBe(

@@ -101,7 +101,7 @@ class StubServerDetailComponent {
     'animate.enter': 'ptah-motion-enter',
     'animate.leave': 'ptah-motion-leave',
   },
-  template: `<h1>Smithery</h1>`,
+  template: `<h1>MCP Registry</h1>`,
 })
 class StubSourcePageComponent {}
 
@@ -114,7 +114,7 @@ const routes: Routes = [
       {
         path: 'servers',
         children: [
-          { path: 'smithery', component: StubSourcePageComponent },
+          { path: 'registry', component: StubSourcePageComponent },
           {
             path: '',
             component: StubServersPageComponent,
@@ -276,7 +276,7 @@ describe('MarketplaceShellComponent', () => {
 
   it('keeps one panel and sets direction for real page switches', async () => {
     configure(false);
-    await mount('/marketplace/servers/smithery');
+    await mount('/marketplace/servers/registry');
     const stage = query<HTMLElement>('main > .ptah-motion-stage');
     expect(stage?.querySelector(':scope > router-outlet')).not.toBeNull();
     expect(stage?.classList.contains('p-6')).toBe(false);
@@ -295,7 +295,7 @@ describe('MarketplaceShellComponent', () => {
     expect(stage?.dataset['motionDir']).toBe('back');
 
     directions.length = 0;
-    await navigate('/marketplace/servers/smithery');
+    await navigate('/marketplace/servers/registry');
     subscription.unsubscribe();
     expect(stage?.querySelectorAll('.ptah-motion-panel')).toHaveLength(1);
     expect(directions.length).toBeGreaterThan(0);
@@ -321,16 +321,16 @@ describe('MarketplaceShellComponent', () => {
 
   it('clears pending route motion when navigation is superseded', async () => {
     configure(false);
-    await mount('/marketplace/servers/smithery');
+    await mount('/marketplace/servers/registry');
     const router = TestBed.inject(Router);
     await Promise.allSettled([
       router.navigateByUrl('/marketplace/overview'),
-      router.navigateByUrl('/marketplace/servers/smithery'),
+      router.navigateByUrl('/marketplace/servers/registry'),
     ]);
     harness.fixture.detectChanges();
     await harness.fixture.whenStable();
     const stage = query<HTMLElement>('main > .ptah-motion-stage');
-    expect(router.url).toBe('/marketplace/servers/smithery');
+    expect(router.url).toBe('/marketplace/servers/registry');
     expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
     expect(stage?.querySelector('[data-motion-clone]')).toBeNull();
   });
@@ -340,7 +340,7 @@ describe('MarketplaceShellComponent', () => {
     TestBed.overrideComponent(MarketplaceShellComponent, {
       add: { providers: [{ provide: MARKETPLACE_LEAVE_CLONE, useValue: true }] },
     });
-    await mount('/marketplace/servers/smithery');
+    await mount('/marketplace/servers/registry');
     const stage = query<HTMLElement>('main > .ptah-motion-stage');
     const panel = stage?.querySelector<HTMLElement>(':scope > .ptah-motion-panel');
     if (!panel) throw new Error('route panel missing');
@@ -536,13 +536,13 @@ describe('MarketplaceShellComponent', () => {
     });
 
     it('names the source page in the breadcrumb', async () => {
-      await mount('/marketplace/servers/smithery');
+      await mount('/marketplace/servers/registry');
 
       expect(
         query(
           'nav[aria-label="Breadcrumb"] [aria-current="page"]',
         )?.textContent?.trim(),
-      ).toBe('Smithery');
+      ).toBe('MCP Registry');
     });
   });
 
@@ -603,10 +603,10 @@ describe('MarketplaceShellComponent', () => {
     it('records source pages, and the list (not the detail) for a detail route', async () => {
       await mount();
 
-      await navigate('/marketplace/servers/smithery');
+      await navigate('/marketplace/servers/registry');
       expect(appState.rememberMarketplaceRoute).toHaveBeenLastCalledWith({
         page: 'servers',
-        source: 'smithery',
+        source: 'registry',
       });
 
       await navigate('/marketplace/servers/claude-user:sentry');

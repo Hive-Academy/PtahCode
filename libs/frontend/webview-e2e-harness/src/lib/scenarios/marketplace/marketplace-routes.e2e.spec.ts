@@ -36,7 +36,6 @@ const NAV_LABELS: Readonly<Record<(typeof MARKETPLACE_NAV_IDS)[number], string>>
     connectors: 'Connectors',
     servers: 'MCP Servers',
     skills: 'Skills & Plugins',
-    smithery: 'Smithery',
     registry: 'MCP Registry',
     'custom-url': 'Custom URL',
     'ptah-plugins': 'Ptah Plugins',
@@ -132,9 +131,9 @@ test.describe('webview > marketplace > route memory', () => {
 
     // Land on a non-default page so a remembered route actually differs from
     // the Overview default.
-    await page.locator('a[data-nav-id="smithery"]').click();
+    await page.locator('a[data-nav-id="registry"]').click();
     await expect(
-      page.locator('a[data-nav-id="smithery"][aria-current="page"]'),
+      page.locator('a[data-nav-id="registry"][aria-current="page"]'),
     ).toHaveCount(1);
 
     // Leave the Marketplace and come back through the SAME SWITCH_VIEW wire
@@ -149,11 +148,11 @@ test.describe('webview > marketplace > route memory', () => {
     await bridge.inject({ type: 'switchView', payload: { view: 'marketplace' } });
     await expect(page.locator('[data-testid="marketplace-shell"]')).toBeVisible();
     await expect(
-      page.locator('a[data-nav-id="smithery"][aria-current="page"]'),
+      page.locator('a[data-nav-id="registry"][aria-current="page"]'),
     ).toHaveCount(1);
     await expect(
       page.locator('[data-testid="marketplace-breadcrumb"] [aria-current="page"]'),
-    ).toHaveText('Smithery');
+    ).toHaveText('MCP Registry');
   });
 });
 

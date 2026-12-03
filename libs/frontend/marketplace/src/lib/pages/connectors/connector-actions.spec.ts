@@ -1,10 +1,10 @@
 /**
- * ConnectorActionsTracker specs — the page-side answers to the two Batch 6
- * follow-ups, plus per-connector error attribution on completion.
+ * ConnectorActionsTracker specs — the page-side answer to Batch 6
+ * follow-up 1 ("already connected" is not a failure), plus per-connector
+ * error attribution on completion.
  *
  * Built on the REAL `ConnectorLinksStore` (only the RPC is mocked), so the
- * follow-ups are pinned against the store's actual behaviour: its re-read
- * after a refused setup, and its silent five-minute poll deadline.
+ * follow-up is pinned against the store's actual behaviour.
  */
 
 import { EnvironmentInjector, createEnvironmentInjector } from '@angular/core';
@@ -13,8 +13,9 @@ import { provideRouter } from '@angular/router';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import {
   PTAH_CONNECTORS,
+  type McpOAuthConnectedRecord,
+  type McpOAuthConnectionState,
   type PtahConnector,
-  type SmitheryConnectionSummary,
 } from '@ptah-extension/shared';
 
 import { ConnectorLinksStore } from '../../data/connector-links.store';
@@ -51,22 +52,14 @@ function connectorById(id: string): PtahConnector {
 
 const SENTRY = connectorById('sentry'); // oauth-dcr
 const GITHUB = connectorById('github'); // oauth-app
-const HUBSPOT_SMITHERY = connectorById('hubspot-smithery'); // smithery
 const LINEAR = connectorById('linear'); // oauth-dcr
 
-function hubspotConnection(
-  overrides: Partial<SmitheryConnectionSummary> = {},
-): SmitheryConnectionSummary {
-  return {
-    connectionId: 'hubspot',
-    name: 'HubSpot',
-    server: 'hubspot',
-    status: 'auth_required',
-    managedByPtah: true,
-    serverKey: 'smithery_hubspot',
-    ...overrides,
-  };
-}
+const SENTRY_RECORD: McpOAuthConnectedRecord = {
+  serverKey: 'oauth_sentry',
+  name: 'Sentry',
+  serverUrl: SENTRY.url ?? '',
+  connectedAt: '2026-09-01T00:00:00.000Z',
+};
 
 describe('ConnectorActionsTracker', () => {
   let responders: Map<string, (params: unknown) => unknown>;
@@ -82,17 +75,18 @@ describe('ConnectorActionsTracker', () => {
   ): void => {
     responders.set(method, factory);
   };
-  const setSmithery = (connections: SmitheryConnectionSummary[]): void =>
-    setResponder('mcpDirectory:listSmitheryConnections', () =>
-      ok({ connections, namespace: 'acme' }),
+  const setSentry = (state: McpOAuthConnectionState): void => {
+    setResponder('mcpDirectory:listOAuthConnected', () =>
+      ok({ servers: [SENTRY_RECORD] }),
     );
+    setResponder('mcpDirectory:oauthStatus', () => ok({ state }));
+  };
 
   beforeEach(async () => {
     responders = new Map();
     calls = [];
     inventory = { notifyContentChanged: jest.fn() };
     setResponder('mcpDirectory:listOAuthConnected', () => ok({ servers: [] }));
-    setSmithery([]);
 
     TestBed.configureTestingModule({
       providers: [
@@ -123,7 +117,6 @@ describe('ConnectorActionsTracker', () => {
 
   afterEach(() => {
     injector.destroy();
-    jest.useRealTimers();
   });
 
   describe('action errors', () => {
@@ -223,176 +216,48 @@ describe('ConnectorActionsTracker', () => {
   });
 
   describe('Batch 6 follow-up 1 — "already connected" is not a failure', () => {
-    it('shows the connected state, not an error, when setup is refused because the connection is complete', async () => {
-      setSmithery([hubspotConnection()]);
+    it('shows the connected state, not an error, when the connector is already connected', async () => {
+      setSentry('connected');
       await links.reload();
-      // `opened: false` with no error, and the re-read shows it connected.
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: false }),
+      setResponder('mcpDirectory:connectOAuth', () =>
+        ok({ success: false, error: 'Already connected' }),
       );
-      setSmithery([hubspotConnection({ status: 'connected' })]);
 
-      const outcome = await tracker.run('authorize', HUBSPOT_SMITHERY, 'grid');
+      const outcome = await tracker.run('authorize', SENTRY, 'grid');
 
       expect(outcome.kind).toBe('failed');
-      expect(links.linkOf(HUBSPOT_SMITHERY).status).toBe('connected');
+      expect(links.linkOf(SENTRY).status).toBe('connected');
       expect(tracker.actionErrors()).toEqual([]);
+      expect(links.actionError()).toBeNull();
       expect(inventory.notifyContentChanged).toHaveBeenCalled();
     });
 
-    it('still reports a refused setup when the connection is not connected', async () => {
-      setSmithery([hubspotConnection()]);
+    it('still reports a failed Authorize when the connector is not connected', async () => {
+      setSentry('expired');
       await links.reload();
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: false }),
+      setResponder('mcpDirectory:connectOAuth', () =>
+        ok({ success: false, error: 'Consent was denied' }),
       );
 
-      await tracker.run('authorize', HUBSPOT_SMITHERY, 'grid');
+      await tracker.run('authorize', SENTRY, 'grid');
 
-      expect(tracker.errorFor('hubspot-smithery')?.message).toContain(
-        'Could not open the setup page',
-      );
+      expect(tracker.errorFor('sentry')?.message).toBe('Consent was denied');
     });
 
     it('keeps a failed Disconnect as an error even while connected', async () => {
-      setSmithery([hubspotConnection({ status: 'connected' })]);
+      setSentry('connected');
       await links.reload();
-      setResponder('mcpDirectory:uninstallSmithery', () =>
-        ok({ success: false, error: 'Smithery refused' }),
+      setResponder('mcpDirectory:disconnectOAuth', () =>
+        ok({ success: false, error: 'Server refused' }),
       );
 
-      await tracker.run('disconnect', HUBSPOT_SMITHERY, 'detail');
+      await tracker.run('disconnect', SENTRY, 'detail');
 
-      expect(tracker.errorFor('hubspot-smithery')).toEqual({
-        connectorId: 'hubspot-smithery',
-        message: 'Smithery refused',
+      expect(tracker.errorFor('sentry')).toEqual({
+        connectorId: 'sentry',
+        message: 'Server refused',
         origin: 'detail',
       });
     });
-  });
-
-  describe('Batch 6 follow-up 2 — the poll deadline becomes a state', () => {
-    const startSetup = async (): Promise<void> => {
-      setSmithery([hubspotConnection()]);
-      await links.reload();
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: true, setupUrl: 'https://smithery.example/setup' }),
-      );
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'auth_required' }),
-      );
-      jest.useFakeTimers();
-      const outcome = await tracker.run('authorize', HUBSPOT_SMITHERY, 'grid');
-      expect(outcome.kind).toBe('awaiting-setup');
-      TestBed.tick();
-    };
-
-    it('marks the connector timed out when five minutes pass without a verdict', async () => {
-      await startSetup();
-      expect(tracker.timedOutIds().size).toBe(0);
-
-      // Jump to 1 ms before the deadline's last tick (see the store spec).
-      jest.setSystemTime(Date.now() + 5 * 60 * 1000 - 3000 - 1);
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-      expect(links.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-      expect(tracker.timedOutIds().size).toBe(0);
-
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-
-      expect(links.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(false);
-      expect(tracker.timedOutIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-    });
-
-    it('adopts a poll it did not start (a previous page instance) and still marks its timeout', async () => {
-      setSmithery([hubspotConnection()]);
-      await links.reload();
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: true, setupUrl: 'https://smithery.example/setup' }),
-      );
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'auth_required' }),
-      );
-      jest.useFakeTimers();
-      // Started on the store directly — the tracker never saw the action.
-      await links.authorize(HUBSPOT_SMITHERY);
-      TestBed.tick();
-
-      jest.setSystemTime(Date.now() + 5 * 60 * 1000);
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-
-      expect(tracker.timedOutIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-    });
-
-    it('does not mark a setup that finished connected', async () => {
-      await startSetup();
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'connected' }),
-      );
-      setSmithery([hubspotConnection({ status: 'connected' })]);
-
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-
-      expect(links.linkOf(HUBSPOT_SMITHERY).status).toBe('connected');
-      expect(tracker.timedOutIds().size).toBe(0);
-      expect(inventory.notifyContentChanged).toHaveBeenCalled();
-    });
-
-    it('does not mark a setup that settled on an error (the card shows the reason)', async () => {
-      await startSetup();
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'error' }),
-      );
-      setSmithery([hubspotConnection({ status: 'error' })]);
-
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-
-      expect(links.linkOf(HUBSPOT_SMITHERY).status).toBe('error');
-      expect(tracker.timedOutIds().size).toBe(0);
-    });
-
-    it('clears the mark on Retry, which re-runs Authorize for an existing connection', async () => {
-      await startSetup();
-      jest.setSystemTime(Date.now() + 5 * 60 * 1000);
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-      expect(tracker.timedOutIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-      const setupCalls = calls.filter(
-        (m) => m === 'mcpDirectory:openSmitherySetup',
-      ).length;
-
-      await tracker.retry(HUBSPOT_SMITHERY, 'grid');
-      TestBed.tick();
-
-      expect(tracker.timedOutIds().has(HUBSPOT_SMITHERY.id)).toBe(false);
-      expect(
-        calls.filter((m) => m === 'mcpDirectory:openSmitherySetup').length,
-      ).toBe(setupCalls + 1);
-    });
-
-    it('can be dismissed', async () => {
-      await startSetup();
-      jest.setSystemTime(Date.now() + 5 * 60 * 1000);
-      await jest.advanceTimersByTimeAsync(3000);
-      TestBed.tick();
-
-      tracker.dismissTimeout(HUBSPOT_SMITHERY.id);
-
-      expect(tracker.timedOutIds().size).toBe(0);
-    });
-  });
-
-  it('Retry runs Connect when no connection exists yet', async () => {
-    setResponder('mcpDirectory:installSmithery', () =>
-      ok({ success: false, error: 'No key' }),
-    );
-
-    await tracker.retry(HUBSPOT_SMITHERY, 'grid');
-
-    expect(calls).toContain('mcpDirectory:installSmithery');
   });
 });

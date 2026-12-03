@@ -4,7 +4,7 @@
  *
  * ## Why connections get one merged "Ptah sessions" cell (A5)
  *
- * Smithery and OAuth servers are not written into any CLI config. They are
+ * OAuth servers are not written into any CLI config. They are
  * rebuilt at query time into `mcpServersOverride`, and that map has exactly
  * one producer and one consumer:
  *

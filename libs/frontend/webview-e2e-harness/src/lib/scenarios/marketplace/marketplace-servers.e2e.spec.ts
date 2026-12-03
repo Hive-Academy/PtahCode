@@ -16,6 +16,8 @@ import { installCspStub } from '../../csp-stub';
 import {
   baseMarketplaceFixtures,
   geometryStressFixtures,
+  seedStressSessionTab,
+  STRESS_SESSION_STATUS_MESSAGE,
   installHost,
   installRpcAutoResponder,
   statefulListInstalledResolver,
@@ -434,9 +436,13 @@ test.describe('webview > marketplace > server detail geometry (Batch 25b regress
       // Code, so the same boot path is used for both hosts here).
       await installHost(page, host, 'chat');
       await installRpcAutoResponder(page, geometryStressFixtures());
+      // The long status rides a session report for an open tab of the
+      // active workspace (the only source that shows a raw status verbatim).
+      await seedStressSessionTab(page);
       await page.goto(fixtureServer.url);
       const readySelector = host === 'electron' ? 'ptah-electron-shell' : 'ptah-app-shell';
       await expect(page.locator(readySelector).first()).toBeVisible();
+      await bridge.inject(STRESS_SESSION_STATUS_MESSAGE);
       await bridge.inject({ type: 'switchView', payload: { view: 'marketplace' } });
       const shell = page.locator('[data-testid="marketplace-shell"]');
       await expect(shell).toBeVisible();

@@ -35,7 +35,7 @@ const SESSION: McpGatewayScope = {
   workspaceRoot: ROOT,
   gatewayApproval: true,
 };
-const SECRET_URL_KEY = 'SMITHERY-SECRET-KEY';
+const SECRET_URL_KEY = 'HOSTED-MCP-SECRET-KEY';
 const BEARER = 'bearer-secret-token';
 
 function endpoint(

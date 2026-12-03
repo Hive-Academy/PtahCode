@@ -46,7 +46,6 @@ import {
   resolveEffectivePluginPaths,
   type HarnessNamespaceDependencies,
   type HarnessSkillsDirectory,
-  type HarnessMcpRegistrySource,
   type HarnessMcpInstaller,
 } from './harness-namespace.builder';
 import {
@@ -93,10 +92,6 @@ interface SkillsDirectoryMock extends HarnessSkillsDirectory {
   searchPage?: jest.Mock;
 }
 
-interface SmitheryRegistryMock extends HarnessMcpRegistrySource {
-  listServers: jest.Mock;
-}
-
 interface McpInstallerMock extends HarnessMcpInstaller {
   install: jest.Mock;
 }
@@ -110,7 +105,6 @@ function makeDeps(
     /** Session root for the policy read; pass `undefined` explicitly for "none". */
     policyWorkspaceRoot?: string;
     skillsDirectory?: SkillsDirectoryMock;
-    smitheryRegistry?: SmitheryRegistryMock;
     mcpInstaller?: McpInstallerMock;
     sessionId?: string;
     saveProposal?: jest.Mock;
@@ -121,7 +115,6 @@ function makeDeps(
   pluginLoader: PluginLoaderMock;
   mcpRegistry: McpRegistryMock;
   skillsDirectory?: SkillsDirectoryMock;
-  smitheryRegistry?: SmitheryRegistryMock;
   mcpInstaller?: McpInstallerMock;
   broadcast: jest.Mock;
   saveProposal: jest.Mock;
@@ -177,7 +170,6 @@ function makeDeps(
     pluginLoader,
     mcpRegistry,
     skillsDirectory: overrides.skillsDirectory,
-    smitheryRegistry: overrides.smitheryRegistry,
     mcpInstaller: overrides.mcpInstaller,
     getWorkspaceRoot: () =>
       overrides.workspaceRoot === undefined ? 'D:/ws' : overrides.workspaceRoot,
@@ -196,7 +188,6 @@ function makeDeps(
     pluginLoader,
     mcpRegistry,
     skillsDirectory: overrides.skillsDirectory,
-    smitheryRegistry: overrides.smitheryRegistry,
     mcpInstaller: overrides.mcpInstaller,
     broadcast,
     saveProposal,
@@ -1578,182 +1569,69 @@ describe('buildHarnessNamespace — searchMcpRegistry', () => {
     });
   });
 
-  it('returns official-only when no Smithery registry is configured', async () => {
-    const { deps } = makeDeps({ servers: { servers: [{ name: 'off' }] } });
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('x');
-    expect(out.servers.map((s) => s.source)).toEqual(['official']);
-  });
-
-  it('merges Smithery results tagged source="smithery" when configured', async () => {
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest
-        .fn()
-        .mockResolvedValue({ servers: [{ name: 'smithery/srv' }] }),
-    };
+  it('reports the official registry as its one source, with its row count', async () => {
     const { deps } = makeDeps({
-      servers: { servers: [{ name: 'official/srv' }] },
-      smitheryRegistry,
+      servers: { servers: [{ name: 'off/1' }, { name: 'off/2' }] },
     });
 
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db', 5);
+    const out = await buildHarnessNamespace(deps).searchMcpRegistry('x');
 
-    expect(smitheryRegistry.listServers).toHaveBeenCalledWith({
-      query: 'db',
-      limit: 5,
-    });
-    expect(out.servers).toEqual([
-      { name: 'official/srv', description: undefined, source: 'official' },
-      { name: 'smithery/srv', description: undefined, source: 'smithery' },
-    ]);
     expect(out.status).toBe('ok');
+    expect(out.count).toBe(2);
+    expect(out.sources).toEqual([
+      { source: 'official', status: 'ok', count: 2 },
+    ]);
   });
 
-  it('degrades to official-only when Smithery search throws', async () => {
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest.fn().mockRejectedValue(new Error('missing key')),
-    };
-    const { deps, logger } = makeDeps({
-      servers: { servers: [{ name: 'official/srv' }] },
-      smitheryRegistry,
+  it('passes the registry next_cursor through', async () => {
+    const { deps } = makeDeps({
+      servers: { servers: [{ name: 'off/1' }], next_cursor: 'cursor-2' },
     });
 
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db');
+    const out = await buildHarnessNamespace(deps).searchMcpRegistry('x');
 
-    expect(out.servers.map((s) => s.source)).toEqual(['official']);
-    expect(out.status).toBe('degraded');
-    expect(out.sources).toContainEqual({
-      source: 'smithery',
-      status: 'failed',
-      count: 0,
-      error: 'missing key',
-    });
-    expect(logger.warn).toHaveBeenCalled();
+    expect(out.next_cursor).toBe('cursor-2');
   });
 
-  it('still returns Smithery when the official registry throws', async () => {
-    // The official source used to be awaited unguarded, so a registry outage
-    // took Smithery down with it.
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest
-        .fn()
-        .mockResolvedValue({ servers: [{ name: 'smithery/srv' }] }),
-    };
-    const { deps, mcpRegistry } = makeDeps({ smitheryRegistry });
+  it('keeps registry order, drops repeated server names and caps at limit', async () => {
+    const { deps } = makeDeps({
+      servers: {
+        servers: [
+          { name: 'srv/a' },
+          { name: 'srv/a' },
+          { name: 'srv/b' },
+          { name: 'srv/c' },
+          { name: 'srv/d' },
+        ],
+      },
+    });
+
+    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db', 3);
+
+    expect(out.servers.map((s) => s.name)).toEqual([
+      'srv/a',
+      'srv/b',
+      'srv/c',
+    ]);
+    expect(out.count).toBe(3);
+    expect(out.sources[0].count).toBe(3);
+  });
+
+  it('reports a registry failure as degraded, never as an empty answer', async () => {
+    const { deps, mcpRegistry, logger } = makeDeps();
     mcpRegistry.listServers.mockRejectedValue(new Error('registry 503'));
 
     const out = await buildHarnessNamespace(deps).searchMcpRegistry('db');
 
-    expect(out.servers.map((s) => s.name)).toEqual(['smithery/srv']);
-    expect(out.status).toBe('degraded');
-  });
-
-  it('applies limit to the MERGED list and draws round-robin across two sources', async () => {
-    // Concatenating per-source windows meant a caller asking for 4 got 4
-    // official rows plus 4 Smithery rows — 8 for limit 4 — and at limit 20 the
-    // relevant Smithery entries vanished behind 20 official ones entirely.
-    const officialNames = Array.from({ length: 10 }, (_, i) => ({
-      name: `official/${i}`,
-    }));
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest.fn().mockResolvedValue({
-        servers: Array.from({ length: 10 }, (_, i) => ({
-          name: `smithery/${i}`,
-        })),
-      }),
-    };
-    const { deps } = makeDeps({
-      servers: { servers: officialNames },
-      smitheryRegistry,
+    expect(out).toEqual({
+      servers: [],
+      count: 0,
+      status: 'degraded',
+      sources: [
+        { source: 'official', status: 'failed', count: 0, error: 'registry 503' },
+      ],
     });
-
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db', 4);
-
-    expect(out.servers).toHaveLength(4);
-    expect(out.count).toBe(4);
-    expect(out.servers.map((s) => s.name)).toEqual([
-      'official/0',
-      'smithery/0',
-      'official/1',
-      'smithery/1',
-    ]);
-  });
-
-  it('drops a server name a higher-priority source already supplied', async () => {
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest
-        .fn()
-        .mockResolvedValue({ servers: [{ name: 'shared/srv' }] }),
-    };
-    const { deps } = makeDeps({
-      servers: { servers: [{ name: 'shared/srv' }] },
-      smitheryRegistry,
-    });
-
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db');
-
-    expect(out.servers).toHaveLength(1);
-    expect(out.servers[0].source).toBe('official');
-  });
-
-  it('reports an unconfigured source as unavailable without degrading the call', async () => {
-    const { deps } = makeDeps({ servers: { servers: [{ name: 'off' }] } });
-
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('x');
-
-    expect(out.status).toBe('ok');
-    expect(out.sources.map((s) => `${s.source}:${s.status}`)).toEqual([
-      'official:ok',
-      'smithery:unavailable',
-    ]);
-  });
-
-  it('merges official + smithery results in order', async () => {
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest
-        .fn()
-        .mockResolvedValue({ servers: [{ name: 'smithery/srv' }] }),
-    };
-    const { deps } = makeDeps({
-      servers: { servers: [{ name: 'official/srv' }] },
-      smitheryRegistry,
-    });
-
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db');
-
-    expect(out.servers.map((s) => s.source)).toEqual(['official', 'smithery']);
-  });
-
-  it('still returns official results when Smithery search fails', async () => {
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest.fn().mockRejectedValue(new Error('smithery down')),
-    };
-    const { deps, logger } = makeDeps({
-      servers: { servers: [{ name: 'official/srv' }] },
-      smitheryRegistry,
-    });
-
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db');
-
-    expect(out.servers.map((s) => s.source)).toEqual(['official']);
     expect(logger.warn).toHaveBeenCalled();
-  });
-
-  it('fans out to exactly two sources and reports official + smithery', async () => {
-    const smitheryRegistry: SmitheryRegistryMock = {
-      listServers: jest.fn().mockResolvedValue({ servers: [] }),
-    };
-    const { deps } = makeDeps({
-      servers: { servers: [{ name: 'official/srv' }] },
-      smitheryRegistry,
-    });
-
-    const out = await buildHarnessNamespace(deps).searchMcpRegistry('db');
-
-    expect(out.sources).toHaveLength(2);
-    expect(out.sources.map((s) => s.source).sort()).toEqual([
-      'official',
-      'smithery',
-    ]);
   });
 });
 

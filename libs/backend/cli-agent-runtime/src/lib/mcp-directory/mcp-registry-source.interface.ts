@@ -1,9 +1,9 @@
 /**
  * MCP Registry Source abstraction.
  *
- * A registry source provides MCP server discovery for a single backend
- * (the Official MCP Registry, Smithery, etc.). The official source requires
- * no authentication; secret-bearing sources (Smithery) set `requiresApiKey`.
+ * A registry source provides MCP server discovery for a single backend (today
+ * only the Official MCP Registry, which requires no authentication). A source
+ * that needs a secret sets `requiresApiKey`.
  *
  * The shape intentionally mirrors the existing `McpRegistryProvider`
  * (`listServers` / `getServerDetails`) so the official provider adopts this
@@ -16,7 +16,7 @@ import type {
 } from '@ptah-extension/shared';
 
 /** Stable identifier for a registry source. */
-export type McpRegistrySourceId = 'official' | 'smithery';
+export type McpRegistrySourceId = 'official';
 
 export interface IMcpRegistrySource {
   /** Stable identifier used to select this source at the RPC boundary. */

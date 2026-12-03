@@ -44,7 +44,6 @@ import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
   type LiveChatSessionResolver,
-  NON_AUTH_PROVIDER_KEY_SLOT_IDS,
 } from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
@@ -142,7 +141,6 @@ import {
   McpRegistryProvider,
   McpInstallService,
   refreshBoundMcpGateway,
-  SmitheryRegistrySource,
   SkillsShApiClient,
 } from '@ptah-extension/cli-agent-runtime';
 import type {
@@ -166,7 +164,6 @@ import {
   type LaneOutcomeStore,
   type OutcomeWritePipeline,
 } from '@ptah-extension/lane-outcomes';
-import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
 import {
   DIAGNOSTICS_CACHE_INVALIDATOR,
   DiagnosticsCacheInvalidator,
@@ -387,10 +384,6 @@ interface PtahCliRegistryLike {
  */
 export const BROWSER_CAPABILITIES_TOKEN = Symbol.for('BrowserCapabilities');
 
-/** SecretStorage slot for the Smithery API key (a non-auth connector slot). */
-const SMITHERY_API_KEY_SECRET_ID =
-  NON_AUTH_PROVIDER_KEY_SLOT_IDS.smitheryApiKey;
-
 @injectable()
 export class PtahAPIBuilder {
   constructor(
@@ -510,9 +503,6 @@ export class PtahAPIBuilder {
 
     @inject(SkillsShApiClient, { isOptional: true })
     private readonly skillsShApiClient: SkillsShApiClient | undefined,
-
-    @inject(TOKENS.AUTH_SECRETS_SERVICE, { isOptional: true })
-    private readonly authSecretsService: IAuthSecretsService | undefined,
 
     // Task-spec collaborators (TASK_2026_179, step 17). Optional so a host that
     // has not registered `task-specs` still boots — the namespace reports the
@@ -1062,21 +1052,10 @@ export class PtahAPIBuilder {
           );
         }
         const webviewManager = this.webviewManager;
-        const authSecretsService = this.authSecretsService;
-        const smitheryRegistry = authSecretsService
-          ? new SmitheryRegistrySource({
-              getApiKey: async () =>
-                (await authSecretsService.getProviderKey(
-                  SMITHERY_API_KEY_SECRET_ID,
-                )) ?? null,
-              logger: this.logger,
-            })
-          : undefined;
         return buildHarnessNamespace({
           pluginLoader: this.pluginLoader,
           mcpRegistry: new McpRegistryProvider(this.logger),
           skillsDirectory: this.skillsShApiClient,
-          smitheryRegistry,
           // Same installer that backs the marketplace MCP directory and
           // harness:apply, so an agent-initiated install records the same
           // intent in ~/.ptah/mcp-installed.json, which the MCP gateway

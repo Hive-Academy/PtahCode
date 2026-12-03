@@ -32,7 +32,7 @@ describe('parseWebviewRouteState', () => {
     it.each([
       ['/settings'],
       ['/thoth/skills'],
-      ['/marketplace/servers/smithery'],
+      ['/marketplace/servers/registry'],
       ['/settings;panel=auth'],
       ['/'],
       ['/marketplace/connectors?category=dev-tools'],

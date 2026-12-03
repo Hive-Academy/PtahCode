@@ -18,6 +18,7 @@ export default defineConfig({
     '/cli/commands': '/agents/cli-agents/',
     '/reference/cli-flags': '/getting-started/installation/',
     '/mcp-and-skills/driving-ptah-via-mcp': '/mcp-and-skills/',
+    '/marketplace/smithery': '/marketplace/',
     // Pages removed by the TASK_2026_889 evidence sweep: their topic no
     // longer exists in the desktop app, or the parent page now covers it.
     '/providers/switching': '/chat/switching-models/',
@@ -173,7 +174,6 @@ export default defineConfig({
             { label: 'Connectors', slug: 'marketplace/connectors' },
             { label: 'MCP Registry', slug: 'marketplace/mcp-registry' },
             { label: 'Custom URL', slug: 'marketplace/connected-apps' },
-            { label: 'Smithery', slug: 'marketplace/smithery' },
           ],
         },
         {

@@ -10,64 +10,6 @@ export type {
   IMcpRegistrySource,
   McpRegistrySourceId,
 } from './mcp-registry-source.interface';
-export { SmitheryRegistrySource } from './smithery-registry.source';
-export type {
-  SmitheryLogger,
-  SmitheryRegistrySourceOptions,
-} from './smithery-registry.source';
-export { SmitheryConnectionResolver } from './smithery-connection-resolver';
-export type {
-  SmitheryResolveInput,
-  SmitheryConnectionResolverOptions,
-} from './smithery-connection-resolver';
-export {
-  SmitheryKeyMissingError,
-  SmitheryConfigInvalidError,
-  SmitheryApiError,
-} from './smithery-errors';
-export {
-  SmitheryConnectionsClient,
-  toSmitheryConnectionStatus,
-  isPtahManagedConnection,
-  buildPtahConnectionMetadata,
-  SMITHERY_PTAH_METADATA_MARKER,
-} from './smithery-connections.client';
-export type {
-  SmitheryConnection,
-  SmitheryConnectionsClientOptions,
-  SmitheryConnectionsLogger,
-  SmitheryFetchLike,
-  SmitheryUpsertConnectionInput,
-} from './smithery-connections.client';
-export {
-  buildSmitheryUrl,
-  buildSmitheryNamespaceUrl,
-  SMITHERY_DEFAULT_REGISTRY_BASE,
-  SMITHERY_DEFAULT_CONNECTION_HOST,
-  SMITHERY_API_BASE,
-  SMITHERY_NAMESPACE_MCP_HOST,
-} from './smithery-wire.constants';
-export type {
-  BuildSmitheryUrlInput,
-  BuiltSmitheryUrl,
-} from './smithery-wire.constants';
-export {
-  SmitheryInstalledManifestStore,
-  createSmitheryConfigSecretStore,
-  SMITHERY_CONFIG_SECRET_PREFIX,
-} from './smithery-installed-manifest';
-export type {
-  SmitheryConfigSecretStore,
-  SmitheryInstallInput,
-} from './smithery-installed-manifest';
-export {
-  SmitheryOverrideResolver,
-  SMITHERY_NAMESPACE_OVERRIDE_KEY,
-} from './smithery-override-resolver';
-export type {
-  SmitheryOverrideLogger,
-  SmitheryOverrideResolverDeps,
-} from './smithery-override-resolver';
 export {
   McpOAuthService,
   deriveMcpOAuthServerKey,
@@ -124,7 +66,6 @@ export type {
   McpInstallServiceOptions,
   McpOAuthInstalledReader,
   McpUninstallOptions,
-  SmitheryInstalledReader,
 } from './mcp-install.service';
 /**
  * The READ-ONLY `~/.claude.json` reader. Deliberately not a harness facet —
@@ -147,3 +88,9 @@ export type {
 export { McpGateway } from './gateway/mcp-gateway.service';
 export type { McpGatewayDeps } from './gateway/mcp-gateway.service';
 export { refreshBoundMcpGateway } from './gateway/refresh-bound-gateway';
+/**
+ * One-time cleanup of the retired Smithery integration's local data
+ * (TASK_2026_2394). Hosts call the scheduler from their startup path.
+ */
+export { runLegacySmitheryCleanup } from './legacy-smithery-cleanup';
+export type { LegacySmitheryCleanupRunOptions } from './legacy-smithery-cleanup';

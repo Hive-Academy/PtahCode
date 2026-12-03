@@ -3,8 +3,8 @@
  * servers the Marketplace **Connectors** surface offers with one click.
  *
  * Why a static list: MCP has no directory. `mcpDirectory:search` reaches the
- * official registry and Smithery, but neither indexes the vendor-hosted OAuth
- * servers (Sentry, Notion, Linear, Stripe…) that a user actually wants first.
+ * official registry, which does not index the vendor-hosted OAuth servers
+ * (Sentry, Notion, Linear, Stripe…) that a user actually wants first.
  * Claude's own connectors directory is a curated list for the same reason.
  *
  * Every `oauth-*` entry in this file was probed at authoring time through the
@@ -18,8 +18,6 @@
  *                   user must create an app with the provider and paste its
  *                   client id / secret. The surface opens Advanced for these
  *                   and renders the entry's `setupSteps`.
- *  - `smithery`   — not a direct OAuth server: Smithery hosts it, and the
- *                   Connections API owns the upstream authorization step.
  *
  * The probe is `libs/backend/cli-agent-runtime/src/lib/mcp-directory/oauth/`
  * `ptah-connectors-catalog.live.spec.ts`. It is `describe.skip` unless
@@ -38,7 +36,7 @@
  */
 
 /** How a connector is authorized. See the module comment for the full rule. */
-export type PtahConnectorKind = 'oauth-dcr' | 'oauth-app' | 'smithery';
+export type PtahConnectorKind = 'oauth-dcr' | 'oauth-app';
 
 /** Category chips rendered above the Connectors grid. */
 export type PtahConnectorCategory =
@@ -73,8 +71,7 @@ export interface PtahConnector {
    * slug (github.com/glincker/thesvg, `public/icons/<slug>/`) whenever theSVG
    * carries the brand; a brand it does not carry still gets its own kebab-case
    * name and renders as a monogram. Entries for the same product share a slug
-   * (Asana v1 and v2, Gmail direct and via Smithery); two different brands
-   * never do.
+   * (Asana v1 and v2); two different brands never do.
    */
   readonly brandSlug: string;
   /** One sentence, rendered under the label on the card. */
@@ -83,8 +80,6 @@ export interface PtahConnector {
   readonly kind: PtahConnectorKind;
   /** The MCP server URL. Required for the two `oauth-*` kinds. */
   readonly url?: string;
-  /** Smithery registry qualified name. Required for the `smithery` kind. */
-  readonly smitheryQualifiedName?: string;
   readonly docsUrl?: string;
   /**
    * The provider-side steps a user must complete before Connect can work.
@@ -524,65 +519,6 @@ export const PTAH_CONNECTORS: readonly PtahConnector[] = [
     url: 'https://mcp.zernio.com/mcp',
     verifiedAt: VERIFIED_AT,
   },
-  // ── oauth-dcr, Smithery-hosted: a third party sits in the path ────────────
-  // These use Smithery's own authorization server, not the Connections API, so
-  // they need no Smithery API key. Labelled "via Smithery" to tell them from
-  // the Google rows below, which have no third party but need an app you make.
-  {
-    id: 'gmail-smithery',
-    label: 'Gmail via Smithery',
-    brandSlug: 'gmail',
-    description:
-      'Read and draft mail through a server that Smithery, a third party, hosts.',
-    category: 'communication',
-    kind: 'oauth-dcr',
-    url: 'https://server.smithery.ai/gmail/mcp',
-    verifiedAt: VERIFIED_AT,
-  },
-  {
-    id: 'googlecalendar-smithery',
-    label: 'Google Calendar via Smithery',
-    brandSlug: 'google-calendar',
-    description:
-      'Read and create events through a server that Smithery, a third party, hosts.',
-    category: 'productivity',
-    kind: 'oauth-dcr',
-    url: 'https://server.smithery.ai/googlecalendar/mcp',
-    verifiedAt: VERIFIED_AT,
-  },
-  {
-    id: 'googledrive-smithery',
-    label: 'Google Drive via Smithery',
-    brandSlug: 'google-drive',
-    description:
-      'Browse and read files through a server that Smithery, a third party, hosts.',
-    category: 'data',
-    kind: 'oauth-dcr',
-    url: 'https://server.smithery.ai/googledrive/mcp',
-    verifiedAt: VERIFIED_AT,
-  },
-  {
-    id: 'googledocs-smithery',
-    label: 'Google Docs via Smithery',
-    brandSlug: 'google-docs',
-    description:
-      'Read and edit documents through a server that Smithery, a third party, hosts.',
-    category: 'productivity',
-    kind: 'oauth-dcr',
-    url: 'https://server.smithery.ai/googledocs/mcp',
-    verifiedAt: VERIFIED_AT,
-  },
-  {
-    id: 'googlesheets-smithery',
-    label: 'Google Sheets via Smithery',
-    brandSlug: 'google-sheets',
-    description:
-      'Read and edit spreadsheets through a server that Smithery, a third party, hosts.',
-    category: 'productivity',
-    kind: 'oauth-dcr',
-    url: 'https://server.smithery.ai/googlesheets/mcp',
-    verifiedAt: VERIFIED_AT,
-  },
   // ── oauth-app: OAuth works, but the provider registers no apps for you ──────
   {
     id: 'github',
@@ -914,28 +850,6 @@ export const PTAH_CONNECTORS: readonly PtahConnector[] = [
     ],
     verifiedAt: VERIFIED_AT,
   },
-  // ── smithery: Smithery hosts the server and owns the upstream auth step ─────
-  {
-    id: 'hubspot-smithery',
-    label: 'HubSpot via Smithery',
-    brandSlug: 'hubspot',
-    description:
-      'The same CRM tools, hosted by Smithery, with no app to create yourself.',
-    category: 'sales-marketing',
-    kind: 'smithery',
-    smitheryQualifiedName: 'hubspot',
-    verifiedAt: VERIFIED_AT,
-  },
-  {
-    id: 'exa-smithery',
-    label: 'Exa Search via Smithery',
-    brandSlug: 'exa',
-    description: 'Fast web search and page crawling for fresh documentation.',
-    category: 'data',
-    kind: 'smithery',
-    smitheryQualifiedName: 'exa',
-    verifiedAt: VERIFIED_AT,
-  },
   // ── HELD BACK — probe PASSED, documentation restricts custom clients ───────
   //
   // All three answer the RFC 8414 metadata probe and advertise a
@@ -1015,7 +929,5 @@ export function ptahConnectorKindHint(kind: PtahConnectorKind): string {
       return 'Signs in with your browser';
     case 'oauth-app':
       return 'Needs an app you create with the provider';
-    case 'smithery':
-      return 'Managed by Smithery';
   }
 }

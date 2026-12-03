@@ -265,7 +265,6 @@ describe('pluginConfigLayer (AC-3.2)', () => {
 describe('classifyMcpScope (AC-2.1)', () => {
   it('labels user-scope sources global', () => {
     expect(classifyMcpScope({ origin: 'claude-user' })).toBe('global');
-    expect(classifyMcpScope({ origin: 'smithery' })).toBe('global');
     expect(classifyMcpScope({ origin: 'oauth' })).toBe('global');
     expect(classifyMcpScope({ origin: 'claude-connector' })).toBe('global');
     for (const target of ['codex', 'copilot', 'antigravity'] as const) {

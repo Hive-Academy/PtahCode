@@ -60,7 +60,6 @@ const routes: Routes = [
       {
         path: 'servers',
         children: [
-          { path: 'smithery', component: StubPageComponent },
           { path: 'registry', component: StubPageComponent },
           { path: 'custom-url', component: StubPageComponent },
           {
@@ -198,7 +197,6 @@ describe('MarketplaceNavComponent', () => {
       'Skills & Plugins',
     ]);
     expect(MARKETPLACE_NAV_GROUPS[1].items.map((i) => i.label)).toEqual([
-      'Smithery',
       'MCP Registry',
       'Custom URL',
       'Ptah Plugins',
@@ -210,8 +208,8 @@ describe('MarketplaceNavComponent', () => {
   it('links every item to its Marketplace route', () => {
     expect(item('overview').getAttribute('href')).toBe('/marketplace/overview');
     expect(item('servers').getAttribute('href')).toBe('/marketplace/servers');
-    expect(item('smithery').getAttribute('href')).toBe(
-      '/marketplace/servers/smithery',
+    expect(item('registry').getAttribute('href')).toBe(
+      '/marketplace/servers/registry',
     );
     expect(item('skills').getAttribute('href')).toBe('/marketplace/skills');
     expect(item('marketplaces').getAttribute('href')).toBe(
@@ -286,7 +284,7 @@ describe('MarketplaceNavComponent', () => {
       expect(countOf('connectors')).toBe('1');
       expect(countOf('skills')).toBe('23');
       expect(countOf('overview')).toBeNull();
-      expect(countOf('smithery')).toBeNull();
+      expect(countOf('registry')).toBeNull();
     });
 
     it('renders a count of 0', async () => {
@@ -347,11 +345,11 @@ describe('MarketplaceNavComponent', () => {
     });
 
     it('marks only the source on a source page, not its installed list', async () => {
-      await goTo('/marketplace/servers/smithery', {
+      await goTo('/marketplace/servers/registry', {
         page: 'servers',
-        source: 'smithery',
+        source: 'registry',
       });
-      expect(current()).toEqual(['smithery']);
+      expect(current()).toEqual(['registry']);
 
       await goTo('/marketplace/skills/community', {
         page: 'skills',

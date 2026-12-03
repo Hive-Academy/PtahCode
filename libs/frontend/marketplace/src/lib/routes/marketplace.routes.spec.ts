@@ -80,23 +80,11 @@ import { SkillDetailComponent } from '../pages/skills/skill-detail.component';
 import { SkillSourceHostComponent } from '../pages/skills/skill-source-host.component';
 import { SkillsSectionHeaderComponent } from '../pages/skills/skills-section-header.component';
 import { MarketplaceShellComponent } from '../shell/marketplace-shell.component';
-import { SmitherySurfaceComponent } from '../smithery-surface.component';
 import { MARKETPLACE_ROUTES } from './marketplace.routes';
 
 // ---------------------------------------------------------------------------
 // Same-selector stubs for the reused surfaces
 // ---------------------------------------------------------------------------
-
-@Component({
-  selector: 'ptah-smithery-surface',
-  standalone: true,
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: '',
-})
-class StubSmitherySurfaceComponent {
-  public readonly serverInstalled = output<string>();
-  public readonly serverUninstalled = output<string>();
-}
 
 @Component({
   selector: 'ptah-mcp-directory-browser',
@@ -180,7 +168,6 @@ const PAGE_SELECTORS = [
 
 /** Every reused surface a source host can mount. */
 const SURFACE_SELECTORS = [
-  'ptah-smithery-surface',
   'ptah-mcp-directory-browser',
   'ptah-oauth-surface',
   'ptah-plugin-catalog-panel',
@@ -289,14 +276,12 @@ describe('MARKETPLACE_ROUTES', () => {
     TestBed.overrideComponent(ServerSourceHostComponent, {
       remove: {
         imports: [
-          SmitherySurfaceComponent,
           McpDirectoryBrowserComponent,
           OAuthSurfaceComponent,
         ],
       },
       add: {
         imports: [
-          StubSmitherySurfaceComponent,
           StubMcpDirectoryBrowserComponent,
           StubOAuthSurfaceComponent,
         ],
@@ -340,7 +325,7 @@ describe('MARKETPLACE_ROUTES', () => {
   const present = (selectors: readonly string[]): string[] =>
     selectors.filter((selector) => root().querySelector(selector) !== null);
 
-  describe('the 14 addressable routes', () => {
+  describe('the 13 addressable routes', () => {
     it.each<[string, Type<unknown>[], string]>([
       ['/marketplace/overview', [OverviewPageComponent], 'ptah-overview-page'],
       [
@@ -367,11 +352,6 @@ describe('MARKETPLACE_ROUTES', () => {
         '/marketplace/servers/claude-user:sentry',
         [InstalledServersPageComponent, ServerDetailComponent],
         'ptah-installed-servers-page',
-      ],
-      [
-        '/marketplace/servers/smithery',
-        [ServerSourceHostComponent],
-        'ptah-server-source-host',
       ],
       [
         '/marketplace/servers/registry',
@@ -430,7 +410,7 @@ describe('MARKETPLACE_ROUTES', () => {
     ])(
       'opens %s straight from another Marketplace page',
       async (url, detail) => {
-        await visit('/marketplace/servers/smithery');
+        await visit('/marketplace/servers/registry');
 
         await visit(url);
 
@@ -454,11 +434,11 @@ describe('MARKETPLACE_ROUTES', () => {
       ).componentInstance as ConnectorDetailComponent;
       expect(connectorDetail.connectorId()).toBe('sentry');
 
-      await visit('/marketplace/servers/smithery:exa');
+      await visit('/marketplace/servers/oauth:exa');
       const serverDetail = harness.fixture.debugElement.query(
         By.directive(ServerDetailComponent),
       ).componentInstance as ServerDetailComponent;
-      expect(serverDetail.serverRef()).toBe('smithery:exa');
+      expect(serverDetail.serverRef()).toBe('oauth:exa');
     });
 
     it('scopes the three shell providers to the shell, shared by its pages', async () => {
@@ -483,8 +463,8 @@ describe('MARKETPLACE_ROUTES', () => {
   });
 
   describe('detail refs', () => {
-    it('reads a server ref as a detail, never as the source it starts with', async () => {
-      await visit('/marketplace/servers/smithery:exa');
+    it('reads a server ref as a detail, never as a source', async () => {
+      await visit('/marketplace/servers/oauth:exa');
 
       expect(activatedChain(router)).toEqual([
         MarketplaceShellComponent,
@@ -493,7 +473,7 @@ describe('MARKETPLACE_ROUTES', () => {
       ]);
       expect(
         decodeServerRef(deepestSnapshot(router).paramMap.get('serverRef')),
-      ).toEqual({ origin: 'smithery', serverKey: 'exa' });
+      ).toEqual({ origin: 'oauth', serverKey: 'exa' });
     });
 
     it.each<[MarketplaceSkillKind, string]>([
@@ -538,6 +518,22 @@ describe('MARKETPLACE_ROUTES', () => {
     });
   });
 
+  describe('retired Smithery source', () => {
+    // A `ptahRoute` persisted before the retirement must land on the servers
+    // list, not read `smithery` as a `:serverRef` ("Not found" detail).
+    it('redirects /marketplace/servers/smithery to the installed servers list', async () => {
+      await visit('/marketplace/servers/smithery');
+
+      expect(router.url).toBe('/marketplace/servers');
+      expect(activatedChain(router)).toEqual([
+        MarketplaceShellComponent,
+        InstalledServersPageComponent,
+      ]);
+      expect(present(PAGE_SELECTORS)).toEqual(['ptah-installed-servers-page']);
+      expect(root().querySelector('ptah-server-detail')).toBeNull();
+    });
+  });
+
   describe('restore redirect (bare /marketplace)', () => {
     it('lands on the overview when nothing is remembered', async () => {
       await visit('/marketplace');
@@ -547,8 +543,8 @@ describe('MARKETPLACE_ROUTES', () => {
 
     it.each([
       [
-        { page: 'servers', source: 'smithery' } as const,
-        '/marketplace/servers/smithery',
+        { page: 'servers', source: 'registry' } as const,
+        '/marketplace/servers/registry',
       ],
       [
         { page: 'skills', source: 'community' } as const,
@@ -579,7 +575,6 @@ describe('MARKETPLACE_ROUTES', () => {
 
   describe('sources: one surface per route', () => {
     it.each<[string, string]>([
-      ['/marketplace/servers/smithery', 'ptah-smithery-surface'],
       ['/marketplace/servers/registry', 'ptah-mcp-directory-browser'],
       ['/marketplace/servers/custom-url', 'ptah-oauth-surface'],
       ['/marketplace/skills/ptah-plugins', 'ptah-plugin-catalog-panel'],
@@ -624,7 +619,7 @@ describe('MARKETPLACE_ROUTES', () => {
     });
 
     it('swaps the host and its surface when the source changes', async () => {
-      await visit('/marketplace/servers/smithery');
+      await visit('/marketplace/servers/custom-url');
       const first = harness.fixture.debugElement.query(
         By.directive(ServerSourceHostComponent),
       ).componentInstance;
@@ -643,7 +638,6 @@ describe('MARKETPLACE_ROUTES', () => {
 
   describe('an unselected route fires zero RPC', () => {
     it.each([
-      '/marketplace/servers/smithery',
       '/marketplace/servers/registry',
       '/marketplace/servers/custom-url',
       '/marketplace/skills/ptah-plugins',
@@ -671,7 +665,7 @@ describe('MARKETPLACE_ROUTES', () => {
       expect(methods).toContain('mcpDirectory:listInstalled');
       const before = methods.length;
 
-      await visit('/marketplace/servers/smithery');
+      await visit('/marketplace/servers/registry');
 
       expect(methods.slice(before)).toEqual([]);
     });

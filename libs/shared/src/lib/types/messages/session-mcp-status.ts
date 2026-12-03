@@ -5,7 +5,7 @@
  *
  * The SDK's system `init` message carries `mcp_servers: [{ name, status }]`,
  * once per session, before the first assistant token. Ptah read it, logged it
- * at debug level and dropped it (TASK_2026_375 F4) — so a Smithery server the
+ * at debug level and dropped it (TASK_2026_375 F4) — so a remote server the
  * CLI itself reported as `needs-auth` looked "Installed" everywhere in the UI
  * and simply had no tools.
  *

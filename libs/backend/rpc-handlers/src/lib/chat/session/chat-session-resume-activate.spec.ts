@@ -16,8 +16,8 @@ import { join } from 'node:path';
 
 import 'reflect-metadata';
 
-// `ChatSessionService` now imports `@ptah-extension/cli-agent-runtime` (for the
-// session-time Smithery override resolver), whose barrel transitively pulls
+// `ChatSessionService` imports `@ptah-extension/cli-agent-runtime` (for the
+// session child registry), whose barrel transitively pulls
 // `@ptah-extension/workspace-intelligence`. That lib's TreeSitter module
 // evaluates `import.meta.url` at top level — a construct ts-jest's CJS
 // transform cannot parse. Stub it (mirrors `chat-session-auth.spec`).

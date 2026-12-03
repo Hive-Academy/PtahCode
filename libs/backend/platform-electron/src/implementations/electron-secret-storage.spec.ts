@@ -456,3 +456,54 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
     expect(await provider.get('broken')).toBeUndefined();
   });
 });
+
+describe('ElectronSecretStorage — deleteKeysWithPrefix', () => {
+  it('removes matching entries by key without decrypting them', async () => {
+    const dir = await makeTempDir();
+    const writer = new ElectronSecretStorage(
+      dir,
+      createEncryptingSafeStorage(),
+    );
+    await writer.store('ptah.auth.provider.legacy.apiKey', 'k1');
+    await writer.store('ptah.auth.provider.legacy.config.a', 'c1');
+    await writer.store('ptah.auth.provider.other', 'keep');
+
+    const decryptString = jest.fn(() => {
+      throw new Error('keyring locked');
+    });
+    const locked = new ElectronSecretStorage(dir, {
+      ...createEncryptingSafeStorage(),
+      decryptString,
+    });
+    expect(
+      await locked.deleteKeysWithPrefix('ptah.auth.provider.legacy.'),
+    ).toBe(2);
+    expect(decryptString).not.toHaveBeenCalled();
+
+    const reader = new ElectronSecretStorage(
+      dir,
+      createEncryptingSafeStorage(),
+    );
+    expect(
+      await reader.get('ptah.auth.provider.legacy.apiKey'),
+    ).toBeUndefined();
+    expect(
+      await reader.get('ptah.auth.provider.legacy.config.a'),
+    ).toBeUndefined();
+    expect(await reader.get('ptah.auth.provider.other')).toBe('keep');
+  });
+
+  it('writes nothing for no match or an empty prefix', async () => {
+    const dir = await makeTempDir();
+    const provider = new ElectronSecretStorage(
+      dir,
+      createEncryptingSafeStorage(),
+    );
+    await provider.store('ptah.auth.provider.other', 'keep');
+    expect(await provider.deleteKeysWithPrefix('ptah.auth.provider.x.')).toBe(
+      0,
+    );
+    expect(await provider.deleteKeysWithPrefix('')).toBe(0);
+    expect(await provider.get('ptah.auth.provider.other')).toBe('keep');
+  });
+});

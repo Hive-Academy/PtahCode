@@ -6,7 +6,6 @@ import { PTAH_CONNECTORS } from '@ptah-extension/shared';
 import type {
   McpOAuthConnectedRecord,
   PtahConnector,
-  SmitheryConnectionSummary,
 } from '@ptah-extension/shared';
 import { MARKETPLACE_RPC_TIMEOUTS } from '@ptah-extension/chat-ui';
 import { ConnectorLinksStore } from './connector-links.store';
@@ -15,12 +14,10 @@ import { ConnectorLinksStore } from './connector-links.store';
  * ConnectorLinksStore specs.
  *
  * Migrated from `connectors-surface.component.spec.ts` (the component is
- * deleted in the switch-over batch): the status merge table, the
- * "connection exists but is not Ptah's" rule that withholds Disconnect,
- * Connect routing per `kind`, Authorize, Disconnect, and the Smithery setup
- * poll (stops on `connected`, on `error`, at the 5-minute deadline, and on
- * destroy). The catalogue filter, setup-step rendering and custom-form prefill
- * are page behaviour and move to the connectors page specs.
+ * deleted in the switch-over batch): the status merge table, Connect routing
+ * per `kind`, Authorize, Reconnect and Disconnect. The catalogue filter,
+ * setup-step rendering and custom-form prefill are page behaviour and move to
+ * the connectors page specs.
  *
  * New here: the store loads only when asked (zero RPC on construction and on a
  * workspace switch while idle), re-reads on a workspace switch with no
@@ -82,7 +79,6 @@ function connectorById(id: string): PtahConnector {
 
 const SENTRY = connectorById('sentry'); // oauth-dcr
 const GITHUB = connectorById('github'); // oauth-app
-const HUBSPOT_SMITHERY = connectorById('hubspot-smithery'); // smithery
 
 const APP_WITH_SETUP: PtahConnector = {
   id: 'calendar-with-setup',
@@ -103,20 +99,6 @@ const SENTRY_RECORD: McpOAuthConnectedRecord = {
   serverUrl: SENTRY.url ?? '',
   connectedAt: '2026-09-01T00:00:00.000Z',
 };
-
-function hubspotConnection(
-  overrides: Partial<SmitheryConnectionSummary> = {},
-): SmitheryConnectionSummary {
-  return {
-    connectionId: 'hubspot',
-    name: 'HubSpot',
-    server: 'hubspot',
-    status: 'connected',
-    managedByPtah: true,
-    serverKey: 'smithery_hubspot',
-    ...overrides,
-  };
-}
 
 describe('ConnectorLinksStore', () => {
   let store: ConnectorLinksStore;
@@ -158,14 +140,6 @@ describe('ConnectorLinksStore', () => {
     setResponder('mcpDirectory:oauthStatus', () => ok({ state }));
   };
 
-  const setSmitheryConnections = (
-    connections: SmitheryConnectionSummary[],
-  ): void => {
-    setResponder('mcpDirectory:listSmitheryConnections', () =>
-      ok({ connections, namespace: 'acme' }),
-    );
-  };
-
   /** Create the store the way the shell will: in its own injector. */
   const createStore = (): void => {
     injector = createEnvironmentInjector(
@@ -200,7 +174,6 @@ describe('ConnectorLinksStore', () => {
     routerSpy.navigate.mockClear();
     routerSpy.navigateByUrl.mockClear();
     setResponder('mcpDirectory:listOAuthConnected', () => ok({ servers: [] }));
-    setSmitheryConnections([]);
 
     TestBed.configureTestingModule({
       providers: [
@@ -212,7 +185,6 @@ describe('ConnectorLinksStore', () => {
 
   afterEach(() => {
     destroyStore();
-    jest.useRealTimers();
   });
 
   // ── Loading ────────────────────────────────────────────────────────────────
@@ -237,13 +209,12 @@ describe('ConnectorLinksStore', () => {
       expect(calls).toHaveLength(0);
     });
 
-    it('ensure loads both halves once, and a second ensure is a no-op', async () => {
+    it('ensure reads the OAuth connections once, and a second ensure is a no-op', async () => {
       await createLoadedStore();
       await store.ensure();
 
       expect(store.state()).toBe('ready');
       expect(callsTo('mcpDirectory:listOAuthConnected')).toHaveLength(1);
-      expect(callsTo('mcpDirectory:listSmitheryConnections')).toHaveLength(1);
     });
 
     it('ensure while the first load is in flight does not start another', async () => {
@@ -280,40 +251,25 @@ describe('ConnectorLinksStore', () => {
       expect(store.state()).toBe('ready');
     });
 
-    it('sets loadError only when BOTH sources fail', async () => {
+    it('sets loadError and the error state when the OAuth read fails', async () => {
       setResponder('mcpDirectory:listOAuthConnected', () => fail('boom'));
-      setResponder('mcpDirectory:listSmitheryConnections', () => fail('boom'));
       await createLoadedStore();
 
       expect(store.loadError()).toBe('Failed to load connection status');
       expect(store.state()).toBe('error');
     });
 
-    it('keeps a missing Smithery key out of loadError and reports it as a state', async () => {
-      setResponder('mcpDirectory:listSmitheryConnections', () =>
-        ok({ connections: [], namespace: null, error: 'API key not set' }),
-      );
-      await createLoadedStore();
-
-      expect(store.loadError()).toBeNull();
-      expect(store.state()).toBe('ready');
-      expect(store.smitheryUnavailable()).toBe('API key not set');
-      expect(store.linkOf(SENTRY).status).toBe('not-connected');
-    });
-
-    it('treats a thrown half as a failure of that half only', async () => {
-      setResponder('mcpDirectory:listSmitheryConnections', () => {
+    it('treats a thrown read as a failed read', async () => {
+      setResponder('mcpDirectory:listOAuthConnected', () => {
         throw new Error('transport down');
       });
-      setOAuthRecords([SENTRY_RECORD], 'connected');
       await createLoadedStore();
 
-      expect(store.state()).toBe('ready');
-      expect(store.loadError()).toBeNull();
-      expect(store.linkOf(SENTRY).status).toBe('connected');
+      expect(store.state()).toBe('error');
+      expect(store.loadError()).toBe('Failed to load connection status');
     });
 
-    it('a failed half keeps its last answer', async () => {
+    it('a failed read keeps its last answer and is the error state', async () => {
       setOAuthRecords([SENTRY_RECORD], 'connected');
       await createLoadedStore();
 
@@ -321,7 +277,9 @@ describe('ConnectorLinksStore', () => {
       await store.reload();
 
       expect(store.linkOf(SENTRY).status).toBe('connected');
-      expect(store.state()).toBe('ready');
+      expect(store.oauthRecords()).toEqual([SENTRY_RECORD]);
+      expect(store.state()).toBe('error');
+      expect(store.loadError()).toBe('Failed to load connection status');
     });
 
     it('shows a record whose state cannot be read as needs-auth', async () => {
@@ -349,7 +307,6 @@ describe('ConnectorLinksStore', () => {
       switchWorkspace('/ws/b');
 
       expect(callsTo('mcpDirectory:listOAuthConnected')).toHaveLength(2);
-      expect(callsTo('mcpDirectory:listSmitheryConnections')).toHaveLength(2);
       expect(store.state()).toBe('loading');
 
       await settle();
@@ -413,7 +370,7 @@ describe('ConnectorLinksStore', () => {
   // ── Status merge ───────────────────────────────────────────────────────────
 
   describe('status merge', () => {
-    it('reports not-connected when neither source knows the connector', async () => {
+    it('reports not-connected when no OAuth record matches the connector', async () => {
       await createLoadedStore();
 
       expect(store.linkOf(SENTRY).status).toBe('not-connected');
@@ -444,59 +401,18 @@ describe('ConnectorLinksStore', () => {
 
       expect(store.linkOf(SENTRY).status).toBe('connected');
     });
-
-    it('reports connected for a Smithery connection matched by its server field', async () => {
-      setSmitheryConnections([hubspotConnection()]);
-      await createLoadedStore();
-
-      expect(store.linkOf(HUBSPOT_SMITHERY).status).toBe('connected');
-      expect(store.linkOf(HUBSPOT_SMITHERY).serverKey).toBe('smithery_hubspot');
-    });
-
-    it('reports needs-auth for a Smithery connection in auth_required', async () => {
-      setSmitheryConnections([hubspotConnection({ status: 'auth_required' })]);
-      await createLoadedStore();
-
-      expect(store.linkOf(HUBSPOT_SMITHERY).status).toBe('needs-auth');
-    });
-
-    it('reports error with a reason for a Smithery connection in error', async () => {
-      setSmitheryConnections([hubspotConnection({ status: 'error' })]);
-      await createLoadedStore();
-
-      expect(store.linkOf(HUBSPOT_SMITHERY).status).toBe('error');
-      expect(store.linkOf(HUBSPOT_SMITHERY).detail).toBeDefined();
-    });
-
-    it('withholds Disconnect for a connection Ptah does not manage', async () => {
-      setSmitheryConnections([
-        hubspotConnection({ managedByPtah: false, serverKey: undefined }),
-      ]);
-      await createLoadedStore();
-
-      expect(store.isManagedElsewhere(HUBSPOT_SMITHERY)).toBe(true);
-
-      const outcome = await store.disconnect(HUBSPOT_SMITHERY);
-
-      expect(outcome).toEqual({ kind: 'skipped' });
-      expect(callsTo('mcpDirectory:uninstallSmithery')).toHaveLength(0);
-    });
   });
 
   // ── Installed-row decoration and dates ────────────────────────────────────
 
   describe('statusFor and datesFor', () => {
-    it('decorates an oauth row with its OAuth state and a smithery row with its status', async () => {
+    it('decorates an oauth row with its OAuth state', async () => {
       setOAuthRecords([SENTRY_RECORD], 'expired');
-      setSmitheryConnections([hubspotConnection({ status: 'auth_required' })]);
       await createLoadedStore();
 
       expect(
         store.statusFor({ origin: 'oauth', serverKey: 'oauth-mcp.sentry' }),
       ).toEqual({ source: 'oauth', state: 'expired' });
-      expect(
-        store.statusFor({ origin: 'smithery', serverKey: 'smithery_hubspot' }),
-      ).toEqual({ source: 'smithery', status: 'auth_required' });
     });
 
     it('has no decoration for other origins or unknown keys', async () => {
@@ -512,23 +428,14 @@ describe('ConnectorLinksStore', () => {
       expect(
         store.statusFor({ origin: 'oauth', serverKey: 'oauth-mcp.unknown' }),
       ).toBeNull();
-      expect(
-        store.statusFor({ origin: 'smithery', serverKey: 'smithery_none' }),
-      ).toBeNull();
     });
 
-    it('looks up connectedAt and createdAt by server key', async () => {
+    it('looks up connectedAt by server key', async () => {
       setOAuthRecords([SENTRY_RECORD], 'connected');
-      setSmitheryConnections([
-        hubspotConnection({ createdAt: '2026-08-01T10:00:00.000Z' }),
-      ]);
       await createLoadedStore();
 
       expect(store.datesFor('oauth-mcp.sentry')).toEqual({
         connectedAt: '2026-09-01T00:00:00.000Z',
-      });
-      expect(store.datesFor('smithery_hubspot')).toEqual({
-        createdAt: '2026-08-01T10:00:00.000Z',
       });
       expect(store.datesFor('nothing')).toEqual({});
     });
@@ -588,67 +495,6 @@ describe('ConnectorLinksStore', () => {
       expect(callsTo('mcpDirectory:connectOAuth')).toHaveLength(0);
       expect(calls).toHaveLength(before);
       expect(store.isBusy(GITHUB)).toBe(false);
-    });
-
-    it('smithery installs, then opens the setup page when setup is needed', async () => {
-      setResponder('mcpDirectory:installSmithery', () =>
-        ok({
-          success: true,
-          serverKey: 'smithery_hubspot',
-          status: 'auth_required',
-          setupUrl: 'https://smithery.example/setup/abc',
-        }),
-      );
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: true, setupUrl: 'https://smithery.example/setup/def' }),
-      );
-      await createLoadedStore();
-
-      const outcome = await store.connect(HUBSPOT_SMITHERY);
-
-      expect(outcome).toEqual({ kind: 'awaiting-setup' });
-      const install = callsTo('mcpDirectory:installSmithery');
-      expect(install).toHaveLength(1);
-      expect(install[0].params).toEqual({
-        qualifiedName: HUBSPOT_SMITHERY.smitheryQualifiedName,
-        config: {},
-      });
-      const opened = callsTo('mcpDirectory:openSmitherySetup');
-      expect(opened).toHaveLength(1);
-      expect(opened[0].params).toEqual({ serverKey: 'smithery_hubspot' });
-      expect(store.isPolling(HUBSPOT_SMITHERY)).toBe(true);
-      // afterEach destroys the store, which stops the real-timer poll.
-    });
-
-    it('smithery skips the setup page when the install is already connected', async () => {
-      setResponder('mcpDirectory:installSmithery', () =>
-        ok({
-          success: true,
-          serverKey: 'smithery_hubspot',
-          status: 'connected',
-        }),
-      );
-      await createLoadedStore();
-
-      const outcome = await store.connect(HUBSPOT_SMITHERY);
-
-      expect(outcome).toEqual({ kind: 'done' });
-      expect(callsTo('mcpDirectory:installSmithery')).toHaveLength(1);
-      expect(callsTo('mcpDirectory:openSmitherySetup')).toHaveLength(0);
-      expect(store.isBusy(HUBSPOT_SMITHERY)).toBe(false);
-    });
-
-    it('surfaces a failed install without opening a setup page', async () => {
-      setResponder('mcpDirectory:installSmithery', () =>
-        ok({ success: false, error: 'no namespace' }),
-      );
-      await createLoadedStore();
-
-      const outcome = await store.connect(HUBSPOT_SMITHERY);
-
-      expect(outcome).toEqual({ kind: 'failed', error: 'no namespace' });
-      expect(store.actionError()).toBe('no namespace');
-      expect(callsTo('mcpDirectory:openSmitherySetup')).toHaveLength(0);
     });
 
     it('passes connector scopes to connectOAuth as one space-joined scope', async () => {
@@ -777,40 +623,8 @@ describe('ConnectorLinksStore', () => {
       expect(store.actionError()).toBe(`Failed to disconnect ${SENTRY.label}`);
     });
 
-    it('installSmithery: actionError carries only the fixed text', async () => {
-      setResponder('mcpDirectory:installSmithery', throwSecret);
-      await createLoadedStore();
-
-      await store.connect(HUBSPOT_SMITHERY);
-
-      expectNoLeak(store.actionError());
-      expect(store.actionError()).toBe(
-        `Failed to install ${HUBSPOT_SMITHERY.label}`,
-      );
-    });
-
-    it('openSmitherySetup: actionError carries only the fixed text', async () => {
-      setResponder('mcpDirectory:installSmithery', () =>
-        ok({
-          success: true,
-          serverKey: 'smithery_hubspot',
-          status: 'auth_required',
-        }),
-      );
-      setResponder('mcpDirectory:openSmitherySetup', throwSecret);
-      await createLoadedStore();
-
-      await store.connect(HUBSPOT_SMITHERY);
-
-      expectNoLeak(store.actionError());
-      expect(store.actionError()).toBe(
-        `Could not open the setup page for ${HUBSPOT_SMITHERY.label}`,
-      );
-    });
-
-    it('load: loadError carries only the fixed text when both halves throw', async () => {
+    it('load: loadError carries only the fixed text when the read throws', async () => {
       setResponder('mcpDirectory:listOAuthConnected', throwSecret);
-      setResponder('mcpDirectory:listSmitheryConnections', throwSecret);
       await createLoadedStore();
 
       expect(store.state()).toBe('error');
@@ -838,36 +652,6 @@ describe('ConnectorLinksStore', () => {
         name: SENTRY.label,
         serverKey: 'oauth-mcp.sentry',
       });
-    });
-
-    it('opens a fresh Smithery setup page for an auth_required connection', async () => {
-      setSmitheryConnections([hubspotConnection({ status: 'auth_required' })]);
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: true, setupUrl: 'https://smithery.example/setup/def' }),
-      );
-      await createLoadedStore();
-
-      await store.authorize(HUBSPOT_SMITHERY);
-
-      const opened = callsTo('mcpDirectory:openSmitherySetup');
-      expect(opened).toHaveLength(1);
-      expect(opened[0].params).toEqual({ serverKey: 'smithery_hubspot' });
-    });
-
-    it('explains rather than acts when the connection is not Ptah-managed', async () => {
-      setSmitheryConnections([
-        hubspotConnection({
-          status: 'auth_required',
-          managedByPtah: false,
-          serverKey: undefined,
-        }),
-      ]);
-      await createLoadedStore();
-
-      await store.authorize(HUBSPOT_SMITHERY);
-
-      expect(callsTo('mcpDirectory:openSmitherySetup')).toHaveLength(0);
-      expect(store.actionError()).toContain('outside Ptah');
     });
   });
 
@@ -934,25 +718,6 @@ describe('ConnectorLinksStore', () => {
       expect(callsTo('mcpDirectory:connectOAuth')).toHaveLength(0);
     });
 
-    it('opens the Smithery setup page for a smithery row', async () => {
-      setSmitheryConnections([hubspotConnection({ status: 'auth_required' })]);
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: true }),
-      );
-      await createLoadedStore();
-
-      const outcome = await store.reconnect({
-        origin: 'smithery',
-        serverKey: 'smithery_hubspot',
-      });
-
-      expect(outcome).toEqual({ kind: 'awaiting-setup' });
-      expect(callsTo('mcpDirectory:openSmitherySetup')[0].params).toEqual({
-        serverKey: 'smithery_hubspot',
-      });
-      expect(store.isPolling(HUBSPOT_SMITHERY)).toBe(true);
-    });
-
     it('does nothing for an origin with no connection lifecycle', async () => {
       await createLoadedStore();
       const before = calls.length;
@@ -982,20 +747,6 @@ describe('ConnectorLinksStore', () => {
       expect(disconnect[0].params).toEqual({ serverKey: 'oauth-mcp.sentry' });
     });
 
-    it('routes a Smithery connector to uninstallSmithery', async () => {
-      setSmitheryConnections([hubspotConnection()]);
-      setResponder('mcpDirectory:uninstallSmithery', () =>
-        ok({ success: true }),
-      );
-      await createLoadedStore();
-
-      await store.disconnect(HUBSPOT_SMITHERY);
-
-      const removed = callsTo('mcpDirectory:uninstallSmithery');
-      expect(removed).toHaveLength(1);
-      expect(removed[0].params).toEqual({ serverKey: 'smithery_hubspot' });
-    });
-
     it('does nothing for a connector that is not connected', async () => {
       await createLoadedStore();
 
@@ -1003,145 +754,6 @@ describe('ConnectorLinksStore', () => {
 
       expect(outcome).toEqual({ kind: 'skipped' });
       expect(callsTo('mcpDirectory:disconnectOAuth')).toHaveLength(0);
-    });
-  });
-
-  // ── Setup poll ─────────────────────────────────────────────────────────────
-
-  describe('Smithery setup poll', () => {
-    const startAuthorize = async (): Promise<void> => {
-      setSmitheryConnections([hubspotConnection({ status: 'auth_required' })]);
-      setResponder('mcpDirectory:openSmitherySetup', () =>
-        ok({ opened: true, setupUrl: 'https://smithery.example/setup/def' }),
-      );
-      await createLoadedStore();
-      jest.useFakeTimers();
-      await store.authorize(HUBSPOT_SMITHERY);
-    };
-
-    it('polls every 3 seconds and stops once the connection is connected', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'auth_required' }),
-      );
-      await startAuthorize();
-
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-      expect(store.isBusy(HUBSPOT_SMITHERY)).toBe(true);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(0);
-
-      await jest.advanceTimersByTimeAsync(3000);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(1);
-
-      await jest.advanceTimersByTimeAsync(3000);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(2);
-
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'connected' }),
-      );
-      await jest.advanceTimersByTimeAsync(3000);
-
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(false);
-
-      const settled = callsTo('mcpDirectory:smitheryConnectionStatus').length;
-      await jest.advanceTimersByTimeAsync(30_000);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(
-        settled,
-      );
-    });
-
-    it('re-reads the connection picture when the poll settles', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'connected' }),
-      );
-      await startAuthorize();
-      setSmitheryConnections([hubspotConnection({ status: 'connected' })]);
-
-      await jest.advanceTimersByTimeAsync(3000);
-
-      expect(store.linkOf(HUBSPOT_SMITHERY).status).toBe('connected');
-    });
-
-    it('stops on an error status rather than waiting out the deadline', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'error' }),
-      );
-      await startAuthorize();
-
-      await jest.advanceTimersByTimeAsync(3000);
-
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(false);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(1);
-    });
-
-    it('keeps polling through a transient status failure', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        fail('network'),
-      );
-      await startAuthorize();
-
-      await jest.advanceTimersByTimeAsync(9000);
-
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-      expect(
-        callsTo('mcpDirectory:smitheryConnectionStatus').length,
-      ).toBeGreaterThanOrEqual(3);
-    });
-
-    it('keeps polling through a thrown status call', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () => {
-        throw new Error('socket closed');
-      });
-      await startAuthorize();
-
-      await jest.advanceTimersByTimeAsync(6000);
-
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(2);
-    });
-
-    it('gives up after five minutes', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'auth_required' }),
-      );
-      await startAuthorize();
-      // The deadline is the fake `Date.now()` at poll start + 5 minutes. Jump
-      // the fake clock to 1 ms short of the deadline's last tick instead of
-      // replaying ~100 ticks: `advanceTimersByTimeAsync` yields one real
-      // event-loop turn per fired timer (~15 ms on Windows), which pushed this
-      // test toward Jest's 5 s timeout under load. `setSystemTime` keeps the
-      // pending tick 3 s ahead of the new clock.
-      jest.setSystemTime(Date.now() + 5 * 60 * 1000 - 3000 - 1);
-
-      await jest.advanceTimersByTimeAsync(3000);
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(true);
-
-      await jest.advanceTimersByTimeAsync(3000);
-
-      expect(store.pollingIds().has(HUBSPOT_SMITHERY.id)).toBe(false);
-      const settled = callsTo('mcpDirectory:smitheryConnectionStatus').length;
-      await jest.advanceTimersByTimeAsync(30_000);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(
-        settled,
-      );
-    });
-
-    it('stops on destroy', async () => {
-      setResponder('mcpDirectory:smitheryConnectionStatus', () =>
-        ok({ status: 'auth_required' }),
-      );
-      await startAuthorize();
-
-      await jest.advanceTimersByTimeAsync(3000);
-      const before = callsTo('mcpDirectory:smitheryConnectionStatus').length;
-
-      destroyStore();
-
-      await jest.advanceTimersByTimeAsync(30_000);
-      expect(callsTo('mcpDirectory:smitheryConnectionStatus')).toHaveLength(
-        before,
-      );
-      expect(store.pollingIds().size).toBe(0);
-      expect(jest.getTimerCount()).toBe(0);
     });
   });
 });

@@ -75,7 +75,6 @@ export class McpServerStatusService {
   rows(servers: readonly SessionMcpServerEntry[] = []): readonly McpServerRow[] {
     const records = this._oauthRecords();
     return servers.map((server) => {
-      const isSmithery = server.name === 'smithery';
       const record = records.find((r) => r.serverKey === server.name);
       // Match the catalog by server URL. Server keys can contain provider names
       // by coincidence and would attach the wrong label if matched by substring.
@@ -86,13 +85,11 @@ export class McpServerStatusService {
       return {
         key: server.name,
         // A blank manifest name is absent, so use the catalog label or key.
-        label: isSmithery ? 'Smithery' : record?.name || catalog?.label || server.name,
+        label: record?.name || catalog?.label || server.name,
         status: server.status,
         statusLabel: statusLabel(server.status),
         needsAction: ACTIONABLE_STATUSES.includes(server.status),
-        hint: isSmithery
-          ? ptahConnectorKindHint('smithery')
-          : catalog ? ptahConnectorKindHint(catalog.kind) : null,
+        hint: catalog ? ptahConnectorKindHint(catalog.kind) : null,
       };
     });
   }
@@ -138,10 +135,6 @@ export class McpServerStatusService {
   }
 
   async authorize(row: McpServerRow): Promise<void> {
-    if (row.key === 'smithery' || row.key.startsWith('smithery')) {
-      this.appState.openMarketplace({ page: 'servers', source: 'smithery' });
-      return;
-    }
     if (row.key.startsWith('oauth-')) {
       const record = this._oauthRecords().find((r) => r.serverKey === row.key);
       if (record) {
