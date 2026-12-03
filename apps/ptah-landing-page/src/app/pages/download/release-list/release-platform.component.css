@@ -1,39 +1,45 @@
+/*
+ * Sized through custom properties (not hardcoded here) so the hero card
+ * variant in release-card.component.css can make this column denser without
+ * reaching into this component's own template (outside Angular's view
+ * encapsulation boundary). Defaults match the release-history list's size.
+ */
 :host {
   display: block;
-  padding: 1.25rem 1.25rem 1.5rem;
+  padding: var(--rp-pad, 1.25rem 1.25rem 1.5rem);
 }
 
 .rp-head {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  margin-bottom: 1rem;
+  margin-bottom: var(--rp-head-gap, 1rem);
 }
 
 .rp-head .dl-glyph {
-  width: 2.25rem;
-  height: 2.25rem;
+  width: var(--rp-glyph-size, 2.25rem);
+  height: var(--rp-glyph-size, 2.25rem);
 }
 
 .rp-head .dl-glyph svg {
-  width: 1.05rem;
-  height: 1.05rem;
+  width: var(--rp-glyph-icon-size, 1.05rem);
+  height: var(--rp-glyph-icon-size, 1.05rem);
 }
 
 h3 {
   margin: 0;
   color: #fff;
-  font-size: 1rem;
+  font-size: var(--rp-heading-size, 1rem);
   font-weight: 700;
 }
 
 .download-link {
   display: flex;
-  min-height: 2.75rem;
+  min-height: var(--rp-link-min-h, 2.75rem);
   align-items: center;
   gap: 0.75rem;
   margin: 0 -0.5rem;
-  padding: 0.6rem 0.75rem;
+  padding: var(--rp-link-pad, 0.6rem 0.75rem);
   border-radius: 0.5rem;
   color: #e9ebef;
   text-decoration: none;
@@ -59,12 +65,12 @@ h3 {
 }
 
 .rp-label {
-  font-size: 0.9rem;
+  font-size: var(--rp-label-size, 0.9rem);
 }
 
 .rp-size {
   color: #8d929b;
-  font-size: 0.75rem;
+  font-size: var(--rp-size-size, 0.75rem);
 }
 
 .rp-empty {

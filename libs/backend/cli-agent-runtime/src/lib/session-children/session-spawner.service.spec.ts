@@ -3692,15 +3692,17 @@ describe('SessionSpawnerService — runtime cap', () => {
   it('retains the budget through pause and clears the tool disposition on explicit stop', async () => {
     const h = makeHarness({
       config: {
-        'agentSessions.maxRuntimeMinutes': 5,
-        'agentSessions.handoffGraceMinutes': 1,
         'agentSessions.maxSuccessions': 0,
       },
     });
     const child = await h.startChild();
     h.markRan(child.childSessionId);
     const sdkSessionId = h.registry.get(child.childSessionId)?.sdkSessionId;
-    jest.advanceTimersByTime(6 * 60_000);
+    await expect(h.spawner.succeed({
+      callerSessionId: child.childSessionId,
+      handoffPath: `${child.worktreePath}/HANDOFF.md`,
+      prompt: 'Continue at the next milestone',
+    })).resolves.toMatchObject({ refusal: 'max-successions-reached' });
     await flush();
     expect(h.sessionBudget.release).not.toHaveBeenCalled();
     expect(h.dispositions.lookup({ tabId: child.childSessionId })?.phase).toBe(

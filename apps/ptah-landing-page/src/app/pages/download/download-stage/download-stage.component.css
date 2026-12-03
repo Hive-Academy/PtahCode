@@ -11,7 +11,7 @@
   overflow: clip;
   display: flex;
   min-height: 100svh;
-  --dl-stage-pad-top: calc(4rem + clamp(0.75rem, 4vh, 3rem));
+  --dl-stage-pad-top: calc(4rem + clamp(1.5rem, 6vh, 4.5rem));
   --dl-stage-pad-bottom: clamp(0.75rem, 3vh, 2rem);
   padding: var(--dl-stage-pad-top) 1.5rem var(--dl-stage-pad-bottom);
   background: #08090c;
@@ -75,6 +75,7 @@
   flex: 1;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   width: 100%;
   max-width: 68rem;
   margin: 0 auto;
@@ -85,7 +86,8 @@
   position: relative;
   z-index: 2;
   max-width: 46rem;
-  margin-bottom: clamp(2rem, 9vh, 7rem);
+  /* Also what pushes the card down, so the beam falls a longer, visible distance before landing. */
+  margin-bottom: clamp(6rem, 37vh, 21rem);
   text-align: center;
   text-shadow: 0 1px 2px rgb(8 9 12 / 90%), 0 2px 22px rgb(8 9 12 / 95%);
 }
@@ -107,7 +109,7 @@
   margin: 0 0 clamp(0.6rem, 2vh, 1.25rem);
   color: #ffbb4d;
   font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
-  font-size: clamp(0.75rem, min(1.05vw, 1.6vh), 0.95rem);
+  font-size: clamp(0.7rem, min(0.95vw, 1.45vh), 0.85rem);
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -122,13 +124,14 @@
   object-fit: contain;
 }
 
+/* ~57% of the old clamp: fits "Download PtahCode" on one line at desktop width. */
 h1 {
   margin: 0;
   color: #fff;
-  font-size: clamp(2.25rem, min(6vw, 8.5vh), 5rem);
+  font-size: clamp(1.75rem, min(3.4vw, 5.2vh), 2.85rem);
   font-weight: 700;
   letter-spacing: -0.03em;
-  line-height: 0.92;
+  line-height: 0.96;
   text-transform: uppercase;
   text-wrap: balance;
 }
@@ -137,7 +140,14 @@ h1 {
   max-width: 44ch;
   margin: clamp(0.75rem, 2.4vh, 1.5rem) auto 0;
   color: #f2f3f5;
-  font-size: clamp(0.95rem, min(1.3vw, 2.3vh), 1.15rem);
+  font-size: clamp(0.9rem, min(1.15vw, 2vh), 1.05rem);
   line-height: 1.55;
   text-wrap: balance;
+}
+
+@media (max-width: 767px) {
+  /* A shorter fall on phones: the stage still has to fit without excess scrolling. */
+  .dl-copy {
+    margin-bottom: clamp(3rem, 10vh, 5rem);
+  }
 }

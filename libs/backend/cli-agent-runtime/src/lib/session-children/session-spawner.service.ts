@@ -178,7 +178,6 @@ import type {
   SessionChildStatus,
   SessionChildStopQuery,
   SessionChildStopResult,
-  SessionChildSuccessionCause,
   SessionChildSuccessionRequest,
   SessionChildSuccessionResult,
   SessionSpawnRefusalCode,
@@ -188,7 +187,6 @@ const LOG_PREFIX = '[SessionSpawner]';
 
 /** How long an ended child session may take to re-register before it is ended. */
 export const SESSION_CHILD_GRACE_MS = 30_000;
-const HANDOFF_GRACE_RECHECK_MS = 60_000;
 export const SESSION_READ_DEFAULT_TAIL_KIB = 32;
 export const SESSION_READ_MAX_TAIL_KIB = 256;
 /** JSONL bytes read per KiB of transcript returned: the JSONL is far more verbose. */
@@ -240,10 +238,9 @@ interface ChildRuntime {
   /** The exact string given to `retainRoot`; `releaseRoot` must get the same one. */
   mcpRoot?: string;
   runtimeTimer?: ReturnType<typeof setTimeout>;
-  /** When the current runtime cap was armed; a pause measures from it. */
-  capArmedAt?: number;
+  /** When this live session began its runtime reminder cycle. */
+  runtimeStartedAt?: number;
   warnTimer?: ReturnType<typeof setTimeout>;
-  handoffGraceTimer?: ReturnType<typeof setTimeout>;
   retireTimer?: ReturnType<typeof setTimeout>;
   handoffOwner?: ChildHandoffOwner;
   retirementDeferred?: string;
@@ -255,14 +252,12 @@ interface ChildRuntime {
   firstInput?: ChildChatSessionStartInput;
   watchdogFailure?: string;
   observedTurnResult?: boolean;
-  pausePublished?: boolean;
   escalationPublished?: boolean;
   /** Pause state to restore when every send that resumed the child fails. */
   resumeProbe?: ResumeProbe;
   endCause?: SessionEndCause;
   /** `turnsSettled` when the session ended; a later settle owns the turn. */
   turnsSettledAtEnd?: number;
-  capReached: boolean;
   succeeding: boolean;
   graceTimer?: ReturnType<typeof setTimeout>;
   /** Timestamp of the last settled turn event, for dedupe. */
@@ -333,8 +328,6 @@ function correctEnvelopeCause(
 
 interface ResumeProbe {
   readonly notice?: AgentActionNotice;
-  readonly capReached: boolean;
-  readonly pausePublished?: boolean;
   readonly escalationPublished?: boolean;
   inflight: number;
   accepted: boolean;
@@ -1299,7 +1292,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       permissionLevel: guard.permissionLevel,
       model: resolvedModel,
       effort: resolvedEffort,
-      capReached: false,
       succeeding: false,
       stopping: false,
       settledTurns: new Map(),
@@ -1379,7 +1371,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.registry.update(childTabId, { toolProfileApplied: true });
       }
 
-      this.armRuntimeCap(runtime, childTabId, guard.settings.maxRuntimeMinutes);
+      this.armRuntimeCap(runtime, childTabId);
       this.armFirstTurnWatchdog(runtime, childTabId);
       if (worktree.childStartId) {
         // degradation-audit: reported — log the failure and preserve the checkout journal for diagnosis.
@@ -1567,11 +1559,9 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     const adapter = this.adapter;
     let probe = runtime?.resumeProbe;
-    if (runtime && !runtime.stopping && (child.paused || runtime.capReached)) {
+    if (runtime && !runtime.stopping && child.paused) {
       probe = {
         notice: child.notice,
-        capReached: runtime.capReached,
-        pausePublished: runtime.pausePublished,
         escalationPublished: runtime.escalationPublished,
         inflight: 0,
         accepted: false,
@@ -1615,8 +1605,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (runtime.warnTimer) clearTimeout(runtime.warnTimer);
     runtime.runtimeTimer = undefined;
     runtime.warnTimer = undefined;
-    runtime.capReached = probe.capReached;
-    runtime.pausePublished = probe.pausePublished;
     runtime.escalationPublished = probe.escalationPublished;
     if (probe.notice) {
       if (this.registry.markPaused(childSessionId, probe.notice)) {
@@ -1625,11 +1613,6 @@ export class SessionSpawnerService implements ISessionSpawner {
           { phase: 'paused', notice: probe.notice },
         );
       }
-    } else if (probe.capReached && !runtime.handoffGraceTimer) {
-      runtime.handoffGraceTimer = this.armTimer(
-        runtime.settings.handoffGraceMinutes * 60_000,
-        () => this.onHandoffGraceExpired(childSessionId),
-      );
     }
     this.log(`${childSessionId} stays paused: the send was not accepted`);
   }
@@ -2222,7 +2205,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       child.sdkSessionId &&
       !child.terminalStatus &&
       !runtime.stopping &&
-      (child.paused || runtime.capReached) &&
+      child.paused &&
       !payload.isNewSession
     ) {
       if (child.sdkSessionId !== payload.realSessionId) {
@@ -2643,18 +2626,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     this.registry.markEnded(childSessionId, 'failed', reason, undefined, cause);
     this.releaseResources(childSessionId);
     this.releaseBudget(childSessionId);
-  }
-
-  private onRuntimeExceeded(childSessionId: string): void {
-    const child = this.registry.get(childSessionId);
-    const runtime = this.runtimes.get(childSessionId);
-    if (!child || child.terminalStatus || !runtime || runtime.stopping) return;
-    runtime.runtimeTimer = undefined;
-    runtime.capReached = true;
-    runtime.handoffGraceTimer = this.armTimer(
-      runtime.settings.handoffGraceMinutes * 60_000,
-      () => this.onHandoffGraceExpired(childSessionId),
-    );
   }
 
   private onPromptLifecycle(event: PermissionPromptLifecycleEvent): void {
@@ -3557,14 +3528,12 @@ export class SessionSpawnerService implements ISessionSpawner {
   private clearTimers(runtime: ChildRuntime): void {
     if (runtime.runtimeTimer) clearTimeout(runtime.runtimeTimer);
     if (runtime.warnTimer) clearTimeout(runtime.warnTimer);
-    if (runtime.handoffGraceTimer) clearTimeout(runtime.handoffGraceTimer);
     if (runtime.retireTimer) clearTimeout(runtime.retireTimer);
     if (runtime.graceTimer) clearTimeout(runtime.graceTimer);
     if (runtime.firstTurnTimer) clearTimeout(runtime.firstTurnTimer);
     runtime.runtimeTimer = undefined;
     runtime.firstTurnTimer = undefined;
     runtime.warnTimer = undefined;
-    runtime.handoffGraceTimer = undefined;
     runtime.retireTimer = undefined;
     runtime.graceTimer = undefined;
   }
@@ -3589,7 +3558,6 @@ export class SessionSpawnerService implements ISessionSpawner {
   private armRuntimeCap(
     runtime: ChildRuntime,
     childSessionId: string,
-    minutes: number,
   ): void {
     if (runtime.runtimeTimer) clearTimeout(runtime.runtimeTimer);
     if (runtime.warnTimer) clearTimeout(runtime.warnTimer);
@@ -3599,16 +3567,20 @@ export class SessionSpawnerService implements ISessionSpawner {
         void this.onRuntimeWarning(childSessionId);
       },
     );
-    runtime.capArmedAt = Date.now();
-    runtime.runtimeTimer = this.armTimer(minutes * 60_000, () =>
-      this.onRuntimeExceeded(childSessionId),
-    );
+    runtime.runtimeStartedAt ??= Date.now();
+    runtime.runtimeTimer = this.armTimer(runtime.settings.maxRuntimeMinutes * 60_000, () => {
+      runtime.runtimeTimer = undefined;
+      const child = this.registry.get(childSessionId);
+      if (child && !child.terminalStatus && !runtime.stopping) {
+        this.armRuntimeCap(runtime, childSessionId);
+      }
+    });
   }
 
   private async onRuntimeWarning(childSessionId: string): Promise<void> {
     const child = this.registry.get(childSessionId);
     const runtime = this.runtimes.get(childSessionId);
-    if (!child || child.terminalStatus || !runtime || runtime.stopping) return;
+    if (!child || child.terminalStatus || child.paused || !runtime || runtime.stopping) return;
     runtime.warnTimer = undefined;
     if (this.isIdleWithoutPendingWork(child)) {
       this.log(
@@ -3626,6 +3598,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         target,
         renderRuntimeCapWarning({
           capMinutes: runtime.settings.maxRuntimeMinutes,
+          elapsedMinutes: (Date.now() - (runtime.runtimeStartedAt ?? Date.now())) / 60_000,
           handoffPath: relative(
             child.worktreePath,
             sessionChildHandoffPath(child),
@@ -3639,27 +3612,6 @@ export class SessionSpawnerService implements ISessionSpawner {
         `${childSessionId} runtime warning failed: ${errorMessage(error)}`,
       );
     }
-  }
-
-  private onHandoffGraceExpired(childSessionId: string): void {
-    const child = this.registry.get(childSessionId);
-    const runtime = this.runtimes.get(childSessionId);
-    if (!child || !runtime || runtime.stopping) return;
-    runtime.handoffGraceTimer = undefined;
-    if (runtime.succeeding) {
-      runtime.handoffGraceTimer = this.armTimer(HANDOFF_GRACE_RECHECK_MS, () =>
-        this.onHandoffGraceExpired(childSessionId),
-      );
-      return;
-    }
-    if (child.terminalStatus) return;
-    const exhausted =
-      (child.successionCount ?? 0) >= runtime.settings.maxSuccessions;
-    this.pauseChild(
-      child,
-      runtime,
-      exhausted ? 'succession-limit' : 'runtime-cap',
-    );
   }
 
   private toolDisposition(): SessionToolDispositionRegistry | undefined {
@@ -3679,22 +3631,14 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private resumeChild(child: SessionChildRecord, runtime: ChildRuntime): void {
     this.clearChildPause(child);
-    runtime.capReached = false;
-    runtime.pausePublished = false;
     runtime.escalationPublished = false;
-    if (runtime.handoffGraceTimer) clearTimeout(runtime.handoffGraceTimer);
-    runtime.handoffGraceTimer = undefined;
-    this.armRuntimeCap(
-      runtime,
-      child.childSessionId,
-      runtime.settings.maxRuntimeMinutes,
-    );
+    this.armRuntimeCap(runtime, child.childSessionId);
   }
 
   private pauseChild(
     child: SessionChildRecord,
     runtime: ChildRuntime,
-    reason: 'runtime-cap' | 'succession-limit' | 'successor-start-failed',
+    reason: 'succession-limit' | 'successor-start-failed',
   ): void {
     const disposition = this.toolDisposition();
     const notice: AgentActionNotice = {
@@ -3702,34 +3646,20 @@ export class SessionSpawnerService implements ISessionSpawner {
       action: 'paused',
       reason,
       nextStep: 'review-live-agent',
-      ...(reason === 'runtime-cap'
+      ...(reason === 'succession-limit'
         ? {
-            measured:
-              runtime.capArmedAt === undefined
-                ? runtime.settings.maxRuntimeMinutes * 60_000
-                : Date.now() - runtime.capArmedAt,
-            limit: runtime.settings.maxRuntimeMinutes * 60_000,
-            unit: 'milliseconds',
+            measured: child.successionCount ?? 0,
+            limit: runtime.settings.maxSuccessions,
           }
-        : reason === 'succession-limit'
-          ? {
-              measured: child.successionCount ?? 0,
-              limit: runtime.settings.maxSuccessions,
-            }
-          : {}),
+        : {}),
     };
     if (!this.registry.markPaused(child.childSessionId, notice)) return;
     disposition?.set(
       { tabId: child.childSessionId, sdkSessionId: child.sdkSessionId },
       { phase: 'paused', notice },
     );
-    if (reason === 'runtime-cap') {
-      if (runtime.pausePublished || runtime.escalationPublished) return;
-      runtime.pausePublished = true;
-    } else {
-      if (runtime.escalationPublished) return;
-      runtime.escalationPublished = true;
-    }
+    if (runtime.escalationPublished) return;
+    runtime.escalationPublished = true;
     const text = `${formatChildPauseNotice(notice, child.childSessionId)} Send a message with ptah_session_send to resume work in the live child.`;
     void this.sendParentNotice(
       child,
@@ -3858,7 +3788,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private async succeedChild(
     child: SessionChildRecord,
-    cause: SessionChildSuccessionCause,
+    cause: 'child-handoff' | 'session-ended',
     prompt?: string,
     label?: string,
     endCause?: string,
@@ -3945,7 +3875,6 @@ export class SessionSpawnerService implements ISessionSpawner {
         successor.branch,
       ),
       stopping: false,
-      capReached: false,
       succeeding: false,
       settledTurns: new Map(),
     };
@@ -4053,9 +3982,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         });
       }
       this.agents.settleLaneAdoption(adopted, 'kept');
-      this.armRuntimeCap(nextRuntime, successorId, settings.maxRuntimeMinutes);
+      this.armRuntimeCap(nextRuntime, successorId);
       this.armFirstTurnWatchdog(nextRuntime, successorId);
-      const cooperativePause = runtime.capReached || child.paused;
       this.releaseBudget(child.childSessionId);
       void this.settle(
         child.childSessionId,
@@ -4065,25 +3993,23 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       if (cause === 'child-handoff') {
         this.retiring.add(child.childSessionId);
-        if (!cooperativePause) {
+        if (!child.paused) {
           runtime.retireTimer = this.armTimer(60_000, () =>
             this.retirePredecessor(child.childSessionId),
           );
         } else if (this.turnRuns(child)) {
-          // A predecessor paused at the cap is never interrupted mid-turn: it
-          // retires at its turn end, its session end or its successor's ack.
           this.log(
-            `${child.childSessionId} paused at the cap; retires at its turn end`,
+            `${child.childSessionId} is paused; retires at its turn end`,
           );
         } else {
           // Its turn already ended (the handoff tool returned late): it is idle.
           this.retirePredecessor(child.childSessionId);
         }
-      } else if (cause === 'session-ended') {
+      } else {
         runtime.stopping = true;
         this.releaseResources(child.childSessionId);
         void this.closeRetiredPredecessor(child.childSessionId, child);
-      } else this.retirePredecessor(child.childSessionId);
+      }
       this.log(`${child.childSessionId} handed off to ${successorId}`);
       return {
         ok: true,

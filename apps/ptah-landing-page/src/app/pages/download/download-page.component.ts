@@ -1,21 +1,18 @@
-import { DOCUMENT } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   afterNextRender,
   computed,
   inject,
-  signal,
 } from '@angular/core';
 import { GitHubReleaseService, SeoService } from '@ptah-web/core';
 import { FooterComponent, NavigationComponent } from '@ptah-web/ui';
 import { DownloadStageComponent } from './download-stage/download-stage.component';
-import { DesktopOs, NavigatorHints, detectDesktopOs } from './platforms';
 import { ReleaseListComponent } from './release-list/release-list.component';
 
 /**
  * The /download route in two sections: the one-screen Lightfall stage, whose
- * beam lands on the platform downloads, and the release history from the
+ * beam lands on the latest release's card, and the release history from the
  * GitHub release API.
  */
 @Component({
@@ -27,7 +24,7 @@ import { ReleaseListComponent } from './release-list/release-list.component';
     <div class="min-h-screen bg-base-100 text-base-content">
       <ptah-navigation />
       <main>
-        <ptah-download-stage [os]="os()" [latest]="latest()" />
+        <ptah-download-stage [latest]="latest()" [loading]="loading()" [error]="error()" />
         <ptah-release-list
           [releases]="releases()"
           [loading]="loading()"
@@ -49,14 +46,11 @@ import { ReleaseListComponent } from './release-list/release-list.component';
 })
 export class DownloadPageComponent {
   private readonly releaseService = inject(GitHubReleaseService);
-  private readonly document = inject(DOCUMENT);
 
   protected readonly releases = this.releaseService.releases;
   protected readonly loading = this.releaseService.loading;
   protected readonly error = this.releaseService.error;
   protected readonly latest = computed(() => this.releases()[0] ?? null);
-  /** Detected after hydration only: the server render stays OS-neutral. */
-  protected readonly os = signal<DesktopOs | null>(null);
 
   public constructor() {
     inject(SeoService).setPage({
@@ -69,11 +63,7 @@ export class DownloadPageComponent {
         "The desktop AI coding agent that remembers your codebase and works while you're away. Free and open source, no credit card.",
     });
 
-    afterNextRender(() => {
-      this.releaseService.fetchReleases(3);
-      const nav = this.document.defaultView?.navigator as (Navigator & NavigatorHints) | undefined;
-      if (nav) this.os.set(detectDesktopOs(nav));
-    });
+    afterNextRender(() => this.releaseService.fetchReleases(3));
   }
 
   protected retry(): void {
