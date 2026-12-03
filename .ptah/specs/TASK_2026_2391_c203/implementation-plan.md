@@ -392,7 +392,7 @@ and `listQuarantined.total` are unchanged.
   raw scores, LIMIT pages and RRF output are identical to today for any query, single- or
   multi-term, with any number of owned rows present. Accepted limitation (K6): owned scores use
   statistics over all bots' owned rows, so bot B's rows can shift A's owned scores and order; they
-  cannot add, remove or expose a row (requirement 3 visibility stays exact). Rejected: one FTS
+  cannot expose a foreign row (requirement 3 visibility stays exact). Because the lexical branch applies a rank-dependent LIMIT, B's rows can also change WHICH of A's own eligible rows fill a limited page. The user accepted this on 2026-12-03 (decisions.md D9); owned-path specs assert visibility and partition membership, not a fixed owned hit set. Rejected: one FTS
   table per bot (dynamic DDL per bot, unbounded schema) and BM25 recomputed in SQL from
   `fts5vocab` (reimplements the ranker, slow on large corpora).
 - **Snapshot (A8, req 4).** `MemoryPromptInjector.buildSessionStartBlock` and `buildBlock`
@@ -730,7 +730,7 @@ Risks:
 - K1 Memory vector search now runs the vec0 pre-filter (exact, no cap). The cost is the same full
   KNN scan plus an eligible-rowid subquery. Watch the `slow query` log (`memory-search.service.ts:550`).
 - K6 (round 3 F1) Owned BM25 statistics are shared among all bots' owned rows in
-  `memory_chunks_owned_fts`, so bot B's rows can shift A's owned scores and order. Accepted:
+  `memory_chunks_owned_fts`, so bot B's rows can shift A's owned scores, order and the selection of A's own rows on a limited page. Accepted by the user 2026-12-03 (D9):
   visibility stays exact (partition predicate before `LIMIT`) and no owned row can move an
   unowned rank, score, page or RRF result. Unowned rows of other workspaces still share
   `memory_chunks_fts` statistics with W1, exactly as today (not a 2a change).

@@ -27,6 +27,10 @@ export interface MemoryListPage {
   readonly total: number;
 }
 
+/**
+ * Ordinary (non-bot) path: always the unowned partition. Owned rows are never
+ * visible here. Bot reads go through `IBotMemoryAccess` only.
+ */
 export interface IMemoryReader {
   search(
     query: string,
@@ -35,6 +39,10 @@ export interface IMemoryReader {
   ): Promise<MemoryHitPage>;
 }
 
+/**
+ * Ordinary (non-bot) path: always the unowned partition. Bot listings and
+ * revisions go through `IBotMemoryAccess` only.
+ */
 export interface IMemoryLister {
   /** Host-backed session-start snapshot. Implementations without a worker may omit it. */
   listSnapshot?(workspaceRoot: string, limit: number): Promise<MemoryListPage>;
