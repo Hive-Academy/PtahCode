@@ -55,22 +55,11 @@ Thumbs.db
 .tribunal/
 .claude-worktrees/
 
-# ============================================
-# Docker Environment Files
-# ============================================
-# Docker Compose environment (contains local configuration)
-.env.docker
-
-# Production environment (contains secrets)
-# Glob so local derivatives are covered too — .env.prod.droplet (pulled off the
-# server), .env.prod.bak, etc. The committed template is negated back in.
+# Production environment files (may contain secrets). Kept as a guard even
+# though the server is retired, so no stray local copy gets committed.
 .env.prod*
-!.env.prod.example
 
-# Docker Compose local overrides (user-specific settings)
-docker-compose.override.yml
-
-# Database backups
+# Local backups
 backups/
 
 # Local environment files (contain secrets)
