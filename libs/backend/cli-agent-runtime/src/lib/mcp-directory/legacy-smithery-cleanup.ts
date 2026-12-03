@@ -219,8 +219,7 @@ function readManifest(
     raw = fs.readFileSync(manifestPath, 'utf8');
   } catch (error) {
     if (isErrnoCode(error, 'ENOENT')) return { kind: 'absent' };
-    // degradation-audit: reported - debug log with a fixed category; the
-    // file is kept for the next startup.
+    // Kept for the next startup.
     logger.debug(`${LOG_PREFIX} Manifest unreadable; kept for the next start`);
     return { kind: 'unreadable' };
   }
