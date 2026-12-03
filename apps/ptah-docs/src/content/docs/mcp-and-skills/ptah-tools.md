@@ -49,7 +49,7 @@ The `ptah_browser_*` tools. See [Browser Automation](/browser-automation/).
 | ---------------------------------- | -------------------------------------------------------------------------------- |
 | `ptah_harness_search_skills`       | Searches local plugin skills and the skills.sh marketplace                       |
 | `ptah_harness_create_skill`        | Creates a skill as its own `ptah-harness-<name>` plugin                          |
-| `ptah_harness_search_mcp_registry` | Searches the official MCP registry, and Smithery when a Smithery API key is set  |
+| `ptah_harness_search_mcp_registry` | Searches the [official MCP registry](/marketplace/mcp-registry/)                  |
 | `ptah_harness_list_installed_mcp`  | Lists the MCP servers in `.vscode/mcp.json` and `.mcp.json` of the workspace     |
 | `ptah_harness_install_mcp_server`  | Writes the config of an MCP server to the target config files                    |
 | `ptah_harness_propose_config`      | Sends a proposed harness config to the user for review                           |

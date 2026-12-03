@@ -961,6 +961,7 @@ export class PtahCliRegistry {
       const mailbox = createPromptMailbox(
         withLanePlanModeInstruction(task, lanePolicy.requested.permission),
       );
+      const executable = (await this.moduleLoader.getCliJsPath()) ?? undefined;
       const effectiveOptions = buildClaudeSdkLaneOptions({
         assembly,
         ...(options?.phase ? { phase: options.phase } : {}),
@@ -979,7 +980,10 @@ export class PtahCliRegistry {
         lanePermissionLevel: lanePolicy.requested.permission,
         logger: this.logger,
         processSpawner: this.processSpawner,
-        executable: (await this.moduleLoader.getCliJsPath()) ?? undefined,
+        executable,
+        executableVersion: executable
+          ? this.moduleLoader.cachedCliVersionFor(executable)
+          : undefined,
         laneToolGate: options?.laneToolGate,
       });
       options?.checkResumeOwner?.();

@@ -44,8 +44,6 @@
     @if (card.hasStatus) {
       <ptah-connector-card-status
         [card]="card"
-        [smitheryKeyLink]="smitheryKeyLink"
-        (retry)="retry()"
         (dismissError)="tracker.dismissError(card.connector.id)"
       />
     }

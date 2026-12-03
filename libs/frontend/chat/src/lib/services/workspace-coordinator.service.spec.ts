@@ -533,7 +533,7 @@ describe('WorkspaceCoordinatorService', () => {
       appState.setThothActiveTab('gateway');
       appState.rememberMarketplaceRoute({
         page: 'servers',
-        source: 'smithery',
+        source: 'registry',
       });
 
       await service.switchWorkspace('D:/repo/B');
@@ -545,7 +545,7 @@ describe('WorkspaceCoordinatorService', () => {
       // global Marketplace slot, so B reads the page A left.
       expect(appState.marketplaceRoute()).toEqual({
         page: 'servers',
-        source: 'smithery',
+        source: 'registry',
       });
     });
 

@@ -139,9 +139,6 @@ describe('ConnectorDetailComponent', () => {
       ok({ servers: [SENTRY_RECORD] }),
     );
     setResponder('mcpDirectory:oauthStatus', () => ok({ state: 'connected' }));
-    setResponder('mcpDirectory:listSmitheryConnections', () =>
-      ok({ connections: [], namespace: 'acme' }),
-    );
     setResponder('mcpDirectory:getOAuthRedirectUri', () =>
       ok({ redirectUri: REDIRECT }),
     );
@@ -364,67 +361,17 @@ describe('ConnectorDetailComponent', () => {
       configure();
       await mount('github');
       const before = calls.filter(
-        (c) => c.method === 'mcpDirectory:listSmitheryConnections',
+        (c) => c.method === 'mcpDirectory:listOAuthConnected',
       ).length;
 
       form().serverConnected.emit('oauth-github');
       await settle();
 
       expect(
-        calls.filter((c) => c.method === 'mcpDirectory:listSmitheryConnections')
+        calls.filter((c) => c.method === 'mcpDirectory:listOAuthConnected')
           .length,
       ).toBe(before + 1);
       expect(inventory.notifyContentChanged).toHaveBeenCalled();
-    });
-  });
-
-  describe('Smithery states', () => {
-    it('links to servers/smithery when Smithery has no key', async () => {
-      setResponder('mcpDirectory:listSmitheryConnections', () =>
-        ok({ connections: [], namespace: null, error: 'No Smithery API key' }),
-      );
-      configure();
-      await loadLinks();
-      await mount('hubspot-smithery');
-
-      expect(
-        one('[data-testid="connector-card-smithery-key"]')?.getAttribute(
-          'href',
-        ),
-      ).toBe('/marketplace/servers/smithery');
-      expect(one('[data-action="connect"]')).toBeNull();
-      expect(fact('Smithery server')).toBe('hubspot');
-    });
-
-    it('renders a timed-out setup with a Retry (Batch 6 follow-up 2)', async () => {
-      const retry = jest.fn(() => Promise.resolve({ kind: 'done' }));
-      configure([
-        {
-          provide: ConnectorActionsTracker,
-          useValue: {
-            actionErrors: signal([]),
-            errorFor: () => null,
-            timedOutIds: signal<ReadonlySet<string>>(
-              new Set(['hubspot-smithery']),
-            ),
-            run: jest.fn(),
-            retry,
-            dismissError: jest.fn(),
-            dismissTimeout: jest.fn(),
-          },
-        },
-      ]);
-      await mount('hubspot-smithery');
-
-      expect(
-        one('[data-testid="connector-card-timeout"]')?.textContent,
-      ).toContain('not confirmed within 5 minutes');
-      one('[data-testid="connector-card-timeout-retry"]')?.click();
-
-      expect(retry).toHaveBeenCalledWith(
-        connectorById('hubspot-smithery'),
-        'detail',
-      );
     });
   });
 });

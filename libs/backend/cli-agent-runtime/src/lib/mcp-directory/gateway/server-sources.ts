@@ -3,8 +3,7 @@
  *
  * ## Sources, in precedence order
  *
- * 1. Connectors: OAuth connections, then Smithery (the session-time overrides
- *    `ChatSessionService` used to merge itself).
+ * 1. Connectors: OAuth connections.
  * 2. Ptah's install intents, `McpIntentStore.listFor(root)`.
  * 3. `~/.claude.json` (user and project scope).
  * 4. Enabled Claude Code plugins' MCP declarations (D-U4), named
@@ -84,7 +83,6 @@
 
 import type {
   ICapabilityResolver,
-  McpHttpServerOverride,
   McpServerConfig,
 } from '@ptah-extension/shared';
 import { isMcpIntentServable, jsonToConfig } from '@ptah-extension/harness-sync';
@@ -108,7 +106,6 @@ export const GATEWAY_SOURCES_CACHE_MS = 30_000;
 /** Where a served entry was declared. */
 export type GatewayServerOrigin =
   | 'oauth'
-  | 'smithery'
   | 'intent'
   | 'claude-user'
   | 'claude-plugin'
@@ -155,19 +152,12 @@ export interface GatewaySourcesLogger {
   warn(message: string, context?: Record<string, unknown>): void;
 }
 
-/** The session-time override resolvers' common surface. */
-export interface ConnectorOverrideSource {
-  buildOverrides(): Promise<Record<string, McpHttpServerOverride>>;
-}
-
 export interface GatewayServerSourcesDeps {
   /** OAuth connectors. Absent when auth secrets are not registered. */
   readonly oauth?: {
     readonly manifest: Pick<McpOAuthInstalledManifestStore, 'list'>;
     readonly service: Pick<McpOAuthService, 'getFreshAccessToken' | 'refresh'>;
   };
-  /** Smithery connectors (a `SmitheryOverrideResolver`). */
-  readonly smithery?: ConnectorOverrideSource;
   /** Ptah's install intents (an `McpIntentStore`). */
   readonly intents?: { listFor(workspaceRoot: string): HarnessMcpIntent[] };
   /** Supplies `approvedProjectMcpServers` per root. */
@@ -240,7 +230,7 @@ export class GatewayServerSources {
     const roots =
       mainRoot === null ? [workspaceRoot] : [workspaceRoot, mainRoot];
 
-    const connectors = await this.connectorCandidates();
+    const connectors = this.connectorCandidates();
     const intents = roots.flatMap((root) =>
       this.intentCandidates(root, workspaceRoot),
     );
@@ -301,9 +291,9 @@ export class GatewayServerSources {
 
   // ---- connectors ----------------------------------------------------------
 
-  private async connectorCandidates(): Promise<GatewayEndpoint[]> {
+  private connectorCandidates(): GatewayEndpoint[] {
     const candidates: GatewayEndpoint[] = [];
-    const { oauth, smithery } = this.deps;
+    const { oauth } = this.deps;
     if (oauth !== undefined) {
       for (const record of oauth.manifest.list()) {
         const key = normalizeMcpUrl(record.serverUrl);
@@ -328,29 +318,6 @@ export class GatewayServerSources {
           },
           refreshAuth: async () =>
             (await oauth.service.refresh(serverKey)) !== null,
-        });
-      }
-    }
-    if (smithery !== undefined) {
-      // The resolver never throws: a missing key or a failed record is
-      // logged there and contributes nothing.
-      const overrides = await smithery.buildOverrides();
-      for (const [serverKey, override] of Object.entries(overrides)) {
-        const key = normalizeMcpUrl(override.url);
-        if (key === null) {
-          this.skipped(serverKey, 'smithery', 'invalid URL');
-          continue;
-        }
-        const headers = { ...(override.headers ?? {}) };
-        candidates.push({
-          key,
-          serverName: serverKey,
-          origin: 'smithery',
-          transport: 'http',
-          url: override.url,
-          baseAlias: connectorAliasBase(serverKey, override.url),
-          authenticated: true,
-          resolveHeaders: () => Promise.resolve(headers),
         });
       }
     }

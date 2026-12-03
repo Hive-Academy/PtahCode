@@ -36,7 +36,7 @@ import { StorefrontPanelComponent } from './storefront-panel.component';
   `,
 })
 class HostComponent {
-  heading = signal('Smithery API key');
+  heading = signal('Add a marketplace');
   subtitle = signal<string | null>('Needed to browse and install servers.');
   headingLevel = signal<CatalogHeadingLevel>(3);
   withSlots = signal(true);
@@ -71,7 +71,7 @@ describe('StorefrontPanelComponent', () => {
   it('renders a <section> labelled by its heading (h3 by default)', () => {
     expect(section().tagName).toBe('SECTION');
     expect(heading().tagName).toBe('H3');
-    expect(heading().textContent?.trim()).toBe('Smithery API key');
+    expect(heading().textContent?.trim()).toBe('Add a marketplace');
     expect(section().getAttribute('aria-labelledby')).toBe(heading().id);
   });
 

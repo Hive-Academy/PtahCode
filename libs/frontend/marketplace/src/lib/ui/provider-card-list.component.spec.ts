@@ -52,14 +52,14 @@ function row(overrides: Partial<ProviderRow> & { ref: string }): ProviderRow {
 }
 
 const GITHUB = row({ ref: 'harness-config:github' });
-const SMITHERY = row({
-  ref: 'smithery:exa',
+const OAUTH = row({
+  ref: 'oauth:exa',
   kind: 'connection',
-  origin: 'smithery',
-  originLabel: 'Smithery',
+  origin: 'oauth',
+  originLabel: 'OAuth',
   targets: [],
-  status: 'needs-input',
-  statusSource: 'smithery',
+  status: 'needs-auth',
+  statusSource: 'oauth',
   removal: { kind: 'disconnect' },
 });
 const BLOCKED = row({
@@ -87,7 +87,7 @@ describe('ProviderCardListComponent', () => {
     component = fixture.componentInstance;
     fixture.componentRef.setInput('rows', [
       GITHUB,
-      SMITHERY,
+      OAUTH,
       BLOCKED,
       CONNECTOR,
     ]);
@@ -149,10 +149,10 @@ describe('ProviderCardListComponent', () => {
     render();
     const emitted: string[][] = [];
     component.selectionChange.subscribe((set) => emitted.push([...set]));
-    const box = checkboxOf(SMITHERY.ref);
+    const box = checkboxOf(OAUTH.ref);
     box.checked = true;
     box.dispatchEvent(new Event('change'));
-    expect(emitted).toEqual([[SMITHERY.ref]]);
+    expect(emitted).toEqual([[OAUTH.ref]]);
   });
 
   it('emits open and remove, and shows the lock badge for locked rows', () => {
@@ -167,12 +167,12 @@ describe('ProviderCardListComponent', () => {
       ) as HTMLButtonElement
     ).click();
     (
-      cardOf(SMITHERY.ref).querySelector(
+      cardOf(OAUTH.ref).querySelector(
         '[data-testid="provider-card-remove"]',
       ) as HTMLButtonElement
     ).click();
     expect(opened).toEqual([GITHUB.ref]);
-    expect(removed).toEqual([SMITHERY.ref]);
+    expect(removed).toEqual([OAUTH.ref]);
     for (const locked of [BLOCKED, CONNECTOR]) {
       expect(
         cardOf(locked.ref).querySelector('ptah-removal-lock-badge'),
@@ -193,16 +193,16 @@ describe('ProviderCardListComponent', () => {
         ?.textContent?.trim(),
     ).toBe('+1');
     expect(
-      cardOf(SMITHERY.ref)
+      cardOf(OAUTH.ref)
         .querySelector('[data-testid="provider-card-session-targets"]')
         ?.textContent?.trim(),
     ).toBe('Ptah sessions');
   });
 
   it('marks the active card', () => {
-    render({ activeRef: SMITHERY.ref });
-    expect(cardOf(SMITHERY.ref).getAttribute('aria-current')).toBe('true');
-    expect(cardOf(SMITHERY.ref).className).toContain('border-primary/60');
+    render({ activeRef: OAUTH.ref });
+    expect(cardOf(OAUTH.ref).getAttribute('aria-current')).toBe('true');
+    expect(cardOf(OAUTH.ref).className).toContain('border-primary/60');
     expect(cardOf(GITHUB.ref).getAttribute('aria-current')).toBeNull();
   });
 

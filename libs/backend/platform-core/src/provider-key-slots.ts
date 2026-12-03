@@ -6,7 +6,7 @@
  * adapter, which disposes EVERY live chat session; a change to another
  * provider's key ends only the sessions whose workspace uses that provider.
  * Either way a misclassified write ends live sessions. Connectors (MCP OAuth,
- * Smithery, CLI agents) reuse the same encrypted slots for data that SDK auth
+ * CLI agents) reuse the same encrypted slots for data that SDK auth
  * never reads, and an MCP OAuth token refresh runs inside `chat:start`. So the
  * classification below is deliberately positive:
  *
@@ -33,16 +33,12 @@ const AUTH_PROVIDER_SLOT_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES = {
   /** Per-server MCP OAuth token records, refreshed at session start. */
   mcpOAuthToken: 'mcp.oauth.',
-  /** Per-server Smithery config blobs. */
-  smitheryConfig: 'smithery.config.',
   /** Ptah CLI agent keys, read only by the CLI agent runtime. */
   ptahCliAgentKey: 'ptahCli.',
 } as const;
 
 /** Exact slot ids of connector secrets that hold no SDK auth credential. */
 export const NON_AUTH_PROVIDER_KEY_SLOT_IDS = {
-  /** Smithery registry API key (MCP directory). */
-  smitheryApiKey: 'smithery.apiKey',
   /** Cursor CLI agent key; dot-free because it predates the convention. */
   cursorAgentKey: 'cursor',
 } as const;

@@ -12,7 +12,6 @@ import {
   mcpApprovalFingerprint,
   type McpInstallProvenance,
   type McpOAuthConnectedRecord,
-  type SmitheryInstalledRecord,
 } from '@ptah-extension/shared';
 import { McpInstallService } from './mcp-install.service';
 
@@ -50,10 +49,6 @@ describe('McpInstallService', () => {
    */
   const service = (
     options: {
-      smithery?: {
-        filePath: string;
-        list(): SmitheryInstalledRecord[];
-      };
       oauth?: { filePath: string; list(): McpOAuthConnectedRecord[] };
       provenance?: McpInstallProvenance;
     } = {},
@@ -229,7 +224,7 @@ describe('McpInstallService', () => {
 
       it.each([
         'oauth-mcp.sentry',
-        'smithery_owner_server',
+        'hosted_owner_server',
         'node_repl',
         'io.github/user:server',
       ])('passes the plain key %j bare', async (serverKey) => {
@@ -289,20 +284,6 @@ describe('McpInstallService', () => {
       it('gives no command to rows that have a local removal path', async () => {
         writeMcpJson({ handwritten: { command: 'node' } });
         const rows = await service({
-          smithery: {
-            filePath: path.join(tmp, '.ptah', 'smithery-installed.json'),
-            list: () => [
-              {
-                source: 'smithery',
-                qualifiedName: '@owner/server',
-                serverKey: 'smithery_owner_server',
-                namespace: 'ns',
-                connectionId: 'owner-server',
-                hasEncryptedConfig: true,
-                installedAt: '2026-01-01T00:00:00.000Z',
-              },
-            ],
-          },
           oauth: {
             filePath: path.join(tmp, '.ptah', 'mcp-oauth-installed.json'),
             list: () => [
@@ -318,7 +299,7 @@ describe('McpInstallService', () => {
 
         const origins = new Set(rows.map((r) => r.origin));
         expect(origins).toEqual(
-          new Set(['harness-config', 'smithery', 'oauth']),
+          new Set(['harness-config', 'oauth']),
         );
         for (const row of rows) {
           expect(row).not.toHaveProperty('removalFixCommand');
@@ -326,25 +307,10 @@ describe('McpInstallService', () => {
       });
     });
 
-    it('includes Smithery and OAuth records, with no harness target and no secrets', async () => {
-      const smitheryPath = path.join(tmp, '.ptah', 'smithery-installed.json');
+    it('includes OAuth records, with no harness target and no secrets', async () => {
       const oauthPath = path.join(tmp, '.ptah', 'mcp-oauth-installed.json');
 
       const rows = await service({
-        smithery: {
-          filePath: smitheryPath,
-          list: () => [
-            {
-              source: 'smithery',
-              qualifiedName: '@owner/server',
-              serverKey: 'smithery_owner_server',
-              namespace: 'ns',
-              connectionId: 'owner-server',
-              hasEncryptedConfig: true,
-              installedAt: '2026-01-01T00:00:00.000Z',
-            },
-          ],
-        },
         oauth: {
           filePath: oauthPath,
           list: () => [
@@ -358,14 +324,9 @@ describe('McpInstallService', () => {
         },
       }).listInstalled(tmp);
 
-      const smithery = rows.find((r) => r.origin === 'smithery');
-      expect(smithery?.removal).toBe('smithery');
-      expect(smithery?.target).toBeUndefined();
-      expect(smithery?.configPath).toBe(smitheryPath);
-      expect(JSON.stringify(smithery?.config)).not.toContain('api_key');
-
       const oauth = rows.find((r) => r.origin === 'oauth');
       expect(oauth?.removal).toBe('oauth');
+      expect(oauth?.target).toBeUndefined();
       expect(oauth?.configPath).toBe(oauthPath);
       expect(oauth?.config).toEqual({
         type: 'http',

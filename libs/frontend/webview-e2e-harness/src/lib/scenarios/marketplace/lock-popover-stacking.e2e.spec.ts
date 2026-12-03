@@ -69,7 +69,6 @@ const RPC_FIXTURES: Record<string, unknown> = {
     ],
   },
   'mcpDirectory:listOAuthConnected': { servers: [] },
-  'mcpDirectory:listSmitheryConnections': { connections: [], namespace: null },
 };
 
 /** Real VS Code webview host config, booting straight into the Marketplace. */

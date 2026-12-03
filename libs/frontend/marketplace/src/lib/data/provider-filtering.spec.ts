@@ -92,11 +92,11 @@ const ROWS: readonly ProviderRow[] = [
   }),
   row('exa', {
     kind: 'connection',
-    origin: 'smithery',
-    originLabel: 'Smithery',
+    origin: 'oauth',
+    originLabel: 'OAuth',
     targets: [],
     status: 'unknown',
-    statusSource: 'smithery',
+    statusSource: 'session',
     statusText: 'reconnecting',
   }),
   row('Gmail', {
@@ -132,7 +132,11 @@ describe('filterProviderRows', () => {
       { search: 'SENTRY' },
       ['claude-user:sentry', 'oauth:sentry'],
     ],
-    ['search on the origin label', { search: 'smithery' }, ['smithery:exa']],
+    [
+      'search on the origin label',
+      { search: 'claude.ai' },
+      ['claude-connector:Gmail'],
+    ],
     [
       'search on a target label',
       { search: 'vs code' },
@@ -142,7 +146,7 @@ describe('filterProviderRows', () => {
     [
       'search on the raw unknown status text',
       { search: 'reconnecting' },
-      ['smithery:exa'],
+      ['oauth:exa'],
     ],
     ['search on the status label', { search: 'expired' }, ['oauth:sentry']],
     [
@@ -179,7 +183,7 @@ describe('sortProviderRows', () => {
       'name ascending, natural and case-insensitive',
       { key: 'name', direction: 'asc' },
       [
-        'smithery:exa',
+        'oauth:exa',
         'harness-config:firecrawl',
         'claude-connector:Gmail',
         'harness-config:node_repl',
@@ -198,7 +202,7 @@ describe('sortProviderRows', () => {
         'harness-config:node_repl',
         'claude-connector:Gmail',
         'harness-config:firecrawl',
-        'smithery:exa',
+        'oauth:exa',
       ],
     ],
     [
@@ -209,7 +213,7 @@ describe('sortProviderRows', () => {
         'harness-config:node_repl',
         'harness-config:ptah',
         'claude-user:sentry',
-        'smithery:exa',
+        'oauth:exa',
         'oauth:sentry',
         'claude-connector:Gmail',
       ],
@@ -219,8 +223,8 @@ describe('sortProviderRows', () => {
       { key: 'origin', direction: 'desc' },
       [
         'claude-connector:Gmail',
+        'oauth:exa',
         'oauth:sentry',
-        'smithery:exa',
         'claude-user:sentry',
         'harness-config:firecrawl',
         'harness-config:node_repl',
@@ -233,7 +237,7 @@ describe('sortProviderRows', () => {
       [
         'claude-connector:Gmail',
         'oauth:sentry',
-        'smithery:exa',
+        'oauth:exa',
         'harness-config:firecrawl',
         'harness-config:node_repl',
         'harness-config:ptah',
@@ -248,7 +252,7 @@ describe('sortProviderRows', () => {
         'harness-config:ptah',
         'claude-user:sentry',
         'harness-config:firecrawl',
-        'smithery:exa',
+        'oauth:exa',
         'oauth:sentry',
         'claude-connector:Gmail',
       ],
@@ -301,8 +305,7 @@ describe('providerFilterOptions', () => {
       origins: [
         { value: 'harness-config', label: 'Config file', count: 3 },
         { value: 'claude-user', label: 'Claude CLI', count: 1 },
-        { value: 'smithery', label: 'Smithery', count: 1 },
-        { value: 'oauth', label: 'OAuth', count: 1 },
+        { value: 'oauth', label: 'OAuth', count: 2 },
         { value: 'claude-connector', label: 'claude.ai connector', count: 1 },
       ],
       targets: [
@@ -331,7 +334,6 @@ describe('providerFilterOptions', () => {
 
   it('labels every status', () => {
     expect(providerStatusLabel('needs-auth')).toBe('Needs sign-in');
-    expect(providerStatusLabel('needs-input')).toBe('Needs input');
   });
 });
 
@@ -341,7 +343,6 @@ describe('status words match the status pill', () => {
     'connected',
     'failed',
     'needs-auth',
-    'needs-input',
     'pending',
     'disabled',
     'expired',
@@ -354,10 +355,7 @@ describe('status words match the status pill', () => {
     expect(providerStatusLabel(status)).toBe(statusPresentation(status).label);
   });
 
-  it.each([
-    ['pending', 'Pending'],
-    ['needs-input', 'Needs input'],
-  ] as const)('labels %s "%s" (the old map said otherwise)', (status, word) => {
+  it.each([['pending', 'Pending']] as const)('labels %s "%s" (the old map said otherwise)', (status, word) => {
     expect(providerStatusLabel(status)).toBe(word);
   });
 
@@ -388,11 +386,11 @@ describe('status words match the status pill', () => {
   it('offers filter options under the pill words', () => {
     const options = providerFilterOptions([
       row('a', { status: 'pending' }),
-      row('b', { status: 'needs-input' }),
+      row('b', { status: 'needs-auth' }),
     ]);
 
     expect(options.statuses.map((option) => option.label)).toEqual([
-      'Needs input',
+      'Needs sign-in',
       'Pending',
     ]);
   });

@@ -109,7 +109,7 @@ describe('ACP lane parity', () => {
   });
 });
 
-function claudeFixture() {
+function claudeFixture(cliVersion?: string) {
   const logger = createMockLogger() as unknown as Logger;
   const credentials: jest.Mocked<IMcpCallerCredentials> = {
     issue: jest.fn<string, Parameters<IMcpCallerCredentials['issue']>>().mockReturnValue(token),
@@ -137,6 +137,7 @@ function claudeFixture() {
     loader: {
       getCliJsPath: async () => '/fixture/claude/cli.js',
       getQueryFunction: async () => jest.fn(),
+      cachedCliVersionFor: () => cliVersion,
     },
     assembly,
     runner: { run },
@@ -162,6 +163,20 @@ function claudeFixture() {
 }
 
 describe('SDK lane parity', () => {
+  it('sends the authenticated Ptah server over stdin to a Claude Code that reads it there', async () => {
+    const { adapter, run } = claudeFixture('2.1.333');
+    await adapter.runSdk({ task, workingDirectory, agentId, mcpPort: port });
+
+    const [context] = run.mock.calls[0];
+    expect(context.options.mcpServersDelivery).toBe('initialize');
+    expect(context.options.mcpServers?.['ptah']).toEqual({
+      type: 'http',
+      url: `http://localhost:${port}/agent/${agentId}/workspace/${encodeURIComponent(workingDirectory)}`,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(context.options.env?.['PTAH_MCP_HEADER_0']).toBeUndefined();
+  });
+
   it.each(['claude', 'ptah-cli'] as const)('reserves %s credentials for SDK assembly', (cli) => {
     expect(laneMcpTokenCapability(cli)).toBeNull();
     expect(laneMcpUsesSdkAssembly(cli)).toBe(true);
@@ -180,13 +195,18 @@ describe('SDK lane parity', () => {
       agentId,
       expect.any(Number),
     );
+    // The fixture Claude Code has no known version: the bearer token leaves
+    // argv for the child env, and argv carries only a reference (TASK_2026_2392).
+    expect(context.options.mcpServersDelivery).toBe('argv');
     expect(context.options.mcpServers).toEqual({
       ptah: {
         type: 'http',
         url: `http://localhost:${port}/agent/${agentId}/workspace/${encodeURIComponent(workingDirectory)}`,
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: '${PTAH_MCP_HEADER_0}' },
       },
     });
+    expect(JSON.stringify(context.options.mcpServers)).not.toContain(token);
+    expect(context.options.env?.['PTAH_MCP_HEADER_0'] === `Bearer ${token}`).toBe(true);
 
     const firstTurn = await context.mailbox.prompt.next();
     expect(firstTurn.done).toBe(false);

@@ -76,29 +76,30 @@ function challenge401(wwwAuthenticate: string) {
 }
 
 /**
- * The Smithery shapes measured on 2026-09-03 (TASK_2026_375 context.md F2).
+ * The path-hosted shapes of a real multi-server MCP host, measured on
+ * 2026-09-03 (TASK_2026_375 context.md F2), with the host renamed.
  * Every document at an origin root is a 404; the real ones live under the path.
  */
-const SMITHERY_PRM_PATH =
-  'https://server.smithery.ai/.well-known/oauth-protected-resource/hubspot/mcp';
-const SMITHERY_AS_PATH_INSERT =
-  'https://auth.smithery.ai/.well-known/oauth-authorization-server/hubspot';
+const PATH_HOST_PRM_PATH =
+  'https://server.mcp-host.example/.well-known/oauth-protected-resource/hubspot/mcp';
+const PATH_HOST_AS_PATH_INSERT =
+  'https://auth.mcp-host.example/.well-known/oauth-authorization-server/hubspot';
 
-function smitheryFetch(seen: string[]): FetchLike {
+function pathHostFetch(seen: string[]): FetchLike {
   return async (url) => {
     seen.push(url);
-    if (url === SMITHERY_PRM_PATH) {
+    if (url === PATH_HOST_PRM_PATH) {
       return jsonResp({
-        resource: 'https://server.smithery.ai/hubspot/mcp',
-        authorization_servers: ['https://auth.smithery.ai/hubspot'],
+        resource: 'https://server.mcp-host.example/hubspot/mcp',
+        authorization_servers: ['https://auth.mcp-host.example/hubspot'],
       });
     }
-    if (url === SMITHERY_AS_PATH_INSERT) {
+    if (url === PATH_HOST_AS_PATH_INSERT) {
       return jsonResp({
-        issuer: 'https://auth.smithery.ai/hubspot',
-        authorization_endpoint: 'https://auth.smithery.ai/hubspot/authorize',
-        token_endpoint: 'https://auth.smithery.ai/hubspot/token',
-        registration_endpoint: 'https://auth.smithery.ai/hubspot/register',
+        issuer: 'https://auth.mcp-host.example/hubspot',
+        authorization_endpoint: 'https://auth.mcp-host.example/hubspot/authorize',
+        token_endpoint: 'https://auth.mcp-host.example/hubspot/token',
+        registration_endpoint: 'https://auth.mcp-host.example/hubspot/register',
         token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
         code_challenge_methods_supported: ['S256'],
       });
@@ -133,15 +134,15 @@ describe('discoverAuthorizationServer', () => {
     expect(result.authorizationServer).toBe('https://mcp.example.com');
   });
 
-  it('reads the RFC 9728 path form first (Smithery shape)', async () => {
+  it('reads the RFC 9728 path form first (path-hosted shape)', async () => {
     const seen: string[] = [];
     const result = await discoverAuthorizationServer(
-      'https://server.smithery.ai/hubspot/mcp',
-      smitheryFetch(seen),
+      'https://server.mcp-host.example/hubspot/mcp',
+      pathHostFetch(seen),
     );
-    expect(result.authorizationServer).toBe('https://auth.smithery.ai/hubspot');
-    // The path form is tried BEFORE the root document, which Smithery 404s.
-    expect(seen[0]).toBe(SMITHERY_PRM_PATH);
+    expect(result.authorizationServer).toBe('https://auth.mcp-host.example/hubspot');
+    // The path form is tried BEFORE the root document, which the host 404s.
+    expect(seen[0]).toBe(PATH_HOST_PRM_PATH);
   });
 
   it('keeps reading the root document for a root server URL (HubSpot direct)', async () => {
@@ -175,7 +176,7 @@ describe('discoverAuthorizationServer', () => {
     const fetchImpl: FetchLike = async (url) => {
       if (url === hinted) {
         return jsonResp({
-          authorization_servers: ['https://auth.smithery.ai/hubspot'],
+          authorization_servers: ['https://auth.mcp-host.example/hubspot'],
         });
       }
       if (url === 'https://hubspot.run.tools/mcp') {
@@ -189,7 +190,7 @@ describe('discoverAuthorizationServer', () => {
       'https://hubspot.run.tools/mcp',
       fetchImpl,
     );
-    expect(result.authorizationServer).toBe('https://auth.smithery.ai/hubspot');
+    expect(result.authorizationServer).toBe('https://auth.mcp-host.example/hubspot');
   });
 
   it('falls back to the origin when the challenge document names no auth server', async () => {
@@ -291,39 +292,39 @@ describe('discoverAuthServerMetadata', () => {
     );
   });
 
-  it('reads the RFC 8414 path-insert form for a path-hosted issuer (Smithery)', async () => {
+  it('reads the RFC 8414 path-insert form for a path-hosted issuer', async () => {
     const seen: string[] = [];
     const meta = await discoverAuthServerMetadata(
-      'https://auth.smithery.ai/hubspot',
-      smitheryFetch(seen),
+      'https://auth.mcp-host.example/hubspot',
+      pathHostFetch(seen),
     );
     expect(meta.authorizationEndpoint).toBe(
-      'https://auth.smithery.ai/hubspot/authorize',
+      'https://auth.mcp-host.example/hubspot/authorize',
     );
-    expect(meta.tokenEndpoint).toBe('https://auth.smithery.ai/hubspot/token');
+    expect(meta.tokenEndpoint).toBe('https://auth.mcp-host.example/hubspot/token');
     expect(meta.registrationEndpoint).toBe(
-      'https://auth.smithery.ai/hubspot/register',
+      'https://auth.mcp-host.example/hubspot/register',
     );
     // Path-insert is the FIRST candidate. The legacy issuer-suffix form and the
-    // two root documents, all of which Smithery 404s, come after it.
-    expect(seen[0]).toBe(SMITHERY_AS_PATH_INSERT);
+    // two root documents, all of which the host 404s, come after it.
+    expect(seen[0]).toBe(PATH_HOST_AS_PATH_INSERT);
   });
 
   it('never asks for the issuer-suffix form before the path-insert form', async () => {
     const seen: string[] = [];
     await expect(
-      discoverAuthServerMetadata('https://auth.smithery.ai/nosuch', (url) => {
+      discoverAuthServerMetadata('https://auth.mcp-host.example/nosuch', (url) => {
         seen.push(url);
         return Promise.resolve(notFound());
       }),
     ).rejects.toBeInstanceOf(OAuthDiscoveryError);
     expect(seen).toEqual([
-      'https://auth.smithery.ai/.well-known/oauth-authorization-server/nosuch',
-      'https://auth.smithery.ai/.well-known/openid-configuration/nosuch',
-      'https://auth.smithery.ai/nosuch/.well-known/oauth-authorization-server',
-      'https://auth.smithery.ai/nosuch/.well-known/openid-configuration',
-      'https://auth.smithery.ai/.well-known/oauth-authorization-server',
-      'https://auth.smithery.ai/.well-known/openid-configuration',
+      'https://auth.mcp-host.example/.well-known/oauth-authorization-server/nosuch',
+      'https://auth.mcp-host.example/.well-known/openid-configuration/nosuch',
+      'https://auth.mcp-host.example/nosuch/.well-known/oauth-authorization-server',
+      'https://auth.mcp-host.example/nosuch/.well-known/openid-configuration',
+      'https://auth.mcp-host.example/.well-known/oauth-authorization-server',
+      'https://auth.mcp-host.example/.well-known/openid-configuration',
     ]);
   });
 
@@ -379,10 +380,10 @@ describe('discoverAuthServerMetadata', () => {
   it('names the original authorization server, path included, when nothing is found', async () => {
     const fetchImpl: FetchLike = async () => notFound();
     await expect(
-      discoverAuthServerMetadata('https://auth.smithery.ai/nosuch', fetchImpl),
+      discoverAuthServerMetadata('https://auth.mcp-host.example/nosuch', fetchImpl),
     ).rejects.toMatchObject({
       name: OAUTH_DISCOVERY_ERROR_NAME,
-      serverUrl: 'https://auth.smithery.ai/nosuch',
+      serverUrl: 'https://auth.mcp-host.example/nosuch',
     });
   });
 
@@ -515,7 +516,7 @@ describe('discovery deadline', () => {
 
     await expect(
       discoverAuthServerMetadata(
-        'https://auth.smithery.ai/hubspot',
+        'https://auth.mcp-host.example/hubspot',
         timed,
         AbortSignal.timeout(75),
       ),
@@ -529,7 +530,7 @@ describe('discovery deadline', () => {
     await expect(
       discoverAuthServerMetadata(
         'https://auth.example.com',
-        smitheryFetch(seen),
+        pathHostFetch(seen),
         AbortSignal.abort(),
       ),
     ).rejects.toMatchObject({ name: OAUTH_TIMEOUT_ERROR_NAME });
@@ -539,12 +540,12 @@ describe('discovery deadline', () => {
   it('leaves discovery unchanged when the deadline has not passed', async () => {
     const seen: string[] = [];
     const meta = await discoverAuthServerMetadata(
-      'https://auth.smithery.ai/hubspot',
-      withRequestTimeout(smitheryFetch(seen), 1000),
+      'https://auth.mcp-host.example/hubspot',
+      withRequestTimeout(pathHostFetch(seen), 1000),
       AbortSignal.timeout(5000),
     );
-    expect(meta.tokenEndpoint).toBe('https://auth.smithery.ai/hubspot/token');
-    expect(seen).toEqual([SMITHERY_AS_PATH_INSERT]);
+    expect(meta.tokenEndpoint).toBe('https://auth.mcp-host.example/hubspot/token');
+    expect(seen).toEqual([PATH_HOST_AS_PATH_INSERT]);
   });
 });
 

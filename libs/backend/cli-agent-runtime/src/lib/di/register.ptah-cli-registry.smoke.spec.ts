@@ -169,14 +169,31 @@ describe('registerCliAgentRuntimeServices — PtahCliRegistry DI smoke', () => {
     container = buildSmokeContainer();
   });
 
+  it('starts no legacy Smithery cleanup, so registration never touches the real home or secret store', async () => {
+    // The cleanup is a host startup step (`runLegacySmitheryCleanup`);
+    // a deferred trigger here would run in every spec that registers.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const secrets = container.resolve<{ hasProviderKey: jest.Mock }>(
+      TOKENS.AUTH_SECRETS_SERVICE,
+    );
+    const slotIds = secrets.hasProviderKey.mock.calls.map(([id]) => id);
+    expect(slotIds.filter((id) => String(id).startsWith('smithery.'))).toEqual(
+      [],
+    );
+  });
+
   it('binds one acknowledgement store singleton to the public token', () => {
-    expect(container.resolve(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE))
-      .toBe(container.resolve(SessionHandoffAckStore));
+    expect(
+      container.resolve(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE),
+    ).toBe(container.resolve(SessionHandoffAckStore));
   });
 
   it('gives the lane completion notifier the acknowledgement store for forward delivery', () => {
     const notifier = container.resolve(LaneCompletionNotifier);
-    expect(Reflect.get(notifier, 'handoffs')).toBe(container.resolve(SessionHandoffAckStore));
+    expect(Reflect.get(notifier, 'handoffs')).toBe(
+      container.resolve(SessionHandoffAckStore),
+    );
   });
 
   it('registers a cached constructible Claude adapter with the real SDK runner and spawner', () => {

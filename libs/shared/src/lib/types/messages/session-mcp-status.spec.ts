@@ -17,7 +17,7 @@ describe('session:mcpStatus contract', () => {
   const valid = {
     sessionId: 'ffb0b9b0-0000-4000-8000-000000000001',
     servers: [
-      { name: 'smithery', status: 'needs-auth' },
+      { name: 'hosted-search', status: 'needs-auth' },
       { name: 'oauth-mcp.sentry.dev-mcp', status: 'connected' },
     ],
     notices: [

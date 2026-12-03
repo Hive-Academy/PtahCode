@@ -132,7 +132,7 @@ export interface InstalledBrandQuery {
 }
 
 /**
- * A third-party discovery listing (Smithery, MCP Registry, Custom URL
+ * A third-party discovery listing (MCP Registry, Custom URL
  * suggestions). Its name is chosen by whoever publishes it, so the name alone
  * never earns a vendor mark.
  *
@@ -144,7 +144,7 @@ export interface ListingBrandQuery {
   readonly registryName?: string | null;
   /**
    * Every remote URL the listing connects to: MCP Registry
-   * `remotes[].url` and Smithery `connections[].deploymentUrl`.
+   * `remotes[].url`.
    */
   readonly remoteUrls: readonly string[];
   readonly serverKey?: never;

@@ -4,7 +4,6 @@ import {
   mcpTargetLabel,
   type InstalledServerGroup,
 } from './installed-mcp-groups';
-import { MARKETPLACE_RPC_TIMEOUTS } from './marketplace-rpc-timeouts';
 
 /**
  * Perform the removal for one group.
@@ -27,23 +26,6 @@ export async function removeInstalledGroup(
   group: InstalledServerGroup,
 ): Promise<string | null> {
   switch (group.removal) {
-    case 'smithery': {
-      const result = await rpc.call(
-        'mcpDirectory:uninstallSmithery',
-        { serverKey: group.serverKey },
-        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
-      );
-      if (!result.isSuccess()) {
-        return (
-          result.error ?? `Smithery could not remove "${group.serverKey}".`
-        );
-      }
-      return result.data.success
-        ? null
-        : (result.data.error ??
-            `Smithery refused to remove "${group.serverKey}".`);
-    }
-
     case 'oauth': {
       const result = await rpc.call('mcpDirectory:disconnectOAuth', {
         serverKey: group.serverKey,

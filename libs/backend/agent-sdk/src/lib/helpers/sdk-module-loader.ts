@@ -36,6 +36,7 @@ export class SdkModuleLoader {
 
   /** Cached CLI js path resolved from detector (undefined = not yet resolved) */
   private cachedCliJsPath: string | null | undefined = undefined;
+  private cachedCliVersion: string | undefined = undefined;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -139,6 +140,9 @@ export class SdkModuleLoader {
     try {
       const installation = await this.cliDetector.findExecutable();
       this.cachedCliJsPath = installation?.cliJsPath ?? null;
+      this.cachedCliVersion = this.cachedCliJsPath
+        ? installation?.version
+        : undefined;
       if (this.cachedCliJsPath) {
         this.logger.info(
           `[SdkModuleLoader] CLI js path resolved: ${this.cachedCliJsPath}`,
@@ -150,9 +154,21 @@ export class SdkModuleLoader {
       }
     } catch {
       this.cachedCliJsPath = null;
+      this.cachedCliVersion = undefined;
     }
 
     return this.cachedCliJsPath;
+  }
+
+  /**
+   * `--version` of the Claude Code at `cliJsPath`, when it is the path that
+   * {@link getCliJsPath} resolved and the detector read its version.
+   * `undefined` for any other path or before that call settles.
+   */
+  cachedCliVersionFor(cliJsPath: string): string | undefined {
+    return this.cachedCliJsPath && this.cachedCliJsPath === cliJsPath
+      ? this.cachedCliVersion
+      : undefined;
   }
 
   /**
@@ -168,6 +184,7 @@ export class SdkModuleLoader {
   clearCache(): void {
     this.cachedSdkQuery = null;
     this.cachedCliJsPath = undefined;
+    this.cachedCliVersion = undefined;
     this.logger.debug('[SdkModuleLoader] SDK cache cleared');
   }
 }

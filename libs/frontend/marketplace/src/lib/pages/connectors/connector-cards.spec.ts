@@ -29,7 +29,7 @@ function connectorById(id: string): PtahConnector {
 
 const SENTRY = connectorById('sentry'); // oauth-dcr, devops
 const GITHUB = connectorById('github'); // oauth-app
-const HUBSPOT_SMITHERY = connectorById('hubspot-smithery'); // smithery
+const HUBSPOT = connectorById('hubspot'); // oauth-app, sales-marketing
 
 describe('connector cards (page rules)', () => {
   describe('connectorDetailPlacement', () => {
@@ -59,9 +59,9 @@ describe('connector cards (page rules)', () => {
 
   describe('usedConnectorCategories', () => {
     it('lists only the categories in use, in catalogue category order', () => {
-      const used = usedConnectorCategories([HUBSPOT_SMITHERY, SENTRY]);
+      const used = usedConnectorCategories([HUBSPOT, SENTRY]);
       const order = PTAH_CONNECTOR_CATEGORIES.filter((c) =>
-        [HUBSPOT_SMITHERY.category, SENTRY.category].includes(c),
+        [HUBSPOT.category, SENTRY.category].includes(c),
       );
       expect(used).toEqual(order);
     });

@@ -715,10 +715,7 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
     this.officialEntry.set(null);
     this.inputValues.set({});
     this.configError.set(null);
-    if (
-      server.source !== 'smithery' &&
-      (server.packages !== undefined || server.remotes !== undefined)
-    ) {
+    if (server.packages !== undefined || server.remotes !== undefined) {
       applyOfficialConfig(server);
       return;
     }
@@ -732,7 +729,7 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
 
       if (this.destroyed) return;
 
-      if (result.isSuccess() && result.data.source !== 'smithery') {
+      if (result.isSuccess()) {
         if (result.data.errorCode) {
           this.officialEntry.set(null);
           this.configError.set(
@@ -878,7 +875,6 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
   }
 
   getTransportType(server: McpRegistryEntry): string | null {
-    if (server.source === 'smithery') return null;
     const result = registryEntryToInstallConfig(server);
     if (result.ok) {
       if (result.source === 'package') return 'stdio';

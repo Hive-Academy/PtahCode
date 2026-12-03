@@ -16,7 +16,6 @@ import {
   type SessionToolDispositionRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
-  NON_AUTH_PROVIDER_KEY_SLOT_IDS,
   PLATFORM_TOKENS,
   type IMcpGateway,
   type IOutputChannel,
@@ -73,20 +72,10 @@ import {
 import { CapabilityToggleStore } from '../capabilities/capability-toggle-store';
 import { CapabilityResolverService } from '../capabilities/capability-resolver.service';
 import { ClaudeApprovalReader } from '../capabilities/claude-approval.reader';
-import {
-  McpInstallService,
-  type SmitheryInstalledReader,
-} from '../mcp-directory/mcp-install.service';
-import {
-  SmitheryInstalledManifestStore,
-  createSmitheryConfigSecretStore,
-} from '../mcp-directory/smithery-installed-manifest';
+import { McpInstallService } from '../mcp-directory/mcp-install.service';
 import { McpOAuthInstalledManifestStore } from '../mcp-directory/oauth/mcp-oauth-installed-manifest';
 import { McpOAuthService } from '../mcp-directory/oauth/mcp-oauth.service';
 import { createMcpOAuthTokenStore } from '../mcp-directory/oauth/mcp-oauth-token-store';
-import { SmitheryRegistrySource } from '../mcp-directory/smithery-registry.source';
-import { SmitheryConnectionResolver } from '../mcp-directory/smithery-connection-resolver';
-import { SmitheryOverrideResolver } from '../mcp-directory/smithery-override-resolver';
 import { GatewayServerSources } from '../mcp-directory/gateway/server-sources';
 import { McpGateway } from '../mcp-directory/gateway/mcp-gateway.service';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
@@ -526,7 +515,7 @@ function registerCapabilityServices(container: DependencyContainer): void {
         store: c.resolve<CapabilityToggleStore>(
           SDK_TOKENS.SDK_CAPABILITY_GLOBAL_LAYER,
         ),
-        inventory: createDeclarationInventory(c),
+        inventory: createDeclarationInventory(),
         approvals: new ClaudeApprovalReader(),
         plugins: c.resolve<PluginLoaderService>(SDK_TOKENS.SDK_PLUGIN_LOADER),
         ...(backoff === undefined ? {} : { backoff }),
@@ -537,33 +526,19 @@ function registerCapabilityServices(container: DependencyContainer): void {
 
 /**
  * The resolver's own read of the declaration inventory: the same four sources
- * `listInstalled` reads. It never installs, so it needs no reconciler; the
- * Smithery manifest is read only where the auth secrets service exists,
- * because that store is constructed with it.
+ * `listInstalled` reads. It never installs, so it needs no reconciler.
  */
-function createDeclarationInventory(c: DependencyContainer): McpInstallService {
-  let smithery: SmitheryInstalledReader | undefined;
-  if (c.isRegistered(TOKENS.AUTH_SECRETS_SERVICE, true)) {
-    const secrets = c.resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE);
-    smithery = new SmitheryInstalledManifestStore(
-      createSmitheryConfigSecretStore({
-        getProviderKey: (id) => secrets.getProviderKey(id),
-        setProviderKey: (id, value) => secrets.setProviderKey(id, value),
-        deleteProviderKey: (id) => secrets.deleteProviderKey(id),
-      }),
-    );
-  }
+function createDeclarationInventory(): McpInstallService {
   return new McpInstallService(null, undefined, {
     oauth: new McpOAuthInstalledManifestStore(),
-    ...(smithery === undefined ? {} : { smithery }),
   });
 }
 
 /**
  * The MCP gateway (`PLATFORM_TOKENS.MCP_GATEWAY`, TASK_2026_979 Hub 1), bound
- * only where the auth secrets service exists: OAuth tokens and the Smithery
- * key live there. A host without it (the benchmark without auth) binds no
- * gateway, and every consumer injects the token as optional.
+ * only where the auth secrets service exists: the OAuth tokens live there. A
+ * host without it (the benchmark without auth) binds no gateway, and every
+ * consumer injects the token as optional.
  *
  * Bound here, in phase 2 of Electron and before the CLI engine resolves
  * anything, so the optional injections of the SDK permission handler, the
@@ -591,10 +566,6 @@ function registerMcpGateway(container: DependencyContainer): void {
         deleteProviderKey: (id: string) => secrets.deleteProviderKey(id),
       };
       const oauthManifest = new McpOAuthInstalledManifestStore();
-      const getSmitheryKey = async (): Promise<string | null> =>
-        (await secrets.getProviderKey(
-          NON_AUTH_PROVIDER_KEY_SLOT_IDS.smitheryApiKey,
-        )) ?? null;
       // Resolved per call, not here: the gateway is built when the SDK
       // permission handler is constructed, and the resolver pulls in the
       // plugin loader, which that point of the graph must not require.
@@ -614,16 +585,6 @@ function registerMcpGateway(container: DependencyContainer): void {
             logger,
           }),
         },
-        smithery: new SmitheryOverrideResolver({
-          manifest: new SmitheryInstalledManifestStore(
-            createSmitheryConfigSecretStore(slots),
-          ),
-          resolver: new SmitheryConnectionResolver(
-            getSmitheryKey,
-            new SmitheryRegistrySource({ getApiKey: getSmitheryKey, logger }),
-          ),
-          logger,
-        }),
         intents: new McpIntentStore(),
         capabilities,
         logger,

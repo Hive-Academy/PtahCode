@@ -1434,10 +1434,10 @@ describe('AppStateManager', () => {
       const service = createService();
       service.switchWorkspace('/ws/a');
 
-      service.rememberMarketplaceRoute({ page: 'servers', source: 'smithery' });
+      service.rememberMarketplaceRoute({ page: 'servers', source: 'registry' });
 
       expect(service.configurationSurfaces().perSurface.marketplace).toEqual({
-        marketplaceRoute: { page: 'servers', source: 'smithery' },
+        marketplaceRoute: { page: 'servers', source: 'registry' },
       });
       // Remembering a page is not a navigation.
       expect(service.openConfigurationSurface()).toBeNull();
@@ -1447,7 +1447,7 @@ describe('AppStateManager', () => {
     it('keeps the page across a switch to a never-visited workspace', () => {
       const service = createService();
       service.switchWorkspace('/ws/a');
-      service.rememberMarketplaceRoute({ page: 'servers', source: 'smithery' });
+      service.rememberMarketplaceRoute({ page: 'servers', source: 'registry' });
 
       service.switchWorkspace('/ws/b');
 
@@ -1455,7 +1455,7 @@ describe('AppStateManager', () => {
       // was last on is global too.
       expect(service.marketplaceRoute()).toEqual({
         page: 'servers',
-        source: 'smithery',
+        source: 'registry',
       });
     });
 
@@ -1551,8 +1551,8 @@ describe('AppStateManager', () => {
       [{ page: 'overview' } as const, '/marketplace/overview'],
       [{ page: 'connectors' } as const, '/marketplace/connectors'],
       [
-        { page: 'servers', source: 'smithery' } as const,
-        '/marketplace/servers/smithery',
+        { page: 'servers', source: 'registry' } as const,
+        '/marketplace/servers/registry',
       ],
       [
         { page: 'skills', source: 'ptah-plugins' } as const,
@@ -1579,7 +1579,7 @@ describe('AppStateManager', () => {
       const service = createService();
       withMarketplaceChildren();
 
-      service.openMarketplace({ page: 'servers', source: 'smithery' });
+      service.openMarketplace({ page: 'servers', source: 'registry' });
       await settle();
 
       expect(service.marketplaceRoute()).toBeNull();

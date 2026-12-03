@@ -213,9 +213,6 @@ describe('ServerDetailComponent', () => {
       }),
     );
     responders.set('mcpDirectory:oauthStatus', () => ok({ state: 'expired' }));
-    responders.set('mcpDirectory:listSmitheryConnections', () =>
-      ok({ connections: [], namespace: null }),
-    );
     responders.set('capabilities:getState', () =>
       ok({
         status: 'verified',

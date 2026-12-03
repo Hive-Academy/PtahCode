@@ -63,7 +63,7 @@ export function testServer(
   };
 }
 
-/** Two managed, one direct, one blocked (Claude CLI), one Smithery server. */
+/** Two managed, one direct, one blocked (Claude CLI), one OAuth server. */
 export const TEST_SERVERS: readonly InstalledMcpServer[] = [
   testServer('firecrawl'),
   testServer('node_repl', { target: 'codex' }),
@@ -86,10 +86,10 @@ export const TEST_SERVERS: readonly InstalledMcpServer[] = [
   testServer('exa', {
     target: undefined,
     configPath: '',
-    config: { type: 'http', url: 'https://server.smithery.ai/exa/mcp' },
-    origin: 'smithery',
-    originLabel: 'Smithery',
-    removal: 'smithery',
+    config: { type: 'http', url: 'https://mcp.exa.ai/mcp' },
+    origin: 'oauth',
+    originLabel: 'OAuth',
+    removal: 'oauth',
   }),
 ];
 
@@ -98,7 +98,7 @@ export const TEST_REF = {
   nodeRepl: 'harness-config:node_repl',
   linear: 'harness-config:linear',
   sentry: 'claude-user:sentry',
-  exa: 'smithery:exa',
+  exa: 'oauth:exa',
 } as const;
 
 export function readySlice(

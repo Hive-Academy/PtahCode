@@ -12,7 +12,7 @@ export const MARKETPLACE_LEAVE_CLONE = new InjectionToken<boolean>('MARKETPLACE_
 /** Flip this single default if Electron G1 shows that router host leave does not run. */
 export const MARKETPLACE_LEAVE_CLONE_DEFAULT = false;
 
-const SERVER_SOURCES = ['smithery', 'registry', 'custom-url'] as const;
+const SERVER_SOURCES = ['registry', 'custom-url'] as const;
 const SKILL_SOURCES = ['ptah-plugins', 'community', 'marketplaces'] as const;
 
 /** Page and source order for the pending route, before component activation. */

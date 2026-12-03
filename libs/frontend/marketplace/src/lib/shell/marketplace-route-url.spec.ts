@@ -36,7 +36,7 @@ describe('marketplace-route-url', () => {
 
   it.each<[string, MarketplaceRoute | null]>([
     ['/marketplace/overview', { page: 'overview' }],
-    ['/marketplace/servers/smithery', { page: 'servers', source: 'smithery' }],
+    ['/marketplace/servers/registry', { page: 'servers', source: 'registry' }],
     ['/marketplace/servers/claude-user%3Asentry', { page: 'servers' }],
     ['/marketplace/connectors?category=dev', { page: 'connectors' }],
     ['/marketplace', null],
