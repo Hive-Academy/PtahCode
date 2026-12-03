@@ -54,6 +54,7 @@ import { OpenRouterTranslationProxy } from '../providers/openrouter';
 import { LmStudioTranslationProxy } from '../providers/local';
 import { CuratorProxyManager } from '../auth/curator-proxy-manager';
 import { ProviderAuthResolver } from '../auth/provider-auth-resolver';
+import { BackgroundTargetResolver } from '../auth/background-target-resolver';
 import { DraftVerificationService } from '../auth/draft-verification.service';
 import { providerQuotaStore } from '../auth/provider-quota.store';
 import { openCodeLiveRoutes } from '../providers/opencode/opencode-live-routes';
@@ -358,6 +359,11 @@ export function registerCuratorAuthServices(
   container.register(
     SDK_TOKENS.SDK_PROVIDER_AUTH_RESOLVER,
     { useClass: ProviderAuthResolver },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
+    { useClass: BackgroundTargetResolver },
     { lifecycle: Lifecycle.Singleton },
   );
 
