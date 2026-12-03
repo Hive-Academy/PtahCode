@@ -5,6 +5,7 @@
  * library: list / search / get / pin / unpin / forget / rebuildIndex / stats.
  */
 import { injectable, inject } from 'tsyringe';
+import { BackgroundEligibilityService } from '@ptah-extension/agent-sdk';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
@@ -91,6 +92,7 @@ import {
   MemorySetTriggersParamsSchema,
   MemoryStatsParamsSchema,
 } from './memory-rpc.schema';
+import { assertBackgroundPinSaveable } from './background-pin-save-guard';
 
 const WorkspaceRootSchema = z.string().min(1).optional();
 
@@ -197,6 +199,8 @@ export class MemoryRpcHandlers {
     private readonly diagnostics: MemoryDiagnosticsService,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
+    @inject(BackgroundEligibilityService)
+    private readonly backgroundEligibility: Pick<BackgroundEligibilityService, 'decideRole'>,
     /**
      * The code index's live coverage (TASK_2026_559 Batch 24b r1 B2): a purge
      * deletes indexed rows behind the indexer's back, so it invalidates that
@@ -909,6 +913,13 @@ export class MemoryRpcHandlers {
           throw new RpcUserError(
             'Invalid parameters for memory:setTriggers',
             'INVALID_PARAMS',
+          );
+        }
+        if (validated.triggers.curatorProvider !== undefined) {
+          await assertBackgroundPinSaveable(
+            this.backgroundEligibility,
+            'memory-curator',
+            validated.triggers.curatorProvider,
           );
         }
         try {

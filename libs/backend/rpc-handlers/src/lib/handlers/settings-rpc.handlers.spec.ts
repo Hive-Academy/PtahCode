@@ -72,6 +72,13 @@ import type {
 } from '@ptah-extension/agent-sdk';
 import { SETTINGS_EXPORT_VERSION } from '@ptah-extension/agent-sdk';
 import {
+  BACKGROUND_ROLE_CELLS,
+  TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
+  decideRoleAdmission,
+  type BackgroundRole,
+  type BackgroundRoleMatrix,
+} from '@ptah-extension/shared';
+import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
@@ -143,6 +150,7 @@ interface Harness {
   saveDialogProvider: MockSaveDialogProvider;
   userInteraction: MockUserInteraction;
   workspaceProvider: MockWorkspaceProvider;
+  decideRole: jest.Mock;
 }
 
 function makeHarness(): Harness {
@@ -169,6 +177,17 @@ function makeHarness(): Harness {
     setConfiguration: jest.fn().mockResolvedValue(undefined),
     getConfiguration: jest.fn().mockReturnValue(undefined),
   };
+  const matrix: BackgroundRoleMatrix = agreement.mixedRoleMatrix;
+  const decideRole = jest.fn(async (role: BackgroundRole, providerId: string) =>
+    decideRoleAdmission(
+      role,
+      providerId,
+      Object.fromEntries(BACKGROUND_ROLE_CELLS[role].map(cell => [cell, matrix[cell][providerId]])),
+      { connection: agreement.connections[0], auth: agreement.authStates[1], stale: agreement.staleStates[0] },
+      { enhancement: agreement.hosts[0], 'memory-curator': agreement.hosts[0] },
+      false,
+    ),
+  );
 
   const handlers = new SettingsRpcHandlers(
     logger as unknown as Logger,
@@ -178,6 +197,7 @@ function makeHarness(): Harness {
     saveDialogProvider as unknown as ISaveDialogProvider,
     userInteraction as unknown as IUserInteraction,
     workspaceProvider as unknown as IWorkspaceProvider,
+    { decideRole },
   );
 
   return {
@@ -189,6 +209,7 @@ function makeHarness(): Harness {
     saveDialogProvider,
     userInteraction,
     workspaceProvider,
+    decideRole,
   };
 }
 
@@ -334,6 +355,32 @@ describe('SettingsRpcHandlers', () => {
         expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
       },
     );
+
+    it('uses role eligibility before writing an Enhancement or curator pin', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const value = agreement.providers.kimi;
+      const key = 'skills.enhancement.provider';
+
+      await expect(call(h, 'settings:set', { key, value })).resolves.toMatchObject({
+        success: false,
+        error: expect.stringContaining('approved-exception'),
+      });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+
+      const otherProvider = agreement.providers.codex;
+      await expect(call(h, 'settings:set', { key, value: otherProvider })).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', key, otherProvider);
+
+      const curatorKey = 'memory.curatorProvider';
+      await expect(call(h, 'settings:set', { key: curatorKey, value: 'kimi-code' })).resolves.toMatchObject({
+        success: false,
+        error: expect.stringContaining('unsupported-on-host'),
+      });
+      await expect(call(h, 'settings:set', { key: curatorKey, value })).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', curatorKey, value);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(2);
+    });
 
     it('writes a file-based key through the workspace provider', async () => {
       const h = makeHarness();
@@ -862,6 +909,53 @@ describe('SettingsRpcHandlers', () => {
       );
       expect(result.result.imported).toContain('config:model.selected');
       expect(result.result.skipped).not.toContain('config:model.selected');
+    });
+
+    it('refuses legacy and ineligible pins and reserves Setup keys for the paired RPC', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue(['/tmp/provider-pins.json']);
+      const config = {
+        'setup.provider': agreement.providers.codex,
+        'setup.model': 'gpt-test',
+        'memory.curatorProvider': 'kimi-code',
+        'skills.enhancement.provider': agreement.providers.kimi,
+        'model.selected': 'claude-opus-4-7',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(
+        makeImportResult({ skipped: Object.keys(config).map(key => `config:${key}`) }),
+      );
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(h, 'settings:import');
+      expect(result.imported).toEqual(['config:model.selected']);
+      expect(result.errors).toEqual([
+        expect.stringContaining('config:setup.provider:'),
+        expect.stringContaining('config:setup.model:'),
+        expect.stringContaining('unsupported-on-host'),
+        expect.stringContaining('approved-exception'),
+      ]);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'model.selected', 'claude-opus-4-7');
+    });
+
+    it('imports an eligible pin and a blank pin', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue(['/tmp/saveable-pins.json']);
+      const config = {
+        'memory.curatorProvider': agreement.providers.kimi,
+        'skills.enhancement.provider': '',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(makeImportResult());
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(h, 'settings:import');
+      expect(result.errors).toEqual([]);
+      expect(result.imported).toEqual(Object.keys(config).map(key => `config:${key}`));
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'memory.curatorProvider', agreement.providers.kimi);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'skills.enhancement.provider', '');
+      expect(h.decideRole).toHaveBeenCalledTimes(1);
     });
 
     // -----------------------------------------------------------------------

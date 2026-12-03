@@ -17,6 +17,21 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import {
+  BackgroundEligibilityService,
+  BackgroundModelRouter,
+  BackgroundNativeRunnerRegistry,
+  toBackgroundRunResultTarget,
+  type BackgroundRunOwner,
+  type BackgroundRunRequest,
+  type BackgroundRunTarget,
+  type IBackgroundTargetResolver,
+} from '@ptah-extension/agent-sdk';
+import {
+  TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
+  decideRoleAdmission,
+  type BackgroundRole,
+} from '@ptah-extension/shared';
+import {
   TOKENS,
   RpcUserError,
   ALLOWED_METHOD_PREFIXES,
@@ -252,6 +267,16 @@ function buildHandlersWithStore<TStore extends object>(
   const workspaceProvider: MockWorkspaceProvider = createMockWorkspaceProvider({
     folders: workspaceFolders,
   });
+  const decideRole = jest.fn(async (role: BackgroundRole, providerId: string) =>
+    decideRoleAdmission(
+      role,
+      providerId,
+      { 'memory-curator': agreement.mixedRoleMatrix['memory-curator'][providerId] },
+      { connection: agreement.connections[0], auth: agreement.authStates[1], stale: agreement.staleStates[0] },
+      { 'memory-curator': agreement.hosts[0] },
+      false,
+    ),
+  );
 
   const child = container.createChildContainer();
   child.registerInstance(TOKENS.LOGGER, logger);
@@ -262,6 +287,10 @@ function buildHandlersWithStore<TStore extends object>(
   child.registerInstance(MEMORY_TOKENS.MEMORY_CURATOR, curator);
   child.registerInstance(MEMORY_TOKENS.MEMORY_DIAGNOSTICS_SERVICE, diagnostics);
   child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspaceProvider);
+  child.registerInstance<Pick<BackgroundEligibilityService, 'decideRole'>>(
+    BackgroundEligibilityService,
+    { decideRole },
+  );
   if (codeIndex !== undefined) {
     child.registerInstance(CODE_SYMBOL_INDEXER, codeIndex);
   }
@@ -280,6 +309,7 @@ function buildHandlersWithStore<TStore extends object>(
     diagnostics,
     logger,
     workspaceProvider,
+    decideRole,
   };
 }
 
@@ -1205,6 +1235,33 @@ describe('MemoryRpcHandlers — memory:getTriggers', () => {
     await expect(
       rpcHandler.call('memory:getTriggers', { junk: 'value' } as unknown),
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  });
+
+  it('refuses a non-saveable curator pin before changing any settings', async () => {
+    const { rpcHandler, workspaceProvider } = buildHandlers();
+    workspaceProvider.__state.config.set('ptah.memory.curatorProvider', agreement.providers.codex);
+
+    await expect(rpcHandler.call('memory:setTriggers', {
+      triggers: { curatorProvider: agreement.providers.grok, idleMs: 20_000 },
+      enabled: false,
+    })).rejects.toMatchObject({ cause: 'deferred-provider', errorCode: 'MODEL_NOT_AVAILABLE' });
+    expect(workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    expect(workspaceProvider.getConfiguration('ptah', 'memory.curatorProvider')).toBe(agreement.providers.codex);
+  });
+
+  it('updates unrelated triggers without rechecking a stored ineligible pin', async () => {
+    const { rpcHandler, workspaceProvider, decideRole } = buildHandlers();
+    workspaceProvider.__state.config.set('ptah.memory.curatorProvider', 'kimi-code');
+
+    await expect(rpcHandler.call('memory:setTriggers', {
+      triggers: { idleMs: 20_000 },
+      enabled: false,
+    })).resolves.toMatchObject({
+      triggers: { curatorProvider: 'kimi-code', idleMs: 20_000 },
+      enabled: false,
+    });
+    expect(decideRole).not.toHaveBeenCalled();
+    expect(workspaceProvider.setConfiguration).toHaveBeenCalledTimes(2);
   });
 
   it('round-trips curatorProvider/curatorModel through setTriggers → getTriggers', async () => {
@@ -2351,6 +2408,87 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
       reason: 'provider-unsupported',
       error: curatorRunMessage('provider-unsupported'),
     });
+  });
+
+  it('saves an eligible native pin and carries a successful native run to the caller', async () => {
+    const { rpcHandler, curator, workspaceProvider, logger, decideRole } = buildHandlers();
+    const providerId = agreement.providers.codex;
+    const target = {
+      providerId,
+      runtime: 'codex-app-server',
+      model: 'test-model',
+      modelSource: 'tier',
+      authSource: 'pinned',
+      scope: 'mainAgent',
+    } as const satisfies BackgroundRunTarget;
+    const resolver = {
+      resolveTarget: jest.fn(async () => target),
+      resolveFallbackTarget: jest.fn(),
+      resolveSetupTarget: jest.fn(),
+      resolveWorkspaceTarget: jest.fn(),
+      assertTargetDispatchable: jest.fn(),
+    } satisfies IBackgroundTargetResolver;
+    const registry = new BackgroundNativeRunnerRegistry(logger as unknown as Logger);
+    const nativeRun = jest.fn(async (
+      _request: BackgroundRunRequest, resolvedTarget: BackgroundRunTarget, owner: BackgroundRunOwner,
+    ) => ({
+      jobId: owner.jobId,
+      text: '{"memories":[]}',
+      target: toBackgroundRunResultTarget(resolvedTarget),
+      providerId: resolvedTarget.providerId,
+      runtime: resolvedTarget.runtime,
+      model: resolvedTarget.model,
+      modelConfirmation: 'exact' as const,
+      toolCalls: [],
+    }));
+    registry.register({
+      kind: target.runtime,
+      availability: () => agreement.hosts[0].availability,
+      run: nativeRun,
+      shutdown: jest.fn(),
+    });
+    const eligibility = new BackgroundEligibilityService(
+      registry,
+      { readProviderFacts: async () => new Map([[providerId, {
+        connection: agreement.connections[0],
+        authenticated: true,
+        stale: agreement.staleStates[0],
+      }]]) },
+      { resolveInheritedTarget: async () => null },
+    );
+    const sdk = { run: jest.fn() };
+    const router = new BackgroundModelRouter(registry, resolver, eligibility, sdk);
+    decideRole.mockImplementation(eligibility.decideRole.bind(eligibility));
+    curator.curate.mockImplementation(async ({ workspaceRoot }) => {
+      const result = await router.run({
+        providerId: workspaceProvider.getConfiguration<string>('ptah', 'memory.curatorProvider') ?? '',
+        model: '',
+        role: 'memory-curator',
+        scope: 'mainAgent',
+        workspaceRoot,
+        cwd: workspaceRoot,
+        prompt: 'Extract memories.',
+        toolPolicy: 'default',
+        ptahMcp: 'optional',
+        maxTurns: 1,
+        maxCorrections: 0,
+        maxToolEvents: 1,
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+      });
+      expect(result).toMatchObject({ text: '{"memories":[]}', providerId, runtime: target.runtime });
+      return { outcome: 'ran', ...zero };
+    });
+
+    await expect(rpcHandler.call('memory:setTriggers', {
+      triggers: { curatorProvider: providerId },
+    })).resolves.toMatchObject({ triggers: { curatorProvider: providerId } });
+    await expect(rpcHandler.call('memory:runNow', params)).resolves.toMatchObject({
+      success: true,
+      outcome: 'ran',
+    });
+    expect(nativeRun).toHaveBeenCalledWith(expect.objectContaining({ providerId }), target, expect.anything());
+    expect(sdk.run).not.toHaveBeenCalled();
   });
 
   it('a transient stall keeps success:true and carries its reason', async () => {

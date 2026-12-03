@@ -25,8 +25,17 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS, countPopulatedSecrets } from '@ptah-extension/agent-sdk';
+import {
+  Logger,
+  RpcHandler,
+  RpcUserError,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
+import {
+  BackgroundEligibilityService,
+  SDK_TOKENS,
+  countPopulatedSecrets,
+} from '@ptah-extension/agent-sdk';
 import type {
   SettingsExportService,
   SettingsImportService,
@@ -53,10 +62,16 @@ import {
   findAdvancedSetting,
   validateAdvancedSettingValue,
 } from '@ptah-extension/shared';
-import type { RpcMethodName } from '@ptah-extension/shared';
+import type { BackgroundRole, RpcMethodName } from '@ptah-extension/shared';
 import { z } from 'zod';
+import { assertBackgroundPinSaveable } from './background-pin-save-guard';
 
 const motionPreferenceSchema = z.enum(['always', 'system', 'reduce']);
+const SETUP_PAIR_KEYS = new Set(['setup.provider', 'setup.model']);
+const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
+  ['skills.enhancement.provider', 'enhancement'],
+  ['memory.curatorProvider', 'memory-curator'],
+]);
 
 /**
  * File-based keys that `settings:set` refuses. Each one has its own RPC that
@@ -70,8 +85,7 @@ const motionPreferenceSchema = z.enum(['always', 'system', 'reduce']);
  */
 const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
   'agentOrchestration.decisionModel',
-  'setup.provider',
-  'setup.model',
+  ...SETUP_PAIR_KEYS,
 ]);
 
 @injectable()
@@ -98,6 +112,8 @@ export class SettingsRpcHandlers {
     private readonly userInteraction: IUserInteraction,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
+    @inject(BackgroundEligibilityService)
+    private readonly backgroundEligibility: Pick<BackgroundEligibilityService, 'decideRole'>,
   ) {}
 
   register(): void {
@@ -213,6 +229,10 @@ export class SettingsRpcHandlers {
         value = checked.value ?? undefined;
       }
       try {
+        const role = BACKGROUND_PIN_ROLES.get(params.key);
+        if (role) {
+          await assertBackgroundPinSaveable(this.backgroundEligibility, role, value);
+        }
         await this.workspaceProvider.setConfiguration(
           'ptah',
           params.key,
@@ -220,6 +240,9 @@ export class SettingsRpcHandlers {
         );
         return { success: true };
       } catch (error: unknown) {
+        if (error instanceof RpcUserError) {
+          return { success: false, error: error.message };
+        }
         this.logger.error('[RPC] settings:set failed', {
           key: params.key,
           error: error instanceof Error ? error.message : String(error),
@@ -408,15 +431,26 @@ export class SettingsRpcHandlers {
           await this.settingsImportService.importSettings(exportData);
         if (exportData.config && Object.keys(exportData.config).length > 0) {
           for (const [key, value] of Object.entries(exportData.config)) {
+            if (SETUP_PAIR_KEYS.has(key)) {
+              importResult.errors.push(
+                `config:${key}: Save the Setup provider and model together from their settings row.`,
+              );
+              continue;
+            }
             try {
+              const role = BACKGROUND_PIN_ROLES.get(key);
+              if (role) {
+                await assertBackgroundPinSaveable(this.backgroundEligibility, role, value);
+              }
               await this.workspaceProvider.setConfiguration('ptah', key, value);
-              const skippedIdx = importResult.skipped.findIndex((s) =>
-                s.startsWith(`config:${key}`),
+              const configKey = `config:${key}`;
+              const skippedIdx = importResult.skipped.findIndex(
+                (s) => s === configKey || s.startsWith(`${configKey} (`),
               );
               if (skippedIdx !== -1) {
                 importResult.skipped.splice(skippedIdx, 1);
               }
-              importResult.imported.push(`config:${key}`);
+              importResult.imported.push(configKey);
             } catch (configError) {
               importResult.errors.push(
                 `config:${key}: ${
