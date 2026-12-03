@@ -87,7 +87,7 @@
   z-index: 2;
   max-width: 46rem;
   /* Also what pushes the card down, so the beam falls a longer, visible distance before landing. */
-  margin-bottom: clamp(3rem, 10vh, 6rem);
+  margin-bottom: clamp(6rem, 37vh, 21rem);
   text-align: center;
   text-shadow: 0 1px 2px rgb(8 9 12 / 90%), 0 2px 22px rgb(8 9 12 / 95%);
 }
@@ -143,4 +143,11 @@ h1 {
   font-size: clamp(0.9rem, min(1.15vw, 2vh), 1.05rem);
   line-height: 1.55;
   text-wrap: balance;
+}
+
+@media (max-width: 767px) {
+  /* A shorter fall on phones: the stage still has to fit without excess scrolling. */
+  .dl-copy {
+    margin-bottom: clamp(3rem, 10vh, 5rem);
+  }
 }
