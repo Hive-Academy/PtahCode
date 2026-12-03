@@ -11,11 +11,21 @@
  * Dedupe: SHA-256 of `subject + ' ' + content` (single space — see plan
  * §3.5 reference, which is authoritative). When exactly one match exists
  * and its embedded hash equals the new hash, no DB writes are performed.
+ *
+ * Ownership (bots phase 2a): `upsert` is the ordinary path and reads, matches
+ * and deletes unowned rows only. `upsertOwned` is the bot path behind
+ * `IBotMemoryAccess.upsertOwned`: it runs the same identity rules inside one
+ * partition through `MemoryStore.upsertInPartitionTx`, so rows of every other
+ * partition are never matched, deleted or rewritten.
  */
 
 import { createHash } from 'crypto';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  MemoryOwnershipError,
+  type MemoryPartition,
+} from '@ptah-extension/memory-contracts';
 import type {
   IMemoryWriter,
   MemoryWriteRequest,
@@ -23,7 +33,7 @@ import type {
 } from '@ptah-extension/platform-core';
 import { MEMORY_TOKENS } from './di/tokens';
 import { MemoryStore } from './memory.store';
-import type { MemoryInsert } from './memory.types';
+import type { ChunkInsert, Memory, MemoryInsert } from './memory.types';
 
 const PREFIX_RE =
   /^<!-- ptah-seed:hash=([a-f0-9]{64});fp=([a-f0-9]{16});v=1 -->\n/;
@@ -34,6 +44,19 @@ export function sha256Hex(text: string): string {
 
 export function formatSeedPrefix(hash: string, fp: string): string {
   return `<!-- ptah-seed:hash=${hash};fp=${fp};v=1 -->\n`;
+}
+
+/** Every unowned row, at any root: the ordinary upsert's match scope. */
+const UNOWNED_ANY_ROOT: MemoryPartition = { kind: 'unowned', root: undefined };
+
+/** One seed write, computed once for either path. */
+interface PreparedSeedWrite {
+  readonly insert: MemoryInsert;
+  readonly chunks: readonly Omit<ChunkInsert, 'memoryId'>[];
+  /** Same fingerprint: the row this request replaces. */
+  isMatch(existing: Memory): boolean;
+  /** Same fingerprint and same hash: nothing to write. */
+  isUnchanged(existing: Memory): boolean;
 }
 
 export function parseSeedPrefix(
@@ -50,49 +73,59 @@ export class MemoryWriterAdapter implements IMemoryWriter {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
   ) {}
 
+  /** Ordinary upsert: matches, deletes and inserts unowned rows only. */
   async upsert(req: MemoryWriteRequest): Promise<MemoryWriteResult> {
-    const newHash = sha256Hex(`${req.subject} ${req.content}`);
-    const candidates = this.store.findBySubjectAndTier(req.subject, req.tier);
-    const matches = candidates.filter((m) => {
-      const parsed = parseSeedPrefix(m.content);
-      return parsed?.fp === req.workspaceFingerprint;
-    });
+    const prepared = prepareSeedWrite(req);
+    const matches = this.store
+      .findBySubjectAndTier(req.subject, req.tier, UNOWNED_ANY_ROOT)
+      .filter((m) => prepared.isMatch(m));
 
-    if (matches.length === 1) {
-      const parsed = parseSeedPrefix(matches[0].content);
-      if (parsed?.hash === newHash) {
-        this.logger.debug(
-          `[SetupWizard] Memory '${req.subject}' unchanged; skipping reseed`,
-        );
-        return { status: 'unchanged', id: matches[0].id };
-      }
+    if (matches.length === 1 && prepared.isUnchanged(matches[0])) {
+      this.logUnchanged(req.subject);
+      return { status: 'unchanged', id: matches[0].id };
     }
 
+    // `forget` without an access is the unowned caller: an owned id is a no-op.
     for (const m of matches) this.store.forget(m.id);
 
-    const prefixed =
-      formatSeedPrefix(newHash, req.workspaceFingerprint) + req.content;
-    const insert: MemoryInsert = {
-      workspaceRoot: req.workspaceRoot,
-      sessionId: null,
-      tier: req.tier,
-      kind: req.kind,
-      subject: req.subject,
-      content: prefixed,
-      pinned: req.pinned,
-      salience: req.salience ?? (req.pinned ? 1.0 : 0.6),
-      decayRate: req.decayRate ?? (req.pinned ? 0 : 0.01),
-      sourceMessageIds: [],
-      expiresAt: null,
-    };
-    const tokenCount = Math.max(1, Math.ceil(prefixed.length / 4));
-    const id = await this.store.insertMemoryWithChunks(insert, [
-      { ord: 0, text: prefixed, tokenCount },
-    ]);
+    const id = await this.store.insertMemoryWithChunks(
+      prepared.insert,
+      prepared.chunks,
+    );
     return {
       status: matches.length > 0 ? 'replaced' : 'inserted',
       id,
     };
+  }
+
+  /**
+   * Bot upsert inside `partition` (owned or workspace), on behalf of
+   * `principalBotId`, whose liveness the store checks inside the write
+   * transaction. Same identity and hash rules as `upsert`, but matching and
+   * deletion see only `partition`, at exactly its root. `req.workspaceRoot`
+   * must equal the partition root (`ROOT_RULE_VIOLATION` otherwise). An
+   * unowned partition is refused (`OWNER_CONTEXT_MISSING`): ordinary writes
+   * go through `upsert`.
+   */
+  async upsertOwned(
+    partition: MemoryPartition,
+    principalBotId: string,
+    req: MemoryWriteRequest,
+  ): Promise<MemoryWriteResult> {
+    if (partition.kind === 'unowned') {
+      throw new MemoryOwnershipError(
+        'OWNER_CONTEXT_MISSING',
+        'An owned upsert requires an owned or workspace partition',
+      );
+    }
+    const prepared = prepareSeedWrite(req);
+    const result = await this.store.upsertInPartitionTx(
+      partition,
+      principalBotId,
+      prepared,
+    );
+    if (result.status === 'unchanged') this.logUnchanged(req.subject);
+    return { status: result.status, id: result.id };
   }
 
   purgeBySubjectPattern(
@@ -102,4 +135,40 @@ export class MemoryWriterAdapter implements IMemoryWriter {
   ): number {
     return this.store.purgeBySubjectPattern(pattern, mode, workspaceRoot);
   }
+
+  private logUnchanged(subject: string): void {
+    this.logger.debug(
+      `[SetupWizard] Memory '${subject}' unchanged; skipping reseed`,
+    );
+  }
+}
+
+function prepareSeedWrite(req: MemoryWriteRequest): PreparedSeedWrite {
+  const newHash = sha256Hex(`${req.subject} ${req.content}`);
+  const prefixed =
+    formatSeedPrefix(newHash, req.workspaceFingerprint) + req.content;
+  const insert: MemoryInsert = {
+    workspaceRoot: req.workspaceRoot,
+    sessionId: null,
+    tier: req.tier,
+    kind: req.kind,
+    subject: req.subject,
+    content: prefixed,
+    pinned: req.pinned,
+    salience: req.salience ?? (req.pinned ? 1.0 : 0.6),
+    decayRate: req.decayRate ?? (req.pinned ? 0 : 0.01),
+    sourceMessageIds: [],
+    expiresAt: null,
+  };
+  const tokenCount = Math.max(1, Math.ceil(prefixed.length / 4));
+  return {
+    insert,
+    chunks: [{ ord: 0, text: prefixed, tokenCount }],
+    isMatch: (existing) =>
+      parseSeedPrefix(existing.content)?.fp === req.workspaceFingerprint,
+    isUnchanged: (existing) => {
+      const parsed = parseSeedPrefix(existing.content);
+      return parsed?.fp === req.workspaceFingerprint && parsed.hash === newHash;
+    },
+  };
 }
