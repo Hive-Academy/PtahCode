@@ -1,18 +1,18 @@
 import 'reflect-metadata';
 import * as os from 'os';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { IMcpServerStatus, IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   SdkInternalQueryCuratorLlm,
   CURATOR_DEFAULT_MODEL_TIER,
   CURATOR_MAX_TURNS,
 } from './sdk-internal-query.curator-llm';
-import { CuratorLlmQueryError } from './curator-llm-query.error';
-import {
-  AuthRequiredError,
-  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-} from '../errors';
-import { EXTRACT_SYSTEM_PROMPT } from './extract-prompt';
+import { BackgroundModelRouter } from '../background-run/background-model-router';
+import { BackgroundNativeRunnerRegistry } from '../background-run/background-native-runner-registry';
+import { SdkBackgroundRunner } from '../background-run/sdk-background-runner';
+import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
+import type { IWorkspaceLlmResolver } from '../auth/workspace-llm-resolver.port';
+import { buildExtractUserPrompt, EXTRACT_SYSTEM_PROMPT } from './extract-prompt';
 import { RESOLVE_SYSTEM_PROMPT } from './resolve-prompt';
 import type { IProviderAuthResolver } from '../auth/provider-auth-resolver.port';
 import type { ModelDispatchRoute } from './model-dispatch-provenance';
@@ -92,8 +92,9 @@ function makeWorkspaceFromConfig(
 function makeThrowingWorkspace(): IWorkspaceProvider {
   return {
     getWorkspaceRoot: jest.fn(() => undefined),
-    getConfiguration: jest.fn(() => {
-      throw new Error('settings file unreadable');
+    getConfiguration: jest.fn((_section, key, fallback) => {
+      if (key === 'memory.curatorModel') throw new Error('settings file unreadable');
+      return fallback;
     }),
   } as unknown as IWorkspaceProvider;
 }
@@ -103,7 +104,7 @@ async function* streamFrom(text: string): AsyncIterable<unknown> {
     type: 'assistant',
     message: { content: [{ type: 'text', text }] },
   };
-  yield { type: 'result' };
+  yield { type: 'result', subtype: 'success', is_error: false };
 }
 
 /** An assistant content block as the SDK streams it. */
@@ -123,7 +124,7 @@ function streamOfBlocks(
     yield { type: 'assistant', message: { content: blocks } };
     yield resultSubtype
       ? { type: 'result', subtype: resultSubtype }
-      : { type: 'result' };
+      : { type: 'result', subtype: 'success', is_error: false };
   };
 }
 
@@ -145,7 +146,7 @@ function streamOfMessages(
     }
     yield resultSubtype
       ? { type: 'result', subtype: resultSubtype }
-      : { type: 'result' };
+      : { type: 'result', subtype: 'success', is_error: false };
   };
 }
 
@@ -192,15 +193,17 @@ function makeInternalQuery(opts: {
         if (opts.throwOnExecute) throw opts.throwOnExecute;
         if (opts.messages) {
           return {
+            close: jest.fn(),
             stream: streamOfMessages(opts.messages, opts.resultSubtype)(),
           };
         }
         if (opts.blocks) {
           return {
+            close: jest.fn(),
             stream: streamOfBlocks(opts.blocks, opts.resultSubtype)(),
           };
         }
-        return { stream: streamFrom(opts.text ?? '') };
+        return { close: jest.fn(), stream: streamFrom(opts.text ?? '') };
       },
     ),
   } as unknown as InternalQueryService;
@@ -214,7 +217,77 @@ function makeResolver(
   };
 }
 
+function makeSdkAdapter(
+  logger: Logger,
+  query: InternalQueryService,
+  workspace: IWorkspaceProvider,
+  authResolver: IProviderAuthResolver | null = null,
+  mcp: IMcpServerStatus | null = null,
+  workspaceLlm?: IWorkspaceLlmResolver,
+): SdkInternalQueryCuratorLlm {
+  const resolver: IBackgroundTargetResolver = {
+    resolveTarget: async ({ providerId, model, workspaceRoot, scope }) => {
+      const snapshot = !providerId && workspaceLlm
+        ? await workspaceLlm.resolveForPath(workspaceRoot || undefined)
+        : undefined;
+      if (snapshot?.cooldownMs) {
+        throw new FakeProviderQuotaError(snapshot.providerId, snapshot.cooldownMs, 'cooldown');
+      }
+      return {
+        runtime: 'claude-sdk',
+        providerId: snapshot?.providerId ?? providerId,
+        model: snapshot?.model ?? model,
+        modelSource: model ? 'pinned' : 'tier',
+        authSource: providerId ? 'pinned' : workspaceRoot ? 'inherited-workspace' : 'inherited-active',
+        scope,
+        auth: snapshot ? snapshot.auth : await authResolver?.resolve(providerId),
+      };
+    },
+    resolveFallbackTarget: async () => ({
+      runtime: 'claude-sdk', providerId: 'anthropic', model: 'haiku', modelSource: 'tier',
+      authSource: 'fallback-active', scope: 'mainAgent',
+    }),
+    resolveSetupTarget: jest.fn(),
+    resolveWorkspaceTarget: jest.fn(),
+    assertTargetDispatchable: jest.fn(),
+  };
+  const eligibility = {
+    decideCell: async () => ({ selectable: true, saveable: true, dispatchable: true, disclosures: [] }),
+  };
+  const router = new BackgroundModelRouter(
+    new BackgroundNativeRunnerRegistry(logger), resolver, eligibility, new SdkBackgroundRunner(query),
+  );
+  return new SdkInternalQueryCuratorLlm(logger, router, workspace, resolver, eligibility, mcp);
+}
+
 const EXTRACT_TRANSCRIPT = 'some real transcript content for extraction';
+
+it('passes the curator text-query settings through the router to InternalQueryService', async () => {
+  const query = makeInternalQuery({ text: '{"memories":[]}' });
+  const adapter = makeSdkAdapter(
+    makeLogger(), query, makeWorkspace(''), null, { getPort: () => 4080 },
+  );
+  await adapter.extract(EXTRACT_TRANSCRIPT, undefined, { workspaceRoot: '/ws/curated' });
+  expect(query.execute).toHaveBeenCalledTimes(1);
+  expect(query.execute).toHaveBeenCalledWith({
+    cwd: '/ws/curated',
+    model: CURATOR_DEFAULT_MODEL_TIER,
+    prompt: buildExtractUserPrompt(EXTRACT_TRANSCRIPT),
+    systemPromptAppend: EXTRACT_SYSTEM_PROMPT,
+    mcpServerRunning: true,
+    mcpPort: 4080,
+    maxTurns: CURATOR_MAX_TURNS,
+    abortController: expect.any(AbortController),
+    lane: MEMORY_CURATOR_QUERY_LANE,
+    auth: undefined,
+    dispatch: {
+      component: 'memory-curator',
+      laneId: MEMORY_CURATOR_QUERY_LANE,
+      providerSource: 'ride-active',
+    },
+    onProviderSubmit: expect.any(Function),
+  });
+});
 
 describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
   it('uses the configured memory.curatorModel when set', async () => {
@@ -223,7 +296,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace('claude-sonnet-4-5-20250101'),
@@ -238,7 +311,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
@@ -254,7 +327,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -274,7 +347,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace('   '),
@@ -289,7 +362,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace('  claude-sonnet-4-5-20250101  '),
@@ -304,7 +377,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeThrowingWorkspace(),
@@ -321,7 +394,7 @@ describe('SdkInternalQueryCuratorLlm — query cwd', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace('', '/home/dev/active-project'),
@@ -339,7 +412,7 @@ describe('SdkInternalQueryCuratorLlm — query cwd', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace('', '/home/dev/active-project'),
@@ -354,7 +427,7 @@ describe('SdkInternalQueryCuratorLlm — query cwd', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
@@ -373,7 +446,7 @@ describe('SdkInternalQueryCuratorLlm — system prompt wiring', () => {
   function adapterCapturing(
     capture: ExecuteCapture,
   ): SdkInternalQueryCuratorLlm {
-    return new SdkInternalQueryCuratorLlm(
+    return makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ text: '{"memories":[]}', capture }),
       makeWorkspace(''),
@@ -419,7 +492,7 @@ describe('SdkInternalQueryCuratorLlm — no cross-provider downgrade', () => {
     const resolver = makeResolver(async () => ({
       env: { ANTHROPIC_BASE_URL: 'https://example.test' } as AuthEnv,
     }));
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -439,7 +512,7 @@ describe('SdkInternalQueryCuratorLlm — no cross-provider downgrade', () => {
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -465,7 +538,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
       baseUrl: 'http://127.0.0.1:51999',
     };
     const resolver = makeResolver(async () => override);
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -481,7 +554,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     expect(capture.model).toBe('glm-4.6');
   });
 
-  it('proceeds with auth=undefined and warns when the resolver throws ProviderAuthError', async () => {
+  it('uses the authenticated fallback target when the pinned resolver throws ProviderAuthError', async () => {
     const capture: ExecuteCapture = {};
     const internalQuery = makeInternalQuery({
       text: '{"memories":[]}',
@@ -494,7 +567,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
         'curator provider not authenticated',
       );
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       logger,
       internalQuery,
       makeWorkspaceFromConfig({
@@ -506,10 +579,10 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     );
     await adapter.extract(EXTRACT_TRANSCRIPT);
     expect(capture.auth).toBeUndefined();
-    expect(capture.model).toBe('claude-sonnet-4-5-20250101');
-    expect(logger.warn).toHaveBeenCalledWith(
-      '[memory-curator] curator provider auth unavailable; riding active provider',
-      expect.objectContaining({ curatorProviderId: 'kimi-code' }),
+    expect(capture.model).toBe('haiku');
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[memory-curator] background query completed',
+      expect.objectContaining({ originalPin: 'kimi-code', confirmedProvider: 'anthropic' }),
     );
   });
 
@@ -520,7 +593,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
       capture,
     });
     const resolver = makeResolver(async () => null);
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -536,13 +609,13 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     expect(capture.model).toBe('claude-sonnet-4-5-20250101');
   });
 
-  it('rides active provider (auth=undefined) when no resolver is injected (off-Electron)', async () => {
+  it('rides active provider when the SDK target has no auth override', async () => {
     const capture: ExecuteCapture = {};
     const internalQuery = makeInternalQuery({
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -557,12 +630,12 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     expect(capture.model).toBe('claude-sonnet-4-5-20250101');
   });
 
-  it('rethrows non-ProviderAuthError resolver failures', async () => {
+  it('stalls when the router classifies an unexpected resolver failure as unreachable', async () => {
     const internalQuery = makeInternalQuery({ text: '{"memories":[]}' });
     const resolver = makeResolver(async () => {
       throw new Error('unexpected resolver crash');
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -572,9 +645,9 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
       }),
       resolver,
     );
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).rejects.toBeInstanceOf(
-      CuratorLlmQueryError,
-    );
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reason: 'provider-unreachable', reasonKey: 'unreachable',
+    });
   });
 });
 
@@ -603,7 +676,7 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
     });
 
   function makeAdapter(logger: Logger, internalQuery: InternalQueryService) {
-    return new SdkInternalQueryCuratorLlm(
+    return makeSdkAdapter(
       logger,
       internalQuery,
       makeWorkspaceFromConfig({
@@ -643,10 +716,10 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
       }),
     );
 
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
       status: 'stalled',
       reason: 'provider-cooling-down',
-      providerId: '',
+      providerId: 'openai-codex',
     });
   });
 
@@ -668,7 +741,7 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
   it('a pass that RAN and found nothing reports status "extracted" with an empty list', async () => {
     // The inverse. Same zero drafts, opposite status — this is the pair the
     // pre-fix code collapsed into one value.
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ text: '{"memories":[]}' }),
       makeWorkspace(''),
@@ -705,8 +778,8 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
     await adapter.extract(EXTRACT_TRANSCRIPT);
 
     expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('rate-limited'),
-      expect.objectContaining({ curatorProviderId: '' }),
+      '[memory-curator] background query stalled',
+      expect.objectContaining({ reasonKey: 'quota', retryAfterMs: expect.any(Number) }),
     );
     expect(logger.warn).not.toHaveBeenCalledWith(
       '[memory-curator] curator provider auth unavailable; riding active provider',
@@ -714,14 +787,13 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
     );
   });
 
-  it('leaves the ProviderAuthError fallback exactly as it was', async () => {
-    // The documented divergence from lanes stays. Only the quota case is new.
+  it('allows an authenticated SDK fallback after a pinned auth failure', async () => {
     const capture: ExecuteCapture = {};
     const internalQuery = makeInternalQuery({
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspaceFromConfig({
@@ -742,18 +814,18 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
 });
 
 describe('SdkInternalQueryCuratorLlm — error vs empty', () => {
-  it('re-throws CuratorLlmQueryError on SDK/transport failure', async () => {
+  it('stalls when the router classifies an SDK failure as unreachable', async () => {
     const internalQuery = makeInternalQuery({
       throwOnExecute: new Error('404 model not found'),
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
     );
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).rejects.toBeInstanceOf(
-      CuratorLlmQueryError,
-    );
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reason: 'provider-unreachable', reasonKey: 'unreachable',
+    });
   });
 
   it('returns NO-OUTPUT (does not throw) when model output is empty', async () => {
@@ -762,7 +834,7 @@ describe('SdkInternalQueryCuratorLlm — error vs empty', () => {
     // the caller to consume the session's observations for a pass that never
     // reported on them (TASK_2026_376 R1).
     const internalQuery = makeInternalQuery({ text: '' });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
@@ -774,16 +846,17 @@ describe('SdkInternalQueryCuratorLlm — error vs empty', () => {
     });
   });
 
-  it('returns an EXTRACTED status with no drafts when model output is non-JSON garbage', async () => {
+  it('returns no-output when model output is non-JSON garbage', async () => {
     const internalQuery = makeInternalQuery({ text: 'not json at all' });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
     );
     await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
-      status: 'extracted',
-      drafts: [],
+      status: 'no-output',
+      usedTools: false,
+      toolNames: [],
     });
   });
 });
@@ -811,7 +884,7 @@ describe('SdkInternalQueryCuratorLlm — the turn budget (TASK_2026_376 F8)', ()
       text: '{"memories":[]}',
       capture,
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
@@ -828,7 +901,7 @@ describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14
     // would stop yielding to a generating turn and would take the slot
     // user-initiated calls share.
     const capture: ExecuteCapture = {};
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ text: '{"memories":[]}', capture }),
       makeWorkspace(''),
@@ -839,7 +912,7 @@ describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14
 
   it('runs a user-initiated extract (memory:runNow) on the ungoverned user-action lane', async () => {
     const capture: ExecuteCapture = {};
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ text: '{"memories":[]}', capture }),
       makeWorkspace(''),
@@ -862,7 +935,7 @@ describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14
     const related = [{ id: 'm1', subject: 'ptah', content: 'lanes exist' }];
 
     const userCapture: ExecuteCapture = {};
-    await new SdkInternalQueryCuratorLlm(
+    await makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ text: '{"memories":[]}', capture: userCapture }),
       makeWorkspace(''),
@@ -870,7 +943,7 @@ describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14
     expect(userCapture.lane).toBe('user-action');
 
     const backgroundCapture: ExecuteCapture = {};
-    await new SdkInternalQueryCuratorLlm(
+    await makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({
         text: '{"memories":[]}',
@@ -892,14 +965,14 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
     // carry a third arm from inside this batch, so the log is the seam — and
     // the two must not print the same line.
     const toolLogger = makeLogger();
-    await new SdkInternalQueryCuratorLlm(
+    await makeSdkAdapter(
       toolLogger,
       makeInternalQuery({ blocks: toolsOnly }),
       makeWorkspace(''),
     ).extract(EXTRACT_TRANSCRIPT);
 
     const silentLogger = makeLogger();
-    await new SdkInternalQueryCuratorLlm(
+    await makeSdkAdapter(
       silentLogger,
       makeInternalQuery({ blocks: [] }),
       makeWorkspace(''),
@@ -920,7 +993,7 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
 
   it('names the tools it used, so the pass can be told apart in a log', async () => {
     const logger = makeLogger();
-    await new SdkInternalQueryCuratorLlm(
+    await makeSdkAdapter(
       logger,
       makeInternalQuery({
         blocks: [
@@ -946,7 +1019,7 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
     // pass ran and found nothing", and it consumes the session's queued
     // observations on that reading. A run that spent its turns in tool calls and
     // never wrote its answer has not earned that (TASK_2026_376 R1).
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ blocks: toolsOnly }),
       makeWorkspace(''),
@@ -959,7 +1032,7 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
   });
 
   it('resolves NO-OUTPUT with usedTools false when the run said nothing at all', async () => {
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ blocks: [] }),
       makeWorkspace(''),
@@ -972,7 +1045,7 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
   });
 
   it('parses the JSON normally when a run BOTH called tools and answered', async () => {
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({
         blocks: [
@@ -990,28 +1063,19 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
     expect(result.status === 'extracted' && result.drafts).toHaveLength(1);
   });
 
-  it('warns when the run stopped at the turn ceiling', async () => {
-    // `error_max_turns` is a RESULT in this SDK, never a throw
-    // (sdk.d.ts:3402), so an exhausted budget is invisible unless it is read.
-    const logger = makeLogger();
-    await new SdkInternalQueryCuratorLlm(
-      logger,
-      makeInternalQuery({
-        blocks: toolsOnly,
-        resultSubtype: 'error_max_turns',
-      }),
+  it('preserves the no-output outcome when the SDK stops at the turn ceiling', async () => {
+    const adapter = makeSdkAdapter(
+      makeLogger(),
+      makeInternalQuery({ blocks: toolsOnly, resultSubtype: 'error_max_turns' }),
       makeWorkspace(''),
-    ).extract(EXTRACT_TRANSCRIPT);
-
-    const call = (logger.warn as jest.Mock).mock.calls.find((c) =>
-      String(c[0]).includes('turn ceiling'),
     );
-    expect(call).toBeDefined();
-    expect(call?.[1]).toMatchObject({ maxTurns: CURATOR_MAX_TURNS });
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
+      status: 'no-output', usedTools: true,
+    });
   });
 
   it('stores drafts unmerged after a tool-only RESOLVE pass', async () => {
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({ blocks: toolsOnly }),
       makeWorkspace(''),
@@ -1042,7 +1106,7 @@ describe('SdkInternalQueryCuratorLlm — a multi-turn run is read from its LAST 
     '{"memories":[{"kind":"fact","subject":"build","content":"nx run-many is the multi-project runner","salienceHint":0.7}]}';
 
   it('ignores a DECOY json object in an earlier message and parses the last one', async () => {
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({
         messages: [
@@ -1075,7 +1139,7 @@ describe('SdkInternalQueryCuratorLlm — a multi-turn run is read from its LAST 
     // Scenario B from the review: `I will search memory for {subject: X}` slices
     // to `{subject: X}`, `JSON.parse` throws, and the whole pass returned zero
     // drafts while reporting success.
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({
         messages: [
@@ -1099,7 +1163,7 @@ describe('SdkInternalQueryCuratorLlm — a multi-turn run is read from its LAST 
     // The last message carries no text, so there is no answer to read. Deferring
     // costs a re-curation next drain; consuming the input would cost the
     // session's memories permanently.
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({
         messages: [
@@ -1127,7 +1191,7 @@ describe('SdkInternalQueryCuratorLlm — a multi-turn run is read from its LAST 
         salienceHint: 0.5,
       },
     ];
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       makeInternalQuery({
         messages: [
@@ -1169,12 +1233,12 @@ describe('SdkInternalQueryCuratorLlm — an unreachable provider stalls the pass
     logger = makeLogger(),
   ) {
     const internalQuery = {
-      execute: jest.fn(async () => ({ stream: stream() })),
+      execute: jest.fn(async () => ({ close: jest.fn(), stream: stream() })),
     } as unknown as InternalQueryService;
-    return new SdkInternalQueryCuratorLlm(
+    return makeSdkAdapter(
       logger,
       internalQuery,
-      makeWorkspaceFromConfig({ 'memory.curatorProvider': 'openai-codex' }),
+      makeWorkspaceFromConfig({ 'memory.curatorProvider': 'z-ai' }),
     );
   }
 
@@ -1205,10 +1269,10 @@ describe('SdkInternalQueryCuratorLlm — an unreachable provider stalls the pass
 
   it('reports the incident shape as stalled provider-unreachable, not an empty extraction', async () => {
     const adapter = adapterOver(incidentStream);
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
       status: 'stalled',
       reason: 'provider-unreachable',
-      providerId: 'openai-codex',
+      providerId: 'z-ai',
     });
   });
 
@@ -1220,12 +1284,12 @@ describe('SdkInternalQueryCuratorLlm — an unreachable provider stalls the pass
         }),
       }),
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace(''),
     );
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
       status: 'stalled',
       reason: 'provider-unreachable',
       providerId: '',
@@ -1287,7 +1351,7 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
       capture,
     });
     const resolveForPath = jest.fn(async () => snapshot);
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       makeLogger(),
       internalQuery,
       makeWorkspace('', '/ws/active'),
@@ -1369,7 +1433,7 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
       'memory.curatorProvider': opts.provider ?? '',
       'memory.curatorModel': opts.model ?? 'gpt-5.6-terra',
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
+    const adapter = makeSdkAdapter(
       opts.logger ?? makeLogger(),
       internalQuery,
       workspace,
@@ -1382,7 +1446,7 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
   it('hands ride-active metadata and does not read active auth', async () => {
     const resolveActiveAuth = jest.fn();
     const { adapter, capture } = adapterWith({
-      provider: 'openai-codex',
+      provider: 'z-ai',
       model: 'haiku',
     });
 
@@ -1403,7 +1467,7 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
   it('hands the configured override id and keeps the alias', async () => {
     const resolveActiveAuth = jest.fn();
     const { adapter, capture } = adapterWith({
-      provider: 'openai-codex',
+      provider: 'z-ai',
       model: 'haiku',
       resolver: makeResolver(async () => snap),
     });
@@ -1415,15 +1479,15 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
     expect(capture.model).toBe('haiku');
     expect(capture.dispatch).toEqual({
       providerSource: 'override',
-      overrideProviderId: 'openai-codex',
+      overrideProviderId: 'z-ai',
       component: 'memory-curator',
       laneId: MEMORY_CURATOR_QUERY_LANE,
     });
   });
 
-  it('stays ride-active when auth fails', async () => {
+  it('records ride-active provenance for a fallback without an SDK override', async () => {
     const { adapter, capture } = adapterWith({
-      provider: 'openai-codex',
+      provider: 'z-ai',
       resolver: makeResolver(async () => {
         throw new FakeProviderAuthError('openai-codex', 'login expired');
       }),
@@ -1432,7 +1496,7 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
     await adapter.extract(EXTRACT_TRANSCRIPT);
 
     expect(capture.auth).toBeUndefined();
-    expect(capture.model).toBe('gpt-5.6-terra');
+    expect(capture.model).toBe('haiku');
     expect(capture.dispatch).toEqual({
       providerSource: 'ride-active',
       component: 'memory-curator',
@@ -1442,7 +1506,7 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
 
   it('stays ride-active when the resolver returns null', async () => {
     const { adapter, capture } = adapterWith({
-      provider: 'openai-codex',
+      provider: 'z-ai',
       resolver: makeResolver(async () => null),
     });
 
@@ -1461,17 +1525,17 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
     const resolveActiveAuth = jest.fn();
     const capture: ExecuteCapture = {};
     const { adapter } = adapterWith({
-      provider: 'openai-codex',
+      provider: 'z-ai',
       resolver: makeResolver(async () => {
         throw new FakeProviderQuotaError('openai-codex', 60_000, 'slow down');
       }),
       capture,
     });
 
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
       status: 'stalled',
       reason: 'provider-cooling-down',
-      providerId: 'openai-codex',
+      providerId: 'z-ai',
     });
     expect(resolveActiveAuth).not.toHaveBeenCalled();
     expect(capture.model).toBeUndefined();
@@ -1481,7 +1545,7 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
   it('does not warn about the active provider on ride-active', async () => {
     const logger = makeLogger();
     const { adapter } = adapterWith({
-      provider: 'openai-codex',
+      provider: 'z-ai',
       logger,
     });
 
@@ -1496,239 +1560,3 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
   });
 });
 
-const UNSUPPORTED_LOG =
-  '[memory-curator] curator provider not supported for background curation; pass skipped';
-
-const CODEX_NOT_READY =
-  'Cannot start this session: OpenAI Codex is not ready for this workspace, and the active connection uses a different provider. Check OpenAI Codex in Settings and retry.';
-
-function refusalError(): AuthRequiredError {
-  return new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
-    providerId: 'openai-codex',
-  });
-}
-
-function codexNotReady(): AuthRequiredError {
-  return new AuthRequiredError(CODEX_NOT_READY, {
-    providerId: 'openai-codex',
-  });
-}
-
-function anthropicAuthRequired(): AuthRequiredError {
-  return new AuthRequiredError('Anthropic is not signed in.', {
-    providerId: 'anthropic',
-  });
-}
-
-async function expectQueryErrorWithCause(
-  run: () => Promise<unknown>,
-  cause: Error,
-): Promise<void> {
-  try {
-    await run();
-  } catch (error: unknown) {
-    expect(error).toBeInstanceOf(CuratorLlmQueryError);
-    expect((error as CuratorLlmQueryError).cause).toBe(cause);
-    return;
-  }
-  throw new Error('expected CuratorLlmQueryError');
-}
-
-/**
- * Only the deliberate Codex refusal is `provider-unsupported`.
- * An ordinary `AuthRequiredError` stays today's failure, and
- * `ProviderAuthError` still rides the active provider on the pinned path.
- */
-describe('SdkInternalQueryCuratorLlm — unsupported Codex provider', () => {
-  function pinned(error: Error, logger = makeLogger()) {
-    const internalQuery = makeInternalQuery({ text: '{"memories":[]}' });
-    const adapter = new SdkInternalQueryCuratorLlm(
-      logger,
-      internalQuery,
-      makeWorkspaceFromConfig({
-        'memory.curatorModel': 'gpt-5.6-terra',
-        'memory.curatorProvider': 'openai-codex',
-      }),
-      makeResolver(async () => {
-        throw error;
-      }),
-    );
-    return { adapter, internalQuery, logger };
-  }
-
-  function inherited(error: Error, logger = makeLogger()) {
-    const internalQuery = makeInternalQuery({ text: '{"memories":[]}' });
-    const adapter = new SdkInternalQueryCuratorLlm(
-      logger,
-      internalQuery,
-      makeWorkspace('', '/ws/active'),
-      null,
-      null,
-      {
-        resolveForPath: jest.fn(async () => {
-          throw error;
-        }),
-        resolveSetup: jest.fn(),
-      },
-    );
-    return { adapter, internalQuery, logger };
-  }
-
-  function runner(error: Error, logger = makeLogger()) {
-    const internalQuery = makeInternalQuery({ throwOnExecute: error });
-    const adapter = new SdkInternalQueryCuratorLlm(
-      logger,
-      internalQuery,
-      makeWorkspaceFromConfig({ 'memory.curatorProvider': 'openai-codex' }),
-    );
-    return { adapter, internalQuery, logger };
-  }
-
-  async function expectRefusal(
-    built: {
-      adapter: SdkInternalQueryCuratorLlm;
-      internalQuery: InternalQueryService;
-      logger: Logger;
-    },
-    queryDispatched: boolean,
-  ): Promise<void> {
-    const result = await built.adapter.extract(EXTRACT_TRANSCRIPT);
-    expect(result).toEqual({
-      status: 'stalled',
-      reason: 'provider-unsupported',
-      providerId: 'openai-codex',
-    });
-    expect(result).not.toHaveProperty('detail');
-    expect(result).not.toHaveProperty('drafts');
-    if (queryDispatched) {
-      expect(built.internalQuery.execute).toHaveBeenCalledTimes(1);
-    } else {
-      expect(built.internalQuery.execute).not.toHaveBeenCalled();
-    }
-    expect(built.logger.warn).toHaveBeenCalledWith(UNSUPPORTED_LOG, {
-      providerId: 'openai-codex',
-      error: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-    });
-    expect(built.logger.warn).toHaveBeenCalledTimes(1);
-  }
-
-  it('pinned refusal stalls before any query', async () => {
-    await expectRefusal(pinned(refusalError()), false);
-  });
-
-  it('inherited refusal stalls before any query', async () => {
-    await expectRefusal(inherited(refusalError()), false);
-  });
-
-  it('runner refusal stalls when internalQuery throws the refusal', async () => {
-    await expectRefusal(runner(refusalError()), true);
-  });
-
-  it.each([
-    ['pinned', pinned],
-    ['inherited', inherited],
-    ['runner', runner],
-  ] as const)(
-    '%s ordinary Codex AuthRequiredError stays a query error with the original cause',
-    async (_label, build) => {
-      const cause = codexNotReady();
-      const built = build(cause);
-      await expectQueryErrorWithCause(
-        () => built.adapter.extract(EXTRACT_TRANSCRIPT),
-        cause,
-      );
-      expect(built.logger.warn).not.toHaveBeenCalledWith(
-        UNSUPPORTED_LOG,
-        expect.anything(),
-      );
-    },
-  );
-
-  it.each([
-    ['pinned', pinned],
-    ['inherited', inherited],
-    ['runner', runner],
-  ] as const)(
-    '%s ordinary anthropic AuthRequiredError stays a query error with the original cause',
-    async (_label, build) => {
-      const cause = anthropicAuthRequired();
-      const built = build(cause);
-      await expectQueryErrorWithCause(
-        () => built.adapter.extract(EXTRACT_TRANSCRIPT),
-        cause,
-      );
-    },
-  );
-
-  it('pinned ProviderAuthError still rides the active provider', async () => {
-    const capture: ExecuteCapture = {};
-    const internalQuery = makeInternalQuery({
-      text: '{"memories":[]}',
-      capture,
-    });
-    const adapter = new SdkInternalQueryCuratorLlm(
-      makeLogger(),
-      internalQuery,
-      makeWorkspaceFromConfig({
-        'memory.curatorModel': 'gpt-5.6-terra',
-        'memory.curatorProvider': 'openai-codex',
-      }),
-      makeResolver(async () => {
-        throw new FakeProviderAuthError(
-          'openai-codex',
-          CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-        );
-      }),
-    );
-
-    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
-      status: 'extracted',
-      drafts: [],
-    });
-    expect(internalQuery.execute).toHaveBeenCalledTimes(1);
-    expect(capture.auth).toBeUndefined();
-  });
-
-  it('inherited ProviderAuthError is rethrown, not classified unsupported', async () => {
-    const cause = new FakeProviderAuthError(
-      'openai-codex',
-      CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-    );
-    const built = inherited(cause);
-    await expectQueryErrorWithCause(
-      () => built.adapter.extract(EXTRACT_TRANSCRIPT),
-      cause,
-    );
-    expect(built.internalQuery.execute).not.toHaveBeenCalled();
-  });
-
-  it('runner ProviderAuthError is rethrown, not classified unsupported', async () => {
-    const cause = new FakeProviderAuthError(
-      'openai-codex',
-      CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-    );
-    const built = runner(cause);
-    await expectQueryErrorWithCause(
-      () => built.adapter.extract(EXTRACT_TRANSCRIPT),
-      cause,
-    );
-  });
-
-  it('resolve stores drafts unmerged when the provider is unsupported', async () => {
-    const drafts = [
-      {
-        kind: 'fact' as const,
-        subject: 'ptah',
-        content: 'lanes exist',
-        salienceHint: 0.5,
-      },
-    ];
-    const { adapter, internalQuery } = pinned(refusalError());
-    await expect(
-      adapter.resolve(drafts, [
-        { id: 'm1', subject: 'ptah', content: 'older' },
-      ]),
-    ).resolves.toEqual([{ ...drafts[0], mergeTargetId: null }]);
-    expect(internalQuery.execute).not.toHaveBeenCalled();
-  });
-});

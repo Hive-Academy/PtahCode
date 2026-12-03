@@ -3106,6 +3106,22 @@ describe('MemoryTriggerService — the network back-off spends no hourly slot (C
     expect(rateLimiter.snapshot('memory.curate')?.count ?? 0).toBe(0);
   });
 
+  it('keeps the rate slot when native curation returns successfully', async () => {
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const curator = heldCurator({ value: 0 });
+    (curator.curate as jest.Mock).mockResolvedValue({
+      outcome: 'ran', extracted: 1, merged: 0, created: 1, skipped: 0,
+    });
+    const { service, userPromptSubmit } = buildService({ curator, rateLimiter });
+    service.start();
+
+    userPromptSubmit.fire(userPromptPayload());
+    for (let i = 0; i < 16; i++) await Promise.resolve();
+
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    expect(rateLimiter.snapshot('memory.curate')?.count).toBe(1);
+  });
+
   it('keeps the slot of a pass that dispatched and found the provider unreachable', async () => {
     const rateLimiter = new CuratorRateLimitService(makeLogger());
     const curator = heldCurator({ value: 0 });
@@ -3433,6 +3449,7 @@ describe('MemoryTriggerService — curateSessionForTaskEnd (task-end hook)', () 
     ['concurrency-slot-timeout', 'concurrency-slot-timeout', false],
     ['network-backoff', 'network-backoff', true],
     ['provider-unsupported', undefined, true],
+    ['provider-unreachable', undefined, false],
   ] as const)(
     'stalled/%s keeps the rows (refund: %s / %s)',
     async (reason, deferral, refunded) => {
