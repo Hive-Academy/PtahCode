@@ -734,8 +734,31 @@ jobs:
           msstore reconfigure --tenantId "$env:MSSTORE_TENANT_ID" --sellerId "$env:MSSTORE_SELLER_ID" --clientId "$env:MSSTORE_CLIENT_ID" --clientSecret "$env:MSSTORE_CLIENT_SECRET"
           if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed" }
 
-      # Assumption: msstore publish accepts an .appx path for an MSIX product;
-      # confirmed by the first real submission.
+      # Run 46986134024 (v2.0.0) failed here with "We could not find a project
+      # publisher for the project at '...store.appx'": `msstore publish`
+      # resolves its pathOrUrl positional argument either as a project
+      # directory (triggering project-type auto-detection, which has no
+      # publisher for a bare package file) or, only when the extension is
+      # '.msix'/'.msixupload', as the package to upload directly. '.appx' is
+      # never recognized as a direct package by that check, confirmed by:
+      #   - the MS Learn publish-command reference, whose only documented
+      #     direct-file usage is a '.msix' path (and -i/--inputFile is
+      #     documented only for '.msix'/'.msixupload');
+      #   - microsoft/microsoft-store-apppublisher issue #171, where passing
+      #     a directory (old --inputDirectory semantics) reproduced this same
+      #     "could not find a project publisher" error, and the fix was to
+      #     pass the '.msix' file itself as pathOrUrl (no -i) plus --appId.
+      # electron-builder's `appx` target has no option to emit '.msix'
+      # instead (confirmed via electron.build/docs/appx vs .../msix), and
+      # switching to its separate, beta `msix` target would need a new
+      # toolchain (modern winCodeSign) and re-validating the package
+      # identity already approved in Partner Center for the appx build - out
+      # of scope for a CLI-invocation bug. '.appx' and '.msix' are the same
+      # underlying container (AppxManifest/AppxBlockMap/AppxSignature); the
+      # Store reads the manifest inside the package, not the local filename
+      # given to the CLI, and Partner Center already accepted this exact
+      # .appx manually. So we hand msstore a renamed copy (same bytes, no
+      # rebuild) to satisfy its extension check.
       - name: Submit to Microsoft Store
         if: steps.cfg.outputs.configured == 'true'
         shell: pwsh
@@ -744,7 +767,9 @@ jobs:
         run: |
           $appx = @(Get-ChildItem -Path store-pkg -Filter "*.appx" -Recurse)
           if ($appx.Count -ne 1) { throw "Expected exactly one .appx in store-pkg, found $($appx.Count)" }
-          $publishArgs = @('publish', $appx[0].FullName, '-id', $env:MSSTORE_PRODUCT_ID)
+          $msixPath = [System.IO.Path]::ChangeExtension($appx[0].FullName, 'msix')
+          Copy-Item -Path $appx[0].FullName -Destination $msixPath
+          $publishArgs = @('publish', $msixPath, '-id', $env:MSSTORE_PRODUCT_ID)
           if ($env:STORE_MODE -eq 'no-commit') { $publishArgs += '--noCommit' }
           "Microsoft Store submission mode: $env:STORE_MODE ($($appx[0].Name))" >> $env:GITHUB_STEP_SUMMARY
           & msstore @publishArgs
