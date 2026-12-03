@@ -159,7 +159,8 @@ export function parseVerdict(text: string): ReviewVerdict {
   for (const [index, raw] of lines.entries()) {
     const marker = /^\s*(\x60{3,}|~{3,})/.exec(raw)?.[1];
     if (marker) {
-      fence = fence && marker.startsWith(fence) ? undefined : fence ?? marker;
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && raw.trim() === marker) fence = undefined;
       heading = false;
       continue;
     }
@@ -260,21 +261,32 @@ function reviewRound(file: string): { chain: string; rank: number } {
 
 type WorkOutcome = TaskVerdict | 'conflicting-verdicts' | 'revise-unresolved' | 'no-verdict';
 
-function workOutcome(reviews: readonly SpecReviewVerdict[]): WorkOutcome {
+function winningReviewChains(reviews: readonly SpecReviewVerdict[]): Map<string, { rank: number; reviews: SpecReviewVerdict[] }> {
   const work = reviews.filter((review) => !isDocumentReview(review.file));
   const final = work.filter((review) => !/^judge-round-/i.test(review.file));
-  const chains = new Map<string, { rank: number; verdicts: Set<SpecReviewVerdict['verdict']> }>();
+  const chains = new Map<string, { rank: number; reviews: SpecReviewVerdict[] }>();
   for (const review of final.length ? final : work) {
     const { chain, rank } = reviewRound(review.file);
     const current = chains.get(chain);
     if (!current || rank > current.rank) {
-      chains.set(chain, { rank, verdicts: new Set([review.verdict]) });
+      chains.set(chain, { rank, reviews: [review] });
     } else if (rank === current.rank) {
-      current.verdicts.add(review.verdict);
+      current.reviews.push(review);
     }
   }
+  return chains;
+}
+
+export function latestWorkReviewRounds(reviews: readonly SpecReviewVerdict[]): SpecReviewVerdict[] {
+  return [...winningReviewChains(reviews).values()].flatMap((chain) => chain.reviews);
+}
+
+function workOutcome(reviews: readonly SpecReviewVerdict[]): WorkOutcome {
+  const chains = winningReviewChains(reviews);
   if (!chains.size) return 'no-verdict';
-  const latest = [...chains.values()];
+  const latest = [...chains.values()].map(({ reviews: winners }) => ({
+    verdicts: new Set(winners.map((review) => review.verdict)),
+  }));
   if (latest.some(({ verdicts }) => verdicts.size === 1 && verdicts.has('fail'))) return 'failed';
   if (latest.some(({ verdicts }) => verdicts.size > 1)) return 'conflicting-verdicts';
   const revised = latest.filter(({ verdicts }) => verdicts.has(null));
@@ -430,7 +442,10 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
   let reviewsUnparsed = 0;
   const entries = await readdir(dir).catch(() => [] as string[]);
   const discovered = entries.filter((name) => REVIEW_FILE_PATTERN.test(name) && !FIX_REPORT_PATTERN.test(name));
-  const reviewFiles = discovered.sort().slice(0, MAX_ARTIFACTS);
+  const reviewFiles = discovered.sort((a, b) =>
+    Number(/^judge-round-/i.test(a)) - Number(/^judge-round-/i.test(b)) ||
+    (a < b ? -1 : a > b ? 1 : 0),
+  ).slice(0, MAX_ARTIFACTS);
   if (discovered.length > MAX_ARTIFACTS) diagnostics.push('review artifact count exceeds limit');
   for (const file of reviewFiles) {
     const content = await safeRead(file);

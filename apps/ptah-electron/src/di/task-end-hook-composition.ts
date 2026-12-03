@@ -19,6 +19,7 @@
  */
 
 import { isAbsolute } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
 import type { DependencyContainer, InjectionToken } from 'tsyringe';
 import {
   SDK_TOKENS,
@@ -60,6 +61,7 @@ import {
 import {
   READ_ONLY_GIT_VECTORS,
   ReadOnlyGit,
+  RepositoryIdentityResolver,
   TASK_END_TOKENS,
   registerTaskEndHook,
   type ActivityPort,
@@ -291,33 +293,39 @@ function createCompletionLedger(container: DependencyContainer): TaskCompletionL
         process.platform === 'win32' ? normalizeWorkspaceRoot(root) : root;
       const roots = new Map([[rootKey(resolvedMainRoot), resolvedMainRoot]]);
       const git = new ReadOnlyGit(container.resolve<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER));
-      try {
-        const listed = await git.run(READ_ONLY_GIT_VECTORS.worktreeList(), resolvedMainRoot, {
-          timeoutMs: READ_MERGED_TIMEOUT_MS,
-          maxOutputBytes: WORKTREE_LIST_MAX_BYTES,
-          signal,
-        });
-        if (listed.exitCode === 0) {
-          for (const entry of parseWorktreeList(listed.stdout)) {
-            if (!entry.isBare && !entry.prunable && isAbsolute(entry.path)) {
-              roots.set(rootKey(entry.path), entry.path);
-            }
-          }
+      const listed = await git.run(READ_ONLY_GIT_VECTORS.worktreeList(), resolvedMainRoot, {
+        timeoutMs: READ_MERGED_TIMEOUT_MS,
+        maxOutputBytes: WORKTREE_LIST_MAX_BYTES,
+        signal,
+      });
+      if (listed.exitCode !== 0) return { kind: 'unavailable', reason: 'error' };
+      for (const entry of parseWorktreeList(listed.stdout)) {
+        if (!entry.isBare && !entry.prunable && isAbsolute(entry.path)) {
+          roots.set(rootKey(entry.path), entry.path);
         }
-      } catch {
-        // The detector already verified the main checkout.
       }
       signal.throwIfAborted();
 
       const store = container.resolve<ITaskCloseOutStore>(TASK_END_TOKENS.STORE);
       const merged = new Map<string, MergedTaskRecord>();
+      const historicalIdentities = new RepositoryIdentityResolver(git, realpath);
       for (const taskId of store.mergedTaskIds(repoId)) {
         const run = store.getCloseOutForTask(repoId, taskId);
         if (!run) continue;
         merged.set(taskId, { prNumber: run.prNumber, prUrl: run.prUrl });
-        if (isAbsolute(run.worktreePath)) {
-          roots.set(rootKey(run.worktreePath), run.worktreePath);
+        const path = run.worktreePath;
+        if (!isAbsolute(path) || roots.has(rootKey(path))) continue;
+        const present = await lstat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
+          // degradation-audit: optional-capability - absent historical roots still identify stored telemetry.
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        });
+        if (present) {
+          const identity = await historicalIdentities.resolve(path, signal);
+          if (identity.kind !== 'ok') return { kind: 'unavailable', reason: 'error' };
+          if (identity.identity.kind !== 'git' || identity.identity.repoId !== repoId) continue;
         }
+        roots.set(rootKey(path), path);
       }
 
       const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);

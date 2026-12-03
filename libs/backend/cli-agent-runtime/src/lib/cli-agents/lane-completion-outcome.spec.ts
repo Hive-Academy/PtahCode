@@ -43,6 +43,18 @@ describe('enqueueLaneCompletionOutcome', () => {
     }
   }
 
+  it('stores working directory case on case-sensitive hosts', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    try {
+      expect(await writeOutcome({ workingDirectory: '/work/Repo' })).toMatchObject({
+        workspaceRoot: '/work/Repo',
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   const phaseCases: { overrides: Partial<AgentProcessInfo>; expected: PhaseKind | null }[] = [
     { overrides: { taskKind: 'implement' }, expected: 'implement' },
     { overrides: { taskKind: 'review', phaseKind: 'visual-review' }, expected: 'visual-review' },

@@ -143,7 +143,7 @@ describe('startTaskEndHook', () => {
     expect(reconcile).toHaveBeenCalledWith(expect.objectContaining({
       repoId: 'repo-1', taskId, mainRoot: normalizeWorkspaceRoot('/repo'), branch: 'feat/task',
       sessionIds: ['s1'], autoRemoveMergedWorktreeAndBranch: false,
-    }));
+    }), expect.any(Function));
     expect(logger.info).toHaveBeenCalledTimes(2);
 
     getConfiguration.mockReturnValue(true);
@@ -153,7 +153,7 @@ describe('startTaskEndHook', () => {
     expect(list.mock.calls).toEqual([['/repo'], ['/other'], ['/repo']]);
     expect(reconcile).toHaveBeenLastCalledWith(expect.objectContaining({
       mainRoot: normalizeWorkspaceRoot('/main'), autoRemoveMergedWorktreeAndBranch: true,
-    }));
+    }), expect.any(Function));
 
     handle?.dispose();
     notify('/repo');
@@ -163,8 +163,9 @@ describe('startTaskEndHook', () => {
     expect(disposeReconciler).toHaveBeenCalledTimes(1);
   });
 
-  it('resumes a stored merge and registers its learning wait without looking up the PR', async () => {
-    const { scope, logger, listIncompleteRuns, run, reconcile, watchLearningWait } = scopeWithPrScan();
+  it('resumes a stored merge without a carrier and registers its learning wait', async () => {
+    const { scope, logger, list, listIncompleteRuns, run, reconcile, watchLearningWait } = scopeWithPrScan();
+    list.mockResolvedValue({ tasks: [] });
     const stored: CloseOutRunRecord = {
       repoId: 'repo-1', taskId, prNumber: 42, prUrl: 'https://example.com/repo/pull/42',
       mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',

@@ -120,7 +120,7 @@ export async function startTaskEndHook(
               return isActive() ? repoId : null;
             },
             resolveMainRoot: (root) => isActive() ? hook.detector.resolveMainRoot(root) : Promise.resolve(null),
-            getCloseOutForTask: (repoId, taskId) => store.getCloseOutForTask(repoId, taskId),
+            getCloseOutForTask: (repoId, taskId, prNumber) => store.getCloseOutForTask(repoId, taskId, prNumber),
             listIncompleteRuns: (repoId) => store.listIncompleteRuns(repoId),
             isOptedIn: () => workspace.getConfiguration<unknown>(
               TASK_END_HOOK_SECTION,
@@ -128,7 +128,7 @@ export async function startTaskEndHook(
               TASK_END_HOOK_DEFAULTS.autoRemoveMergedWorktreeAndBranch,
             ) === true,
             scheduleContinuation: (delayMs) => schedule(root, delayMs),
-            reconcile: (input) => isActive() ? prReconciler.reconcile(input) : Promise.resolve({ kind: 'unknown' }),
+            reconcile: (input, hasCloseOut) => isActive() ? prReconciler.reconcile(input, hasCloseOut) : Promise.resolve({ kind: 'unknown' }),
             resumeStored: (run, request) => isActive() ? closeOut.run(request) : Promise.resolve(run),
             warnLearningWait: (record, request) => {
               if (isActive()) prReconciler.watchLearningWait(record, request);

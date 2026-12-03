@@ -80,7 +80,9 @@ export function enqueueLaneCompletionOutcome(
       laneId: info.ptahCliId ?? info.cli,
       agentId: info.agentId,
       parentSessionId: resolvedParentSessionId,
-      workspaceRoot: info.workingDirectory ? normalizeWorkspaceRoot(info.workingDirectory) : null,
+      workspaceRoot: info.workingDirectory
+      ? process.platform === 'win32' ? normalizeWorkspaceRoot(info.workingDirectory) : info.workingDirectory
+      : null,
       family: laneFamilyOf({
         cli: info.cli,
         ptahCliId: info.ptahCliId,

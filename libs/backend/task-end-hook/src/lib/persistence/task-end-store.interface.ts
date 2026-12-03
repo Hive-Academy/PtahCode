@@ -192,7 +192,7 @@ export interface ITaskCloseOutStore {
   clearIdentityConflict(runId: string): boolean;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   getCloseOut(runId: string): CloseOutRunRecord | null;
-  getCloseOutForTask(repoId: string, taskId: string): CloseOutRunRecord | null;
+  getCloseOutForTask(repoId: string, taskId: string, prNumber?: number): CloseOutRunRecord | null;
   /** A step is checkpointed before its side effect. */
   startCloseOutStep(runId: string, step: CloseOutStep): void;
   deferCloseOutStep(

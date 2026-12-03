@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
@@ -150,17 +152,29 @@ describe('task completion ledger', () => {
     await expect(ledger.readMerged(main)).resolves.toEqual(before);
   });
 
-  it('keeps an empty merge set available during a Git listing failure', async () => {
-    const { ledger, store, detector, workspace, git } = fixture();
-    detector.cachedRepoId.mockReturnValue('repo');
-    store.mergedTaskIds.mockReturnValue(new Set());
-    workspace.getWorkspaceFolders.mockReturnValue([linked]);
-    git.run.mockRejectedValue(new Error('worktree list failed'));
-    await expect(ledger.readMerged(linked)).resolves.toEqual({
-      kind: 'ok', repoKey: 'repo', merged: new Map(),
-      repositoryRoots: [main], memoryRoot: null,
-    });
-    expect(detector.resolveRepoId).not.toHaveBeenCalled();
+  it('reports thrown and nonzero worktree listings as unavailable', async () => {
+    const { ledger, git } = fixture();
+    git.run.mockRejectedValueOnce(new Error('worktree list failed'))
+      .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'failed' });
+    for (let i = 0; i < 2; i++) {
+      await expect(ledger.readMerged(linked)).resolves.toEqual({ kind: 'unavailable', reason: 'error' });
+    }
+  });
+
+  it('excludes a historical path occupied by a different repository', async () => {
+    const { ledger, store, git } = fixture();
+    const path = await mkdtemp(resolve(tmpdir(), 'reused-worktree-'));
+    try {
+      store.getCloseOutForTask.mockReturnValue({
+        prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24', worktreePath: path,
+      });
+      git.run.mockResolvedValueOnce({ exitCode: 0, stdout: `worktree ${main}\0\0`, stderr: '' })
+        .mockResolvedValueOnce({ exitCode: 0, stdout: path + '\n', stderr: '' });
+      await expect(ledger.readMerged(main)).resolves.toMatchObject({ kind: 'ok', repositoryRoots: [main] });
+      expect(git.run).toHaveBeenCalledWith(READ_ONLY_GIT_VECTORS.commonDir(), path, expect.anything());
+    } finally {
+      await rm(path, { recursive: true, force: true });
+    }
   });
 
   it('reports unresolved engines, repository IDs and main checkouts', async () => {

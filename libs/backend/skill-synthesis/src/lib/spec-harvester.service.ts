@@ -43,6 +43,7 @@ import {
   extractSpec,
   HARVEST_MARKER_FILE,
   isDocumentReview,
+  latestWorkReviewRounds,
   taskVerdict,
   type HarvestedSpec,
   type SpecReviewVerdict,
@@ -232,7 +233,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
       reviewsUnparsed += spec.reviewsUnparsed;
       if (spec.reviewOutcome !== 'succeeded' && spec.reviewOutcome !== 'failed') countReason(spec.reviewOutcome);
       try {
-        const result = await this.harvestCompletedSpec(spec, workspace, now, read?.repositoryRoots, merged !== null, countReason);
+        const result = await this.harvestCompletedSpec(spec, workspace, now, read?.repositoryRoots, merged !== null, state, countReason);
         reconciled += result.reconciled;
         if (result.exit === 'already-harvested') alreadyHarvested += 1;
         if (TASK_OUTCOME_BY_EXIT[result.exit] === 'harvest-failed') failedTaskIds.push(spec.taskId);
@@ -319,7 +320,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
     } else if (resolution.completed) {
       try {
         const result = await this.harvestCompletedSpec(
-          spec, workspace, Date.now(), read?.repositoryRoots, merged !== null, countReason,
+          spec, workspace, Date.now(), read?.repositoryRoots, merged !== null, state, countReason,
         );
         outcome = TASK_OUTCOME_BY_EXIT[result.exit];
         reconciled = result.reconciled;
@@ -355,6 +356,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
     now: number,
     repositoryRoots: readonly string[] | undefined,
     merged: boolean,
+    ledgerState: LedgerState,
     countReason: (reason: string, count?: number) => void,
   ): Promise<{ readonly exit: SpecHarvestExit; readonly reconciled: number }> {
     const workVerdict = taskVerdict(spec.reviews);
@@ -369,6 +371,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
       reconciledAt: now,
       ...(repositoryRoots === undefined ? {} : { repositoryRoots }),
     });
+    if (this.grades && ledgerState === 'unavailable') {
+      return { exit: 'grades-failed', reconciled: count };
+    }
     const marker = await this.readMarker(spec.dir);
     const current = marker?.version === MARKER_VERSION;
     let attributionDigest: string | undefined;
@@ -390,7 +395,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
       if (failure?.digest === retryDigest && failure.attempts >= 3) {
         return { exit: 'grades-held', reconciled: count };
       }
-      if (!this.writeGrades(spec, workspace, now, repositoryRoots, countReason)) {
+      const result = this.writeGrades(spec, workspace, now, repositoryRoots, countReason);
+      if (result === 'refused') return { exit: 'grades-failed', reconciled: count };
+      if (result === 'failed') {
         this.gradeFailures.set(spec.dir, {
           digest: retryDigest,
           attempts: failure?.digest === retryDigest ? failure.attempts + 1 : 1,
@@ -406,8 +413,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
   private writeGrades(
     spec: HarvestedSpec, workspaceRoot: string, now: number,
     repositoryRoots: readonly string[] | undefined, countReason: (reason: string, count?: number) => void,
-  ): boolean {
-    if (!this.grades) return true;
+  ): 'written' | 'refused' | 'failed' {
+    if (!this.grades) return 'written';
     try {
       const attributions = this.grades.findAttributions(spec.taskId, workspaceRoot, repositoryRoots);
       if (attributions.length === 0) countReason('no-attributions');
@@ -430,8 +437,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
           (review.runId !== null && review.runId === attribution.runId) ||
           (review.runId === null && review.sessionId !== null && review.sessionId === attribution.sessionId && siblings.length === 1) ||
           (review.runId === null && review.sessionId === null && siblings.length === 1 && attribution.kind === 'agent'))));
-        const final = matching.filter((review) => !/^judge-round-/i.test(review.file));
-        const selected = final.length > 0 ? final : matching;
+        const selected = latestWorkReviewRounds(matching);
         const latest = cli ? [] : latestReviews(selected);
         const laneVerdict = attribution.finalReview === 'approved' ? 'pass' : attribution.finalReview === 'rejected' ? 'fail' : null;
         if (!cli && !batch && !laneVerdict && new Set(selected.map((review) => review.verdict)).size > 1) {
@@ -460,8 +466,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
       }
       const refused = grades.length === 0 ? 0 : this.grades.writeGrades(spec.taskId, workspaceRoot, grades, repositoryRoots);
       if (refused > 0) {
-      countReason('cross-repo-key-collision', refused);
+        countReason('cross-repo-key-collision', refused);
         this.logger.warn('[spec-harvester] grade key owned by another workspace', { taskId: spec.taskId, refused });
+        return 'refused';
       }
       const keep = grades.map((grade) => `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`);
       const removed = this.grades.removeAbsent(spec.taskId, workspaceRoot, keep);
@@ -470,13 +477,13 @@ export class SpecHarvesterService implements SpecFindingsPort {
           taskId: spec.taskId, removed, kept: keep.length,
         });
       }
-      return true;
+      return 'written';
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the digest is retried on the next harvest.
       this.logger.warn('[spec-harvester] grade write unavailable', {
         taskId: spec.taskId, reason: error instanceof Error ? error.name : 'unknown',
       });
-      return false;
+      return 'failed';
     }
   }
 

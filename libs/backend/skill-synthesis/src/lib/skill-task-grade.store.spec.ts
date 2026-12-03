@@ -152,7 +152,11 @@ maybe('SkillTaskGradeStore', () => {
         VALUES (?, 'subagent', 'writer', ?, ?, ?, ?)`);
       insertEvent.run('main-event', 'foreign-lane', 'main-session', main, grade.taskId);
       insertEvent.run('nested-event', 'nested-event', 'nested-session', nested, grade.taskId);
-      insertEvent.run('worktree-event', 'worktree-event', 'worktree-session', worktree, grade.taskId);
+      insertEvent.run('taskless-event', 'taskless-event', 'shared-session', worktree, null);
+      const insertLink = db.prepare('INSERT INTO session_task_links VALUES (?, ?, ?)');
+      insertLink.run(worktree, 'shared-session', grade.taskId);
+      insertLink.run(main, 'shared-session', 'TASK_2026_999');
+      insertEvent.run('worktree-event', 'worktree-event', 'shared-session', worktree, grade.taskId);
       insertLane(db, { runId: 'foreign-lane', role: 'writer', executorKind: 'cli', phaseKind: 'review', root: nested });
       insertLane(db, { runId: 'own-lane', role: 'writer', executorKind: 'subagent', phaseKind: null, root: worktree });
       const mainEvent = expect.objectContaining({

@@ -4,11 +4,11 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { TASK_END_TOKENS } from '../di/tokens';
 import type { CloseOutPrStatusPort, TaskCloseOutPrStatus } from '../ports/pr-status.port';
 import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
-import { TaskCloseOutService, type TaskCloseOutRequest } from './task-close-out.service';
+import { closeOutTaskIdSchema, TaskCloseOutService, type TaskCloseOutRequest } from './task-close-out.service';
 
 const taskSchema = z.object({
   repoId: z.string().min(1),
-  taskId: z.string().regex(/^TASK_\d{4}_\d{3,4}(?:_[a-zA-Z0-9]+)?$/),
+  taskId: closeOutTaskIdSchema,
   mainRoot: z.string().min(1),
   worktreePath: z.string().min(1),
   branch: z.string().min(1),
@@ -25,18 +25,21 @@ const prSchema = z.discriminatedUnion('kind', [
 
 export type TaskPrReconcileTask = z.infer<typeof taskSchema>;
 export type TaskPrReconcileResult =
-  | { readonly kind: 'open' | 'merged' | 'closed-unmerged'; readonly number: number }
+  | { readonly kind: 'open' | 'merged' | 'closed-unmerged' | 'already-recorded'; readonly number: number }
   | { readonly kind: 'unknown'; readonly lookupFailed?: boolean };
 
 const POLL_MS = 5 * 60_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
 const LOOKUP_TIMEOUT_MS = 15_000;
 
+type CloseOutLookup = (prNumber: number) => boolean;
+type WatchedTask = { task: TaskPrReconcileTask; due: number; backoff: number; hasCloseOut?: CloseOutLookup };
+
 type LearningWait = { readonly request: TaskCloseOutRequest; due: number; backoff: number };
 
 @injectable()
 export class TaskPrReconcilerService {
-  private readonly watched = new Map<string, { task: TaskPrReconcileTask; due: number; backoff: number }>();
+  private readonly watched = new Map<string, WatchedTask>();
   private readonly learningWaits = new Map<string, LearningWait>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -48,17 +51,19 @@ export class TaskPrReconcilerService {
   ) {}
 
   /** Called on startup and task-index changes; one host timer serves all review tasks. */
-  async reconcile(input: TaskPrReconcileTask): Promise<TaskPrReconcileResult> {
-    return this.reconcileTask(taskSchema.parse(input));
+  async reconcile(input: TaskPrReconcileTask, hasCloseOut?: CloseOutLookup): Promise<TaskPrReconcileResult> {
+    return this.reconcileTask(taskSchema.parse(input), undefined, hasCloseOut);
   }
 
-  private async reconcileTask(task: TaskPrReconcileTask, previousBackoff?: number): Promise<TaskPrReconcileResult> {
+  private async reconcileTask(
+    task: TaskPrReconcileTask, previousBackoff?: number, hasCloseOut?: CloseOutLookup,
+  ): Promise<TaskPrReconcileResult> {
     if (this.disposed) return { kind: 'unknown' };
     const pr = await this.lookup(task);
     if (this.disposed) return { kind: 'unknown' };
     const key = `${task.repoId}\0${task.taskId}`;
     if (pr.kind === 'unknown') {
-      if (task.status === 'in_review' || task.status === 'in_progress') this.watch(key, task, true, previousBackoff);
+      if (task.status === 'in_review' || task.status === 'in_progress') this.watch(key, task, true, previousBackoff, hasCloseOut);
       return pr.lookupFailed ? { kind: 'unknown', lookupFailed: true } : { kind: 'unknown' };
     }
     if (pr.kind === 'closed-unmerged') {
@@ -68,13 +73,14 @@ export class TaskPrReconcilerService {
     }
     if (pr.kind === 'open') {
       if (task.status !== 'done' && task.status !== 'cancelled') {
-        this.watch(key, task, false);
+        this.watch(key, task, false, undefined, hasCloseOut);
       }
       return { kind: 'open', number: pr.number };
     }
     this.watched.delete(key);
     this.arm();
     if (task.status === 'cancelled') return { kind: 'merged', number: pr.number };
+    if (hasCloseOut?.(pr.number)) return { kind: 'already-recorded', number: pr.number };
     const request: TaskCloseOutRequest = {
       repoId: task.repoId, taskId: task.taskId, prNumber: pr.number,
       prUrl: pr.url, mainRoot: task.mainRoot, worktreePath: task.worktreePath,
@@ -143,11 +149,13 @@ export class TaskPrReconcilerService {
     }
   }
 
-  private watch(key: string, task: TaskPrReconcileTask, failed: boolean, previousBackoff?: number): void {
+  private watch(key: string, task: TaskPrReconcileTask, failed: boolean, previousBackoff?: number,
+    hasCloseOut?: CloseOutLookup,
+  ): void {
     if (this.disposed) return;
     const previous = this.watched.get(key)?.backoff ?? previousBackoff ?? POLL_MS;
     const backoff = failed ? Math.min(previous * 2, MAX_BACKOFF_MS) : POLL_MS;
-    this.watched.set(key, { task, due: Date.now() + backoff, backoff });
+    this.watched.set(key, { task, due: Date.now() + backoff, backoff, hasCloseOut });
     this.arm();
   }
 
@@ -164,12 +172,12 @@ export class TaskPrReconcilerService {
       const ready = [...this.watched.entries()].filter(([, entry]) => entry.due <= Date.now());
       for (const [key, entry] of ready) {
         this.watched.delete(key);
-        void this.reconcileTask(entry.task, entry.backoff).then((result) => {
+        void this.reconcileTask(entry.task, entry.backoff, entry.hasCloseOut).then((result) => {
           if (result.kind === 'unknown' && result.lookupFailed)
             this.logger.warn('[task-pr-reconciler] PR lookup failed during poll');
         }).catch((error: unknown) => {
           this.logger.error('[task-pr-reconciler] polling failed', error instanceof Error ? error : new Error(String(error)));
-          this.watch(key, entry.task, true, entry.backoff);
+          this.watch(key, entry.task, true, entry.backoff, entry.hasCloseOut);
         });
       }
       for (const [runId, entry] of this.learningWaits) {

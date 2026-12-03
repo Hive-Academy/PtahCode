@@ -288,12 +288,15 @@ describe('TaskCloseOutService', () => {
     const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
       { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
       { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(), deleteBranch: jest.fn() }, logger());
-    for (const taskId of ['TASK_2026_1', 'task_2026_001']) {
+    for (const taskId of ['', '.', '..', 'TASK_2026_001/../../escape', 'TASK_2026_001\\escape']) {
       expect(() => service.start({ ...input, taskId })).toThrow();
     }
     expect(statTask).not.toHaveBeenCalled();
-    await expect(service.run({ ...input, taskId: 'TASK_2026_2385_27d7' }))
-      .resolves.toMatchObject({ taskId: 'TASK_2026_2385_27d7' });
+    expect(service.start({ ...input, taskId: 'TASK_2026_AGENT_BUDGET' })).toMatchObject({
+      kind: 'run', record: { taskId: 'TASK_2026_AGENT_BUDGET' },
+    });
+    await expect(service.run({ ...input, taskId: 'TASK_2026_AGENT_BUDGET' }))
+      .resolves.toMatchObject({ taskId: 'TASK_2026_AGENT_BUDGET' });
     jest.spyOn(store, 'getOrCreateCloseOut').mockImplementation(() => {
       throw new Error('storage failed');
     });

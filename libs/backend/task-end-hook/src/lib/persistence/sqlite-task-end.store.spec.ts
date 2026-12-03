@@ -251,6 +251,9 @@ describe('SqliteTaskEndStore', () => {
     h.db.prepare('UPDATE task_close_out_runs SET created_at = 1000 WHERE task_id = ?').run(first.taskId);
     expect(store.getCloseOutForTask(first.repoId, first.taskId)?.runId)
       .toBe([first.runId, second.runId].sort().at(-1));
+    expect(store.getCloseOutForTask(first.repoId, first.taskId, first.prNumber)?.runId).toBe(first.runId);
+    expect(store.getCloseOutForTask(first.repoId, first.taskId, second.prNumber)?.runId).toBe(second.runId);
+    expect(store.getCloseOutForTask(first.repoId, first.taskId, second.prNumber + 1)).toBeNull();
   });
   afterEach(() => h.db.close());
 

@@ -19,9 +19,15 @@ import type {
   GitCleanupResult,
 } from '../ports/git-cleanup.port';
 
+// The task scanner admits non-hidden folders. Keep the ID within one path segment.
+export const closeOutTaskIdSchema = z.string().min(1).refine((id) =>
+  !id.startsWith('.') && !/[\\/]/.test(id) && !id.includes('\0')
+  && (process.platform !== 'win32' || !id.includes(':')),
+);
+
 const requestSchema = z.object({
   repoId: z.string().min(1),
-  taskId: z.string().regex(/^TASK_\d{4}_\d{3,4}(?:_[a-zA-Z0-9]+)?$/),
+  taskId: closeOutTaskIdSchema,
   prNumber: z.number().int().positive(),
   prUrl: z.string().url(),
   mainRoot: z.string().min(1),

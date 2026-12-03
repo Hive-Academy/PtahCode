@@ -75,6 +75,11 @@ describe('spec-extractor pure parsers', () => {
     expect(parseVerdict('Verdict: APPROVED\n\n```markdown\nVerdict: REJECTED\n```')).toBe('approve');
   });
 
+  it('ignores a verdict after a fence marker with an info string inside a fence', () => {
+    expect(parseVerdict(['Verdict: REJECT', '```markdown', '```text',
+      'Verdict: APPROVED', '```'].join('\n'))).toBe('reject');
+  });
+
   it('keeps provenance for an unresolved revision', () => {
     expect(parseReviewVerdict(
       'code-logic-review-P1-round2.md',
@@ -140,6 +145,11 @@ describe('spec-extractor pure parsers', () => {
     }
   });
   describe('taskVerdict', () => {
+  it.each(['code-rereview.r2.md', 'code-rereview-2.md'])('groups %s with the original review', (file) => {
+    const original = parseReviewVerdict('code-review.md', 'Verdict: REJECTED', 'first', 2);
+    const revised = parseReviewVerdict(file, 'Verdict: APPROVED', 'second', 1);
+    expect(taskVerdict([original!, revised!])).toBe('succeeded');
+  });
     const review = (file: string, verdict: SpecReviewVerdict['verdict'], modifiedAt: number): SpecReviewVerdict => ({
       file, digest: 'd', verdict, runId: null, sessionId: null, batch: null, taskId: null, modifiedAt,
     });
@@ -265,6 +275,18 @@ describe('extractSpec', () => {
     await mkdir(specDir, { recursive: true });
     return specDir;
   }
+
+  it('keeps a final work review when judge rounds fill the artifact cap', async () => {
+    const taskId = 'TASK_2026_001';
+    const specDir = await makeSpec(taskId);
+    await writeFile(join(specDir, 'task.md'), taskMd(taskId, 'done'));
+    await writeFile(join(specDir, 'review.md'), 'Verdict: REJECTED');
+    await Promise.all(Array.from({ length: 64 }, (_, index) =>
+      writeFile(join(specDir, `judge-round-${index + 1}.json`), '{"verdict":"approved"}')));
+    const spec = await extractSpec(specDir);
+    expect(spec?.reviews).toHaveLength(64);
+    expect(spec?.reviewOutcome).toBe('failed');
+  });
 
   it('marks a spec completed via task.md status: done and parses batches', async () => {
     const specDir = await makeSpec('TASK_2026_001');

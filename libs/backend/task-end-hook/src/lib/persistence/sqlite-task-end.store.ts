@@ -267,10 +267,11 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
       ) ORDER BY created_at, run_id`).all(repoId).map((row) => this.readCloseOut(row));
   }
 
-  getCloseOutForTask(repoId: string, taskId: string): CloseOutRunRecord | null {
+  getCloseOutForTask(repoId: string, taskId: string, prNumber?: number): CloseOutRunRecord | null {
     const row = this.db.prepare(`SELECT run_id AS runId FROM task_close_out_runs
-      WHERE repo_id = ? AND task_id = ? ORDER BY created_at DESC, run_id DESC LIMIT 1`)
-      .get(repoId, taskId);
+      WHERE repo_id = ? AND task_id = ? AND (? IS NULL OR pr_number = ?)
+      ORDER BY created_at DESC, run_id DESC LIMIT 1`)
+      .get(repoId, taskId, prNumber ?? null, prNumber ?? null);
     const parsed = z.object({ runId: z.string() }).safeParse(row);
     return parsed.success ? this.getCloseOut(parsed.data.runId) : null;
   }

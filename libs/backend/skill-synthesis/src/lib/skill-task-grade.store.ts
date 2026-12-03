@@ -88,6 +88,7 @@ const AttributionRowSchema = z.object({
 type RawAttribution = z.infer<typeof AttributionRowSchema>;
 const EventAttributionRowSchema = AttributionRowSchema.extend({
   lane_workspace_root: z.string().nullable(),
+  task_id: z.string().nullable(),
 });
 const RegisteredAgentRowSchema = z.object({ slug: z.string() });
 const GradeOwnerRowSchema = z.object({ workspace_root: z.string().nullable() });
@@ -259,12 +260,13 @@ export class SkillTaskGradeStore {
     const inRepository = (root: string | null): boolean => root !== null && matcher.match(root) !== null;
     const registeredAgents = new Set(this.db.prepare(`SELECT slug FROM skill_registry WHERE kind = 'agent'`)
       .all().map((row) => this.parseRow(RegisteredAgentRowSchema, row).slug));
+    const linkedSessions = this.sessionsLinkedOnlyTo(taskId, inRepository);
     const rows: RawAttribution[] = this.db.prepare(`SELECT
       CASE WHEN e.source = 'subagent' THEN 'agent'
            WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END AS kind,
       e.skill_slug AS slug, e.run_id, e.session_id,
       CASE WHEN e.run_id IS NOT NULL THEN 'run:' || e.run_id ELSE 'event:' || e.id END AS attribution_key,
-       l.final_review, e.workspace_root, l.phase_kind, l.executor_kind, l.workspace_root AS lane_workspace_root
+       l.final_review, e.workspace_root, e.task_id, l.phase_kind, l.executor_kind, l.workspace_root AS lane_workspace_root
       FROM skill_invocation_events e
       LEFT JOIN lane_outcome_records l ON l.run_id = e.run_id
       WHERE e.source IN ('subagent', 'tool-use', 'slash-command')
@@ -275,12 +277,10 @@ export class SkillTaskGradeStore {
               WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END)
         AND (e.task_id = ? OR (e.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session_task_links s
-          WHERE s.workspace_root = e.workspace_root AND s.session_id = e.session_id AND s.task_id = ?
-            AND NOT EXISTS (SELECT 1 FROM session_task_links other
-              WHERE other.workspace_root = s.workspace_root AND other.session_id = s.session_id
-                AND other.task_id <> s.task_id)
+          WHERE s.session_id = e.session_id AND s.task_id = ?
          )))`).all(taskId, taskId).map((row) => this.parseRow(EventAttributionRowSchema, row))
-       .filter((row) => inRepository(row.workspace_root))
+       .filter((row) => inRepository(row.workspace_root)
+         && (row.task_id !== null || (row.session_id !== null && linkedSessions.has(row.session_id))))
        .map((row) => inRepository(row.lane_workspace_root)
          ? row : { ...row, final_review: null, phase_kind: null, executor_kind: null });
     const laneRows = this.db.prepare(`SELECT 'agent' AS kind, role AS slug,
@@ -297,8 +297,7 @@ export class SkillTaskGradeStore {
     // Phase rows: every executor kind. An unknown phase kind reads as null and is dropped.
     // A taskless row is attributed through its parent session link, matched in code so
      // the lane and its session link both belong to the repository.
-     const linkedSessions = this.sessionsLinkedOnlyTo(taskId, inRepository);
-    const phaseRows = this.db.prepare(`SELECT 'phase' AS kind, phase_kind AS slug,
+     const phaseRows = this.db.prepare(`SELECT 'phase' AS kind, phase_kind AS slug,
       run_id, subagent_session_id AS session_id, 'run:' || run_id AS attribution_key,
       final_review, workspace_root, phase_kind, executor_kind,
       CASE WHEN task_id IS NULL THEN parent_session_id ELSE NULL END AS fallback_session_id

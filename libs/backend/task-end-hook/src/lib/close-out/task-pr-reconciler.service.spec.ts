@@ -51,6 +51,21 @@ describe('TaskPrReconcilerService', () => {
     reconciler.dispose();
   });
 
+  it('skips a recorded PR but closes out a later PR for a legacy task', async () => {
+    const { reconciler, prs, run } = setup(merged);
+    run.mockResolvedValue({ ...waiting, steps: [] });
+    const hasCloseOut = jest.fn((number: number) => number === merged.number);
+    const carrier = { ...task, taskId: 'TASK_2026_AGENT_BUDGET' };
+    await expect(reconciler.reconcile(carrier, hasCloseOut)).resolves.toEqual({
+      kind: 'already-recorded', number: merged.number,
+    });
+    expect(run).not.toHaveBeenCalled();
+    jest.mocked(prs.prStatus).mockResolvedValueOnce({ ...merged, number: 8, url: 'https://github.com/a/b/pull/8' });
+    await expect(reconciler.reconcile(carrier, hasCloseOut)).resolves.toEqual({ kind: 'merged', number: 8 });
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 8, taskId: carrier.taskId }));
+    reconciler.dispose();
+  });
+
   it('passes the verified merge to the close-out service', async () => {
     const { reconciler, run } = setup(merged);
     run.mockResolvedValue({ ...waiting, steps: [] });

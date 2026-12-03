@@ -11,6 +11,7 @@ export interface ReconcileScanDeps {
       readonly status: string;
     }[];
   }>;
+  /** Links ordered by creation time, oldest first. */
   listTaskLinks(root: string, taskId: string): readonly {
     readonly sessionId: string;
     readonly worktreePath?: string;
@@ -18,11 +19,11 @@ export interface ReconcileScanDeps {
   }[];
   resolveRepoId(root: string): Promise<string | null>;
   resolveMainRoot(root: string): Promise<string | null>;
-  getCloseOutForTask(repoId: string, taskId: string): CloseOutRunRecord | null;
+  getCloseOutForTask(repoId: string, taskId: string, prNumber: number): CloseOutRunRecord | null;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   isOptedIn(): boolean;
   scheduleContinuation(delayMs: number): void;
-  reconcile(input: TaskPrReconcileTask): Promise<TaskPrReconcileResult>;
+  reconcile(input: TaskPrReconcileTask, hasCloseOut: (prNumber: number) => boolean): Promise<TaskPrReconcileResult>;
   resumeStored(run: CloseOutRunRecord, request: TaskCloseOutRequest): Promise<CloseOutRunRecord>;
   warnLearningWait(record: CloseOutRunRecord, request: TaskCloseOutRequest): void;
   logger: { warn(message: string, meta?: unknown): void };
@@ -88,7 +89,6 @@ export async function reconcileScanPass(
   }
 
   for (const [taskId, row] of carriers) {
-    if (incompleteTaskIds.has(taskId)) continue;
     try {
       if (!row.frontmatterValid) {
         count(skipped, 'invalid-frontmatter');
@@ -99,12 +99,8 @@ export async function reconcileScanPass(
         count(skipped, 'ineligible-status');
         continue;
       }
-      if (deps.getCloseOutForTask(repoId, taskId)) {
-        count(skipped, 'close-out-complete');
-        continue;
-      }
       const links = deps.listTaskLinks(root, taskId);
-      const candidate = links.find((link) => link.worktreePath && link.branch);
+      const candidate = [...links].reverse().find((link) => link.worktreePath && link.branch);
       if (!candidate?.worktreePath || !candidate.branch) {
         count(skipped, links.some((link) => link.worktreePath) ? 'no-branch' : 'no-session-link');
         continue;
@@ -113,8 +109,9 @@ export async function reconcileScanPass(
         repoId, taskId, mainRoot, status,
         worktreePath: candidate.worktreePath, branch: candidate.branch,
         sessionIds: links.map((link) => link.sessionId), autoRemoveMergedWorktreeAndBranch,
-      });
+      }, (prNumber) => deps.getCloseOutForTask(repoId, taskId, prNumber) !== null);
       if (result.kind === 'merged') merged++;
+      if (result.kind === 'already-recorded') count(skipped, 'close-out-recorded');
       if (result.kind === 'unknown' && result.lookupFailed) {
         lookupFailed = true;
         failure(taskId, 'pr-lookup-failed');

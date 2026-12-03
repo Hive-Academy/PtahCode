@@ -30,17 +30,43 @@ function setup(tasks: Awaited<ReturnType<ReconcileScanDeps['listTasks']>>['tasks
 }
 
 describe('reconcileScanPass', () => {
-  it('resumes both incomplete runs for one task without reconciling its carrier', async () => {
+  it('resumes both incomplete runs and deduplicates the carrier by PR number', async () => {
     const second = { ...run, runId: 'second', prNumber: 2, prUrl: 'https://github.com/a/b/pull/2' };
     const deps = setup([{ id: taskId, frontmatterValid: true, status: 'in_review' }]);
     deps.listIncompleteRuns.mockReturnValue([run, second]);
     deps.resumeStored.mockResolvedValueOnce(run).mockResolvedValueOnce(second);
+    deps.getCloseOutForTask.mockImplementation((_repo, _task, number) =>
+      number === 1 ? run : number === 2 ? second : null);
+    deps.reconcile.mockImplementation(async (_input, hasCloseOut: (prNumber: number) => boolean) => {
+      expect(hasCloseOut(1)).toBe(true);
+      expect(hasCloseOut(2)).toBe(true);
+      expect(hasCloseOut(3)).toBe(false);
+      return { kind: 'already-recorded', number: 2 };
+    });
 
-    await expect(reconcileScanPass(deps, root)).resolves.toMatchObject({ scanned: 1, resumed: 2 });
+    await expect(reconcileScanPass(deps, root)).resolves.toMatchObject({ scanned: 1, resumed: 2, skipped: { 'close-out-recorded': 1 } });
     expect(deps.resumeStored).toHaveBeenNthCalledWith(1, run, expect.objectContaining({ prNumber: 1 }));
     expect(deps.resumeStored).toHaveBeenNthCalledWith(2, second, expect.objectContaining({ prNumber: 2 }));
     expect(deps.warnLearningWait).toHaveBeenCalledTimes(2);
-    expect(deps.reconcile).not.toHaveBeenCalled();
+    expect(deps.reconcile).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles a later PR even when a previous PR has completed', async () => {
+    const deps = setup([{ id: taskId, frontmatterValid: true, status: 'done' }]);
+    const completed = { ...run, steps: [] };
+    deps.getCloseOutForTask.mockImplementation((_repo, _task, number) => number === 1 ? completed : null);
+    deps.listTaskLinks.mockReturnValue([
+      { sessionId: 'old', branch: run.branch, worktreePath: run.worktreePath },
+      { sessionId: 'new', branch: 'new-branch', worktreePath: '/new-tree' },
+    ]);
+    deps.reconcile.mockImplementation(async (input, hasCloseOut: (prNumber: number) => boolean) => {
+      expect(input).toMatchObject({ branch: 'new-branch', worktreePath: '/new-tree' });
+      expect(hasCloseOut(1)).toBe(true);
+      expect(hasCloseOut(2)).toBe(false);
+      return { kind: 'merged', number: 2 };
+    });
+    await expect(reconcileScanPass(deps, root)).resolves.toMatchObject({ merged: 1 });
+    expect(deps.getCloseOutForTask).toHaveBeenCalledWith('repo', taskId, 2);
   });
 
   it('resumes an invalid or missing carrier with the stored identity and bypasses backoff', async () => {
@@ -54,7 +80,7 @@ describe('reconcileScanPass', () => {
     ]);
 
     expect(await reconcileScanPass(deps, root)).toEqual({
-      scanned: 2, resumed: 2, merged: 0, skipped: {}, failed: {},
+      scanned: 2, resumed: 2, merged: 0, skipped: { 'invalid-frontmatter': 1 }, failed: {},
     });
     expect(deps.listIncompleteRuns).toHaveBeenCalledWith(run.repoId);
     const request = expect.objectContaining({
@@ -76,10 +102,10 @@ describe('reconcileScanPass', () => {
     await reconcileScanPass(deps, root + '/');
     expect(deps.reconcile).toHaveBeenNthCalledWith(1, expect.objectContaining({
       repoId: 'repo', mainRoot: normalizeWorkspaceRoot('/main'), branch: 'other',
-    }));
+    }), expect.any(Function));
     expect(deps.reconcile).toHaveBeenNthCalledWith(2, expect.objectContaining({
       mainRoot: normalizeWorkspaceRoot(root),
-    }));
+    }), expect.any(Function));
   });
 
   const windowsIt = process.platform === 'win32' ? it : it.skip;
@@ -104,7 +130,7 @@ describe('reconcileScanPass', () => {
 
     expect(result.skipped).toEqual({ 'invalid-frontmatter': 1, 'ineligible-status': 1, 'no-session-link': 2 });
     expect(deps.listIncompleteRuns).toHaveBeenCalledWith('another-repo');
-    expect(deps.getCloseOutForTask).toHaveBeenCalledWith('another-repo', taskId);
+    expect(deps.getCloseOutForTask).not.toHaveBeenCalled();
     expect(deps.reconcile).not.toHaveBeenCalled();
     expect(deps.resumeStored).not.toHaveBeenCalled();
     expect(deps.logger.warn).not.toHaveBeenCalled();

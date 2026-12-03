@@ -168,6 +168,78 @@ describe('SpecHarvesterService', () => {
     expect(ledger.readMerged).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ['cli', 'APPROVED', 'pass'],
+    ['subagent', 'REJECTED', 'fail'],
+  ])('grades the winning %s review round and records its provenance', async (executorKind, verdict, expected) => {
+    const taskId = 'TASK_2026_506';
+    const dir = await writeSpec(taskId, { status: 'done', tasksMd: '' });
+    const first = join(dir, 'code-logic-review-round-1.md');
+    const second = join(dir, 'code-logic-review-round-2.md');
+    await writeFile(first, 'Verdict: APPROVED\nRun ID: run-1');
+    await writeFile(second, `Verdict: ${verdict}\nRun ID: run-1`);
+    await utimes(first, 2_000, 2_000);
+    await utimes(second, 1_000, 1_000);
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([{
+        kind: 'agent', slug: 'backend-developer', runId: 'run-1', sessionId: null,
+        attributionKey: 'run:run-1', executorKind, finalReview: null,
+      }]),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: jest.fn().mockReturnValue(0),
+      removeAbsent: jest.fn().mockReturnValue(0),
+    };
+    svc = new SpecHarvesterService(makeLogger() as never, { getWorkspaceRoot: () => root } as never,
+      store as never, grades as never);
+    await expect(svc.harvestTask(root, taskId)).resolves.toMatchObject({ outcome: 'harvested' });
+    expect(grades.writeGrades).toHaveBeenCalledWith(taskId, normalizeWorkspaceRoot(root), [
+      expect.objectContaining({
+        verdict: expected, sourceFile: 'code-logic-review-round-2.md',
+        findingsRef: `${taskId}/code-logic-review-round-2.md`,
+      }),
+    ], undefined);
+  });
+
+  it('retries a refused grade even when the attribution fingerprint is unchanged', async () => {
+    const taskId = 'TASK_2026_506';
+    const dir = await writeSpec(taskId, { status: 'done', review: 'Verdict: APPROVED' });
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([{
+        kind: 'agent', slug: 'backend-developer', runId: 'run-1', sessionId: null,
+        attributionKey: 'run:run-1', finalReview: null,
+      }]),
+      attributionFingerprint: jest.fn().mockReturnValue('a'.repeat(64)),
+      writeGrades: jest.fn().mockReturnValueOnce(1).mockReturnValue(0),
+      removeAbsent: jest.fn().mockReturnValue(0),
+    };
+    svc = new SpecHarvesterService(makeLogger() as never, { getWorkspaceRoot: () => root } as never,
+      store as never, grades as never);
+    await expect(svc.harvestTask(root, taskId)).resolves.toMatchObject({ outcome: 'harvest-failed' });
+    expect(await fileExists(join(dir, HARVEST_MARKER_FILE))).toBe(false);
+    await expect(svc.harvestTask(root, taskId)).resolves.toMatchObject({ outcome: 'harvested' });
+    expect(grades.writeGrades).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves existing grade state while a bound ledger is unavailable', async () => {
+    const taskId = 'TASK_2026_506';
+    const dir = await writeSpec(taskId, { status: 'done', review: 'Verdict: APPROVED' });
+    const ledger = mergedLedger([root, join(root, 'worktree')], []);
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([]),
+      attributionFingerprint: jest.fn().mockReturnValueOnce('a'.repeat(64)).mockReturnValue('b'.repeat(64)),
+      removeAbsent: jest.fn().mockReturnValue(0),
+    };
+    svc = new SpecHarvesterService(makeLogger() as never, { getWorkspaceRoot: () => root } as never,
+      store as never, grades as never, ledger);
+    await expect(svc.harvestTask(root, taskId)).resolves.toMatchObject({ outcome: 'harvested' });
+    const marker = await readFile(join(dir, HARVEST_MARKER_FILE), 'utf8');
+    grades.removeAbsent.mockClear();
+    ledger.readMerged.mockResolvedValueOnce({ kind: 'unavailable', reason: 'timeout' });
+    await expect(svc.harvestTask(root, taskId)).resolves.toMatchObject({ outcome: 'harvest-failed' });
+    expect(grades.removeAbsent).not.toHaveBeenCalled();
+    await expect(readFile(join(dir, HARVEST_MARKER_FILE), 'utf8')).resolves.toBe(marker);
+  });
+
   it('grades an in-progress task only after merge and skips grade writes on replay', async () => {
     const taskId = 'TASK_2026_505';
     await writeSpec(taskId, { status: 'in_progress', review: 'Verdict: APPROVED\nRun ID: run-1' });
@@ -603,11 +675,11 @@ describe('SpecHarvesterService', () => {
     const logger = makeLogger();
     svc = new SpecHarvesterService(logger as never, { getWorkspaceRoot: () => root } as never, store as never, grades as never);
     await writeSpec('TASK_2026_330');
-    expect((await svc.harvest()).harvested).toBe(1);
+    expect((await svc.harvest()).harvested).toBe(0);
     expect(logger.warn).toHaveBeenCalledWith('[spec-harvester] grade key owned by another workspace', {
       taskId: 'TASK_2026_330', refused: 1,
     });
-    expect(grades.removeAbsent).toHaveBeenCalledWith('TASK_2026_330', normalizeWorkspaceRoot(root), ['agent:backend-developer:run:run-1']);
+    expect(grades.removeAbsent).not.toHaveBeenCalled();
   });
 
   // ─── Task 3.2: degradation — runtime without `.ptah/specs` ─────────────────
@@ -1075,7 +1147,7 @@ describe('SpecHarvesterService — two workspaces sharing a task id (R7)', () =>
     expect(gradeCount(rootA)).toBe(1);
 
     expect(await svc.harvest(rootB)).toMatchObject({
-      harvested: 1, reconciled: 1, reasons: { 'cross-repo-key-collision': 1 },
+      harvested: 0, reconciled: 1, failedTaskIds: [TASK], reasons: { 'cross-repo-key-collision': 1 },
     });
     expect(logger.warn).toHaveBeenCalledWith('[spec-harvester] grade key owned by another workspace', {
       taskId: TASK, refused: 1,
