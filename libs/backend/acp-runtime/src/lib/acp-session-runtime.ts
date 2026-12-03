@@ -216,12 +216,16 @@ export interface AcpSessionConfig {
    * ended (chat). Lanes leave it off: a dead lane is resumed by id instead.
    */
   readonly respawnOnPrompt?: boolean;
+  /** Require a successful, confirmed mode selection before sending any prompt. */
+  readonly requireConfirmedMode?: boolean;
+  /** Validate requested model IDs against the active session's catalogue. */
+  readonly requireAdvertisedModel?: boolean;
 }
 
 /** What `start()` settled to; on `ok: false` the error event is already out. */
 export type AcpSessionStart =
   | { readonly ok: true; readonly restoredContext: boolean }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly reason?: 'mode-unconfirmed' };
 
 /** One ACP agent session. */
 export interface AcpSession {
@@ -248,6 +252,8 @@ export interface AcpSession {
   supportsInterrupt(): boolean;
   /** Switch the session mode (`session/set_mode`, else a `mode` config option). */
   setMode(mode: string): Promise<boolean>;
+  /** Last confirmed mode on the live process, or null before one is known. */
+  readonly currentModeId: string | null;
   /**
    * Record the permission the session now runs under (the chat changed it).
    * It selects the profile's per-turn start mode and approval titles; the
@@ -256,6 +262,8 @@ export interface AcpSession {
   trackPermission(permission: LanePermissionMode | undefined): void;
   /** Switch the model (a `model` config option; ACP has no `session/set_model`). */
   setModel(model: string): Promise<boolean>;
+  /** Vendor state from the latest successful model write on the live process. */
+  confirmedModel(): string | null;
   /**
    * Apply a reasoning effort through the profile's non-model config entries
    * (hint semantics: an unadvertised or refused value is an `info`). Resolves
@@ -398,7 +406,32 @@ class AcpTurnFailure extends Error {
   }
 }
 
+class AcpModeUnconfirmed extends AcpTurnFailure {
+  constructor(name: string) {
+    super(`${name} did not confirm the required ACP mode`);
+  }
+}
+
 const HANDSHAKE_TIMED_OUT = Symbol('acp-handshake-timed-out');
+/** After an ACK, leave time for the agent to report the resulting config. */
+const MODEL_CONFIRMATION_WINDOW_MS = 2_000;
+
+interface ModelWrite {
+  readonly configId: string;
+  /** Undefined until the request has been accepted. */
+  acceptUpdatesUntil?: number;
+  model: string | null;
+}
+
+const activeConfigValue = (option: Record<string, unknown> | undefined): string | null => {
+  const value = option?.['currentValue'];
+  return typeof value === 'string' && value.trim() ? value : null;
+};
+
+const modeIdFrom = (state: unknown): string | null => {
+  const id = isRecord(state) ? state['currentModeId'] : undefined;
+  return typeof id === 'string' && id.trim() ? id : null;
+};
 
 /** One spawned agent process and its connection. */
 interface Generation {
@@ -406,6 +439,11 @@ interface Generation {
   readonly transport: AcpProcessTransport;
   connection?: AcpConnectionApi;
   init?: InitializeResponse;
+  mode?: { readonly id: string | null };
+  requiredModeId?: string;
+  modelWrite?: ModelWrite;
+  /** ACP notifications have no request ID, so only control replies can disambiguate. */
+  modelUpdatesAmbiguous?: boolean;
   closed: boolean;
   exit?: AcpProcessExit;
   killRequested: boolean;
@@ -547,6 +585,30 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const isLive = (target: Generation): boolean =>
     !target.closed && !target.retired;
 
+  const noteConfigMode = (
+    target: Generation,
+    updated: readonly Record<string, unknown>[],
+  ): void => {
+    const option = updated.find((item) => item['id'] === 'mode' || item['category'] === 'mode');
+    if (option) target.mode = { id: activeConfigValue(option) };
+  };
+
+  const modelFromConfig = (
+    updated: readonly Record<string, unknown>[],
+    configId: string,
+  ): string | null =>
+    activeConfigValue(updated.find((item) => item['id'] === configId || item['category'] === 'model'));
+
+  const noteModelUpdate = (
+    target: Generation,
+    updated: readonly Record<string, unknown>[],
+  ): void => {
+    const write = target.modelWrite;
+    if (!write || write.model !== null || target.modelUpdatesAmbiguous) return;
+    if (write.acceptUpdatesUntil !== undefined && Date.now() > write.acceptUpdatesUntil) return;
+    write.model = modelFromConfig(updated, write.configId);
+  };
+
   const dropStale = (target: Generation, what: string): boolean => {
     if (target === gen) return false;
     logger?.debug(
@@ -680,7 +742,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // reaches here: replayed updates returned above.
       if (notification.update.sessionUpdate === 'config_option_update') {
         const updated = readAuthoritativeConfigOptions(notification.update);
-        if (updated) advertisedConfig = updated;
+        if (updated) {
+          advertisedConfig = updated;
+          noteConfigMode(target, updated);
+          if (isLive(target)) noteModelUpdate(target, updated);
+        }
+      }
+      if (notification.update.sessionUpdate === 'current_mode_update') {
+        const modeId = modeIdFrom(notification.update);
+        if (modeId) target.mode = { id: modeId };
       }
       const update = acpUsageUpdateSchema.safeParse(notification.update);
       if (update.success) {
@@ -1118,17 +1188,46 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     configId: string,
     value: string | boolean,
     values: readonly string[],
+    writesModel = false,
   ): Promise<void> => {
-    const response = await call(
-      'session/set_config_option',
-      () => conn.setSessionConfigOption(configParams(id, configId, value)),
-      { configId, configValue: value, advertisedValues: values },
-    );
-    // A model change can narrow the other options (e.g. the effort list),
-    // so later entries are validated against the updated set. The reply's
-    // list is complete: an empty one removes every option (PR #1445 review).
-    const updated = readAuthoritativeConfigOptions(response);
-    if (updated) advertisedConfig = updated;
+    const target = gen;
+    const write: ModelWrite | undefined = writesModel ? { configId, model: null } : undefined;
+    if (write) {
+      const previous = target.modelWrite;
+      // A late update for an earlier unconfirmed write could describe this
+      // write too. Only a response to this request can resolve the ambiguity.
+      if (previous && (previous.acceptUpdatesUntil === undefined || previous.model === null)) {
+        target.modelUpdatesAmbiguous = true;
+      }
+      target.modelWrite = write;
+    }
+
+    try {
+      const response = await call(
+        'session/set_config_option',
+        () => conn.setSessionConfigOption(configParams(id, configId, value)),
+        { configId, configValue: value, advertisedValues: values },
+      );
+      if (target !== gen) return;
+      // A model change can narrow the other options (e.g. the effort list).
+      // The reply's complete list replaces the advertised options.
+      const updated = readAuthoritativeConfigOptions(response);
+      if (updated) {
+        advertisedConfig = updated;
+        noteConfigMode(target, updated);
+      }
+      if (write && target.modelWrite === write) {
+        const confirmed = updated ? modelFromConfig(updated, configId) : null;
+        write.model = confirmed ?? write.model;
+        write.acceptUpdatesUntil = Date.now() + MODEL_CONFIRMATION_WINDOW_MS;
+      }
+    } catch (error: unknown) {
+      if (write && target.modelWrite === write) {
+        target.modelWrite = undefined;
+        target.modelUpdatesAmbiguous = true;
+      }
+      throw error;
+    }
   };
 
   /**
@@ -1163,6 +1262,17 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     }
   };
 
+  const requireOfferedModel = (value: string | boolean): void => {
+    const option = optionFor('model');
+    if (
+      typeof value !== 'string' ||
+      (!advertisedModels.some((model) => model.id === value) &&
+        !(option && advertisedValuesOf(option).includes(value)))
+    ) {
+      throw new AcpTurnFailure(`${name} does not advertise the requested model`);
+    }
+  };
+
   /** Apply config entries (rules above); resolves whether none was skipped. */
   const applyConfigEntries = async (
     conn: AcpConnectionApi,
@@ -1177,8 +1287,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           item['id'] === entry.configId ||
           (profile.strictAdvertisedControls && item['category'] === entry.configId),
       );
+      const writesModel = entry.configId === 'model' || option?.['category'] === 'model';
       if (profile.strictAdvertisedControls && binding) {
         requireAdvertisedConfig(option, entry.configId, entry.value);
+      } else if (writesModel && config.requireAdvertisedModel) {
+        requireOfferedModel(entry.value);
       }
       if (!option && !binding) {
         emitInfo(
@@ -1205,7 +1318,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           profile.strictAdvertisedControls && typeof option?.['id'] === 'string'
             ? option['id']
             : entry.configId;
-        await writeConfig(conn, id, configId, entry.value, values);
+        await writeConfig(conn, id, configId, entry.value, values, writesModel);
       } catch (error: unknown) {
         if (binding || !(error instanceof AcpTurnFailure)) throw error;
         emitInfo(
@@ -1247,8 +1360,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     id: string,
     mode: string,
   ): Promise<boolean> => {
+    const target = gen;
+    if (config.requireConfirmedMode) target.requiredModeId = mode;
     const outcome = await switchMode(conn, id, mode);
-    if (outcome.ok) return true;
+    if (outcome.ok) {
+      return !config.requireConfirmedMode || (isLive(target) && target.mode?.id === mode);
+    }
     emitInfo(
       outcome.unoffered
         ? `${name} does not offer the "${mode}" mode, so it was not applied`
@@ -1274,11 +1391,16 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         readonly reason: string;
       }
   > => {
+    const target = gen;
     try {
       if (advertisedModes.includes(mode)) {
-        await call('session/set_mode', () =>
+        const previous = target.mode;
+        const response = await call('session/set_mode', () =>
           conn.setSessionMode({ sessionId: id, modeId: mode }),
         );
+        // A successful dedicated mode RPC confirms the negotiation unless
+        // the agent explicitly reported another live mode during the switch.
+        if (target.mode === previous) target.mode = { id: modeIdFrom(response) ?? mode };
       } else {
         const option = optionFor('mode');
         const values = option ? advertisedValuesOf(option) : [];
@@ -1472,6 +1594,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     advertisedModes = readModeIds(response);
     advertisedModels = readModels(response);
     reportedModelId = readCurrentModelId(response);
+    const modeState = isRecord(response) ? response['modes'] : undefined;
+    noteConfigMode(target, advertisedConfig);
+    const currentModeId = modeIdFrom(modeState);
+    if (currentModeId) target.mode = { id: currentModeId };
 
     sessionId = id;
     // Reported before the config is applied on purpose: a refused config fails
@@ -1489,7 +1615,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const mode =
       acknowledgedMode ??
       profile.modeFor?.({ ...options, permission: livePermission });
-    if (mode) await applyMode(conn, id, mode);
+    if (mode && !(await applyMode(conn, id, mode)) && config.requireConfirmedMode) {
+      throw new AcpModeUnconfirmed(name);
+    }
     // `onSessionResolved` or the config writes may have aborted the session
     // or retired this process: setup did not succeed then (PR #1450 review).
     if (signal.aborted || !isLive(target)) {
@@ -1609,7 +1737,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // not silently fall back to the default one), so the child goes too.
       await reportFailure(error);
       stopProcess(target);
-      return { ok: false };
+      return error instanceof AcpModeUnconfirmed
+        ? { ok: false, reason: 'mode-unconfirmed' }
+        : { ok: false };
     }
   };
 
@@ -1750,6 +1880,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           );
           return 1;
         }
+      }
+      if (config.requireConfirmedMode &&
+          (!isLive(target) || !target.requiredModeId || target.mode?.id !== target.requiredModeId)) {
+        notStarted = true;
+        emitError(new AcpModeUnconfirmed(name).message);
+        stopProcess(target);
+        return 1;
       }
       const content: ContentBlock[] =
         typeof input === 'string'
@@ -1909,10 +2046,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   };
 
   const setModeOnSession = async (mode: string): Promise<boolean> => {
-    const conn = gen.connection;
-    if (!conn || !sessionId || !setupComplete || !isLive(gen)) return false;
+    const target = gen;
+    const conn = target.connection;
+    if (!conn || !sessionId || !setupComplete || !isLive(target)) return false;
     const applied = await applyMode(conn, sessionId, mode);
     if (applied) acknowledgedMode = mode;
+    else if (config.requireConfirmedMode) stopProcess(target);
     return applied;
   };
 
@@ -1926,6 +2065,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     try {
       if (profile.strictAdvertisedControls) {
         requireAdvertisedConfig(option, 'model', model);
+      } else if (config.requireAdvertisedModel) {
+        requireOfferedModel(model);
       }
       await writeConfig(
         conn,
@@ -1933,6 +2074,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         configId,
         model,
         option ? advertisedValuesOf(option) : [],
+        true,
       );
       acknowledgedModel = model;
       emit({ type: 'configChanged' });
@@ -2041,10 +2183,17 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       !signal.aborted,
     getTurnId: () => currentTurnId,
     setMode: setModeOnSession,
+    get currentModeId() {
+      return isLive(gen) ? gen.mode?.id ?? null : null;
+    },
     trackPermission: (permission) => {
       livePermission = permission;
     },
     setModel,
+    confirmedModel: () => {
+      const write = gen.modelWrite;
+      return isLive(gen) && write?.acceptUpdatesUntil !== undefined ? write.model : null;
+    },
     setEffort,
     getAgentCapabilities: () => gen.init?.agentCapabilities ?? undefined,
     getModes,
