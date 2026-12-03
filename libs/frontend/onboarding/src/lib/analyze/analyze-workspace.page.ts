@@ -24,7 +24,6 @@ import {
 } from '@ptah-extension/core';
 import {
   getAnthropicProvider,
-  unknownSetupProviderDetail,
   type SetupPairState,
 } from '@ptah-extension/shared';
 import {
@@ -99,52 +98,38 @@ function describeSetupIssue(
   state: SetupPairState | null,
 ): SetupCardIssue | null {
   if (!state || state.kind === 'set' || state.kind === 'unset') return null;
-  const providerName = state.provider
-    ? formatProviderDisplayName(state.provider)
-    : 'the selected provider';
-  const subject = state.source === 'setup' ? 'Setup' : 'The workspace model';
   const base = {
+    message: safeFailureCopy(state),
     provider: state.provider,
     canUseWorkspace: state.source === 'setup',
   };
-  if (state.kind === 'unavailable') {
+  if (
+    state.kind === 'unavailable' &&
+    state.cause !== 'deferred-provider' &&
+    state.cause !== 'role-exception'
+  ) {
     return {
       ...base,
-      message: `${subject} could not reach ${providerName}.`,
       actionLabel: 'Retry',
       action: 'retry',
     };
   }
   if (state.cause === 'not-signed-in') {
-    const scope = state.source === 'setup' ? 'Setup' : 'the workspace model';
     return {
       ...base,
-      message: `${providerName} is not signed in for ${scope}.`,
       actionLabel: 'Sign in',
       action: 'sign-in',
     };
   }
   if (state.cause === 'model-missing' || state.cause === 'model-stale') {
-    const detail =
-      state.cause === 'model-missing'
-        ? `has no model selected for ${providerName}`
-        : `uses ${state.model ?? 'a removed model'}, which ${providerName} no longer offers`;
     return {
       ...base,
-      message: `${subject} ${detail}.`,
       actionLabel: 'Choose a model',
       action: 'choose-model',
     };
   }
-  const detail =
-    state.cause === 'provider-missing'
-      ? 'has no provider selected'
-      : state.cause === 'provider-unknown'
-        ? unknownSetupProviderDetail(state.provider, providerName)
-        : `uses ${providerName}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     ...base,
-    message: `${subject} ${detail}.`,
     actionLabel: 'Choose a provider',
     action: 'choose-provider',
   };
