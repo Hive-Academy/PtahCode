@@ -372,6 +372,26 @@ describe('gateway tool naming', () => {
       }
     });
 
+    it('serves a tool after crafted siblings claim a long chain of salted candidates', () => {
+      const upstream = 'repo.list';
+      const budget = GATEWAY_TOOL_NAME_MAX - 'github__'.length;
+      const salted = (step: number) => `_${saltedHex(upstream, step, budget - 1)}`;
+      const literals = [
+        'repo_list',
+        `repo_list_${hex(upstream, 6)}`,
+        `repo_list_${hex(upstream, 12)}`,
+        `_${hex(upstream, budget - 1)}`,
+      ];
+      for (let step = 4; step < 3000; step++) literals.push(salted(step));
+      const tools = [upstream, ...literals];
+
+      const names = assignGatewayToolNames('github', tools, new Set());
+
+      expect(names.size).toBe(tools.length);
+      expect(new Set(names.values()).size).toBe(tools.length);
+      expect(names.get(upstream)).toBe(`github__${salted(3000)}`);
+    });
+
     it('ends and serves every tool when names differ only in lone surrogates', () => {
       const tools = ['\uD800', '\uD801', '�', 'search_\uD800', 'search_�'];
       const names = assignGatewayToolNames('github', tools, new Set());

@@ -157,33 +157,53 @@ export interface GatewayAliasCandidate {
   readonly baseAlias: string;
 }
 
-/** Assign candidates in rounds, permanently retiring every contested name. */
+/**
+ * Assign candidates in synchronous rounds, permanently retiring every
+ * contested or reserved name. Each round visits only the IDs that moved, so
+ * the total work is linear in the number of moves, not in rounds x IDs.
+ */
 function assignUniqueNames(
   ids: Iterable<string>,
   candidateAt: (id: string, position: number) => string | undefined,
   reserved: ReadonlySet<string>,
 ): ReadonlyMap<string, string> {
+  const order = [...ids];
   const retired = new Set(reserved);
-  const positions = new Map(Array.from(ids, (id) => [id, 0]));
-  while (true) {
-    const current = new Map<string, string>();
-    const seen = new Set<string>();
-    for (const [id, position] of positions) {
-      const name = candidateAt(id, position);
+  const positions = new Map(order.map((id) => [id, 0]));
+  const claimants = new Map<string, Set<string>>();
+  const claimed = new Map<string, string>();
+  let moving = order;
+  while (moving.length > 0) {
+    const touched = new Set<string>();
+    for (const id of moving) {
+      const name = candidateAt(id, positions.get(id) ?? 0);
       if (name === undefined) continue;
-      if (seen.has(name)) retired.add(name);
-      seen.add(name);
-      current.set(id, name);
+      const holders = claimants.get(name) ?? new Set<string>();
+      holders.add(id);
+      claimants.set(name, holders);
+      claimed.set(id, name);
+      touched.add(name);
     }
-
-    let advanced = false;
-    for (const [id, name] of current) {
+    const next: string[] = [];
+    for (const name of touched) {
+      const holders = claimants.get(name) ?? new Set<string>();
+      if (holders.size > 1) retired.add(name);
       if (!retired.has(name)) continue;
-      positions.set(id, (positions.get(id) ?? 0) + 1);
-      advanced = true;
+      for (const id of holders) {
+        positions.set(id, (positions.get(id) ?? 0) + 1);
+        claimed.delete(id);
+        next.push(id);
+      }
+      claimants.delete(name);
     }
-    if (!advanced) return current;
+    moving = next;
   }
+  const result = new Map<string, string>();
+  for (const id of order) {
+    const name = claimed.get(id);
+    if (name !== undefined) result.set(id, name);
+  }
+  return result;
 }
 
 /** Fit a suffix without leaving a trailing underscore on the trimmed base. */
@@ -282,29 +302,37 @@ export function assignGatewayToolNames(
   const prefix = `${alias}${GATEWAY_NAME_SEPARATOR}`;
   const budget = GATEWAY_TOOL_NAME_MAX - prefix.length;
   const maxHashLength = budget - 1;
-  const ladders = new Map<string, string[]>();
-  for (const tool of new Set(upstreamTools)) {
-    const sanitized = tool.replace(/[^A-Za-z0-9_]/g, '_');
-    const hash = sha256Hex(tool);
-    const ladder = new Set([
-      gatewayToolName(alias, tool),
-      gatewayToolName(alias, tool, true),
-      ...[12, maxHashLength].map((length) =>
-        hashedToolName(prefix, sanitized, budget, hash.slice(0, length)),
-      ),
-    ]);
-    ladders.set(tool, [...ladder]);
-  }
+  // Fixed fallback candidates are built only for a tool that needs them.
+  const ladders = new Map<string, readonly string[]>();
+  const fixedLadder = (tool: string): readonly string[] => {
+    let ladder = ladders.get(tool);
+    if (ladder === undefined) {
+      const sanitized = tool.replace(/[^A-Za-z0-9_]/g, '_');
+      const hash = sha256Hex(tool);
+      ladder = [
+        ...new Set([
+          gatewayToolName(alias, tool),
+          ...[6, 12, maxHashLength].map((length) =>
+            hashedToolName(prefix, sanitized, budget, hash.slice(0, length)),
+          ),
+        ]),
+      ];
+      ladders.set(tool, ladder);
+    }
+    return ladder;
+  };
   return assignUniqueNames(
-    ladders.keys(),
+    new Set(upstreamTools),
     (tool, position) =>
-      ladders.get(tool)?.[position] ??
-      hashedToolName(
-        prefix,
-        '',
-        budget,
-        saltedHex(tool, position).slice(0, maxHashLength),
-      ),
+      position === 0
+        ? gatewayToolName(alias, tool)
+        : (fixedLadder(tool)[position] ??
+          hashedToolName(
+            prefix,
+            '',
+            budget,
+            saltedHex(tool, position).slice(0, maxHashLength),
+          )),
     hostToolNames,
   );
 }

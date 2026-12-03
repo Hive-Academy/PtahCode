@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2395_652c
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Make MCP gateway tool naming injective
 depends_on: []
