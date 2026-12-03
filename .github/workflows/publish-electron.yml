@@ -735,19 +735,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed" }
 
       # Run 46986134024 (v2.0.0) failed here with "We could not find a project
-      # publisher for the project at '...store.appx'": `msstore publish`
-      # resolves its pathOrUrl positional argument either as a project
-      # directory (triggering project-type auto-detection, which has no
-      # publisher for a bare package file) or, only when the extension is
-      # '.msix'/'.msixupload', as the package to upload directly. '.appx' is
-      # never recognized as a direct package by that check, confirmed by:
-      #   - the MS Learn publish-command reference, whose only documented
-      #     direct-file usage is a '.msix' path (and -i/--inputFile is
-      #     documented only for '.msix'/'.msixupload');
-      #   - microsoft/microsoft-store-apppublisher issue #171, where passing
-      #     a directory (old --inputDirectory semantics) reproduced this same
-      #     "could not find a project publisher" error, and the fix was to
-      #     pass the '.msix' file itself as pathOrUrl (no -i) plus --appId.
+      # publisher for the project at '...store.appx'". Confirmed in the
+      # msstore-cli v0.4.4 source (MSStore.CLI/Commands/PublishCommand.cs +
+      # ProjectConfigurators/MSIXProjectPublisher.cs): `publish`'s pathOrUrl
+      # argument is handed to FindProjectPublisherAsync, which only accepts a
+      # direct package file when CanPublishAsync's extension check matches -
+      # and PackageFilesExtensionInclude is '.msix', '.msixbundle',
+      # '.msixupload' (ordinal, case-sensitive). '.appx' is not in that list
+      # and is never treated as a project directory either, so it always
+      # fails with the exact error above; -i/--inputDirectory only narrows a
+      # directory search and cannot name the file directly (same source).
       # electron-builder's `appx` target has no option to emit '.msix'
       # instead (confirmed via electron.build/docs/appx vs .../msix), and
       # switching to its separate, beta `msix` target would need a new
@@ -759,6 +756,16 @@ jobs:
       # given to the CLI, and Partner Center already accepted this exact
       # .appx manually. So we hand msstore a renamed copy (same bytes, no
       # rebuild) to satisfy its extension check.
+      #
+      # Known one-time limitation (flagged in PR #1642 review, confirmed in
+      # Helpers/IStorePackagedAPIExtensions.cs): msstore only marks an
+      # existing submission package for replacement when its extension
+      # matches the new upload. The first submission here was a manually
+      # uploaded '.appx'; this '.msix' upload cannot match and replace it, so
+      # the legacy '.appx' stays in the package list until removed by hand.
+      # Every later run uploads '.msix' against '.msix' and replaces
+      # correctly, so this only affects the first post-migration submission.
+      # The "Submission status" step below warns if it detects this.
       - name: Submit to Microsoft Store
         if: steps.cfg.outputs.configured == 'true'
         shell: pwsh
@@ -785,3 +792,17 @@ jobs:
           $out = (msstore submission status $env:MSSTORE_PRODUCT_ID | Out-String)
           "### Store submission status" >> $env:GITHUB_STEP_SUMMARY
           $out >> $env:GITHUB_STEP_SUMMARY
+
+          # The replace-on-publish match above is by file extension (see the
+          # comment on "Submit to Microsoft Store"), so the very first *.msix
+          # upload cannot supersede the *.appx from the original manual
+          # Partner Center submission - only same-extension uploads replace
+          # each other. This is read-only and never fails the job; it only
+          # warns so a human removes the stale .appx in Partner Center before
+          # this submission is committed.
+          $pkgOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
+          if ($pkgOut -match '\.appx') {
+            $msg = "Submission $env:MSSTORE_PRODUCT_ID still lists a legacy .appx package alongside the new .msix upload. msstore-cli only replaces a package whose filename extension matches the new upload, so the .appx from the original manual submission was not superseded. Remove it in Partner Center before this submission is committed."
+            Write-Host "::warning::$msg"
+            "### Legacy package warning`n$msg" >> $env:GITHUB_STEP_SUMMARY
+          }
