@@ -105,17 +105,16 @@ describe('ptah_task_create readiness with a worktreePath', () => {
         realpath: expect.any(Number),
         gitWorktreeList: expect.any(Number),
         worktreeRealpath: expect.any(Number),
-        indexStart: expect.any(Number),
       },
     });
   });
 
   it.each([
-    { validationMs: 8_500, warmUpMs: 500 },
-    { validationMs: 9_500, warmUpMs: 0 },
-  ])('keeps time for the writer after $validationMs ms of validation with a stalled index', async ({
+    { validationMs: 8_500 },
+    { validationMs: 9_500 },
+    { validationMs: 9_999 },
+  ])('hands the writer the whole remaining budget after $validationMs ms of validation with a stalled index', async ({
     validationMs,
-    warmUpMs,
   }) => {
     realpathMock.mockImplementationOnce(
       (value: string) => new Promise((resolve) => setTimeout(() => resolve(value), validationMs)),
@@ -123,9 +122,16 @@ describe('ptah_task_create readiness with a worktreePath', () => {
     execGitMock.mockResolvedValue({ stdout: porcelain([ROOT, WORKTREE]), stderr: '', exitCode: 0 });
     const { tasks, writer, index, info } = build();
     const started = Date.now();
+    let writerCalledAt: number | undefined;
+    writer.create.mockImplementationOnce(async () => {
+      writerCalledAt = Date.now();
+      return { success: true, task: { id: 'TASK_2026_400', folderName: 'TASK_2026_400' } };
+    });
 
     const pending = tasks.create({ title: 'Slow validation', type: 'FEATURE', worktreePath: WORKTREE });
-    await jest.advanceTimersByTimeAsync(validationMs + warmUpMs);
+    // Not one millisecond past validation: the stalled index start must not
+    // spend any of the writer's pre-claim budget.
+    await jest.advanceTimersByTimeAsync(validationMs);
 
     await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({
       ok: true,
@@ -136,11 +142,25 @@ describe('ptah_task_create readiness with a worktreePath', () => {
       { title: 'Slow validation', type: 'FEATURE' },
       expect.objectContaining({ preClaimDeadlineMs: started + 10_000 }),
     );
+    expect(writerCalledAt).toBe(started + validationMs);
     expect(index.ensureStarted).toHaveBeenCalledWith(WORKTREE);
-    expect(readinessEnd(info)).toMatchObject({
-      outcome: 'ok',
-      indexStart: 'pending',
-      stepsMs: { indexStart: warmUpMs },
+    const end = readinessEnd(info);
+    expect(end).toMatchObject({ outcome: 'ok', indexStart: 'pending' });
+    expect(end?.['stepsMs']).not.toHaveProperty('indexStart');
+  });
+
+  it('creates and logs the failure when the background index start rejects', async () => {
+    execGitMock.mockResolvedValue({ stdout: porcelain([ROOT, WORKTREE]), stderr: '', exitCode: 0 });
+    const { tasks, index, info } = build();
+    index.ensureStarted.mockRejectedValueOnce(new Error('index offline'));
+
+    await expect(
+      tasks.create({ title: 'Failed index', type: 'FEATURE', worktreePath: WORKTREE, requestId: 'idx-1' }),
+    ).resolves.toMatchObject({ ok: true, requestId: 'idx-1' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(info).toHaveBeenCalledWith('[tasks] task create index start failed', {
+      requestId: 'idx-1',
+      error: 'index offline',
     });
   });
 

@@ -1393,8 +1393,9 @@ export class TaskWriterService {
 
   private async notify(root: string, folderName: string): Promise<boolean> {
     try {
-      await this.indexNotifier.applyFolderChange(root, folderName);
-      return true;
+      // `false` = accepted but not persisted (index store offline): the
+      // carrier is written, its index row is not visible yet.
+      return (await this.indexNotifier.applyFolderChange(root, folderName)) !== false;
     } catch (error: unknown) {
       // degradation-audit: optional-capability - the carrier file is the
       // source of truth; a failed index notification is logged and reported

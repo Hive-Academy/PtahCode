@@ -734,16 +734,15 @@ const TASK_CREATE_PRE_CLAIM_BUDGET_MS = 10_000;
 const TASK_CREATE_RESPONSE_BUDGET_MS = 15_000;
 
 /**
- * How long a create waits for a cold task index before it writes anyway.
+ * A create never waits for the task index to start.
  *
  * A cold start of a root never seen before (a new worktree) measured 30-40 s
- * on a repository with ~2400 task folders, far past the pre-claim budget. The
- * carrier file is the source of truth and the writer notifies the index after
- * the write (joining the same start), so the create only gives a warm index a
- * short chance to answer and lets a cold one finish in the background.
+ * on a repository with ~2400 task folders, far past the pre-claim budget, and
+ * any wait here spends the same absolute deadline the writer needs for its
+ * required pre-claim work. The carrier file is the source of truth and the
+ * writer notifies the index after the write (joining the same start), so the
+ * create only launches the start and goes straight to the writer.
  */
-const TASK_CREATE_INDEX_START_WAIT_MS = 1_000;
-const TASK_CREATE_WRITER_RESERVE_MS = 1_000;
 
 interface TaskCreateReadinessContext {
   readonly requestId: string;
@@ -759,8 +758,9 @@ type ReadinessStep =
 /** Per-call readiness trace: the step in flight and the time spent per step. */
 interface ReadinessTrace {
   step: ReadinessStep | undefined;
-  readonly durationsMs: Partial<Record<ReadinessStep | 'indexStart', number>>;
-  indexStart?: 'ready' | 'pending' | 'failed';
+  readonly durationsMs: Partial<Record<ReadinessStep, number>>;
+  /** Set when the index start was launched in the background, not awaited. */
+  indexStart?: 'pending';
 }
 
 async function timedStep<T>(
@@ -803,36 +803,24 @@ function readinessPhaseOf(error: unknown): string {
 }
 
 /**
- * Start the index for `root` and wait at most `waitMs` for it. Resolves with
- * how the start stood when the wait ended; never rejects. A start still
- * pending keeps running, and the writer's post-write notification joins it.
+ * Launch the index start for `root` without waiting for it. Never throws and
+ * never rejects: the start keeps running in the background and the writer's
+ * post-write notification joins it.
  */
-async function startIndexWithin(
+function startIndexInBackground(
   index: TaskSpecIndexLike,
   root: string,
-  waitMs: number,
-): Promise<'ready' | 'pending' | 'failed'> {
-  const start = Promise.resolve()
+  onFailed: (error: unknown) => void,
+): void {
+  void Promise.resolve()
     .then(() => index.ensureStarted(root))
-    .then(
-      () => 'ready' as const,
+    .then(undefined, (error: unknown) => {
       // Optional capability: a cold or failing index is
       // not a reason to refuse a create; the carrier file is the source of
-      // truth and the writer notifies the index after the write. The outcome
-      // is reported in the readiness phase log as `indexStart: 'failed'`.
-      () => 'failed' as const,
-    );
-  if (waitMs <= 0) return 'pending';
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const waited = new Promise<'pending'>((resolve) => {
-    timer = setTimeout(() => resolve('pending'), waitMs);
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([start, waited]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+      // truth and the writer notifies the index after the write. The failure
+      // is reported through `onFailed` (a log line with the request id).
+      onFailed(error);
+    });
 }
 
 function isReadinessTimeout(error: unknown): boolean {
@@ -1040,18 +1028,20 @@ export function buildTasksNamespace(
     try {
       const result = await withinReadinessDeadline(createContext, trace, run);
       if (result.ok && result.index) {
-        // Validation has finished and its deadline timer is cleared. Warm the
-        // index only with time the writer can spare before the exclusive claim.
-        const indexStarted = Date.now();
-        trace.indexStart = await startIndexWithin(
-          result.index,
-          result.root,
-          Math.min(
-            TASK_CREATE_INDEX_START_WAIT_MS,
-            createContext.preClaimDeadlineMs - indexStarted - TASK_CREATE_WRITER_RESERVE_MS,
-          ),
-        );
-        trace.durationsMs.indexStart = Date.now() - indexStarted;
+        // Launch the optional index start and go straight to the writer: the
+        // rest of the pre-claim budget belongs to the writer's required work.
+        startIndexInBackground(result.index, result.root, (error) => {
+          try {
+            deps.logger?.info?.('[tasks] task create index start failed', {
+              requestId: createContext.requestId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          } catch {
+            // Diagnostic only; a failing logger must not surface as an
+            // unhandled rejection of the background start.
+          }
+        });
+        trace.indexStart = 'pending';
       }
       logReadinessPhase(
         createContext,

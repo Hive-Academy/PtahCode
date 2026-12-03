@@ -102,7 +102,7 @@ interface WorkspaceState {
   pending: Set<string>;
   pendingUnknown: boolean;
   writerFolders: Set<string>;
-  writerWaiters: Array<{ resolve: () => void; reject: (error: unknown) => void }>;
+  writerWaiters: Array<{ resolve: (persisted?: false) => void; reject: (error: unknown) => void }>;
   timer: ReturnType<typeof setTimeout> | null;
   running: Promise<RebuildResult> | null;
   trailing: Promise<RebuildResult> | null;
@@ -373,20 +373,21 @@ export class TaskIndexService implements ITaskIndexNotifier {
   /**
    * Write-order hook (R3.5, `ITaskIndexNotifier`). Called by
    * `TaskWriterService` AFTER the `task.md` mutation. Reparses from disk and
-   * emits `reason: 'write'` for the touched folder.
+   * emits `reason: 'write'` for the touched folder. Resolves with `false` when
+   * the rebuild ran but the store was offline, so nothing was persisted.
    */
   async applyFolderChange(
     workspaceRoot: string,
     folderName: string,
-  ): Promise<void> {
+  ): Promise<false | void> {
     const root = normalizeWorkspaceRoot(workspaceRoot);
     await this.ensureStarted(root);
     const state = this.states.get(root);
     if (!state) {
-      await this.scheduleRebuild(root, [folderName], 'write');
-      return;
+      const result = await this.scheduleRebuild(root, [folderName], 'write');
+      return result.indexWritten ? undefined : false;
     }
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<false | void>((resolve, reject) => {
       const now = Date.now();
       state.pending.add(folderName);
       state.writerFolders.add(folderName);
@@ -589,7 +590,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
           (result) => {
             try {
               this.assertIndexPersisted(result);
-              waiters.forEach(({ resolve }) => resolve());
+              waiters.forEach(({ resolve }) => resolve(result.indexWritten ? undefined : false));
             } catch (error: unknown) {
               waiters.forEach(({ reject }) => reject(error));
             }
@@ -737,7 +738,10 @@ export class TaskIndexService implements ITaskIndexNotifier {
         ? await this.scheduleRebuild(root, [], reason, true, true)
         : changed.length > 0 ? await this.scheduleRebuild(root, changed, reason) : null;
       if (result) this.assertIndexPersisted(result);
-      for (const { resolve } of waiters) resolve();
+      // A tolerated offline rebuild (store not ready) persisted nothing: tell
+      // the writers so a create reports `indexPending`.
+      const persisted = result && !result.indexWritten ? false : undefined;
+      for (const { resolve } of waiters) resolve(persisted);
       const suppressed = folderNames.length - changed.length;
       if (suppressed > 0) this.logger.info('[task-specs] watcher echoes suppressed', { suppressed });
       for (const name of folderNames) state.flushRetries.delete(name);

@@ -1399,7 +1399,6 @@ describe('ptah_task_create deadlines', () => {
       requestId: 'trace-1',
       outcome: 'ok',
       indexStart: 'pending',
-      stepsMs: { indexStart: expect.any(Number) },
     });
   });
 

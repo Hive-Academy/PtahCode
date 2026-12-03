@@ -262,6 +262,26 @@ describe('TaskWriterService write-settle signal', () => {
     }
   });
 
+  it('signals pending visibility when the index store stays offline through the notification', async () => {
+    const fs = createMockFileSystemProvider();
+    const logger = makeLogger();
+    const store = new InMemoryTaskIndexStore(logger);
+    jest.spyOn(store, 'isReady').mockReturnValue(false);
+    const index = new TaskIndexService(logger, fs, new TaskScannerService(fs, logger), store);
+    try {
+      await fs.createDirectory(path.join(ROOT_A, '.ptah', 'specs'));
+      await index.ensureStarted(ROOT_A);
+      const { writer } = makeWriter(index, logger, fs);
+
+      const result = await writer.create(ROOT_A, { title: 'Offline store', type: 'FEATURE' });
+
+      expect(result).toMatchObject({ success: true, indexPending: true });
+      expect((await index.list(ROOT_A)).tasks).toEqual([]);
+    } finally {
+      index.dispose();
+    }
+  });
+
   it('signals pending visibility while a warm index has not listed the new carrier yet', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     const fs = createMockFileSystemProvider();
