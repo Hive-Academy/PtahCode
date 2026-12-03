@@ -1,0 +1,19 @@
+# Decisions
+
+| # | Decision | Evidence / source |
+|---|---|---|
+| 1 | Task type BUGFIX | ptah_route_decide pre-flight: taskType null (low-confidence, model o2 0.32); skill table "fix" -> BUGFIX |
+| 2 | Depth Partial | ptah_route_decide pre-flight: model 0.6911 |
+| 3 | Lanes enabled, approval lane-review | memory cli-lane-context-handoffs; codex spawnable with confirmed room |
+| 4 | Roster: research/implement/tests codex, review Claude subagent | route e51f0e65 (preference +12 for codex; codex excluded from review by reviewer-family) |
+| 5 | Flow: research -> batch -> implement -> review -> tests -> completion | software pack BUGFIX flow; research added because root causes for kimi/agy are unknown |
+| 6 | grok out of live verification until user runs `grok login` | lane output "Grok is not signed in" |
+| 7 | Kimi root cause accepted: `lane-mcp-token-rule.ts:11-23` omits `kimi`, so no lane bearer and `session/new.mcpServers: []` | Verified by orchestrator reading the file; research-report.md Root cause 1 |
+| 8 | Agy root cause: agy drops every declaration whose cached file `~/.gemini/antigravity-cli/mcp/ptah_lane/<tool>.json` (`{"name","description","parameters"}`) exceeds ~1.5 KB. Largest kept 1,520 B (execute_code); smallest dropped 1,562 B (ptah_agent_message); all 11 missing > 1,560 B, all 69 kept <= 1,520 B. Ptah sent all 80 (81 files incl. instructions.md). Current budget 2,048 B over a different measure and schemas are never compacted | Orchestrator measured agy cache 2026-12-03 14:47 run; antigravity-tool-compaction.ts:1-17 |
+| 9 | Agy fix: measure the cached shape, target <= 1,400 B, add schema projection (strip property descriptions/examples/defaults, keep names, types, required, enums), compact gateway tools too; host validators stay authoritative | Decision ladder step 1 (evidence); peer review at phase review |
+| 10 | Pi (no MCP transport) and Copilot stdio bridge deferred to a named follow-up task: pi not installed, copilot disabled, so no live verification possible; new transport is a feature | ptah_agent_list 2026-12-03; research-report Batch 4 |
+| 11 | Lane verification wording: lanes run only focused npx jest/tsc/eslint (CLAUDE.md:60-64) | CLAUDE.md is the project rule; lane policy conflicts |
+| 12 | Agy-only schema fallback authorized: after description shortening and annotation stripping, tools still > 1,400 B (session_start 3,724, route_decide 1,925, agent_spawn 1,525 B) get top-level params + types/enums/required with nested complex values opaque; description hints host validation; host validators canonical with field-level errors; non-agy callers unchanged | B2 lane report 2026-12-03; decision ladder step 1: visibility of all tools is the task goal, host validation keeps correctness; peer check at review phase |
+| 13 | Revise decision 11 (final review S-A): PTAH_LANE_POLICY ships to every user workspace, so the verify rule must be generic: focused changed-file test/type/lint only; never workspace-wide checks, verify wrappers, `nx run-many`, build/serve/dev/e2e/package unless asked; read and follow lane verification rules in the workspace CLAUDE.md/AGENTS.md when present. Drop "outrank project guidance". This repo's lane rule still reaches lanes via CLAUDE.md and every lane brief | review-final.md S-A; decision ladder step 1 (product text must be repo-neutral) |
+| 14 | M-B: a collapsed array keeps its original item schema when one exists (tuple `items: [...]` or `prefixItems` -> first entry; scalar item types kept). Only an array with no item schema gets `items: {"type":"object"}` (untyped arrays accept any value, so objects are valid). Nullable `type: ["array","null"]` is treated as an array; the spec that checks every array has `items` covers these shapes | review-final.md M-B |
+| 15 | m-C (Claude lane contract only in SDK system prompt, not visible to lane-metrics transcripts) recorded as known limit in PR, not changed | review-final.md m-C; not a regression |
