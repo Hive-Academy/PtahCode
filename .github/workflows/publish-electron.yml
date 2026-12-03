@@ -765,7 +765,13 @@ jobs:
       # the legacy '.appx' stays in the package list until removed by hand.
       # Every later run uploads '.msix' against '.msix' and replaces
       # correctly, so this only affects the first post-migration submission.
-      # The "Submission status" step below warns if it detects this.
+      #
+      # Always upload with --noCommit (never commit here): the "Check for
+      # legacy Store package" step below must inspect the draft BEFORE
+      # anything commits it, since `msstore publish` without --noCommit
+      # commits and waits for processing synchronously, which would be too
+      # late to stop a bad submission. "Commit Microsoft Store submission"
+      # does the actual commit, once the check has passed.
       - name: Submit to Microsoft Store
         if: steps.cfg.outputs.configured == 'true'
         shell: pwsh
@@ -776,11 +782,41 @@ jobs:
           if ($appx.Count -ne 1) { throw "Expected exactly one .appx in store-pkg, found $($appx.Count)" }
           $msixPath = [System.IO.Path]::ChangeExtension($appx[0].FullName, 'msix')
           Copy-Item -Path $appx[0].FullName -Destination $msixPath
-          $publishArgs = @('publish', $msixPath, '-id', $env:MSSTORE_PRODUCT_ID)
-          if ($env:STORE_MODE -eq 'no-commit') { $publishArgs += '--noCommit' }
           "Microsoft Store submission mode: $env:STORE_MODE ($($appx[0].Name))" >> $env:GITHUB_STEP_SUMMARY
-          & msstore @publishArgs
+          & msstore publish $msixPath -id $env:MSSTORE_PRODUCT_ID --noCommit
           if ($LASTEXITCODE -ne 0) { throw "msstore publish failed" }
+
+      # Runs for both modes, always against the still-uncommitted draft left
+      # by --noCommit above. In no-commit mode this is informational (nothing
+      # is being submitted for certification yet). In commit mode a stale
+      # .appx fails the job instead of letting "Commit Microsoft Store
+      # submission" below submit a package list with both the old .appx and
+      # the new .msix.
+      - name: Check for legacy Store package
+        if: steps.cfg.outputs.configured == 'true'
+        shell: pwsh
+        env:
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          $pkgOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
+          if ($pkgOut -notmatch '\.appx') { exit 0 }
+          $msg = "Submission $env:MSSTORE_PRODUCT_ID still lists a legacy .appx package alongside the new .msix upload. msstore-cli only replaces a package whose filename extension matches the new upload, so the .appx from the original manual submission was not superseded. Remove it in Partner Center, then re-run."
+          if ($env:STORE_MODE -eq 'commit') {
+            Write-Host "::error::$msg"
+            "### Legacy package blocked commit`n$msg" >> $env:GITHUB_STEP_SUMMARY
+            throw $msg
+          }
+          Write-Host "::warning::$msg"
+          "### Legacy package warning`n$msg" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Commit Microsoft Store submission
+        if: steps.cfg.outputs.configured == 'true' && env.STORE_MODE == 'commit'
+        shell: pwsh
+        env:
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          & msstore submission publish $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore submission publish failed" }
 
       - name: Submission status
         if: steps.cfg.outputs.configured == 'true' && env.STORE_MODE == 'commit'
@@ -792,17 +828,3 @@ jobs:
           $out = (msstore submission status $env:MSSTORE_PRODUCT_ID | Out-String)
           "### Store submission status" >> $env:GITHUB_STEP_SUMMARY
           $out >> $env:GITHUB_STEP_SUMMARY
-
-          # The replace-on-publish match above is by file extension (see the
-          # comment on "Submit to Microsoft Store"), so the very first *.msix
-          # upload cannot supersede the *.appx from the original manual
-          # Partner Center submission - only same-extension uploads replace
-          # each other. This is read-only and never fails the job; it only
-          # warns so a human removes the stale .appx in Partner Center before
-          # this submission is committed.
-          $pkgOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
-          if ($pkgOut -match '\.appx') {
-            $msg = "Submission $env:MSSTORE_PRODUCT_ID still lists a legacy .appx package alongside the new .msix upload. msstore-cli only replaces a package whose filename extension matches the new upload, so the .appx from the original manual submission was not superseded. Remove it in Partner Center before this submission is committed."
-            Write-Host "::warning::$msg"
-            "### Legacy package warning`n$msg" >> $env:GITHUB_STEP_SUMMARY
-          }
