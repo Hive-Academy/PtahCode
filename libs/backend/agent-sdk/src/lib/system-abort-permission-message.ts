@@ -30,6 +30,7 @@ export function formatHostPermissionDenial(tool: string, reason: string, guidanc
 export function buildHostPermissionDenyMessage(
   toolName: string,
   origin: PermissionDecisionOrigin,
+  guidance?: string,
 ): string {
-  return formatPermissionHostClosure(origin, toolName);
+  return formatPermissionHostClosure(origin, toolName, guidance);
 }

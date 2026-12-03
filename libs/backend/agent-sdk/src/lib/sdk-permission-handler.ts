@@ -129,10 +129,20 @@ type InternalPermissionResponse = PermissionResponse & {
   readonly origin?: PermissionDecisionOrigin;
 };
 
-function hostPermissionDenial(toolName: string, origin: PermissionDecisionOrigin) {
+function hostPermissionDenial(
+  toolName: string,
+  origin: PermissionDecisionOrigin,
+  isUnattended: boolean,
+) {
   return {
     behavior: 'deny' as const,
-    message: buildHostPermissionDenyMessage(toolName, origin),
+    message: buildHostPermissionDenyMessage(
+      toolName,
+      origin,
+      isUnattended
+        ? 'Continue with other work and report the blocked call to the parent session with ptah_agent_report.'
+        : undefined,
+    ),
     interrupt: false,
     origin,
   };
@@ -1427,6 +1437,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     // route is the whole defect this replaces.
     // The SDK may call canUseTool before the manager attaches the lane record.
     // Keep that request off chat surfaces until the lane has a stable id.
+    const isUnattended = unattendedDenyWindowMs !== undefined;
     let cliAgentId = cliAgentResolver?.();
     if (cliAgentResolver && !cliAgentId) {
       const attachDeadline = Date.now() + 10_000;
@@ -1438,12 +1449,12 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         return hostPermissionDenial(
           toolName,
           signal?.aborted ? 'host-teardown' : 'host-delivery-failed',
+          isUnattended,
         );
       }
     }
     const route = this.classifyPermissionRoute(sessionId, tabId, cliAgentId);
     const isRoutable = route.routable;
-    const isUnattended = unattendedDenyWindowMs !== undefined;
     const denyWindowMs = isUnattended
       ? Math.max(1, unattendedDenyWindowMs)
       : route.denyWindowMs;
@@ -1631,7 +1642,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             this.logger.error('[SdkPermissionHandler] Failed to dismiss expired permission', { error, requestId });
           });
       }
-      const denial = hostPermissionDenial(toolName, response.origin);
+      const denial = hostPermissionDenial(toolName, response.origin, isUnattended);
       return signal?.aborted && response.origin === 'host-teardown'
         ? { ...denial, message: 'Ptah closed the permission request because the tool call was interrupted.' }
         : denial;

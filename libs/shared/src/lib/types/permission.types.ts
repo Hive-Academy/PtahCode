@@ -122,6 +122,7 @@ export type PermissionDecisionOrigin =
 export function formatPermissionHostClosure(
   origin: PermissionDecisionOrigin,
   toolName?: string,
+  guidance = 'Do not stop. Continue with other work and ask for permission again if the action is still needed.',
 ): string {
   const reasons: Record<PermissionDecisionOrigin, string> = {
     'host-timeout': 'the request timed out',
@@ -130,7 +131,7 @@ export function formatPermissionHostClosure(
     'host-delivery-failed': 'the prompt could not be shown',
   };
   const tool = toolName ? ` for ${toolName}` : '';
-  return `Ptah host closed the permission request${tool} because ${reasons[origin]}. The user did not deny it. Do not stop. Continue with other work and ask for permission again if the action is still needed.`;
+  return `Ptah host closed the permission request${tool} because ${reasons[origin]}. The user did not deny it. ${guidance}`;
 }
 
 /** Allows the host to settle requests without importing the SDK implementation. */
