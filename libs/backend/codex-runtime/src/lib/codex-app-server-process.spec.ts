@@ -209,6 +209,23 @@ describe('CodexAppServerProcess', () => {
     expect(spawner.spawnProcess).not.toHaveBeenCalled();
   });
 
+  it('refuses the spawn when shutdown begins while preparing the request', async () => {
+    runtime = new CodexAppServerProcess(
+      spawner,
+      executable,
+      profile,
+      { onNotification, onRequest },
+      logger,
+      (request) => {
+        void runtime.close();
+        return request;
+      },
+    );
+
+    await expect(runtime.start()).rejects.toThrow('Codex initialization failed');
+    expect(spawner.spawnProcess).not.toHaveBeenCalled();
+  });
+
   it.each(['win32', 'linux'] as const)(
     'stops the app server on %s',
     async (platform) => {
@@ -364,9 +381,14 @@ describe('CodexAppServerProcess', () => {
     useWindowsExecutableFixture({ query, kill, now: () => 1000 });
     Object.defineProperty(process, 'platform', { value: 'win32' });
     await start();
-    jest.mocked(killProcessTree).mockImplementationOnce(async () => {
+    let finishTreeKill!: () => void;
+    const treeKilled = new Promise<void>((resolve) => { finishTreeKill = resolve; });
+    jest.mocked(killProcessTree).mockImplementationOnce(() => {
       child.emit('exit', 0, null);
+      return treeKilled;
     });
+    const settled = jest.fn();
+    const exited = runtime.exited.then(settled);
     const closing = runtime.close();
     jest.advanceTimersByTime(1000);
     expect(killProcessTree).toHaveBeenCalledWith(
@@ -376,6 +398,9 @@ describe('CodexAppServerProcess', () => {
     );
     await flush();
     await closing;
+    expect(settled).not.toHaveBeenCalled();
+    finishTreeKill();
+    await exited;
     expect(child.kill).not.toHaveBeenCalled();
     child.emit('exit', 0, null);
     await flush();
@@ -517,6 +542,7 @@ describe('CodexAppServerProcess', () => {
     await flush();
     child.finish();
     await runtime.close();
+    await expect(runtime.exited).rejects.toThrow('Codex orphan descendant settlement failed');
     expect(kill).toHaveBeenCalledWith(51);
     expect(logger.error).toHaveBeenCalledWith(
       'Codex orphan descendant cleanup failed',
@@ -1347,6 +1373,8 @@ describe('CodexAppServerProcess', () => {
 
   it('absorbs late child errors after the close ceiling without retaining handlers', async () => {
     await start();
+    const settled = jest.fn();
+    const exited = runtime.exited.then(settled);
     const closing = runtime.close();
     await jest.advanceTimersByTimeAsync(1000);
     await closing;
@@ -1358,11 +1386,19 @@ describe('CodexAppServerProcess', () => {
       );
     else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(child.listenerCount('error')).toBe(1);
-    expect(child.listenerCount('close')).toBe(0);
+    expect(settled).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith('Codex process settlement failed', {
+      code: 'settlement-timeout',
+      pid: child.pid,
+    });
     expect(child.stdout.listenerCount('data')).toBe(0);
     expect(() =>
       child.emit('error', new Error('late kill secret')),
     ).not.toThrow();
+    child.finish();
+    await exited;
+    expect(child.listenerCount('close')).toBe(0);
+    expect(child.listenerCount('exit')).toBe(0);
     expect(jest.getTimerCount()).toBe(0);
   });
 

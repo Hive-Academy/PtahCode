@@ -10,7 +10,11 @@ import {
 } from './codex-app-server-process';
 import { CodexProtocolError } from './codex-protocol-validator';
 import { CodexMcpConfigError } from './codex-mcp-config';
-import { CodexRuntime, CodexPreTurnConfigRejectedError } from './codex-runtime';
+import {
+  CodexRuntime,
+  CodexPreTurnConfigRejectedError,
+  CodexRuntimeClosedError,
+} from './codex-runtime';
 import { CodexContextStateError } from './codex-context-state-error';
 import {
   codexProfileFingerprint,
@@ -378,6 +382,87 @@ describe('CodexRuntime', () => {
       expect(child.stdout.listenerCount('data')).toBe(0);
       expect(child.stdin.listenerCount('finish')).toBe(0);
     }
+  });
+
+  it('drains a pending executable lookup and fences late opens during shutdown', async () => {
+    const selected = await options.selectionSnapshot.selectForOpen();
+    let finishLookup!: (selection: typeof selected) => void;
+    jest.mocked(options.selectionSnapshot.selectForOpen).mockReturnValueOnce(
+      new Promise((resolve) => { finishLookup = resolve; }),
+    );
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const settled = jest.fn();
+    const closing = runtime.close().then(settled);
+
+    await expect(runtime.open(profile, undefined, undefined, selected))
+      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    expect(settled).not.toHaveBeenCalled();
+    expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+
+    finishLookup(selected);
+    await Promise.all([opening, closing]);
+    expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('closes the registered child when shutdown interrupts initialization', async () => {
+    jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
+      const child = new FakeChild('opening-thread');
+      child.holdMethod = 'initialize';
+      children.push(child);
+      return child;
+    });
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const child = await waitForSpawnedChild();
+    expect(child.frames).toContainEqual(expect.objectContaining({ method: 'initialize' }));
+
+    await Promise.all([runtime.close(), opening]);
+    expect(child.exitCode).toBe(0);
+    expect(children).toHaveLength(1);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('fences a caller-aborted open after executable selection', async () => {
+    const selected = await options.selectionSnapshot.selectForOpen();
+    const controller = new AbortController();
+    jest.mocked(options.selectionSnapshot.selectForOpen).mockImplementationOnce(async () => {
+      controller.abort();
+      return selected;
+    });
+
+    await expect(runtime.open(profile, undefined, undefined, undefined, { signal: controller.signal }))
+      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+    await expect(runtime.open(profile)).resolves.toBeDefined();
+  });
+
+  it('drains executable fallback without spawning the bundle after shutdown', async () => {
+    const { selected: installed } = await options.selectionSnapshot.selectForOpen();
+    const bundled = { ...installed, source: 'bundled' as const };
+    let fallbackStarted!: () => void;
+    const started = new Promise<void>((resolve) => { fallbackStarted = resolve; });
+    let finishFallback!: (selection: typeof bundled) => void;
+    jest.mocked(options.selectionSnapshot.activateFallback).mockImplementationOnce(() => {
+      fallbackStarted();
+      return new Promise((resolve) => { finishFallback = resolve; });
+    });
+    jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
+      const child = new FakeChild('installed-thread');
+      child.failMethod = 'model/list';
+      child.failCode = -32601;
+      children.push(child);
+      return child;
+    });
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    await started;
+    const settled = jest.fn();
+    const closing = runtime.close().then(settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+
+    finishFallback(bundled);
+    await Promise.all([opening, closing]);
+    expect(options.selectionSnapshot.activateFallback).toHaveBeenCalledWith(installed, 'model/list');
+    expect(children).toHaveLength(1);
   });
 
   it('sends a native skill input only for an enabled skill advertised for the thread cwd', async () => {

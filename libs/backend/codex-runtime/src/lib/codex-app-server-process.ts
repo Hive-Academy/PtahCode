@@ -4,14 +4,14 @@ import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
 import { normalizeCodexHomeKey } from './codex-home-path';
 import {
   killProcessTree,
+  WindowsOrphanDescendants,
   type ProcessSpawnRequest,
   type SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
 import {
   childHasExited,
-  cleanupAfterFailedTreeKill,
-  recordRootExit,
-  startOrphanCleanupForRoot,
+  killOrphanDescendant,
+  queryOrphanProcesses,
   type OrphanCleanupOptions,
 } from './codex-orphan-cleanup';
 import type {
@@ -133,6 +133,17 @@ class CodexInboundFrameLimitError extends Error {
 }
 
 export class CodexAppServerProcess {
+  private finishExit!: () => void;
+  private readonly rootExit = new Promise<void>((resolve) => {
+    this.finishExit = resolve;
+  });
+  /** Observed child exit, including completion of any tracked Windows tree cleanup. */
+  readonly exited: Promise<void> = this.rootExit.then(async () => {
+    await this.treeStop;
+    await this.orphanCleanupDone;
+    if (this.settlementFailure) throw this.settlementFailure;
+  });
+
   private executable?: CodexExecutableSource;
   private get selectedExecutable(): CodexExecutableSource {
     if (!this.executable) throw new Error('Codex executable is not selected');
@@ -155,7 +166,10 @@ export class CodexAppServerProcess {
   private closing = false;
   private closed = false;
   private exitObserved = false;
-  private orphanCleanupStarted = false;
+  private treeRootExit?: { at?: number };
+  private treeStop?: Promise<void>;
+  private orphanCleanupDone?: Promise<void>;
+  private settlementFailure?: Error;
   private ready = false;
   private initializeResponseReceived = false;
   private readonly bufferedNotifications: Notification[] = [];
@@ -184,7 +198,10 @@ export class CodexAppServerProcess {
       request: ProcessSpawnRequest,
     ) => ProcessSpawnRequest,
     private readonly orphanCleanup: OrphanCleanupOptions = {},
-  ) {}
+  ) {
+    // Consumers of the legacy close contract may never await the exit receipt.
+    void this.exited.catch(() => undefined);
+  }
 
   start(signal?: AbortSignal): Promise<void> {
     this.startPromise ??= this.initialize(signal);
@@ -242,12 +259,14 @@ export class CodexAppServerProcess {
           CODEX_HOME: this.profile.normalizedHome,
         },
       };
-      this.child = this.spawner.spawnProcess(
-        this.wrapSpawnRequest?.(spawnRequest) ?? spawnRequest,
-      );
-      this.orphanCleanupStarted = false;
+      const request = this.wrapSpawnRequest?.(spawnRequest) ?? spawnRequest;
+      this.assertOpen();
+      if (signal?.aborted) throw new Error('Codex process aborted');
+      this.child = this.spawner.spawnProcess(request);
       this.child.on('close', this.onClose);
       this.child.on('exit', this.onExit);
+      this.child.on('close', this.observeExit);
+      this.child.on('exit', this.observeExit);
       // This capture-free listener outlives cleanup: late child errors must not
       // become uncaught host exceptions after the bounded close has settled.
       this.child.on('error', () => undefined);
@@ -660,6 +679,15 @@ export class CodexAppServerProcess {
     this.finishClose?.();
   };
 
+  private readonly observeExit = (): void => {
+    this.exitObserved = true;
+    if (this.treeRootExit)
+      this.treeRootExit.at = (this.orphanCleanup.now ?? Date.now)();
+    this.child?.off('close', this.observeExit);
+    this.child?.off('exit', this.observeExit);
+    this.finishExit();
+  };
+
   private fail(message: string, cause?: unknown, method?: string): void {
     const first = !this.failure;
     const failedMethod =
@@ -755,31 +783,29 @@ export class CodexAppServerProcess {
     } else {
       this.killTimer = setTimeout(() => {
         this.killTimer = undefined;
-        // Do not let a missing close event retain the runtime indefinitely.
+        // The legacy close deadline bounds shutdown work. The exit receipt
+        // stays attached until the child actually emits exit or close.
         if (!this.closed) {
           const child = this.child;
-          if (
-            child?.pid &&
-            process.platform === 'win32' &&
-            !this.exitObserved &&
-            !childHasExited(child)
-          ) {
-            child.off('exit', this.onExit);
-            this.stopWindowsTree(child.pid);
-          } else if (
-            child &&
-            (process.platform !== 'win32' ||
-              (!this.exitObserved && !childHasExited(child)))
-          ) {
-            try {
-              child?.kill('SIGKILL');
-            } catch (failure: unknown) {
-              const error =
-                failure instanceof Error ? failure : new Error(String(failure));
-              this.failure ??= error;
-              this.logger?.error('Codex process kill failed', error);
+          if (child && !this.exitObserved && !childHasExited(child)) {
+            if (child.pid && process.platform === 'win32') {
+              child.off('exit', this.onExit);
+              this.treeStop = this.stopWindowsTree(child.pid);
+            } else {
+              try {
+                child.kill('SIGKILL');
+              } catch (failure: unknown) {
+                const error =
+                  failure instanceof Error ? failure : new Error(String(failure));
+                this.failure ??= error;
+                this.logger?.error('Codex process kill failed', error);
+              }
             }
           }
+          if (!this.exitObserved) this.logger?.warn('Codex process settlement failed', {
+            code: 'settlement-timeout',
+            ...(child?.pid === undefined ? {} : { pid: child.pid }),
+          });
         }
         this.cleanup();
         this.finishClose?.();
@@ -797,21 +823,23 @@ export class CodexAppServerProcess {
     return this.close();
   }
 
-  private stopWindowsTree(pid: number): void {
-    const rootExit =
-      this.child &&
-      recordRootExit(this.child, this.orphanCleanup.now ?? Date.now);
-    void killProcessTree(pid, 'SIGKILL', (failure: unknown) => {
+  private stopWindowsTree(pid: number): Promise<void> {
+    const rootExit: { at?: number } = {};
+    this.treeRootExit = rootExit;
+    return killProcessTree(pid, 'SIGKILL', (failure: unknown) => {
       const error =
         failure instanceof Error ? failure : new Error(String(failure));
       this.failure ??= error;
+      this.settlementFailure ??= new Error('Codex process tree settlement failed');
       this.logger?.error('Codex process tree kill failed', error);
       const child = this.child;
       if (!child) return;
-      cleanupAfterFailedTreeKill(child, this.exitObserved, () =>
-        this.cleanupOrphans(child, rootExit?.at),
-      );
-      if (this.exitObserved || childHasExited(child)) return;
+      const cleanup = () => this.cleanupOrphans(child, rootExit.at);
+      if (this.exitObserved || childHasExited(child)) {
+        cleanup();
+        return;
+      }
+      void this.rootExit.then(cleanup);
       try {
         child.kill('SIGKILL');
       } catch (killFailure: unknown) {
@@ -828,15 +856,22 @@ export class CodexAppServerProcess {
     child: SpawnedProcessHandle | undefined,
     exitedAt?: number,
   ): void {
-    if (this.orphanCleanupStarted) return;
-    this.orphanCleanupStarted = startOrphanCleanupForRoot(
-      child,
-      this.spawnStartedAt,
-      this.orphanCleanup,
-      (error) =>
-        this.logger?.error('Codex orphan descendant cleanup failed', error),
-      exitedAt,
+    if (this.orphanCleanupDone) return;
+    const pid = child?.pid;
+    const startedAt = this.spawnStartedAt;
+    if (process.platform !== 'win32' || !pid || !Number.isSafeInteger(pid) ||
+        pid <= 0 || startedAt === undefined) return;
+    const report = (error: Error) => {
+      this.settlementFailure ??= new Error('Codex orphan descendant settlement failed');
+      this.logger?.error('Codex orphan descendant cleanup failed', error);
+    };
+    const orphans = new WindowsOrphanDescendants(
+      pid, startedAt, exitedAt ?? (this.orphanCleanup.now ?? Date.now)(),
+      this.orphanCleanup.query ?? queryOrphanProcesses,
+      this.orphanCleanup.kill ?? killOrphanDescendant,
+      report,
     );
+    this.orphanCleanupDone = Promise.resolve().then(() => orphans.stop()).catch(report);
   }
 
   private cleanup(): void {
