@@ -90,7 +90,7 @@ const FAMILY_LOOK = {
         }
         <p class="flex min-w-0 items-center gap-1.5 break-words" [ptahReviewInk]="row.familyLook.toneClass" data-testid="review-lens-family" [attr.data-family]="row.family.variant">
           <lucide-angular [img]="row.familyLook.icon" class="size-3.5 shrink-0" aria-hidden="true" />
-          <span aria-hidden="true">{{ row.family.text }}@if (row.family.variant === 'same') { <span class="text-base-content-muted">· same family</span>}</span>
+          <span class="min-w-0 break-all" aria-hidden="true">{{ row.family.text }}@if (row.family.variant === 'same') { <span class="text-base-content-muted">· same family</span>}</span>
           <span class="sr-only">{{ row.family.srText }}</span>
         </p>
       </div>
