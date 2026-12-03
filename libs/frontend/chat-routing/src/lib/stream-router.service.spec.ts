@@ -237,9 +237,7 @@ function makePermissionHandlerMock() {
       cancelled.push({ promptId, exceptTabId });
       targets.delete(promptId);
     }),
-    // Defensive guard auto-deny path. Mirrors the real
-    // PermissionHandlerService.handlePermissionResponse contract: the
-    // router calls this when a prompt resolves to a surface-only conversation.
+    closeUnroutablePrompt: jest.fn((id: string) => targets.delete(id)),
     handlePermissionResponse: jest.fn(
       (response: { id: string; decision: string; reason?: string }) => {
         responses.push({ ...response });
@@ -1887,7 +1885,7 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
       warnSpy.mockRestore();
     });
 
-    it('auto-denies via handlePermissionResponse so the SDK is unblocked', () => {
+    it('closes the unroutable prompt through the host', () => {
       const probe = makeSurfaceProbe();
       router.onSurfaceCreated(probe.surfaceId, SESSION_A);
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
@@ -1896,11 +1894,8 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
         makePermissionRequest({ id: 'perm-guard-2' }),
       );
 
-      expect(permissionHandler.handlePermissionResponse).toHaveBeenCalledWith({
-        id: 'perm-guard-2',
-        decision: 'deny',
-        reason: expect.stringContaining('auto-deny'),
-      });
+      expect(permissionHandler.closeUnroutablePrompt).toHaveBeenCalledWith('perm-guard-2');
+      expect(permissionHandler.handlePermissionResponse).not.toHaveBeenCalled();
       warnSpy.mockRestore();
     });
 
@@ -1936,6 +1931,7 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
       // Tab path wins — guard does not fire. Tab is the prompt target.
       expect(targets).toEqual([tab]);
       expect(warnSpy).not.toHaveBeenCalled();
+      expect(permissionHandler.closeUnroutablePrompt).not.toHaveBeenCalled();
       expect(permissionHandler.handlePermissionResponse).not.toHaveBeenCalled();
       warnSpy.mockRestore();
     });
@@ -1955,6 +1951,7 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
 
       expect(targets).toEqual([]);
       expect(warnSpy).not.toHaveBeenCalled();
+      expect(permissionHandler.closeUnroutablePrompt).not.toHaveBeenCalled();
       expect(permissionHandler.handlePermissionResponse).not.toHaveBeenCalled();
       warnSpy.mockRestore();
     });
@@ -2015,6 +2012,7 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
         'perm-interactive-1',
         [probe.surfaceId],
       );
+      expect(permissionHandler.closeUnroutablePrompt).not.toHaveBeenCalled();
       expect(permissionHandler.handlePermissionResponse).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalledWith(
         'prompt.received.no-tab-surface-only',
@@ -2153,7 +2151,7 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
       );
     });
 
-    it('non-interactive surface keeps auto-deny behavior unchanged', () => {
+    it('closes the prompt for a non-interactive surface', () => {
       const probe = makeSurfaceProbe();
       router.onSurfaceCreated(probe.surfaceId, SESSION_A);
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
@@ -2163,11 +2161,8 @@ describe('StreamRouter (TASK_2026_107 Phase 2 — surface routing)', () => {
       );
 
       expect(permissionHandler.attachPromptTargets).not.toHaveBeenCalled();
-      expect(permissionHandler.handlePermissionResponse).toHaveBeenCalledWith({
-        id: 'perm-noninteractive-1',
-        decision: 'deny',
-        reason: expect.stringContaining('auto-deny'),
-      });
+      expect(permissionHandler.closeUnroutablePrompt).toHaveBeenCalledWith('perm-noninteractive-1');
+      expect(permissionHandler.handlePermissionResponse).not.toHaveBeenCalled();
       warnSpy.mockRestore();
     });
 

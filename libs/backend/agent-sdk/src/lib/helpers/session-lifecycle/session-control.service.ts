@@ -33,7 +33,7 @@ import type {
   SessionRecord,
   SessionRegistry,
 } from './session-registry.service';
-import { recordAbortSafely } from './false-cancellation-guard';
+import { recordAbortSafely, type AbortDiagnostic } from './false-cancellation-guard';
 import {
   PERMISSION_MODE_MAP,
   LEVEL_FROM_SDK_MODE,
@@ -140,9 +140,12 @@ export class SessionControl {
     const stopHold = cause === 'user-stop' ? watchdog : undefined;
     stopHold?.hold();
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    // The unqualified interrupt is used by the UI's stop-intent follow-up.
+    const operation = recordAbortSafely(this.logger, () =>
+      this.registry.recordAbort(rec, 'control.interrupt-current-turn', cause ?? 'human-steer'),
+    );
     try {
       let timedOut = false;
-      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.interrupt-current-turn'));
       await Promise.race([
         rec.query.interrupt(),
         new Promise<void>((resolve) =>
@@ -152,6 +155,7 @@ export class SessionControl {
           }, 3000),
         ),
       ]);
+      this.registry.falseCancellation.recordInterruptOutcome(operation, timedOut ? 'timeout' : 'acknowledged');
       // An interrupted turn may never emit the `result` that normally releases
       // the pump's turn claim. Release it here or the session's next follow-up
       // is held forever (TASK_2026_294).
@@ -163,7 +167,7 @@ export class SessionControl {
           this.adapterEvents?.clearStopCause(rec.tabId);
         // No turn identifier exists on SDK hooks. Retire this query rather than
         // allowing late A hooks to acquire operation ownership during turn B.
-        this.retireInterruptedRecord(rec);
+        this.retireInterruptedRecord(rec, operation);
       } else if (
         this.registry.find(sessionId as string) === rec &&
         wasTurnInFlight &&
@@ -210,7 +214,8 @@ export class SessionControl {
       }
       if (this.registry.find(rec.tabId) === rec && !rec.ending)
         this.adapterEvents?.clearStopCause(rec.tabId);
-      this.retireInterruptedRecord(rec);
+      this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
+      this.retireInterruptedRecord(rec, operation);
       this.logger.warn(
         `[SessionLifecycle] Turn interrupt failed for session ${sessionId}`,
         err instanceof Error ? err : new Error(String(err)),
@@ -245,14 +250,17 @@ export class SessionControl {
         this.adapterEvents?.clearStopCause(rec.tabId, owned);
     };
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    const operation = recordAbortSafely(this.logger, () =>
+      this.registry.recordAbort(rec, 'control.interrupt-for-queued-follow-up', 'send-now'),
+    );
     try {
-      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.interrupt-for-queued-follow-up'));
       const completed = await Promise.race([
         rec.query.interrupt().then(() => true),
         new Promise<false>((resolve) => {
           timeout = setTimeout(() => resolve(false), 3000);
         }),
       ]);
+      this.registry.falseCancellation.recordInterruptOutcome(operation, completed ? 'acknowledged' : 'timeout');
       if (!completed) {
         clearCauseIfCurrent();
         this.logger.warn(
@@ -269,6 +277,7 @@ export class SessionControl {
     } catch (error: unknown) {
       // degradation-audit: optional-capability - the queued item remains held
       // and the caller reports a recoverable interrupt failure.
+      this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
       clearCauseIfCurrent();
       this.logger.warn(
         `[SessionLifecycle] Follow-up interrupt failed for ${sessionId}`,
@@ -281,7 +290,7 @@ export class SessionControl {
   }
 
   /** Retire captured ownership without paying a second interrupt wait. */
-  private retireInterruptedRecord(rec: SessionRecord): void {
+  private retireInterruptedRecord(rec: SessionRecord, operation?: AbortDiagnostic): void {
     const current = this.registry.find(rec.tabId) === rec;
     const id = rec.realSessionId ?? rec.tabId;
     const attempt = (operation: () => void): void => {
@@ -296,7 +305,9 @@ export class SessionControl {
     };
     // Shared registries are session-keyed: never clean up a replacement's
     // permissions or children. Its predecessor's controller is still ours.
-    recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.retire-interrupted-record'));
+    recordAbortSafely(this.logger, () =>
+      this.registry.recordAbort(rec, 'control.retire-interrupted-record', 'internal-abort', operation),
+    );
     if (current) {
       attempt(() =>
         this.permissionHandler.cleanupPendingPermissions(rec.tabId),
@@ -423,6 +434,7 @@ export class SessionControl {
      * question.
      */
     let deregistered = false;
+    let operation: AbortDiagnostic | undefined;
     const deregister = (): void => {
       if (deregistered) return;
       deregistered = true;
@@ -430,7 +442,9 @@ export class SessionControl {
       // revokes this record's own token, so revoke the whole tab only while
       // this record still owns it.
       const ownsTab = this.registry.find(rec.tabId) === rec;
-      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.deregister'));
+      recordAbortSafely(this.logger, () =>
+        this.registry.recordAbort(rec, 'control.deregister', cause, operation),
+      );
       rec.abortController.abort();
       this.registry.remove(rec);
       if (!preserveTurnStopCause && ownsTab) {
@@ -448,13 +462,15 @@ export class SessionControl {
       this.permissionHandler.cleanupPendingPermissions(rec.tabId);
       this.subagentRegistry.beginSessionTeardown(registrySessionId);
       try {
-        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.end-record'));
         this.subagentRegistry.markAllInterrupted(registrySessionId);
 
         this.logger.info(
           `[SessionLifecycle] Marked running subagents as interrupted for session: ${sessionId}`,
         );
         if (rec.query && !rec.abortController.signal.aborted) {
+          operation = recordAbortSafely(this.logger, () =>
+            this.registry.recordAbort(rec, 'control.end-record', cause),
+          );
           try {
             let timedOut = false;
             await Promise.race([
@@ -466,12 +482,14 @@ export class SessionControl {
                 }, 5000),
               ),
             ]);
+            this.registry.falseCancellation.recordInterruptOutcome(operation, timedOut ? 'timeout' : 'acknowledged');
             this.logger.info(
               `[SessionLifecycle] Interrupt ${
                 timedOut ? 'timed out (5s)' : 'completed'
               } for session: ${sessionId}`,
             );
           } catch (err) {
+            this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
             this.logger.warn(
               `[SessionLifecycle] Interrupt failed for session ${sessionId}`,
               err instanceof Error ? err : new Error(String(err)),
@@ -545,6 +563,7 @@ export class SessionControl {
     const interruptPromises: Promise<void>[] = [];
     const teardownIds: string[] = [];
     const claimedRecords: SessionRecord[] = [];
+    const operations = new Map<SessionRecord, AbortDiagnostic>();
 
     try {
       for (const rec of records) {
@@ -559,7 +578,6 @@ export class SessionControl {
         const registryId = rec.realSessionId ?? rec.tabId;
         this.subagentRegistry.beginSessionTeardown(registryId);
         teardownIds.push(registryId);
-        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.dispose-interrupt'));
         this.subagentRegistry.markAllInterrupted(registryId);
         const root = rec.config.projectPath ?? '';
         if (root) {
@@ -581,14 +599,18 @@ export class SessionControl {
         }
 
         if (rec.query && !rec.abortController.signal.aborted) {
+          const operation = recordAbortSafely(this.logger, () =>
+            this.registry.recordAbort(rec, 'control.dispose-interrupt', cause),
+          );
+          if (operation) operations.set(rec, operation);
           interruptPromises.push(
             Promise.race([
-              // SDK 0.3.278 gave `interrupt()` a return value. Teardown only
-              // needs to know that it settled, so the value is discarded here
-              // to keep the race a `Promise<void>`.
-              rec.query.interrupt().then(() => undefined),
-              new Promise<void>((resolve) => setTimeout(resolve, 5000)),
-            ]).catch((err) => {
+              rec.query.interrupt().then(() => 'acknowledged' as const),
+              new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 5000)),
+            ]).then((outcome) => {
+              this.registry.falseCancellation.recordInterruptOutcome(operation, outcome);
+            }).catch((err) => {
+              this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
               this.logger.warn(
                 `[SessionLifecycle] Failed to interrupt session ${rec.tabId}`,
                 err instanceof Error ? err : new Error(String(err)),
@@ -599,7 +621,9 @@ export class SessionControl {
       }
       await Promise.allSettled(interruptPromises);
       for (const rec of records) {
-        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.dispose-abort'));
+        recordAbortSafely(this.logger, () =>
+          this.registry.recordAbort(rec, 'control.dispose-abort', cause, operations.get(rec)),
+        );
         rec.abortController.abort();
       }
       // A build() that resumed during the wait can issue a token after the
@@ -615,7 +639,9 @@ export class SessionControl {
       // the interrupt wait still owns its own registry entries.
       for (const rec of claimedRecords) {
         if (!rec.abortController.signal.aborted) {
-          recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.dispose-finally'));
+          recordAbortSafely(this.logger, () =>
+            this.registry.recordAbort(rec, 'control.dispose-finally', cause, operations.get(rec)),
+          );
           rec.abortController.abort();
         }
         this.registry.remove(rec);

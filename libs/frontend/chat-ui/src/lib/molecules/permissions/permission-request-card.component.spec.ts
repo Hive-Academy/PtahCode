@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { WallClockService } from '@ptah-extension/core';
-import type { PermissionRequest } from '@ptah-extension/shared';
+import { VSCodeService, WallClockService } from '@ptah-extension/core';
+import { MESSAGE_TYPES, type PermissionRequest } from '@ptah-extension/shared';
 import { PermissionRequestCardComponent } from './permission-request-card.component';
 
 describe(PermissionRequestCardComponent.name, () => {
@@ -10,6 +10,7 @@ describe(PermissionRequestCardComponent.name, () => {
   let acquire: jest.SpyInstance;
   let clockIntervals: Array<ReturnType<typeof setInterval>>;
   let clearIntervalSpy: jest.SpyInstance;
+  const postMessage = jest.fn();
 
   const request = (timeoutAt: number, id = 'permission-1'): PermissionRequest => ({
     id,
@@ -42,7 +43,11 @@ describe(PermissionRequestCardComponent.name, () => {
     jest.useFakeTimers({
       doNotFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
     }).setSystemTime(1_000);
-    await TestBed.configureTestingModule({ imports: [PermissionRequestCardComponent] }).compileComponents();
+    postMessage.mockClear();
+    await TestBed.configureTestingModule({
+      imports: [PermissionRequestCardComponent],
+      providers: [{ provide: VSCodeService, useValue: { postMessage } }],
+    }).compileComponents();
     clock = TestBed.inject(WallClockService);
     releases = [];
     clockIntervals = [];
@@ -80,7 +85,7 @@ describe(PermissionRequestCardComponent.name, () => {
     expect(fixture.nativeElement.querySelector('[aria-label="Always allow this tool in this session"]')).toBeNull();
   });
 
-  it('denies exactly once at the deadline and releases the shared clock', () => {
+  it('requests expiry exactly once at the deadline and releases the shared clock', () => {
     const responded = render(request(3_000));
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(clockIntervals).toHaveLength(1);
@@ -89,34 +94,36 @@ describe(PermissionRequestCardComponent.name, () => {
     TestBed.tick();
     fixture.detectChanges();
 
-    expect(responded).toHaveBeenCalledTimes(1);
-    expect(responded).toHaveBeenCalledWith({
-      id: 'permission-1',
-      decision: 'deny',
-      reason: 'Request timeout',
+    expect(responded).not.toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledWith({
+      type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+      payload: { id: 'permission-1', kind: 'expired' },
     });
     expect(releases[0]).toHaveBeenCalledTimes(1);
     expect(clearIntervalSpy).toHaveBeenCalledWith(clockIntervals[0]);
     jest.advanceTimersByTime(5_000);
     TestBed.tick();
-    expect(responded).toHaveBeenCalledTimes(1);
+    expect(responded).not.toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledTimes(1);
   });
 
-  it('denies once when mounted after the deadline with a stale clock value', () => {
+  it('requests expiry once when mounted after the deadline with a stale clock value', () => {
     jest.setSystemTime(5_000);
     const responded = render(request(3_000));
 
     expect(acquire).toHaveBeenCalledTimes(1);
-    expect(responded).toHaveBeenCalledTimes(1);
-    expect(responded).toHaveBeenCalledWith({
-      id: 'permission-1',
-      decision: 'deny',
-      reason: 'Request timeout',
+    expect(responded).not.toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledWith({
+      type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+      payload: { id: 'permission-1', kind: 'expired' },
     });
     expect(releases[0]).toHaveBeenCalledTimes(1);
     expect(clearIntervalSpy).toHaveBeenCalledWith(clockIntervals[0]);
     TestBed.tick();
-    expect(responded).toHaveBeenCalledTimes(1);
+    expect(responded).not.toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledTimes(1);
   });
 
   it('does not acquire or auto-deny for an unlimited request', () => {
@@ -125,6 +132,7 @@ describe(PermissionRequestCardComponent.name, () => {
     expect(acquire).not.toHaveBeenCalled();
     expect(responded).not.toHaveBeenCalled();
     expect(clockIntervals).toHaveLength(0);
+    expect(postMessage).not.toHaveBeenCalled();
     expect(fixture.nativeElement.textContent).toContain('No timeout');
   });
 

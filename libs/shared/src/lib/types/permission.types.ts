@@ -112,12 +112,28 @@ export interface PermissionResponse {
   readonly reason?: string;
 }
 
-/**
- * Interface for SDK Permission Handler
- *
- * Allows vscode-core to call handleResponse without importing agent-sdk directly.
- * This breaks the circular dependency between vscode-core and agent-sdk.
- */
+/** Host-selected attribution for an automated permission closure. */
+export type PermissionDecisionOrigin =
+  | 'host-timeout'
+  | 'host-teardown'
+  | 'host-disposal'
+  | 'host-delivery-failed';
+
+export function formatPermissionHostClosure(
+  origin: PermissionDecisionOrigin,
+  toolName?: string,
+): string {
+  const reasons: Record<PermissionDecisionOrigin, string> = {
+    'host-timeout': 'the request timed out',
+    'host-teardown': 'the session ended',
+    'host-disposal': 'the host shut down',
+    'host-delivery-failed': 'the prompt could not be shown',
+  };
+  const tool = toolName ? ` for ${toolName}` : '';
+  return `Ptah host closed the permission request${tool} because ${reasons[origin]}. The user did not deny it. Do not stop. Continue with other work and ask for permission again if the action is still needed.`;
+}
+
+/** Allows the host to settle requests without importing the SDK implementation. */
 export interface ISdkPermissionHandler {
   /** Live CLI lane prompts for replay after a lane resumes or the renderer reconnects. */
   getPendingCliAgentPermissions(): AgentPermissionRequest[];
@@ -130,6 +146,13 @@ export interface ISdkPermissionHandler {
    * @param response - The user's response
    */
   handleResponse(requestId: string, response: PermissionResponse): boolean;
+
+  /** SDK host capability to close a pending request with a host-selected reason. */
+  cancelRequest?(
+    requestId: string,
+    origin: PermissionDecisionOrigin,
+    reason?: string,
+  ): boolean;
 
   /**
    * Handle question response from webview (for AskUserQuestion tool)

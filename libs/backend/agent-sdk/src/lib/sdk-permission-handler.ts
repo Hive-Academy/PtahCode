@@ -23,7 +23,6 @@ import {
   type PermissionLevel,
   type AskUserQuestionRequest,
   attentionRequestKey,
-  formatUnattachedLaneIdentity,
   formatBudgetCeilingDeny,
 } from '@ptah-extension/shared';
 import {
@@ -129,6 +128,15 @@ const GENERIC_PAUSED_DENY =
 type InternalPermissionResponse = PermissionResponse & {
   readonly origin?: PermissionDecisionOrigin;
 };
+
+function hostPermissionDenial(toolName: string, origin: PermissionDecisionOrigin) {
+  return {
+    behavior: 'deny' as const,
+    message: buildHostPermissionDenyMessage(toolName, origin),
+    interrupt: false,
+    origin,
+  };
+}
 
 interface PendingRequest {
   resolve: (response: InternalPermissionResponse) => void;
@@ -513,17 +521,16 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     );
   }
 
-  private sendPermissionRequest(
+  private async sendPermissionRequest(
     payload: PermissionRequest,
     cliAgentId?: string,
-  ): void {
+  ): Promise<void> {
     this.attentionGenerations.set(payload.id, {
       kind: cliAgentId ? 'lane-permission' : 'permission',
       timestamp: payload.timestamp,
     });
     if (cliAgentId) {
-      this.sendCliAgentPermissionRequest(payload, cliAgentId);
-      return;
+      return this.sendCliAgentPermissionRequest(payload, cliAgentId);
     }
 
     this.logger.info(`[SdkPermissionHandler] Permission event emitter called`, {
@@ -533,55 +540,27 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       payloadAgentToolCallId: payload.agentToolCallId,
     });
 
-    this.webviewManager
-      .sendMessage('ptah.main', MESSAGE_TYPES.PERMISSION_REQUEST, payload)
-      .then((delivered) => {
-        if (delivered) {
-          this.logger.info(
-            `[SdkPermissionHandler] Permission event sent to webview`,
-            { requestId: payload.id, sessionId: payload.sessionId },
-          );
-        } else {
-          this.logger.warn(
-            `[SdkPermissionHandler] Permission event NOT delivered — webview "ptah.main" not found. ` +
-              `Denying to prevent permanent hang.`,
-            {
-              requestId: payload.id,
-              toolName: payload.toolName,
-              sessionId: payload.sessionId,
-            },
-          );
-          const pending = this.pendingRequests.get(payload.id);
-          if (pending) {
-            this.pendingRequests.delete(payload.id);
-            this.pendingRequestContext.delete(payload.id);
-            pending.resolve({
-              id: payload.id,
-              decision: 'deny',
-              reason:
-                'Permission request could not be delivered to UI (webview not available)',
-              origin: 'host-delivery-failed',
-            });
-          }
-        }
-      })
-      .catch((error) => {
-        this.logger.error(
-          `[SdkPermissionHandler] Failed to send permission event`,
-          { error },
-        );
-        const pending = this.pendingRequests.get(payload.id);
-        if (pending) {
-          this.pendingRequests.delete(payload.id);
-          this.pendingRequestContext.delete(payload.id);
-          pending.resolve({
-            id: payload.id,
-            decision: 'deny',
-            reason: 'Failed to send permission request to UI',
-            origin: 'host-delivery-failed',
-          });
-        }
-      });
+    const delivered = await this.webviewManager.sendMessage(
+      'ptah.main',
+      MESSAGE_TYPES.PERMISSION_REQUEST,
+      payload,
+    );
+    if (delivered) {
+      this.logger.info(
+        '[SdkPermissionHandler] Permission event sent to webview',
+        { requestId: payload.id, sessionId: payload.sessionId },
+      );
+      return;
+    }
+    this.logger.warn(
+      '[SdkPermissionHandler] Permission event not delivered to webview',
+      { requestId: payload.id, toolName: payload.toolName, sessionId: payload.sessionId },
+    );
+    this.cancelRequest(
+      payload.id,
+      'host-delivery-failed',
+      'Permission request could not be delivered to UI (webview not available)',
+    );
   }
 
   private resolveHostAttention(requestId: string): void {
@@ -614,18 +593,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       !Number.isFinite(Date.parse(owner.startedAt)) ||
       owner.status !== 'running'
     ) {
-      queueMicrotask(() => {
-        const pending = this.pendingRequests.get(payload.id);
-        if (!pending) return;
-        this.pendingRequests.delete(payload.id);
-        this.pendingRequestContext.delete(payload.id);
-        pending.resolve({
-          id: payload.id,
-          decision: 'deny',
-          reason: 'Permission lane owner unavailable',
-          origin: 'host-teardown',
-        });
-      });
+      this.cancelRequest(payload.id, 'host-delivery-failed', 'Permission lane owner unavailable');
       return;
     }
     let toolArgs: string;
@@ -649,54 +617,27 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     };
     this.pendingCliAgentPermissions.set(payload.id, agentPermissionRequest);
 
-    this.webviewManager
-      .sendMessage(
-        'ptah.main',
-        MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
-        agentPermissionRequest,
-      )
-      .then((delivered) => {
-        if (delivered) {
-          this.logger.info(
-            `[SdkPermissionHandler] CLI agent permission sent to agent monitor panel`,
-            { requestId: payload.id, agentId, toolName: payload.toolName },
-          );
-        } else {
-          this.logger.warn(
-            `[SdkPermissionHandler] CLI agent permission NOT delivered — denying to prevent permanent hang`,
-            { requestId: payload.id, agentId, toolName: payload.toolName },
-          );
-          const pending = this.pendingRequests.get(payload.id);
-          if (pending) {
-            this.pendingRequests.delete(payload.id);
-            this.pendingRequestContext.delete(payload.id);
-            pending.resolve({
-              id: payload.id,
-              decision: 'deny',
-              reason:
-                'Permission request could not be delivered to UI (webview not available)',
-              origin: 'host-delivery-failed',
-            });
-          }
-        }
-      })
-      .catch((error) => {
-        this.logger.error(
-          '[SdkPermissionHandler] Failed to send CLI agent permission',
-          { error, requestId: payload.id, agentId },
-        );
-        const pending = this.pendingRequests.get(payload.id);
-        if (pending) {
-          this.pendingRequests.delete(payload.id);
-          this.pendingRequestContext.delete(payload.id);
-          pending.resolve({
-            id: payload.id,
-            decision: 'deny',
-            reason: 'Failed to send permission request to UI',
-            origin: 'host-delivery-failed',
-          });
-        }
-      });
+    const delivered = await this.webviewManager.sendMessage(
+      'ptah.main',
+      MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      agentPermissionRequest,
+    );
+    if (delivered) {
+      this.logger.info(
+        '[SdkPermissionHandler] CLI agent permission sent to agent monitor panel',
+        { requestId: payload.id, agentId, toolName: payload.toolName },
+      );
+      return;
+    }
+    this.logger.warn(
+      '[SdkPermissionHandler] CLI agent permission not delivered to agent monitor panel',
+      { requestId: payload.id, agentId, toolName: payload.toolName },
+    );
+    this.cancelRequest(
+      payload.id,
+      'host-delivery-failed',
+      'Permission request could not be delivered to UI (webview not available)',
+    );
   }
 
   /** A chat tab remains stable when the SDK assigns a new session ID per query. */
@@ -1494,13 +1435,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         cliAgentId = cliAgentResolver();
       }
       if (!cliAgentId) {
-        // Ptah could not attribute the request: not a person's decision, so no
-        // `interrupt` (it would make the SDK tell the model to stop and wait).
-        return {
-          behavior: 'deny',
-          message: formatUnattachedLaneIdentity(toolName),
-          interrupt: false,
-        };
+        return hostPermissionDenial(
+          toolName,
+          signal?.aborted ? 'host-teardown' : 'host-delivery-failed',
+        );
       }
     }
     const route = this.classifyPermissionRoute(sessionId, tabId, cliAgentId);
@@ -1575,18 +1513,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (isUnattended) {
       this.unattendedRequestIds.add(requestId);
     }
-    let response: InternalPermissionResponse | null;
+    let response: InternalPermissionResponse;
     try {
-      this.sendPermissionRequest(request, cliAgentId);
-
-      this.logger.info(`[SdkPermissionHandler] Permission request emitted`, {
-        requestId,
-        toolName,
-        toolUseId,
-        emitLatency: Date.now() - startTime,
-      });
-
-      response = await this.awaitResponse(
+      // In-process hosts can settle the request while publishing it.
+      const answer = this.awaitResponse(
         requestId,
         signal,
         sessionId,
@@ -1594,6 +1524,23 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         denyWindowMs,
         !cliAgentId,
       );
+      if (this.pendingRequests.has(requestId)) {
+        void this.sendPermissionRequest(request, cliAgentId).catch((error: unknown) => {
+          this.logger.error(
+            '[SdkPermissionHandler] Failed to send permission request',
+            { error, requestId, agentId: cliAgentId },
+          );
+          this.cancelRequest(requestId, 'host-delivery-failed', 'Failed to send permission request to UI');
+        });
+
+        this.logger.info(`[SdkPermissionHandler] Permission request emitted`, {
+          requestId,
+          toolName,
+          toolUseId,
+          emitLatency: Date.now() - startTime,
+        });
+      }
+      response = await answer;
     } finally {
       this.unattendedRequestIds.delete(requestId);
       this.pendingCliAgentPermissions.delete(requestId);
@@ -1606,18 +1553,17 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       toolUseID: toolUseId,
       toolName,
       route:
-        response?.decision === 'allow' || response?.decision === 'always_allow'
+        response.decision === 'allow' || response.decision === 'always_allow'
           ? 'prompt'
           : 'deny',
-      decisionSource:
-        response?.origin ?? (response ? 'user-response' : 'aborted'),
-      interrupt: response?.decision === 'deny' && !response.origin,
+      decisionSource: response.origin ?? 'user-response',
+      interrupt: response.decision === 'deny' && !response.origin,
       recentSubagentBudgetStop:
         sessionId !== undefined &&
         Date.now() - (this.recentBudgetStops.get(sessionId as string) ?? 0) <
           60_000,
       totalLatency: Date.now() - startTime,
-      decision: response?.decision ?? 'aborted',
+      decision: response.decision,
     });
 
     this.emitLifecycle({
@@ -1625,9 +1571,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       requestId,
       routingHint,
       toolName,
-      outcome: !response
-        ? 'aborted'
-        : response.decision === 'allow' || response.decision === 'always_allow'
+      outcome:
+        response.decision === 'allow' || response.decision === 'always_allow'
           ? 'allowed'
           : response.origin === 'host-timeout'
             ? 'timed-out'
@@ -1635,18 +1580,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
               ? 'aborted'
               : 'denied',
     });
-
-    if (!response) {
-      this.logger.warn(
-        `[SdkPermissionHandler] Permission request ${requestId} aborted`,
-        { decision: 'aborted', interrupt: false },
-      );
-      return {
-        behavior: 'deny' as const,
-        message: buildHostPermissionDenyMessage(toolName, 'host-teardown'),
-        interrupt: false,
-      };
-    }
 
     const isApproved =
       response.decision === 'allow' || response.decision === 'always_allow';
@@ -1667,7 +1600,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         `[SdkPermissionHandler] Permission request ${requestId} denied with message for tool ${toolName}`,
         {
           decision: 'deny_with_message',
-          reason: userReason,
+          reasonLength: response.reason?.length ?? 0,
           interrupt: false,
         },
       );
@@ -1678,34 +1611,37 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
     }
 
-    // A host-resolved request (timeout, teardown, disposal) is NOT a user
-    // decision. `interrupt: true` is what makes the CLI substitute its canned
-    // "The user doesn't want to take this action right now. STOP what you are
-    // doing..." string, which launders a Ptah action into a deliberate refusal.
-    // `deny_with_message` above proves `interrupt: false` plus a rich message is
-    // the path whose text actually reaches the model. See TASK_2026_247.
     if (response.origin) {
       this.logger.warn(
         `[SdkPermissionHandler] Permission request ${requestId} closed by the host (${response.origin}) for tool ${toolName}`,
         {
           decision: 'deny',
           origin: response.origin,
-          reason: response.reason || 'Session aborted',
+          reasonLength: response.reason?.length ?? 0,
           interrupt: false,
         },
       );
-      return {
-        behavior: 'deny' as const,
-        message: buildHostPermissionDenyMessage(toolName, response.origin),
-        interrupt: false,
-      };
+      if (response.origin === 'host-timeout' && !cliAgentId) {
+        this.webviewManager
+          .sendMessage('ptah.main', MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED, {
+            id: requestId,
+            toolName,
+          })
+          .catch((error) => {
+            this.logger.error('[SdkPermissionHandler] Failed to dismiss expired permission', { error, requestId });
+          });
+      }
+      const denial = hostPermissionDenial(toolName, response.origin);
+      return signal?.aborted && response.origin === 'host-teardown'
+        ? { ...denial, message: 'Ptah closed the permission request because the tool call was interrupted.' }
+        : denial;
     }
 
     this.logger.info(
       `[SdkPermissionHandler] Permission request ${requestId} hard denied for tool ${toolName}`,
       {
         decision: 'deny',
-        reason: response.reason || 'No reason provided',
+        reasonLength: response.reason?.length ?? 0,
         interrupt: true,
       },
     );
@@ -1720,7 +1656,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     const pending = this.pendingRequests.get(requestId);
     if (!pending) {
       this.logger.warn(
-        `[SdkPermissionHandler] Received response for unknown request: ${requestId}`,
+        '[SdkPermissionHandler] Dropped late or unknown permission response',
+        { requestId },
       );
       return false;
     }
@@ -1820,8 +1757,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     this.pendingRequestContext.delete(requestId);
 
     this.pendingRequests.delete(requestId);
-    // The payload comes from the webview: it must not be able to claim a host
-    // origin, so any `origin` it carries is dropped before the waiter sees it.
+    // Host attribution enters through cancelRequest.
     pending.resolve({ ...effective, origin: undefined });
 
     const isApproved =
@@ -1841,6 +1777,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           (this.recentBudgetStops.get(pending.sessionId as string) ?? 0) <
           60_000,
     });
+    return true;
+  }
+
+  cancelRequest(
+    requestId: string,
+    origin: PermissionDecisionOrigin,
+    reason?: string,
+  ): boolean {
+    const pending = this.pendingRequests.get(requestId);
+    if (!pending) return false;
+
+    this.pendingRequestContext.delete(requestId);
+    this.pendingRequests.delete(requestId);
+    pending.resolve({ id: requestId, decision: 'deny', origin, reason });
     return true;
   }
 
@@ -1866,13 +1816,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     tabId?: TabId,
     timeoutMs?: number,
     blocksTurn = true,
-  ): Promise<InternalPermissionResponse | null> {
-    return new Promise<InternalPermissionResponse | null>((resolve) => {
+  ): Promise<InternalPermissionResponse> {
+    return new Promise<InternalPermissionResponse>((resolve) => {
       if (signal?.aborted) {
         this.resolveHostAttention(requestId);
         this.pendingRequests.delete(requestId);
         this.pendingRequestContext.delete(requestId);
-        resolve(null);
+        resolve({ id: requestId, decision: 'deny', origin: 'host-teardown' });
         return;
       }
 
@@ -1885,15 +1835,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
 
       const onAbort = () => {
-        clearTimer();
-        this.resolveHostAttention(requestId);
-        this.pendingRequests.delete(requestId);
-        this.pendingRequestContext.delete(requestId);
-        resolve(null);
+        this.cancelRequest(requestId, 'host-teardown', 'Permission signal aborted');
       };
       signal?.addEventListener('abort', onAbort, { once: true });
 
-      this.pendingRequests.set(requestId, {
+      const pending: PendingRequest = {
         resolve: (response) => {
           clearTimer();
           signal?.removeEventListener('abort', onAbort);
@@ -1903,7 +1849,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         sessionId,
         tabId,
         blocksTurn,
-      });
+      };
 
       // Every route except a live webview surface supplies a positive window —
       // deny after it so a prompt that was never rendered, or never answered,
@@ -1912,25 +1858,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // cancels it (no late deny, no leak).
       if (timeoutMs !== undefined && timeoutMs > 0) {
         timeoutHandle = setTimeout(() => {
-          const pending = this.pendingRequests.get(requestId);
-          if (!pending) {
-            return;
-          }
           const context = this.pendingRequestContext.get(requestId);
-          this.pendingRequests.delete(requestId);
-          this.pendingRequestContext.delete(requestId);
           this.logger.warn(
-            `[SdkPermissionHandler] Permission request timed out — denying`,
+            `[SdkPermissionHandler] Permission request timed out - denying`,
             { requestId, toolName: context?.toolName, timeoutMs },
           );
-          pending.resolve({
-            id: requestId,
-            decision: 'deny',
-            origin: 'host-timeout',
-            reason: `Permission request timed out after ${timeoutMs}ms with no answer from the UI — denying to prevent a permanent hang.`,
-          });
+          this.cancelRequest(requestId, 'host-timeout');
         }, timeoutMs);
       }
+      this.pendingRequests.set(requestId, pending);
     });
   }
 
@@ -1939,17 +1875,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       `[SdkPermissionHandler] Disposing ${this.pendingRequests.size} pending permission requests, ${this.askUserQuestion.pendingCount} pending question requests, and ${this.ruleStore.size} permission rules`,
     );
 
-    for (const [requestId, pending] of this.pendingRequests.entries()) {
-      pending.resolve({
-        id: requestId,
-        decision: 'deny',
-        reason: 'Host disposed',
-        origin: 'host-disposal',
-      });
+    for (const requestId of this.pendingRequests.keys()) {
+      this.cancelRequest(requestId, 'host-disposal');
     }
-    this.pendingRequests.clear();
-
-    this.pendingRequestContext.clear();
 
     this.askUserQuestion.disposeAll();
 
@@ -1982,14 +1910,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (sessionId) {
       for (const [requestId, pending] of this.pendingRequests.entries()) {
         if (pending.tabId === sessionId || pending.sessionId === sessionId) {
-          pending.resolve({
-            id: requestId,
-            decision: 'deny',
-            reason: 'Session aborted',
-            origin: 'host-teardown',
-          });
-          this.pendingRequests.delete(requestId);
-          this.pendingRequestContext.delete(requestId);
+          this.cancelRequest(requestId, 'host-teardown');
         }
       }
 
@@ -2006,16 +1927,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           );
         });
     } else {
-      for (const [requestId, pending] of this.pendingRequests.entries()) {
-        pending.resolve({
-          id: requestId,
-          decision: 'deny',
-          reason: 'Session aborted',
-          origin: 'host-teardown',
-        });
+      for (const requestId of this.pendingRequests.keys()) {
+        this.cancelRequest(requestId, 'host-teardown');
       }
-      this.pendingRequests.clear();
-      this.pendingRequestContext.clear();
 
       this.askUserQuestion.disposeAll();
     }

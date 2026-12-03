@@ -46,6 +46,7 @@ import type {
   SDKUserMessage,
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SdkMessageFactory } from '../sdk-message-factory';
+import { isHostTurn } from './false-cancellation-guard';
 import type {
   QueuedUserTurn,
   SessionRecord,
@@ -231,8 +232,21 @@ export class SessionStreamPump {
           while (
             !session.ending && session.messageQueue.length > 0 && !session.turnInFlight
           ) {
-            const turn = session.messageQueue.shift();
+            let turn = session.messageQueue.shift();
             if (turn) {
+              const queuedNext = session.messageQueue[0];
+              // Fold the recovery into the first queued host prompt regardless
+              // of which of the two sends completed building its input first.
+              let mergedContinuation: QueuedUserTurn['automaticContinuation'];
+              if (turn.automaticContinuation && queuedNext && isHostTurn(queuedNext.message.origin?.kind) &&
+                  !queuedNext.automaticContinuation && !turn.automaticContinuation.isNativeNotification()) {
+                mergedContinuation = turn.automaticContinuation;
+                session.messageQueue.shift();
+                turn = queuedNext;
+              } else if (!turn.automaticContinuation && isHostTurn(turn.message.origin?.kind) &&
+                         queuedNext?.automaticContinuation && !queuedNext.automaticContinuation.isNativeNotification()) {
+                mergedContinuation = session.messageQueue.shift()?.automaticContinuation;
+              }
               if (turn.recordToken && turn.recordToken !== session.token) {
                 if (turn.followUp && turn.sessionId)
                   emit({
@@ -243,7 +257,34 @@ export class SessionStreamPump {
                   });
                 continue;
               }
-              if (turn.automaticContinuation && !turn.automaticContinuation.admit()) continue;
+              if (turn.automaticContinuation) {
+                if (!turn.automaticContinuation.admit()) continue;
+                if (turn.automaticContinuation.isNativeNotification()) {
+                  // Use the SDK's task-notification queue alongside the native
+                  // notice, without preempting a running turn.
+                  turn = {
+                    ...turn,
+                    message: { ...turn.message, origin: { kind: 'task-notification' } },
+                  };
+                }
+              }
+              if (mergedContinuation?.admit(turn.message.origin?.kind)) {
+                const { message } = turn.message;
+                const content = typeof message.content === 'string'
+                  ? [{ type: 'text' as const, text: message.content }]
+                  : message.content;
+                turn = {
+                  ...turn,
+                  message: {
+                    ...turn.message,
+                    message: {
+                      ...message,
+                      content: [...content, { type: 'text', text: mergedContinuation.text }],
+                    },
+                  },
+                };
+                mergedContinuation.yielded();
+              }
               // Claim the turn BEFORE yielding: this both ends the drain loop
               // after one message and blocks any message that arrives while
               // the SDK is generating (TASK_2026_294).
@@ -288,6 +329,7 @@ export class SessionStreamPump {
                 `[SessionLifecycle] Yielding message (${session.messageQueue.length} held)`,
               );
               const stopContext = registry.takeStopContext(session);
+              turn.automaticContinuation?.yielded();
               if (!stopContext) {
                 yield turn.message;
               } else {
@@ -590,9 +632,19 @@ export class SessionStreamPump {
       automaticContinuation &&
       (this.registry.find(sessionId as string) !== session ||
         session.ending || session.abortController.signal.aborted ||
-        session.messageQueue.length > 0 || !automaticContinuation.isCurrent())
-    ) return;
-    session.messageQueue.push(queuedTurn);
+         (session.messageQueue.length > 0 &&
+           !isHostTurn(session.messageQueue[0].message.origin?.kind)) ||
+         !automaticContinuation.isCurrent())
+    ) {
+      automaticContinuation.veto('queue');
+      return;
+    }
+    // Native notifications already entered the SDK's queue. Keep their
+    // correction ahead of Ptah's own pending host messages.
+    if (automaticContinuation?.isNativeNotification()) session.messageQueue.unshift(queuedTurn);
+    else if (automaticContinuation && session.messageQueue.length > 0) {
+      session.messageQueue.splice(1, 0, queuedTurn);
+    } else session.messageQueue.push(queuedTurn);
     if (laneDeliveryId) {
       this.acceptedLaneDeliveries.set(laneDeliveryId, fingerprint);
       if (this.acceptedLaneDeliveries.size > 1024) {

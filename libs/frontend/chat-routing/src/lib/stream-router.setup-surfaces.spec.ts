@@ -88,6 +88,7 @@ function makePermissionHandlerMock() {
     }),
     targetTabsFor: jest.fn((id: string) => promptTargets.get(id) ?? []),
     cancelPrompt: jest.fn(),
+    closeUnroutablePrompt: jest.fn(),
     handlePermissionResponse: jest.fn(
       (r: { id: string; decision: string }) => void promptResponses.push(r),
     ),
@@ -334,7 +335,7 @@ describe('StreamRouter — prompt routing across every Setup Hub workflow', () =
       });
     });
 
-    it('keeps auto-denying permissions', () => {
+    it('closes unroutable permissions through the host', () => {
       registerPhaseSurface();
 
       router.routePermissionPrompt(
@@ -345,9 +346,8 @@ describe('StreamRouter — prompt routing across every Setup Hub workflow', () =
       );
 
       expect(permissionHandler.attachPromptTargets).not.toHaveBeenCalled();
-      expect(permissionHandler.handlePermissionResponse).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'p-wizard', decision: 'deny' }),
-      );
+      expect(permissionHandler.closeUnroutablePrompt).toHaveBeenCalledWith('p-wizard');
+      expect(permissionHandler.handlePermissionResponse).not.toHaveBeenCalled();
     });
 
     it('a stray claim on a background surface does not make it a prompt target', () => {

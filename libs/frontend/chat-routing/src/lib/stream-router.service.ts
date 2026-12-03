@@ -473,11 +473,7 @@ export class StreamRouter {
           conversationId: containing.id,
           surfaceCount: surfaces.length,
         });
-        this.permissionHandler.handlePermissionResponse({
-          id: prompt.id,
-          decision: 'deny',
-          reason: 'auto-deny: prompt arrived for surface-only conversation',
-        });
+        this.permissionHandler.closeUnroutablePrompt(prompt.id);
       }
     }
 

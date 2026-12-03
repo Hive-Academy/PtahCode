@@ -6,20 +6,9 @@
  */
 export const UNROUTABLE_PERMISSION_TIMEOUT_MS = 60_000;
 
-import {
-  formatPermissionExpired,
-  formatPermissionTeardown,
-} from '@ptah-extension/shared';
+import { formatPermissionHostClosure, type PermissionDecisionOrigin } from '@ptah-extension/shared';
 
-/**
- * Who resolved a pending permission request. Absent means a person answered it
- * in the UI. The host sets one of these when Ptah closed the request itself.
- */
-export type PermissionDecisionOrigin =
-  | 'host-timeout'
-  | 'host-teardown'
-  | 'host-disposal'
-  | 'host-delivery-failed';
+export type { PermissionDecisionOrigin } from '@ptah-extension/shared';
 
 /**
  * Model-facing text for a denial Ptah manufactured. Callers send it with
@@ -42,26 +31,5 @@ export function buildHostPermissionDenyMessage(
   toolName: string,
   origin: PermissionDecisionOrigin,
 ): string {
-  switch (origin) {
-    case 'host-delivery-failed':
-      return formatHostPermissionDenial(
-        toolName, 'its permission request could not be delivered to the UI', 'Review the session state before retrying.',
-      );
-    case 'host-timeout':
-      return formatPermissionExpired(toolName);
-    case 'host-teardown':
-      return formatPermissionTeardown(toolName, {
-        actor: 'ptah-host',
-        action: 'ended',
-        reason: 'permission-cancelled',
-        nextStep: 'review-permission',
-      });
-    case 'host-disposal':
-      return formatPermissionTeardown(toolName, {
-        actor: 'ptah-host',
-        action: 'ended',
-        reason: 'host-shutdown',
-        nextStep: 'review-permission',
-      });
-  }
+  return formatPermissionHostClosure(origin, toolName);
 }

@@ -173,6 +173,7 @@ export class SubagentMessageDispatcher {
       mode: agentId ? 'sendmessage-instruction' : 'generic-nudge',
       textLength: text.length,
     });
+    this.sessionLifecycle.recordSubagentSteering(session);
     await this.pushUserMessage(sessionId, query, content);
   }
 

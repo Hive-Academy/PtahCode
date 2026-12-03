@@ -63,7 +63,10 @@ function setup(
     enqueue: jest.fn(async () => ({ seq: 1 })),
     degraded: false,
   } as unknown as SessionLogWriter;
-  const permissions = { handleResponse: jest.fn().mockReturnValue(true) };
+  const permissions = {
+    handleResponse: jest.fn().mockReturnValue(true),
+    cancelRequest: jest.fn().mockReturnValue(true),
+  };
   const requestRelease = jest.fn(async () => 'not-held');
   const log = jest.fn();
   let tap: Tap = () => undefined;
@@ -335,13 +338,9 @@ describe('remote permission expiry (decision 27)', () => {
     const fake = setup(() => undefined);
     fake.tap('permission:request', request());
     jest.advanceTimersByTime(runtime.REMOTE_PERMISSION_TIMEOUT_MS - 1);
-    expect(fake.permissions.handleResponse).not.toHaveBeenCalled();
+    expect(fake.permissions.cancelRequest).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
-    expect(fake.permissions.handleResponse).toHaveBeenCalledWith('req-60', {
-      id: 'req-60',
-      decision: 'deny',
-      reason: 'No answer from the controller within 60 s',
-    });
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith('req-60', 'host-timeout', 'No answer from the controller within 60 s');
     expect(fake.writer.enqueue).toHaveBeenCalledWith(
       'worker:permission.answered',
       { requestId: 'req-60', decision: 'deny', by: 'Worker timeout' },
@@ -354,7 +353,7 @@ describe('remote permission expiry (decision 27)', () => {
         peer,
       ),
     ).rejects.toMatchObject({ code: 'ALREADY_ANSWERED' });
-    expect(fake.permissions.handleResponse).toHaveBeenCalledTimes(1);
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledTimes(1);
   });
 
   it('logs the forwarded request with the worker deadline as timeoutAt', () => {
@@ -396,14 +395,10 @@ describe('remote permission expiry (decision 27)', () => {
       runtime.REMOTE_PERMISSION_TIMEOUT_MS - 1,
     );
     await outcome;
-    expect(fake.permissions.handleResponse).not.toHaveBeenCalled();
+    expect(fake.permissions.cancelRequest).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
-    expect(fake.permissions.handleResponse).toHaveBeenCalledWith('req-held', {
-      id: 'req-held',
-      decision: 'deny',
-      reason: 'No answer from the controller within 60 s',
-    });
-    expect(fake.permissions.handleResponse).toHaveBeenCalledTimes(1);
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith('req-held', 'host-timeout', 'No answer from the controller within 60 s');
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledTimes(1);
   });
 
   it('denies a held request at once when the hold limit is full', async () => {
@@ -430,12 +425,8 @@ describe('remote permission expiry (decision 27)', () => {
       code: 'INTERNAL',
     });
     await jest.advanceTimersByTimeAsync(0);
-    expect(fake.permissions.handleResponse).toHaveBeenCalledTimes(1);
-    expect(fake.permissions.handleResponse).toHaveBeenCalledWith('req-100', {
-      id: 'req-100',
-      decision: 'deny',
-      reason: 'Too many remote permission requests are pending',
-    });
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledTimes(1);
+    expect(fake.permissions.cancelRequest).toHaveBeenCalledWith('req-100', 'host-delivery-failed', 'Too many remote permission requests are pending');
     await jest.advanceTimersByTimeAsync(runtime.REMOTE_PERMISSION_TIMEOUT_MS);
     await outcome;
   });
@@ -446,6 +437,7 @@ describe('remote permission expiry (decision 27)', () => {
     await fake.sessions.drain();
     jest.advanceTimersByTime(runtime.REMOTE_PERMISSION_TIMEOUT_MS);
     expect(fake.permissions.handleResponse).not.toHaveBeenCalled();
+    expect(fake.permissions.cancelRequest).not.toHaveBeenCalled();
   });
 });
 
@@ -666,15 +658,19 @@ describe('a turn the SDK interrupted after a denied tool (finding K)', () => {
     expect(turnEnds(fake)).toBe(1);
   });
 
-  it('ends the turn the same way after the 60 s auto-deny (decision 27)', async () => {
+  it('keeps the turn running when a permission expires, until the engine reports idle', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     try {
       const { fake, list } = await deniedTurn();
       jest.advanceTimersByTime(runtime.REMOTE_PERMISSION_TIMEOUT_MS);
-      expect(fake.permissions.handleResponse).toHaveBeenCalledWith(
+      expect(fake.permissions.cancelRequest).toHaveBeenCalledWith(
         'req-w',
-        expect.objectContaining({ decision: 'deny' }),
+        'host-timeout',
+        'No answer from the controller within 60 s',
       );
+      expect(fake.permissions.handleResponse).not.toHaveBeenCalled();
+      expect(turnEnds(fake)).toBe(0);
+      expect(await list()).toMatchObject({ state: 'running' });
       fake.tap('chat:chunk', turnState('idle', 3));
       await settle();
       expect(turnEnds(fake)).toBe(1);

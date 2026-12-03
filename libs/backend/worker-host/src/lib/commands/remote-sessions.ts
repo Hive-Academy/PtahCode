@@ -623,11 +623,11 @@ export function createRemoteSessions(deps: RemoteSessionDeps): RemoteSessions {
             // Over the hold limit: deny now, so the SDK never waits on a
             // request that no deadline covers (decision 27).
             deps.log('[ptah-worker] held permission request denied: limit');
-            deps.permissions.handleResponse(record.id, {
-              id: record.id,
-              decision: 'deny',
-              reason: 'Too many remote permission requests are pending',
-            });
+            deps.permissions.cancelRequest?.(
+              record.id,
+              'host-delivery-failed',
+              'Too many remote permission requests are pending',
+            );
           }
         }
       } else if (type === 'permission:auto-resolved') {

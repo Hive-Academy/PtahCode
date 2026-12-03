@@ -35,10 +35,13 @@ import {
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import {
+  formatPermissionHostClosure,
   MESSAGE_TYPES,
   type ISdkPermissionHandler,
+  type PermissionDecisionOrigin,
+  type PermissionResponse,
 } from '@ptah-extension/shared';
-import { PermissionResponseSchema } from '@ptah-extension/shared/schemas';
+import { PermissionClosureRequestSchema, PermissionResponseSchema } from '@ptah-extension/shared/schemas';
 import { isTrustedIpcSender } from './ipc-sender-policy';
 import { ChildWindowRegistry, type ChildViewKind } from '../windows/child-window-registry';
 import {
@@ -687,20 +690,49 @@ export class IpcBridge {
     const SDK_PERMISSION_HANDLER = Symbol.for('SdkPermissionHandler');
 
     switch (type) {
+      case MESSAGE_TYPES.SDK_PERMISSION_CLOSE:
       case MESSAGE_TYPES.SDK_PERMISSION_RESPONSE: {
-        const raw = msg['response'] ?? msg['payload'];
-        if (raw === undefined || raw === null) {
+        const closing = type === MESSAGE_TYPES.SDK_PERMISSION_CLOSE;
+        const raw = closing ? msg['payload'] : msg['response'] ?? msg['payload'];
+        if (!closing && raw == null) {
           console.warn('[IpcBridge] SDK permission response missing payload');
           return;
         }
-        const parsed = RendererPermissionResponseSchema.safeParse(raw);
+        const parsed = closing
+          ? PermissionClosureRequestSchema.safeParse(raw)
+          : RendererPermissionResponseSchema.safeParse(raw);
         if (!parsed.success) {
-          console.warn('[IpcBridge] SDK permission response failed validation', {
-            issues: parsed.error.issues.map((issue) => issue.path.join('.') || '(root)'),
-          });
+          console.warn(
+            closing
+              ? '[IpcBridge] SDK permission closure failed validation'
+              : '[IpcBridge] SDK permission response failed validation',
+            { issues: parsed.error.issues.map((issue) => issue.path.join('.') || '(root)') },
+          );
           return;
         }
-        const response = parsed.data;
+        const data = parsed.data;
+        let response: PermissionResponse;
+        let origin: PermissionDecisionOrigin | undefined;
+        if ('kind' in data) {
+          origin = data.kind === 'expired' ? 'host-timeout' : 'host-delivery-failed';
+          const closure = {
+            id: data.id,
+            decision: 'deny' as const,
+            reason: formatPermissionHostClosure(origin),
+            origin,
+          };
+          response = closure;
+        } else {
+          response = data;
+        }
+        const dismissClosedPrompt = () => {
+          if (origin) {
+            this.sendToRenderer({
+              type: MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
+              payload: { id: response.id },
+            });
+          }
+        };
         try {
           // Codex host ports first (null when native Codex is not bound).
           const codexPorts = this.container.isRegistered(
@@ -716,6 +748,7 @@ export class IpcBridge {
           if (
             codexPorts?.handlePermissionResponse(response) === true
           ) {
+            dismissClosedPrompt();
             return;
           }
           // Then provider-session host ports (null when none are bound).
@@ -730,22 +763,30 @@ export class IpcBridge {
           if (
             providerSessionPorts?.handlePermissionResponse(response) === true
           ) {
+            dismissClosedPrompt();
             return;
           }
           if (this.container.isRegistered(TOKENS.PERMISSION_PROMPT_SERVICE, true)) {
             const promptService = this.container.resolve<PermissionPromptService>(
               TOKENS.PERMISSION_PROMPT_SERVICE,
             );
-            if (promptService.resolveRequest(response)) return;
+            if (promptService.resolveRequest(response)) {
+              dismissClosedPrompt();
+              return;
+            }
           }
           if (this.container.isRegistered(SDK_PERMISSION_HANDLER)) {
             const handler = this.container.resolve<ISdkPermissionHandler>(
               SDK_PERMISSION_HANDLER,
             );
-            handler.handleResponse(response.id, response);
+            if (origin) {
+              handler.cancelRequest?.(response.id, origin);
+            } else if (!handler.handleResponse(response.id, response)) {
+              return;
+            }
             console.log('[IpcBridge] SDK permission response processed', {
               id: response.id,
-              decision: response.decision,
+              ...(origin ? { origin } : { decision: response.decision }),
             });
           }
         } catch (error) {

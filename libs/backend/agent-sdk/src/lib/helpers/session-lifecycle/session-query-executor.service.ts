@@ -120,7 +120,56 @@ import {
   sdkFirstByteTimeoutMs,
 } from '../build-safe-env';
 import type { HarnessPolicySync } from '../../harness/harness-policy-sync';
-import { FALSE_CANCELLATION_CONTINUATION, recordAbortSafely } from './false-cancellation-guard';
+import {
+  buildHostPermissionDenyMessage,
+  type PermissionDecisionOrigin,
+} from '../../system-abort-permission-message';
+import {
+  CRON_APPROVAL_FAILED_MESSAGE,
+  CRON_APPROVAL_HOOK_MATCHER,
+  CRON_APPROVAL_TIMEOUT_MESSAGE,
+} from '../../permission/cron-approval-gate';
+import {
+  GATEWAY_APPROVAL_FAILED_MESSAGE,
+  GATEWAY_APPROVAL_HOOK_MATCHER,
+  GATEWAY_APPROVAL_TIMEOUT_MESSAGE,
+} from '../../permission/gateway-approval-gate';
+import { recordAbortSafely, type PermissionDisposition } from './false-cancellation-guard';
+
+const HOST_PERMISSION_ORIGINS: readonly PermissionDecisionOrigin[] = [
+  'host-timeout',
+  'host-teardown',
+  'host-disposal',
+  'host-delivery-failed',
+];
+
+function permissionDenial(
+  toolName: string,
+  decision: { message: string; interrupt?: boolean; origin?: unknown },
+): { disposition: PermissionDisposition; origin: string } | undefined {
+  // The SDK's legacy return value carries host origin in the formatted message.
+  // Compare the templates without recording the message or any user text.
+  const origin = HOST_PERMISSION_ORIGINS.find((value) => decision.origin === value)
+    ?? HOST_PERMISSION_ORIGINS.find((value) =>
+      decision.message === buildHostPermissionDenyMessage(toolName, value),
+    );
+  if (origin) return { disposition: 'host-cancel', origin };
+
+  if (decision.interrupt || decision.message.startsWith(
+    `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it.`,
+  )) return { disposition: 'user-deny', origin: 'user-response' };
+
+  if (toolName === 'AskUserQuestion' && decision.message === 'Question request was aborted') {
+    return { disposition: 'host-cancel', origin: 'question-aborted' };
+  }
+  if (decision.message === CRON_APPROVAL_TIMEOUT_MESSAGE || decision.message === GATEWAY_APPROVAL_TIMEOUT_MESSAGE) {
+    return { disposition: 'host-cancel', origin: 'approval-hook-timeout' };
+  }
+  if (decision.message === CRON_APPROVAL_FAILED_MESSAGE || decision.message === GATEWAY_APPROVAL_FAILED_MESSAGE) {
+    return { disposition: 'host-cancel', origin: 'approval-hook-failed' };
+  }
+  return undefined;
+}
 
 /**
  * Classify who is authoritative for a query's dollars from its effective
@@ -1436,6 +1485,7 @@ export class SessionQueryExecutor {
     /** Carries the overdue notice to the host UI (TASK_2026_2310). Informs only. */
     private readonly agentNotices: Pick<AgentNoticeCallbackRegistry, 'notifyAll'> | null = null,
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
+    private readonly reportCancellationBackstop?: (tabId: string, sessionId: string, text: string) => void,
   ) {
     this.namedSettlements = new NamedAdmissionSettlements(logger);
   }
@@ -1828,16 +1878,63 @@ export class SessionQueryExecutor {
       const canUseTool = sdkOptions.canUseTool;
       if (canUseTool) {
         sdkOptions.canUseTool = async (toolName, input, options) => {
-          let allowed = false;
+          const answer = cancellationGuard.trackPermission(rec, options.toolUseID, options.requestId);
+          const wasStopped = cancellationGuard.trackPermissionStop(rec);
+          let decision;
           try {
-            const decision = await canUseTool(toolName, input, options);
-            allowed = decision?.behavior === 'allow';
-            return decision;
-          } finally {
-            if (!allowed || options.signal.aborted) {
-              cancellationGuard.recordDeny(rec, options.toolUseID);
-            }
+            decision = await canUseTool(toolName, input, options);
+          } catch (error) {
+            answer('host-cancel', 'callback-threw');
+            throw error;
           }
+
+          const denial = decision?.behavior === 'deny' ? permissionDenial(toolName, decision) : undefined;
+          if (denial?.disposition === 'host-cancel' && wasStopped() && decision?.behavior === 'deny') {
+            answer('host-cancel', denial.origin);
+            return { ...decision, message: 'Ptah closed the permission request because the turn was stopped.' };
+          }
+          if (options.signal.aborted && (!denial || denial.origin === 'host-teardown')) {
+            answer('unknown', 'callback-signal-aborted');
+          } else if (denial) answer(denial.disposition, denial.origin);
+          else if (!decision) answer('unknown', 'callback-no-decision');
+          else if (decision.behavior === 'deny') answer('policy-deny', 'permission-policy');
+          else answer('allow', 'permission-callback');
+          return decision;
+        };
+      }
+      if (sdkOptions.hooks?.PreToolUse) {
+        sdkOptions.hooks = {
+          ...sdkOptions.hooks,
+          PreToolUse: sdkOptions.hooks.PreToolUse.map((matcher) => ({
+            ...matcher,
+            hooks: matcher.hooks.map((hook) => async (input, toolUseId, options) => {
+              if (input.hook_event_name !== 'PreToolUse') return hook(input, toolUseId, options);
+              const answer = cancellationGuard.trackPermission(rec, input.tool_use_id ?? toolUseId ?? '');
+              let output;
+              try {
+                output = await hook(input, toolUseId, options);
+              } catch (error) {
+                answer('host-cancel', 'permission-hook-threw');
+                throw error;
+              }
+              const specific = 'hookSpecificOutput' in output ? output.hookSpecificOutput : undefined;
+              const permission = specific?.hookEventName === 'PreToolUse' ? specific : undefined;
+              if (permission?.permissionDecision === 'deny' || ('decision' in output && output.decision === 'block')) {
+                const message = permission?.permissionDecisionReason ?? ('reason' in output ? output.reason : undefined);
+                const denial = message ? permissionDenial(input.tool_name, { message }) : undefined;
+                if (denial) answer(denial.disposition, denial.origin);
+                else if (options.signal.aborted) answer('host-cancel', 'permission-hook-signal-aborted');
+                else if (matcher.matcher === GATEWAY_APPROVAL_HOOK_MATCHER || matcher.matcher === CRON_APPROVAL_HOOK_MATCHER) {
+                  // The gate only exposes a message for a hard deny. Keep the
+                  // wrapper's source without guessing who supplied the answer.
+                  answer('hook-deny', 'approval-hook');
+                } else answer('policy-deny', 'pre-tool-use');
+              } else if (permission?.permissionDecision === 'allow') {
+                answer('allow', 'pre-tool-use');
+              }
+              return output;
+            }),
+          })),
         };
       }
       const isResume = !!resumeSessionId;
@@ -1928,23 +2025,30 @@ export class SessionQueryExecutor {
             rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
             classifyInterruptedResult(rec, message as typeof message & ResultUserMessageIdentity).isInterruptedResult;
           const automaticContinuation = !lateInterruptResult
-            ? cancellationGuard.observe(rec, message)
+            ? cancellationGuard.observe(rec, message, (text) =>
+              this.reportCancellationBackstop?.(rec.tabId, message.session_id ?? rec.realSessionId ?? rec.tabId, text))
             : undefined;
+          if (lateInterruptResult) {
+            cancellationGuard.recordLateResult(
+              rec, message.session_id, rec.interruptAwaitingResultYieldSequence,
+            );
+          }
           const compaction = compactionTap.observe(message, rec.capacityRoute);
           if (
-            !automaticContinuation || rec.ending || !rec.query ||
+            !automaticContinuation || rec.ending || rec.query !== sdkQuery ||
             this.registry.find(registerKey) !== rec || abortController.signal.aborted
           ) {
+            automaticContinuation?.veto('record');
             return compaction;
           }
           return Promise.all([
             compaction,
             this.streamPump.sendMessage(
               sessionId,
-              FALSE_CANCELLATION_CONTINUATION,
+              automaticContinuation.text,
               undefined,
               undefined,
-              { automaticContinuation },
+              { automaticContinuation, origin: { kind: 'auto-continuation' }, background: true },
             ),
           ]).then(() => undefined);
         },

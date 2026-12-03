@@ -1269,7 +1269,10 @@ describe('SessionRegistry lifecycle notifications', () => {
     expect(listener).toHaveBeenNthCalledWith(1, first);
     expect(listener).toHaveBeenNthCalledWith(2, second);
     expect(registry.falseCancellation.recentAborts(first)).toEqual([
-      { sessionId: 'tab_one', origin: 'registry.evict-stale', time: 0 },
+      {
+        sessionId: 'tab_one', tabId: 'tab_one', turnId: expect.any(String), turnSequence: 0,
+        toolUseIds: [], origin: 'registry.evict-stale', stopCause: 'internal-abort', operationId: expect.any(String),
+      },
     ]);
   });
 
@@ -1295,7 +1298,10 @@ describe('SessionRegistry lifecycle notifications', () => {
     expect(registry.find('tab_restart')).toBe(replacement);
     expect(registry.find('real-old')).toBeUndefined();
     expect(registry.falseCancellation.recentAborts(old)).toEqual([
-      { sessionId: 'real-old', origin: 'registry.displace-existing', time: expect.any(Number) },
+      {
+        sessionId: 'real-old', tabId: 'tab_restart', turnId: expect.any(String), turnSequence: 0,
+        toolUseIds: [], origin: 'registry.displace-existing', stopCause: 'internal-abort', operationId: expect.any(String),
+      },
     ]);
   });
 

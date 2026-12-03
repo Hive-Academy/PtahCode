@@ -338,7 +338,6 @@ describe('SessionControl MCP credential teardown', () => {
     expect(calls).toEqual(['diagnostic', 'interrupt', 'diagnostic', 'abort']);
     expect(h.logger.debug).toHaveBeenCalledWith(
       '[SessionLifecycle] Failed to record host interrupt or abort',
-      expect.any(Error),
     );
   });
 
@@ -360,8 +359,14 @@ describe('SessionControl MCP credential teardown', () => {
     await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
     expect(revoke).toHaveBeenCalledWith(KEY);
     expect(h.registry.find(KEY)).toBeUndefined();
-    expect(h.registry.falseCancellation.recentAborts(rec).map(({ origin }) => origin))
+    const operations = h.registry.falseCancellation.recentAborts(rec);
+    expect(operations.map(({ origin }) => origin))
       .toEqual(['control.interrupt-current-turn', 'control.retire-interrupted-record']);
+    expect(operations[1]).toMatchObject({
+      operationId: operations[0]?.operationId,
+      turnId: operations[0]?.turnId,
+      stopCause: 'internal-abort',
+    });
   });
 
   it('revokes every snapshotted tab on disposeAllSessions', async () => {
@@ -634,7 +639,10 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
 
     const interrupt = rec.query?.interrupt as unknown as jest.Mock;
     expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
-      { sessionId: KEY, origin: 'control.interrupt-for-queued-follow-up', time: expect.any(Number) },
+      {
+        sessionId: KEY, tabId: KEY, turnId: expect.any(String), turnSequence: 0, toolUseIds: [],
+        origin: 'control.interrupt-for-queued-follow-up', stopCause: 'send-now', operationId: expect.any(String),
+      },
     ]);
     expect(record).toHaveBeenCalledWith([KEY], 'send-now');
     expect(record.mock.invocationCallOrder[0]).toBeLessThan(

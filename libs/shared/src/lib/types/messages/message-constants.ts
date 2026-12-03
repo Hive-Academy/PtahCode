@@ -54,6 +54,7 @@ export const MESSAGE_TYPES = {
   CHAT_RESTORE_INPUT: 'chat:restore-input',
   PERMISSION_REQUEST: 'permission:request',
   SDK_PERMISSION_RESPONSE: 'chat:permission-response',
+  SDK_PERMISSION_CLOSE: 'chat:permission-close',
   MCP_PERMISSION_RESPONSE: 'permission:response',
   PROVIDERS_GET_AVAILABLE: 'providers:getAvailable',
   PROVIDERS_GET_CURRENT: 'providers:getCurrent',
