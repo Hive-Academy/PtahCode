@@ -1,11 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import {
+  BACKGROUND_ROLE_CELLS,
   CLI_LANE_DEFAULTS_PATCH_SCHEMA,
   setCustomProviderEntries,
 } from '@ptah-extension/shared';
 import type {
   AuthGetEffectiveRouteResult,
   AuthVerifyDraftConnectionResult,
+  BackgroundEligibilityResult,
   ConfigGetScopesResult,
   RpcMethodName,
   ScopedSettingEntry,
@@ -24,6 +26,32 @@ import { WorkspaceScopeService } from './workspace-scope.service';
 import { VSCodeService } from './vscode.service';
 
 const success = <T>(data: T) => new RpcResult(true, data);
+const eligibility = {
+  cells: {
+    'setup-tools': {},
+    'setup-tools-off': {
+      'copilot-cli': {
+        cell: {
+          status: 'supported-unverified',
+          evidence: [],
+          observation: 'inferred',
+          disclosures: ['vendor-retains-history', 'not-verified', 'native-automatic-mode'],
+        },
+        host: { runner: 'present', availability: 'available' },
+      },
+    },
+    'memory-curator': {},
+    enhancement: {},
+  },
+  facts: { 'copilot-cli': { connection: 'connected', auth: 'checked-on-open', stale: false } },
+  roleCells: BACKGROUND_ROLE_CELLS,
+  inherited: {
+    setup: { providerId: 'copilot-cli', model: null, modelSource: 'runtime-default' },
+    'memory-curator': null,
+    enhancement: null,
+  },
+} as const satisfies BackgroundEligibilityResult;
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -153,6 +181,7 @@ describe('ProvidersSettingsStateService', () => {
         async () => success({ baseUrl: null, defaultBaseUrl: null }),
       ],
       ['provider:listCustomEntries', async () => success({ entries: [] })],
+      ['provider:getBackgroundEligibility', async () => success(eligibility)],
       [
         'auth:getAuthStatus',
         async () =>
@@ -238,6 +267,56 @@ describe('ProvidersSettingsStateService', () => {
     service = TestBed.inject(ProvidersSettingsStateService);
   });
   afterEach(() => TestBed.resetTestingModule());
+
+  it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {
+    expect(service.backgroundEligibility().status).toBe('unloaded');
+    await service.open();
+    expect(call).toHaveBeenCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/workspace' }, undefined);
+    expect(service.backgroundEligibility()).toEqual({ status: 'ready', data: eligibility, error: null });
+    expect(service.backgroundEligibility().data).toBe(eligibility);
+
+    const refreshed = { ...eligibility, inherited: { ...eligibility.inherited, setup: null } };
+    handlers.set('provider:getBackgroundEligibility', async () => success(refreshed));
+    await service.saveSettings({ enhancement: { timeoutMs: 90000 } }, await context());
+    expect(service.backgroundEligibility().data).toBe(refreshed);
+  });
+
+  it('clears outdated eligibility on refresh failure while retaining the saved pin', async () => {
+    const pair = { provider: 'copilot-cli', model: 'saved-model' };
+    handlers.set('wizard:get-setup-model', async () => success({ committed: pair, state: { kind: 'set', pair } }));
+    await service.open();
+    const pending = deferred<RpcResult<unknown>>();
+    handlers.set('provider:getBackgroundEligibility', () => pending.promise);
+
+    const refresh = service.refreshBackgroundEligibility();
+    expect(service.backgroundEligibility()).toMatchObject({ status: 'loading', data: null });
+    pending.resolve(new RpcResult(false, undefined, 'private provider detail'));
+    await refresh;
+
+    expect(service.backgroundEligibility()).toEqual({
+      status: 'error',
+      data: null,
+      error: 'Could not check availability.',
+    });
+    expect(service.setupModel().data?.committed).toEqual(pair);
+  });
+
+  it('discards an eligibility response that belongs to a previous workspace', async () => {
+    const pending = deferred<RpcResult<unknown>>();
+    handlers.set('provider:getBackgroundEligibility', () => pending.promise);
+    const oldRefresh = service.refreshBackgroundEligibility();
+
+    workspace.switchTo('/other-workspace');
+    expect(service.backgroundEligibility()).toEqual({ status: 'unloaded', data: null, error: null });
+    const current = { ...eligibility, inherited: { ...eligibility.inherited, setup: null } };
+    handlers.set('provider:getBackgroundEligibility', async () => success(current));
+    await service.refreshBackgroundEligibility();
+    expect(call).toHaveBeenLastCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/other-workspace' }, undefined);
+
+    pending.resolve(success(eligibility));
+    await oldRefresh;
+    expect(service.backgroundEligibility().data).toBe(current);
+  });
 
   it('loads the Setup row on open and keeps the workspace fallback separate from the committed pair', async () => {
     expect(service.setupModel().status).toBe('unloaded');
@@ -374,7 +453,8 @@ describe('ProvidersSettingsStateService', () => {
         success({ state, committed: original, commitSeq: 2 }),
       );
       await expect(service.undoSetupPair()).resolves.toBe(true);
-      expect(call).toHaveBeenLastCalledWith('wizard:set-setup-model', original);
+    expect(call.mock.calls.filter(([method]) => method === 'wizard:set-setup-model').at(-1))
+      .toEqual(['wizard:set-setup-model', original]);
       expect(service.setupModel().data).toMatchObject({
         committed: state.pair,
         undoBaseline: original,
@@ -430,7 +510,9 @@ describe('ProvidersSettingsStateService', () => {
       success({ state: unset, committed: null, commitSeq: 10 }),
     );
     await expect(service.undoSetupPair()).resolves.toBe(true);
-    expect(call).toHaveBeenLastCalledWith('wizard:set-setup-model', { provider: '', model: '' });
+    expect(call.mock.calls.filter(([method]) => method === 'wizard:set-setup-model').at(-1))
+      .toEqual(['wizard:set-setup-model', { provider: '', model: '' }]);
+    expect(call).toHaveBeenLastCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/workspace' }, undefined);
     expect(service.setupModel().data?.committed).toBeNull();
   });
 
@@ -457,6 +539,7 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.setupCommit()).toEqual({
       status: 'invalid',
       message: 'Choose an available provider and model for Setup.',
+      rejection: { code: 'SETUP_MODEL_INVALID' },
     });
     expect(service.setupModel()).toEqual(loaded);
     expect(service.setupUndoEntry()).toBeNull();

@@ -21,6 +21,7 @@ import {
   type AuthCancelDraftVerificationParams,
   type AuthCancelDraftVerificationResult,
   type AuthVerifyDraftConnectionParams,
+  type BackgroundEligibilityResult,
   type ConfigGetScopesResult,
   type ConfigClearScopeOverrideResult,
   type ModelPair,
@@ -72,6 +73,7 @@ import type {
   ProvidersDetectedClis,
   ProvidersOrchestration,
   ProvidersSettingsPatch,
+  ProvidersSettingsSection,
   ProvidersSetupRowState,
   SaveOperation,
 } from './providers-settings.types';
@@ -99,7 +101,11 @@ export type {
   ProvidersSetupRowState,
   ProvidersSetupUndoEntry,
 } from './providers-settings.types';
-export type { ProvidersSetupCommitState } from './providers-commit.service';
+export type {
+  BackgroundSaveRejection,
+  ProvidersCommitState,
+  ProvidersSetupCommitState,
+} from './providers-commit.service';
 // Account state is part of the Providers settings surface; this file is its public entry
 // point (re-exported by the package barrel), as for the types above.
 export {
@@ -117,6 +123,11 @@ export {
 
 interface SetupModelData extends ProvidersSetupRowState {
   readonly undoBaseline: ModelPair | null;
+}
+
+export interface ProvidersBackgroundEligibilitySection
+  extends Omit<ProvidersSettingsSection<BackgroundEligibilityResult>, 'error'> {
+  readonly error: 'Could not check availability.' | null;
 }
 
 function setupModelData(
@@ -195,6 +206,8 @@ export class ProvidersSettingsStateService {
   private readonly enhancementStore =
     createSectionStore<ProvidersEnhancementSettings>();
   private readonly setupModelStore = createSectionStore<SetupModelData>();
+  private readonly backgroundEligibilityStore =
+    createSectionStore<BackgroundEligibilityResult>();
   private readonly cliStore = createSectionStore<ProvidersCliAgents>();
   private readonly orchestrationStore =
     createSectionStore<ProvidersOrchestration>();
@@ -220,6 +233,19 @@ export class ProvidersSettingsStateService {
   readonly memory = this.view(this.memoryStore);
   readonly enhancement = this.view(this.enhancementStore);
   readonly setupModel = this.view(this.setupModelStore);
+  private readonly backgroundEligibilitySection = this.view(
+    this.backgroundEligibilityStore,
+  );
+  readonly backgroundEligibility = computed<ProvidersBackgroundEligibilitySection>(
+    () => {
+      const { status, data } = this.backgroundEligibilitySection();
+      return {
+        status,
+        data: status === 'ready' ? data : null,
+        error: status === 'error' ? 'Could not check availability.' : null,
+      };
+    },
+  );
   readonly setupCommit = this.commits.setupCommit;
   readonly setupUndoEntry = this.commits.setupUndoEntry;
   readonly cliAgents = this.view(this.cliStore);
@@ -297,6 +323,7 @@ export class ProvidersSettingsStateService {
       this.refreshMemory(),
       this.refreshEnhancement(),
       this.refreshSetupModel(),
+      this.refreshBackgroundEligibility(),
       this.refreshCliAgents(),
       this.refreshCliModels(),
       this.refreshOrchestration(),
@@ -325,20 +352,40 @@ export class ProvidersSettingsStateService {
     }
   }
 
+  refreshBackgroundEligibility(): Promise<void> {
+    return readSection(
+      this.backgroundEligibilityStore,
+      this.workspace,
+      () => {
+        const workspaceRoot = this.workspace.activeWorkspacePath();
+        return this.require(
+          'provider:getBackgroundEligibility',
+          workspaceRoot ? { workspaceRoot } : {},
+        );
+      },
+      false,
+    );
+  }
+
   clearSetupDraftFeedback(): void {
     this.commits.clearSetupDraftFeedback();
   }
 
-  commitSetupPair(pair: ModelPair | null): Promise<boolean> {
-    return this.commits.commitSetupPair(
+  async commitSetupPair(pair: ModelPair | null): Promise<boolean> {
+    const saved = await this.commits.commitSetupPair(
       pair,
       this.setupModel().data?.undoBaseline ?? null,
       this.setupReceiptHandler(),
     );
+    await this.refreshBackgroundEligibility();
+    return saved;
   }
 
-  undoSetupPair(): Promise<boolean> {
-    return this.commits.undoSetupPair(this.setupReceiptHandler());
+  async undoSetupPair(): Promise<boolean> {
+    if (!this.setupUndoEntry()) return false;
+    const saved = await this.commits.undoSetupPair(this.setupReceiptHandler());
+    await this.refreshBackgroundEligibility();
+    return saved;
   }
 
   private setupReceiptHandler(): (receipt: WizardSetSetupModelResult) => void {

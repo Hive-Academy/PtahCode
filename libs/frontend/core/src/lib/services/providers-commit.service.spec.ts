@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import type {
   ConfigGetScopesResult,
   RpcMethodName,
+  SetupPairState,
   WizardSetSetupModelResult,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService, RpcResult } from './claude-rpc.service';
@@ -194,8 +195,27 @@ describe('ProvidersCommitService', () => {
       expect(service.setupCommit()).toEqual({
         status: 'invalid',
         message: 'Choose an available provider and model for Setup.',
+        rejection: { code: 'SETUP_MODEL_INVALID' },
       });
       expect(applyReceipt.mock.calls).toEqual([[saved]]);
+    });
+
+    it.each([
+      ['retry interval', { cause: 'cooling-down', retryAfterMs: 600 }],
+      ['refusal cause', { cause: 'runtime-unavailable' }],
+    ] as const)('revises the Setup baseline when the %s changes', async (_label, change) => {
+      const target = { source: 'setup', provider: 'openai-codex', model: 'saved-model' } as const;
+      const state: SetupPairState = { kind: 'unavailable', ...target, cause: 'cooling-down', retryAfterMs: 1000 };
+      const receipt = { ...setReceipt(newerPair, 1), state };
+      call.mockResolvedValueOnce(success(receipt));
+      await service.commitSetupPair(newerPair, original, jest.fn());
+
+      service.syncSetupBaseline({ ...state }, { ...newerPair });
+      expect(service.setupUndoEntry()?.targetPair).toEqual(original);
+
+      service.syncSetupBaseline({ kind: 'unavailable', ...target, ...change }, newerPair);
+      expect(service.setupUndoEntry()).toBeNull();
+      expect(service.setupReceipt()).toBeNull();
     });
 
     it('Undo restores prior pair and clears back to unset (committed === null)', async () => {
@@ -493,6 +513,41 @@ describe('ProvidersCommitService', () => {
   });
 
   describe('operations', () => {
+    it('reports the curator provider rejection code and leaves its model unwritten', async () => {
+      call.mockResolvedValueOnce(new RpcResult(false, undefined, 'private provider detail', 'AUTH_REQUIRED'));
+      await service.run(
+        service.operations({ memory: { curatorProvider: 'kimi-cli', curatorModel: 'new-model' } }),
+        context,
+        hooks,
+      );
+
+      expect(call.mock.calls).toEqual([['memory:setTriggers', { triggers: { curatorProvider: 'kimi-cli' } }]]);
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['memory.curatorProvider', 'memory.curatorModel'],
+        rejections: [{ code: 'AUTH_REQUIRED', fields: ['memory.curatorProvider'] }],
+      });
+      expect(JSON.stringify(service.commit())).not.toContain('private provider detail');
+    });
+
+    it('leaves the Enhancement model unwritten when settings:set refuses its provider', async () => {
+      call.mockResolvedValueOnce(success({ success: false, error: 'private provider detail' }));
+      await service.run(
+        service.operations({ enhancement: { provider: 'copilot-cli', model: 'new-model' } }),
+        context,
+        hooks,
+      );
+
+      expect(call.mock.calls).toEqual([['settings:set', { key: 'skills.enhancement.provider', value: 'copilot-cli' }]]);
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['skills.enhancement.provider', 'skills.enhancement.model'],
+      });
+      expect(JSON.stringify(service.commit())).not.toContain('private provider detail');
+    });
+
     it('writes enhancement keys through settings RPC and confirms each value', async () => {
       const stored = new Map<string, unknown>();
       call.mockImplementation(async (method, params) => {
