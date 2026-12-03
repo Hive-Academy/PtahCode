@@ -1373,9 +1373,8 @@ describe('PluginRpcHandlers', () => {
           return Promise.resolve([]);
         },
         uninstall: () => Promise.resolve([]),
-        assertIntentsReadable: () => undefined,
         intentScopeOf: () => undefined,
-        listInstalled: () => Promise.resolve([]),
+        listInstalledStrict: () => Promise.resolve([]),
       };
       const h = makeHarness({
         workspaceRoot: null,

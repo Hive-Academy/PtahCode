@@ -73,9 +73,8 @@ export interface ExternalMcpInstaller {
     serverKey: string,
     workspaceRoot: string,
   ): CapabilityScope | undefined;
-  listInstalled(workspaceRoot?: string): Promise<InstalledMcpServer[]>;
   /** @throws when Ptah's record of installed servers cannot be read. */
-  assertIntentsReadable(): void;
+  listInstalledStrict(workspaceRoot?: string): Promise<InstalledMcpServer[]>;
 }
 
 /**
@@ -351,9 +350,9 @@ export class ExternalPluginMcpService {
 
     let installed: InstalledMcpServer[];
     try {
-      // Without the record, no row can be told apart from the user's own.
-      this.installer.assertIntentsReadable();
-      installed = await this.installer.listInstalled(workspaceRoot);
+      // Strict: without the record, no row can be told apart from the user's
+      // own.
+      installed = await this.installer.listInstalledStrict(workspaceRoot);
     } catch (error: unknown) {
       // A probe that fails costs a warning nobody sees; it must never cost the
       // install itself, which only records an intent.

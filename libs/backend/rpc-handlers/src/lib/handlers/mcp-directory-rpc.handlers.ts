@@ -820,10 +820,10 @@ export class McpDirectoryRpcHandlers {
         this.logger.debug('RPC: mcpDirectory:listInstalled');
 
         const workspaceRoot = this.getWorkspaceRoot();
-        // The list degrades to the other sources on an unreadable intent
-        // file; this tab must report it instead.
-        this.installService.assertIntentsReadable();
-        const rows = await this.installService.listInstalled(workspaceRoot);
+        // `listInstalled` degrades to the other sources on an unreadable
+        // intent file; this tab must report it instead.
+        const rows =
+          await this.installService.listInstalledStrict(workspaceRoot);
 
         return { servers: this.withInstallScope(rows, workspaceRoot) };
       } catch (error) {

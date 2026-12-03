@@ -441,8 +441,29 @@ export class McpInstallService {
    * {@link listDeclarations}, where that failure is reported instead.
    */
   async listInstalled(workspaceRoot?: string): Promise<InstalledMcpServer[]> {
-    const { declarations } = await this.listDeclarations(workspaceRoot);
+    const { inventory } = await this.readInventory(workspaceRoot);
+    return this.dedupeDeclarations(inventory.declarations);
+  }
 
+  /**
+   * {@link listInstalled} for a caller that must not mistake an unreadable
+   * intent file for "no Ptah servers": the answer comes from the reads that
+   * built this inventory, so a file that breaks midway is still reported.
+   *
+   * @throws `McpIntentPersistError` when an intent read of this call failed.
+   */
+  async listInstalledStrict(
+    workspaceRoot?: string,
+  ): Promise<InstalledMcpServer[]> {
+    const { inventory, intentFailure } =
+      await this.readInventory(workspaceRoot);
+    if (intentFailure !== undefined) throw intentFailure;
+    return this.dedupeDeclarations(inventory.declarations);
+  }
+
+  private dedupeDeclarations(
+    declarations: readonly InstalledMcpServer[],
+  ): InstalledMcpServer[] {
     // Identity is (origin, configPath, serverKey, scope, target). NOT the key
     // alone: one server installed to five targets is five real rows in five
     // real files, and that is exactly how the Installed tab groups them
@@ -479,9 +500,24 @@ export class McpInstallService {
   async listDeclarations(
     workspaceRoot?: string,
   ): Promise<McpDeclarationInventory> {
-    const harness = await this.harnessConfigRows(workspaceRoot);
+    return (await this.readInventory(workspaceRoot)).inventory;
+  }
+
+  /** The inventory, plus the intent read failure it degraded around. */
+  private async readInventory(workspaceRoot?: string): Promise<{
+    inventory: McpDeclarationInventory;
+    intentFailure?: McpIntentPersistError;
+  }> {
+    let intentFailure: McpIntentPersistError | undefined;
+    const onIntentFailure = (error: McpIntentPersistError): void => {
+      intentFailure = error;
+    };
+    const harness = await this.harnessConfigRows(
+      onIntentFailure,
+      workspaceRoot,
+    );
     const declarations = [
-      ...this.intentRows(workspaceRoot),
+      ...this.intentRows(onIntentFailure, workspaceRoot),
       ...harness.rows,
       ...this.claudeUserRows(workspaceRoot),
       ...this.smitheryRows(),
@@ -497,7 +533,10 @@ export class McpInstallService {
           ...(row.target === undefined ? {} : { target: row.target }),
         }),
     }));
-    return { declarations, sourceStatus: harness.sourceStatus };
+    return {
+      inventory: { declarations, sourceStatus: harness.sourceStatus },
+      ...(intentFailure === undefined ? {} : { intentFailure }),
+    };
   }
 
   /** Absolute config path for a target, or `null` when it cannot be resolved. */
@@ -521,7 +560,10 @@ export class McpInstallService {
    * The harness MCP config files, read (never written) in parallel through
    * `inspect`, with each file's read status.
    */
-  private async harnessConfigRows(workspaceRoot?: string): Promise<{
+  private async harnessConfigRows(
+    onIntentFailure: (error: McpIntentPersistError) => void,
+    workspaceRoot?: string,
+  ): Promise<{
     rows: InstalledMcpServer[];
     sourceStatus: McpDeclarationSourceStatus[];
   }> {
@@ -536,7 +578,7 @@ export class McpInstallService {
 
     const rows: InstalledMcpServer[] = [];
     const sourceStatus: McpDeclarationSourceStatus[] = [];
-    const hasIntent = this.intentOwnership();
+    const hasIntent = this.intentOwnership(onIntentFailure);
     for (const { target, configPath, inspection } of reads) {
       // No resolvable file (a workspace-scoped target with no workspace)
       // declares nothing, and that is a fact, not a failure.
@@ -580,7 +622,9 @@ export class McpInstallService {
    * `false` for every key and is logged once, so the harness declarations and
    * the capability policy built on them do not depend on Ptah's own record.
    */
-  private intentOwnership(): (serverKey: string) => boolean {
+  private intentOwnership(
+    onIntentFailure: (error: McpIntentPersistError) => void,
+  ): (serverKey: string) => boolean {
     let unreadable = false;
     return (serverKey) => {
       if (unreadable) return false;
@@ -588,9 +632,9 @@ export class McpInstallService {
         return this.intents.has(serverKey);
       } catch (error: unknown) {
         if (!(error instanceof McpIntentPersistError)) throw error;
-        // Logged here; the Installed list reports the same file through
-        // `assertIntentsReadable`.
+        // Logged here; `listInstalledStrict` rethrows it to its caller.
         unreadable = true;
+        onIntentFailure(error);
         this.options.warn?.(
           '[mcp-install] The MCP intent store could not be read',
           causeDetail(error),
@@ -598,11 +642,6 @@ export class McpInstallService {
         return false;
       }
     };
-  }
-
-  /** @throws `McpIntentPersistError` when the intent file cannot be read. */
-  assertIntentsReadable(): void {
-    this.intents.listFor('');
   }
 
   /**
@@ -614,13 +653,17 @@ export class McpInstallService {
    * A global or own-workspace row is removed by forgetting its intent
    * (`ptah-managed`); a main-checkout row is removed from the main checkout.
    */
-  private intentRows(workspaceRoot?: string): InstalledMcpServer[] {
+  private intentRows(
+    onIntentFailure: (error: McpIntentPersistError) => void,
+    workspaceRoot?: string,
+  ): InstalledMcpServer[] {
     try {
       return this.readIntentRows(workspaceRoot ?? '');
     } catch (error: unknown) {
       // degradation-audit: optional-capability - an unreadable intent file
       // costs the Ptah rows (logged); the inventory keeps every other source,
       // and the gateway reports the same file as unreadable on its own path.
+      if (error instanceof McpIntentPersistError) onIntentFailure(error);
       this.options.warn?.(
         '[mcp-install] The MCP intent store could not be read',
         causeDetail(error),

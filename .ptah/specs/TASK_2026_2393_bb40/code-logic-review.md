@@ -280,3 +280,10 @@ Dev app, isolated home, temporary spec (not committed). v1 file: the MCP Servers
 `intent-unreadable` copy, the capability panel still lists `ptah`, file bytes unchanged. v2 file:
 the server is listed. Both passed. The build was made before the last re-review fixes (Sentry
 report and plugin probe), which do not change this page.
+
+## PR review of head 7f65bdba1d (PtahCode)
+
+| Finding | Disposition |
+| --- | --- |
+| Minor: the Installed RPC can report success if the intent file breaks after the preflight | Fixed. `listInstalledStrict` throws on any intent read failure of the same inventory; `assertIntentsReadable` is removed. |
+| Minor: the recovery copy names only the default file when `PTAH_MCP_INTENT_PATH` is set | Fixed. The copy names the override too. |

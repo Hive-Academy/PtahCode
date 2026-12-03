@@ -1201,7 +1201,7 @@ export const MCP_DIRECTORY_CALL_FAILURE_COPY: Readonly<
   Record<McpDirectoryCallFailureCode, string>
 > = {
   'intent-unreadable':
-    'Ptah could not read .ptah/mcp-installed.json in your home folder. Check that Ptah can read the file. If the file is damaged or from an old Ptah version, move it to another place.',
+    'Ptah could not read its MCP server file (.ptah/mcp-installed.json in your home folder, or the file that PTAH_MCP_INTENT_PATH names). Check that Ptah can read the file. If the file is damaged or from an old Ptah version, move it to another place.',
   'list-failed': 'Could not load the installed MCP servers.',
   'uninstall-failed': 'The MCP server could not be removed.',
 };

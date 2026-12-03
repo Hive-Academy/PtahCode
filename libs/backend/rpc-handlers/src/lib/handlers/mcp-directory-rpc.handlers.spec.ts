@@ -1743,7 +1743,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       scope: 'workspace' as const,
     });
     jest
-      .spyOn(McpInstallService.prototype, 'listInstalled')
+      .spyOn(McpInstallService.prototype, 'listInstalledStrict')
       .mockResolvedValue([
         row('local', true),
         row('shared', true),
@@ -1792,7 +1792,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       const { a } = workspaces();
       buildFor(a);
       jest
-        .spyOn(McpInstallService.prototype, 'listInstalled')
+        .spyOn(McpInstallService.prototype, 'listInstalledStrict')
         .mockResolvedValue([
           {
             serverKey: 'managed',
@@ -1834,6 +1834,10 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
           code: 'intent-unreadable',
           error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
         });
+        // The store honors an override, so the copy cannot name only the default.
+        expect((res.data as { error: string }).error).toContain(
+          'PTAH_MCP_INTENT_PATH',
+        );
       } finally {
         fs.rmSync(intentPath, { force: true });
       }
@@ -1865,7 +1869,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       const { a } = workspaces();
       buildFor(a);
       jest
-        .spyOn(McpInstallService.prototype, 'listInstalled')
+        .spyOn(McpInstallService.prototype, 'listInstalledStrict')
         .mockRejectedValue(new Error('EIO /home/u/secret-path'));
 
       const res = await call('mcpDirectory:listInstalled', {});

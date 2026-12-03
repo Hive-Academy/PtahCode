@@ -668,10 +668,25 @@ describe('McpInstallService', () => {
       ]);
       // One line for the harness rows, one for the Ptah rows.
       expect(warn).toHaveBeenCalledTimes(2);
-      expect(() => svc.assertIntentsReadable()).toThrow(
+      await expect(svc.listInstalledStrict(tmp)).rejects.toThrow(
         'The MCP intent store could not be read.',
       );
       expect(fs.readFileSync(intentPath, 'utf-8')).toBe(v1);
+    });
+
+    it('rejects the strict list when the file breaks while it is built', async () => {
+      const intentPath = path.join(tmp, '.ptah', 'mcp-installed.json');
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      const svc = new McpInstallService(null, intents, { homeDir: tmp });
+      await expect(svc.listInstalledStrict(tmp)).resolves.toEqual([]);
+
+      // The call is now waiting on the harness config files.
+      const pending = svc.listInstalledStrict(tmp);
+      fs.writeFileSync(intentPath, '{ not json', 'utf-8');
+
+      await expect(pending).rejects.toThrow(
+        'The MCP intent store could not be read.',
+      );
     });
   });
 
