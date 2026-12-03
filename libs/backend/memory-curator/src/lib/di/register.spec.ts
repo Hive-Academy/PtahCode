@@ -41,6 +41,8 @@ import {
   createAdmittedBotAccess,
   type IBotMemoryAccess,
   type IBotMemoryAdmission,
+  type IBotSessionAssociation,
+  type IMemoryOwnerLiveness,
   type IMemoryOwnerResolver,
 } from '@ptah-extension/memory-contracts';
 import {
@@ -70,7 +72,9 @@ import { ObservationRetentionStore } from '../retention/observation-retention.st
 import { MemoryLifecycleStore } from '../retention/memory-lifecycle.store';
 import { MemoryLifecycleService } from '../retention/memory-lifecycle.service';
 import { MEMORY_RETENTION_LIMITS } from '../retention/memory-retention-config';
+import { FIXTURE_BOT_A } from '../testing/memory-ownership.fixture';
 import {
+  migrationSql,
   openRetentionTestDb,
   removeRetentionTempDirs,
   seedMemory,
@@ -472,6 +476,43 @@ describe('registerMemoryCuratorServices — memory retention reach', () => {
           }),
         ),
       ).toBe('MEMORY_UNAVAILABLE');
+    });
+
+    it('a throw inside owner registration leaves the surviving liveness and association ports refusing', () => {
+      // The default test DB has no `bots` table; 0084 adds it so the bot is
+      // genuinely live and only the incomplete gate can refuse it.
+      t.raw.exec(migrationSql(84));
+      t.raw
+        .prepare(
+          `INSERT INTO bots (id, schema_version, revision, definition_json, scope_kind,
+             workspace_root, name, enabled, created_at, updated_at)
+           VALUES (?, 1, 1, '{}', 'user', NULL, 'fixture-bot', 1, 1, 1)`,
+        )
+        .run(FIXTURE_BOT_A);
+      const child = buildFailingContainer(BOTS_TOKENS.RETENTION_PARTICIPANT);
+      expect(isMemoryOwnershipComplete(child)).toBe(false);
+
+      const liveness = child.resolve<IMemoryOwnerLiveness>(
+        MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS,
+      );
+      expect(liveness.isLive(FIXTURE_BOT_A)).toBe(false);
+
+      const association = child.resolve<IBotSessionAssociation>(
+        MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION,
+      );
+      expect(
+        codeOf(() =>
+          association.registerRoot({
+            sessionId: 's-1',
+            botId: FIXTURE_BOT_A,
+            workspaceRoot: ROOT,
+          }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      const rows = t.raw
+        .prepare('SELECT COUNT(*) AS n FROM bot_session_provenance')
+        .get() as { n: number };
+      expect(rows.n).toBe(0);
     });
 
     it('registerUnavailableMemoryOwnership refuses resolver, access, admission and retention', async () => {

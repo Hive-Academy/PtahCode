@@ -367,12 +367,25 @@ export interface IBotSessionAssociation {
     readonly parentSessionId: string;
     readonly workspaceRoot: string;
   }): void;
-  /** Records a known bot or delegate session whose owner or parent is unknown. */
+  /**
+   * Records a known bot or delegate session whose owner or parent is unknown.
+   * Revokes an existing association of the session.
+   */
   markUnresolved(input: {
     readonly sessionId: string;
     readonly role: BotSessionRole;
     readonly reason: string;
   }): void;
+  /**
+   * Stores the session as refused only when it has no row, atomically; an
+   * existing association is left intact. Returns whether a row was inserted.
+   * Optional so read-only fakes need not implement it.
+   */
+  refuseIfAbsent?(
+    sessionId: string,
+    reason: string,
+    role?: BotSessionRole,
+  ): boolean;
   /** Re-keys in its own `BEGIN IMMEDIATE` transaction. */
   rekey(fromSessionId: string, toSessionId: string): void;
   /** Re-keys inside a transaction the caller already holds open. */

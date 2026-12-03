@@ -42,7 +42,10 @@ import {
   type IBotSessionAssociation,
   type IMemoryOwnerLiveness,
 } from '@ptah-extension/memory-contracts';
-import type { CuratorLogger, SqliteDbProvider } from './sqlite-reader-deps.types';
+import type {
+  CuratorLogger,
+  SqliteDbProvider,
+} from './sqlite-reader-deps.types';
 import {
   PERSISTENCE_TOKENS,
   type SqliteDatabase,
@@ -575,10 +578,11 @@ export class ObservationQueueStore {
     }
 
     const ms = performance.now() - started;
-    if (ms > 50) this.logger.warn(
-      '[memory-curator] slow observation-queue transaction',
-      { rows: batch.length, ms },
-    );
+    if (ms > 50)
+      this.logger.warn('[memory-curator] slow observation-queue transaction', {
+        rows: batch.length,
+        ms,
+      });
 
     if (denied > 0) {
       // degradation-audit: reported - the entries of a bot that is not live
@@ -606,7 +610,11 @@ export class ObservationQueueStore {
   }
 
   /** Warn about a failed flush without flooding the log while retries repeat. */
-  private warnFlushFailure(message: string, retained: number, error: unknown): void {
+  private warnFlushFailure(
+    message: string,
+    retained: number,
+    error: unknown,
+  ): void {
     this.failedFlushes += 1;
     const suppressed = this.flushWarnings.admit(message);
     if (suppressed === null) return;
@@ -624,7 +632,8 @@ export class ObservationQueueStore {
       throw new Error('Observation queue persistence failed');
     }
     this.flush();
-    if (this.pending.length > 0) throw new Error('Observation queue persistence failed');
+    if (this.pending.length > 0)
+      throw new Error('Observation queue persistence failed');
   }
 
   /**
@@ -910,22 +919,58 @@ export class ObservationQueueStore {
    * `to` has no provenance row, store `to` as refused. Without it `to` would
    * resolve as ordinary, and a late hook or a boot scan under the final id
    * would capture the bot session as ordinary memory. A `to` that already has
-   * a row resolves through that row and is left alone.
+   * a row resolves through that row and is left alone: `refuseIfAbsent` is
+   * one insert-if-absent statement, so an association another host commits
+   * between the rollback and this marker is never revoked (review fix 3).
    */
   private refuseUnknownDestination(
     from: string,
     to: string,
     refusal: MemoryOwnershipError,
   ): void {
+    this.refuseDestinationOfBot(from, to, `rekey-refused:${refusal.code}`);
+  }
+
+  /**
+   * Whether `sessionId` has a bot provenance row. False without a bound
+   * association. A failed lookup throws; the caller decides how to fail.
+   */
+  hasBotProvenance(sessionId: string): boolean {
+    const id = blankToUndefined(sessionId);
+    if (id === undefined || this.association === null) return false;
+    return this.association.get(id) !== null;
+  }
+
+  /**
+   * Store the re-key destination `to` as refused, with the source's role,
+   * when `from` is a bot session and `to` has no provenance row
+   * (insert-if-absent). Returns false, and writes nothing, when `from` has no
+   * provenance, so an ordinary session's destination is never refused. Also
+   * false when no association is bound or it cannot store a refusal. A failed
+   * lookup or write throws.
+   */
+  refuseDestinationOfBot(
+    fromId: string,
+    toId: string,
+    reason: string,
+  ): boolean {
+    const from = blankToUndefined(fromId);
+    const to = blankToUndefined(toId);
     const association = this.association;
-    if (association === null) return;
+    if (from === undefined || to === undefined || association === null) {
+      return false;
+    }
     const source = association.get(from);
-    if (source === null || association.get(to) !== null) return;
-    association.markUnresolved({
-      sessionId: to,
-      role: source.role,
-      reason: `rekey-refused:${refusal.code}`,
-    });
+    if (source === null) return false;
+    if (association.refuseIfAbsent === undefined) {
+      this.logger.warn(
+        '[memory-curator] session association cannot store a refused destination',
+        { fromId: from, toId: to },
+      );
+      return false;
+    }
+    association.refuseIfAbsent(to, reason, source.role);
+    return true;
   }
 
   /** The queue half of {@link backfillSessionId}; runs inside its transaction. */
@@ -988,7 +1033,9 @@ export class ObservationQueueStore {
  * itself (private memory) or NULL (workspace memory). Provenance does not
  * record the memory scope, and both forms belong to the same trusted actor.
  */
-function rekeyMatch(provenance: BotSessionProvenance | null): SqlFragment | null {
+function rekeyMatch(
+  provenance: BotSessionProvenance | null,
+): SqlFragment | null {
   if (provenance === null) return queueScopePredicate(ORDINARY_QUEUE_SCOPE);
   if (provenance.state !== 'active') return null;
   const base = {

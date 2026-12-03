@@ -59,6 +59,7 @@ import { BootScanRunner } from './boot-scan-runner';
 import { BootScanFailureLedger } from './boot-scan-failure-ledger';
 import { BootScanScheduler } from './boot-scan-scheduler';
 import { EpisodeTracker, type EpisodeBuffer } from './episode-tracker';
+import { PendingRekeyHold } from './pending-rekey-hold';
 import { redactSecrets } from './redact-secrets';
 import {
   MEMORY_TRIGGER_DEFAULTS,
@@ -202,6 +203,8 @@ export class MemoryTriggerService {
   private readonly episodes = new EpisodeTracker();
   private readonly inFlightCurates = new Set<string>();
   private readonly lastCurateAt = new Map<string, number>();
+  /** Final ids whose bot re-key failed operationally (review fix 4). */
+  private readonly rekeyHold: PendingRekeyHold;
   /** Consecutive failed passes per session; cleared by a pass that ran. */
   private readonly failedPasses = new Map<string, number>();
   /** End-pass identities follow a rekey until their detached pass settles. */
@@ -288,7 +291,9 @@ export class MemoryTriggerService {
      */
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
     private readonly ownerResolver: IMemoryOwnerResolver | null = null,
-  ) {}
+  ) {
+    this.rekeyHold = new PendingRekeyHold(logger);
+  }
 
   start(): void {
     if (this.started) return;
@@ -383,6 +388,7 @@ export class MemoryTriggerService {
     this.inFlightCurates.clear();
     this.lastCurateAt.clear();
     this.failedPasses.clear();
+    this.rekeyHold.clear();
     this.clearIdleTimers();
     this.cancelBootScan(false);
     this.bootScanOwed = false;
@@ -418,6 +424,7 @@ export class MemoryTriggerService {
     // unrelated setting. `idleMs <= 0` disables the per-session idle TIMER; it
     // does not mean the user stopped typing.
     this.lastActivityAt = Date.now();
+    if (this.rekeyHold.isHeld(payload.sessionId)) return;
 
     const idleMs = this.readIdleMs();
     if (idleMs <= 0) return;
@@ -477,7 +484,22 @@ export class MemoryTriggerService {
     const from = blankToUndefined(fromId);
     const to = blankToUndefined(toId);
     if (from === undefined || to === undefined || from === to) return;
+    try {
+      this.applyRekey(from, to);
+    } catch (error: unknown) {
+      // An operational failure: nothing moved. A bot session's final id is
+      // held and the re-key retried (review fix 4); the error still reaches
+      // the caller, whose registry logs it.
+      this.holdBotRekey(from, to);
+      throw error;
+    }
+  }
 
+  /**
+   * The durable re-key, then the in-memory move. Returns false on a typed
+   * refusal (handled here); throws on any other failure with nothing moved.
+   */
+  private applyRekey(from: string, to: string): boolean {
     // 0 — the durable half FIRST (TASK_2026_2391 review fix 1). Rows captured
     // under the tabId are un-drainable by the UUID-keyed drain until they are
     // re-pointed, and `to` has no bot identity until the association commits.
@@ -497,9 +519,75 @@ export class MemoryTriggerService {
         code: error.code,
       });
       this.dropRefusedCapture(from);
-      return;
+      return false;
     }
+    this.rekeyHold.release(to);
+    this.moveSessionState(from, to);
+    return true;
+  }
 
+  /**
+   * After an operational re-key failure: when `from` is a bot session, hold
+   * `to` so capture under it defers, and retry the re-key on a backoff. An
+   * ordinary session is left as before. A failed provenance lookup holds too
+   * (fail closed); the exhausted path re-checks before refusing anything.
+   */
+  private holdBotRekey(from: string, to: string): void {
+    let bot = true;
+    try {
+      bot = this.observationQueue.hasBotProvenance(from);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; treated as a bot session.
+      this.logger.warn(
+        '[memory-curator] provenance lookup failed; re-key held',
+        {
+          from,
+          to,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+    if (!bot) return;
+    this.logger.warn('[memory-curator] bot re-key failed; final id held', {
+      from,
+      to,
+    });
+    this.rekeyHold.hold(to, {
+      from,
+      retry: () => (this.applyRekey(from, to) ? 'committed' : 'refused'),
+      exhausted: () => this.refuseUnavailableRekey(from, to),
+    });
+  }
+
+  /**
+   * The re-key retries are spent: store `to` as refused and drop the
+   * provisional capture. Returns whether `to` stays held; false only when
+   * `from` turned out to be ordinary, whose state stays as it was.
+   */
+  private refuseUnavailableRekey(from: string, to: string): boolean {
+    try {
+      const refused = this.observationQueue.refuseDestinationOfBot(
+        from,
+        to,
+        'rekey-unavailable',
+      );
+      if (!refused && !this.observationQueue.hasBotProvenance(from)) {
+        return false;
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the in-memory hold stays, so
+      // this process never captures `to` as ordinary.
+      this.logger.error(
+        '[memory-curator] could not store the held re-key destination as refused',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    this.dropRefusedCapture(from);
+    return true;
+  }
+
+  /** Move every piece of in-memory state keyed by `from` onto `to`. */
+  private moveSessionState(from: string, to: string): void {
     // 1 — curate suppression first (R-Q3). `inFlightCurates` is a Set, so
     // "keep toId" and "add toId" are the same operation.
     if (this.inFlightCurates.delete(from)) this.inFlightCurates.add(to);
@@ -576,6 +664,7 @@ export class MemoryTriggerService {
   private onStop(payload: StopPayload): void {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
+    if (this.rekeyHold.isHeld(payload.sessionId)) return;
     this.enqueueObservation({
       sessionId: payload.sessionId,
       workspaceRoot: payload.workspaceRoot,
@@ -603,6 +692,7 @@ export class MemoryTriggerService {
   private onToolFailure(payload: ToolFailurePayload): void {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
+    if (this.rekeyHold.isHeld(payload.sessionId)) return;
     if (payload.isInterrupt) return;
     this.enqueueObservation({
       sessionId: payload.sessionId,
@@ -630,7 +720,9 @@ export class MemoryTriggerService {
       stats: {
         tool: payload.toolName,
         error: snippetOneLine(
-          redactSecrets((payload.error ?? '').slice(0, TOOL_FAILURE_REDACT_SCAN)),
+          redactSecrets(
+            (payload.error ?? '').slice(0, TOOL_FAILURE_REDACT_SCAN),
+          ),
           TOOL_FAILURE_SNIPPET,
         ),
       },
@@ -784,6 +876,7 @@ export class MemoryTriggerService {
 
   private onUserPromptSubmit(payload: UserPromptSubmitPayload): void {
     if (!this.readMemoryEnabled()) return;
+    if (this.rekeyHold.isHeld(payload.sessionId)) return;
     if (blankToUndefined(payload.sessionId) !== undefined) {
       this.enqueueObservation({
         sessionId: payload.sessionId,
@@ -853,6 +946,7 @@ export class MemoryTriggerService {
     // memory off the serialisation is pure waste.
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
+    if (this.rekeyHold.isHeld(payload.sessionId)) return;
     // Serialised exactly once here; the store owns the byte caps
     // (`OBSERVATION_TOOL_INPUT_MAX_BYTES` / `_TOOL_RESPONSE_MAX_BYTES`) so no
     // second pass over the text happens on the way to SQLite.
@@ -1178,6 +1272,11 @@ export class MemoryTriggerService {
             stage,
             code,
           });
+    // A held final id never resolves, not even as ordinary (review fix 4).
+    if (this.rekeyHold.isHeld(sessionId)) {
+      log('REKEY_HELD');
+      return null;
+    }
     // No resolver bound: every session is ordinary, today's behaviour
     // (coordinator decision; B8 binds the resolver on every host).
     if (!this.ownerResolver) return ORDINARY_OWNER;
@@ -1321,7 +1420,12 @@ export class MemoryTriggerService {
       // A bot pass with no transcript defers instead of consuming its rows
       // (plan 3.1 "Deferral, not consumption"); ordinary passes are unchanged.
       if (owner.kind === 'bot' && transcriptRead === 'read-failed') {
-        return this.deferPass(sessionId, source, detachedEpisode, transcriptRead);
+        return this.deferPass(
+          sessionId,
+          source,
+          detachedEpisode,
+          transcriptRead,
+        );
       }
       const drainedRows =
         owner.kind === 'bot'
@@ -1334,7 +1438,12 @@ export class MemoryTriggerService {
           : this.observationQueue.drainForSession(sessionId, limit);
       const transcript = composeTranscript(jsonlText, drainedRows, episodeSnap);
       if (owner.kind === 'bot' && transcript.trim() === '') {
-        return this.deferPass(sessionId, source, detachedEpisode, transcriptRead);
+        return this.deferPass(
+          sessionId,
+          source,
+          detachedEpisode,
+          transcriptRead,
+        );
       }
       const stats = await this.curator.curate({
         sessionId,
@@ -1423,7 +1532,12 @@ export class MemoryTriggerService {
           stage: source,
           code: err.code,
         });
-        return this.deferPass(sessionId, source, detachedEpisode, transcriptRead);
+        return this.deferPass(
+          sessionId,
+          source,
+          detachedEpisode,
+          transcriptRead,
+        );
       }
       const message = err instanceof Error ? err.message : String(err);
       // Fixed sentence on the event; the raw message, which can carry
@@ -1537,6 +1651,9 @@ export class MemoryTriggerService {
           if (this.heldByNetworkBackoff(scanSessionId, 'boot')) {
             return 'stalled';
           }
+          // A final id held after a failed bot re-key is never curated as
+          // the ordinary owner the runner may have resolved (review fix 4).
+          if (this.rekeyHold.isHeld(scanSessionId)) return 'failed';
           const decision = this.rateLimiter.tryAcquire(
             RATE_LIMIT_KEY,
             this.readMaxCuratesPerHour(),

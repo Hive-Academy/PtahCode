@@ -299,6 +299,97 @@ describe('SqliteBotSessionProvenance', () => {
     });
   });
 
+  describe('refuseIfAbsent', () => {
+    it('stores a refused row for an unknown session and returns true', () => {
+      expect(store.refuseIfAbsent('u', 'rekey-refused:X', 'child')).toBe(true);
+      expect(raw('u')).toMatchObject({
+        role: 'child',
+        state: 'refused',
+        bot_id: null,
+        workspace_root: null,
+        parent_session_id: null,
+        alias_of: null,
+        refusal_reason: 'rekey-refused:X',
+      });
+      expect(store.refuseIfAbsent('v', '')).toBe(true);
+      expect(raw('v')).toMatchObject({
+        role: 'root',
+        refusal_reason: 'unresolved',
+      });
+    });
+
+    it('leaves an active row untouched and returns false', () => {
+      store.registerRoot({ sessionId: 's1', botId: BOT_A, workspaceRoot: W1 });
+      const before = raw('s1');
+
+      expect(store.refuseIfAbsent('s1', 'rekey-refused:X')).toBe(false);
+      expect(raw('s1')).toEqual(before);
+      expect(store.get('s1')).toMatchObject({ state: 'active', botId: BOT_A });
+    });
+
+    it('leaves an alias and its target untouched and returns false', () => {
+      store.registerRoot({ sessionId: 's1', botId: BOT_A, workspaceRoot: W1 });
+      store.rekey('s1', 's2');
+      const alias = raw('s1');
+      const target = raw('s2');
+
+      expect(store.refuseIfAbsent('s1', 'rekey-refused:X')).toBe(false);
+      expect(raw('s1')).toEqual(alias);
+      expect(raw('s2')).toEqual(target);
+      expect(store.get('s1')).toMatchObject({
+        state: 'active',
+        sessionId: 's2',
+        viaAlias: 's1',
+      });
+    });
+  });
+
+  describe('with the ownership gate incomplete', () => {
+    it('refuses every write entry point with MEMORY_UNAVAILABLE and writes nothing', () => {
+      store.registerRoot({ sessionId: 'p1', botId: BOT_A, workspaceRoot: W1 });
+      const before = raw('p1');
+      fixture.gate.registrationComplete = false;
+
+      expect(
+        codeOf(() =>
+          store.registerRoot({
+            sessionId: 's1',
+            botId: BOT_A,
+            workspaceRoot: W1,
+          }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      expect(
+        codeOf(() =>
+          store.registerChild({
+            sessionId: 'c1',
+            parentSessionId: 'p1',
+            workspaceRoot: W1,
+          }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      expect(
+        codeOf(() =>
+          store.markUnresolved({ sessionId: 'p1', role: 'root', reason: 'x' }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      expect(codeOf(() => store.refuseIfAbsent('u', 'x'))).toBe(
+        'MEMORY_UNAVAILABLE',
+      );
+      expect(codeOf(() => store.rekey('p1', 'p2'))).toBe('MEMORY_UNAVAILABLE');
+
+      expect(count()).toBe(1);
+      expect(raw('p1')).toEqual(before);
+      expect(db.inTransaction).toBe(false);
+    });
+
+    it('still re-keys a session without a provenance row as a no-op', () => {
+      fixture.gate.registrationComplete = false;
+      expect(codeOf(() => store.rekey('missing', 's2'))).toBe('none');
+      expect(count()).toBe(0);
+    });
+  });
+
   describe('rekey', () => {
     it('aliases the old id to the new one and collapses existing aliases', () => {
       store.registerRoot({ sessionId: 's0', botId: BOT_A, workspaceRoot: W1 });

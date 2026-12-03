@@ -340,6 +340,8 @@ function makeObservationQueue(): FakeQueueStore {
       rowsBySession.set(toId, target);
       return rows.length;
     }),
+    hasBotProvenance: jest.fn(() => false),
+    refuseDestinationOfBot: jest.fn(() => false),
   } as unknown as ObservationQueueStore;
   return { store, inserts, rowsBySession, markProcessed, nextId };
 }
@@ -409,9 +411,9 @@ function buildService(opts?: {
     opts && 'ownerResolver' in opts
       ? (opts.ownerResolver ?? null)
       : {
-          resolveForSession: jest.fn(
-            (): CaptureOwnerResolution => ({ kind: 'none' }),
-          ),
+          resolveForSession: jest.fn((): CaptureOwnerResolution => ({
+            kind: 'none',
+          })),
         };
   const service = new MemoryTriggerService(
     logger,
@@ -3740,8 +3742,7 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         BOT_SCOPE,
       ]);
       expect(h.curate.mock.calls[0][0].access).toBe(
-        (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>)
-          .access,
+        (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>).access,
       );
       expect(h.queue.markProcessed.mock.calls[0]).toEqual([[1], BOT_SCOPE]);
       h.service.stop();
@@ -3984,6 +3985,184 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       expect(h.sessions().has('tab-1')).toBe(true);
       expect(h.sessions().has('real-1')).toBe(false);
     });
+
+    describe('operational failure of a bot re-key (review fix 4)', () => {
+      type StoreMocks = Record<
+        | 'backfillSessionId'
+        | 'hasBotProvenance'
+        | 'refuseDestinationOfBot'
+        | 'enqueue',
+        jest.Mock
+      >;
+
+      /** `armedBot`, with `real-1` unknown (ordinary) until a re-key commits. */
+      function heldBot(opts: { bot: boolean; failures: number }) {
+        const h = armedBot();
+        const store = h.queue.store as unknown as StoreMocks;
+        let committed = false;
+        h.resolver.resolveForSession.mockImplementation((sessionId: string) =>
+          sessionId === 'real-1' && !committed ? { kind: 'none' } : BOT_OWNER,
+        );
+        store.hasBotProvenance.mockReturnValue(opts.bot);
+        store.refuseDestinationOfBot.mockReturnValue(opts.bot);
+        const moveRows = store.backfillSessionId.getMockImplementation() as (
+          from: string,
+          to: string,
+        ) => number;
+        let failuresLeft = opts.failures;
+        store.backfillSessionId.mockImplementation(
+          (from: string, to: string) => {
+            if (failuresLeft > 0) {
+              failuresLeft -= 1;
+              throw new Error('SQLITE_BUSY: database is locked');
+            }
+            committed = true;
+            return moveRows(from, to);
+          },
+        );
+        const lateCapture = (message: string): void => {
+          h.stop.fire(
+            stopPayload({ sessionId: 'real-1', lastAssistantMessage: message }),
+          );
+          h.activity.registry.notifyAll({
+            sessionId: 'real-1',
+            workspaceRoot: '/ws',
+            role: 'user',
+            timestamp: Date.now(),
+          });
+        };
+        return { ...h, store, lateCapture };
+      }
+
+      it('holds the final id during the failure and moves the state when the 1 s retry commits', async () => {
+        const h = heldBot({ bot: true, failures: 1 });
+
+        expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow(
+          'SQLITE_BUSY',
+        );
+        h.store.enqueue.mockClear();
+        h.lateCapture('during hold');
+        expect(h.store.enqueue).not.toHaveBeenCalled();
+        expect(h.sessions().has('real-1')).toBe(false);
+        expect(h.sessions().has('tab-1')).toBe(true);
+        expect(h.curator.rekeySession).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(1_000);
+        expect(h.store.backfillSessionId).toHaveBeenCalledTimes(2);
+        expect(h.curator.rekeySession).toHaveBeenCalledWith('tab-1', 'real-1');
+        expect(h.sessions().has('tab-1')).toBe(false);
+        expect(h.sessions().has('real-1')).toBe(true);
+
+        h.lateCapture('after commit');
+        expect(h.store.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.store.enqueue.mock.calls[0][0]).toMatchObject({
+          sessionId: 'real-1',
+          assistantMessage: 'after commit',
+        });
+        expect(h.store.enqueue.mock.calls[0][1]).toEqual(BOT_SCOPE);
+        expect(h.store.refuseDestinationOfBot).not.toHaveBeenCalled();
+        expect(jest.getTimerCount()).toBe(1); // the re-armed idle timer only
+      });
+
+      it('refuses the final id durably after the last retry and keeps it held', async () => {
+        const h = heldBot({ bot: true, failures: 4 });
+
+        expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow(
+          'SQLITE_BUSY',
+        );
+        jest.advanceTimersByTime(1_000);
+        jest.advanceTimersByTime(5_000);
+        expect(h.store.refuseDestinationOfBot).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(30_000);
+        expect(h.store.backfillSessionId).toHaveBeenCalledTimes(4);
+        expect(h.store.refuseDestinationOfBot).toHaveBeenCalledWith(
+          'tab-1',
+          'real-1',
+          'rekey-unavailable',
+        );
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          '[memory-curator] held re-key retry failed',
+          expect.objectContaining({ from: 'tab-1', to: 'real-1', attempt: 3 }),
+        );
+        // The provisional capture is dropped; nothing moved to the final id.
+        expect(h.sessions().has('tab-1')).toBe(false);
+        expect(h.curator.rekeySession).not.toHaveBeenCalled();
+
+        h.store.enqueue.mockClear();
+        h.lateCapture('after refusal');
+        expect(h.store.enqueue).not.toHaveBeenCalled();
+        expect(h.sessions().has('real-1')).toBe(false);
+        jest.advanceTimersByTime(500_000);
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+        expect(h.curator.curate).not.toHaveBeenCalled();
+        expect(h.store.backfillSessionId).toHaveBeenCalledTimes(4);
+      });
+
+      it('keeps the final id held when the refusal write fails too', () => {
+        const h = heldBot({ bot: true, failures: 4 });
+        h.store.refuseDestinationOfBot.mockImplementation(() => {
+          throw new Error('SQLITE_BUSY: database is locked');
+        });
+
+        expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow();
+        jest.advanceTimersByTime(36_000);
+        expect(h.logger.error).toHaveBeenCalledWith(
+          '[memory-curator] could not store the held re-key destination as refused',
+          expect.any(Error),
+        );
+        h.store.enqueue.mockClear();
+        h.lateCapture('after failed refusal');
+        expect(h.store.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('takes the refusal path when a retry is refused', () => {
+        const h = heldBot({ bot: true, failures: 1 });
+        expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow();
+        h.store.backfillSessionId.mockImplementationOnce(() => {
+          throw new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot deleted');
+        });
+
+        jest.advanceTimersByTime(1_000);
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          '[memory-curator] queue re-key deferred',
+          { from: 'tab-1', to: 'real-1', code: 'OWNER_NOT_LIVE' },
+        );
+        expect(h.sessions().has('tab-1')).toBe(false);
+        expect(h.curator.rekeySession).not.toHaveBeenCalled();
+        h.store.enqueue.mockClear();
+        h.lateCapture('after refusal');
+        expect(h.store.enqueue).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(60_000);
+        expect(h.store.backfillSessionId).toHaveBeenCalledTimes(2);
+        expect(h.store.refuseDestinationOfBot).not.toHaveBeenCalled();
+      });
+
+      it('leaves an ordinary session unchanged: the error surfaces and nothing is held', () => {
+        const h = heldBot({ bot: false, failures: 1 });
+
+        expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow(
+          'SQLITE_BUSY',
+        );
+        expect(h.sessions().has('tab-1')).toBe(true);
+        h.store.enqueue.mockClear();
+        h.lateCapture('ordinary');
+        expect(h.store.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.store.enqueue.mock.calls[0]).toHaveLength(1);
+        jest.advanceTimersByTime(60_000);
+        expect(h.store.backfillSessionId).toHaveBeenCalledTimes(1);
+        expect(h.store.refuseDestinationOfBot).not.toHaveBeenCalled();
+      });
+
+      it('stop() cancels the pending retries', () => {
+        const h = heldBot({ bot: true, failures: 1 });
+        expect(() => h.service.rekeySession('tab-1', 'real-1')).toThrow();
+
+        h.service.stop();
+        expect(jest.getTimerCount()).toBe(0);
+        jest.advanceTimersByTime(60_000);
+        expect(h.store.backfillSessionId).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   describe('boot-scan callback', () => {
@@ -4041,12 +4220,9 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       const h = harness({ resolver });
       const run = (await captureBootOptions(h)).run as BootRun;
 
-      await expect(run('s1', '/ws', undefined, BOT_OWNER)).resolves.toBe(
-        'ran',
-      );
+      await expect(run('s1', '/ws', undefined, BOT_OWNER)).resolves.toBe('ran');
       expect(h.curate.mock.calls[0][0].access).toBe(
-        (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>)
-          .access,
+        (BOT_OWNER as Extract<CaptureOwnerResolution, { kind: 'bot' }>).access,
       );
       expect(resolver.resolveForSession).not.toHaveBeenCalled();
     });

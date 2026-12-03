@@ -95,6 +95,12 @@ describe('MemoryOwnerLiveness over the fixture database', () => {
     );
   });
 
+  it('reports a live bot as not live while registration is incomplete', () => {
+    expect(fixture.liveness.isLive(FIXTURE_BOT_A)).toBe(true);
+    fixture.gate.registrationComplete = false;
+    expect(fixture.liveness.isLive(FIXTURE_BOT_A)).toBe(false);
+  });
+
   it('refuses once the connection is closed', () => {
     fixture.connection.close();
     expect(unavailableCode(() => fixture.liveness.assertAvailable())).toBe(
@@ -139,6 +145,19 @@ describe('MemoryOwnerLiveness.assertAvailable with a stub connection', () => {
       message = error.message;
     }
     expect(message).toMatch(/registration is incomplete/);
+  });
+
+  it('reports a live bot as not live while registration is incomplete', () => {
+    const live: BotLivenessReader = {
+      findLiveById: jest.fn(() => ({ id: FIXTURE_BOT_A })),
+    } as unknown as BotLivenessReader;
+    const liveness = new MemoryOwnerLiveness(
+      live,
+      { isOpen: true, unavailable: null },
+      { registrationComplete: false },
+    );
+    expect(liveness.isLive(FIXTURE_BOT_A)).toBe(false);
+    expect(live.findLiveById).not.toHaveBeenCalled();
   });
 
   it('never queries the repository for a blank id', () => {

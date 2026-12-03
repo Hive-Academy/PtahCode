@@ -249,6 +249,28 @@ export class FixtureBotSessionAssociation implements IBotSessionAssociation {
     );
   }
 
+  /** One `INSERT ... ON CONFLICT DO NOTHING`, as the real association does. */
+  refuseIfAbsent(
+    sessionId: string,
+    reason: string,
+    role: BotSessionRole = 'root',
+  ): boolean {
+    return (
+      Number(
+        this.db
+          .prepare(
+            `INSERT INTO bot_session_provenance
+               (session_id, role, state, bot_id, workspace_root,
+                parent_session_id, alias_of, refusal_reason, created_at,
+                updated_at)
+             VALUES (?, ?, 'refused', NULL, NULL, NULL, NULL, ?, ?, ?)
+             ON CONFLICT(session_id) DO NOTHING`,
+          )
+          .run(sessionId, role, reason, FIXTURE_NOW, FIXTURE_NOW).changes,
+      ) > 0
+    );
+  }
+
   rekey(fromSessionId: string, toSessionId: string): void {
     this.db.transaction(() =>
       this.rekeyInTransaction(fromSessionId, toSessionId),

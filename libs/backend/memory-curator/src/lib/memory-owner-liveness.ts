@@ -50,8 +50,15 @@ export class MemoryOwnerLiveness implements IMemoryOwnerLiveness {
    * True when the bot exists and is not tombstoned (archived bots stay live,
    * P8). A blank id is never live. A malformed id or a closed connection
    * throws from the repository, which every caller treats as a refusal.
+   *
+   * An incomplete registration gate answers false without a read: a binding a
+   * partial registrar left behind must not vouch for a bot (review fix 3).
+   * False, not a throw, because every caller already treats false as a
+   * refusal, and the queue flush then drops only the bot rows of its batch
+   * instead of failing (and endlessly retrying) the ordinary rows with them.
    */
   isLive(botId: string): boolean {
+    if (!this.gate.registrationComplete) return false;
     if (typeof botId !== 'string' || botId.trim() === '') return false;
     return this.bots.findLiveById(botId) !== null;
   }

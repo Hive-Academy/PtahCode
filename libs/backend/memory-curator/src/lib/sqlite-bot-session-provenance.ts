@@ -12,6 +12,9 @@
  * - Aliases are one hop: a re-key points the old id (and every alias of it)
  *   at the terminal row of the new id.
  * - A re-key of an active session requires its bot to be live.
+ * - Every write entry point runs `assertAvailable()` first, so the bindings a
+ *   partial registrar leaves behind refuse with `MEMORY_UNAVAILABLE` instead
+ *   of writing provenance (TASK_2026_2391 review fix 3).
  */
 
 import { inject, injectable } from 'tsyringe';
@@ -24,15 +27,21 @@ import {
   type BotSessionProvenance,
   type BotSessionRole,
   type IBotSessionAssociation,
-  type IMemoryOwnerLiveness,
   type MemoryOwnershipErrorCode,
 } from '@ptah-extension/memory-contracts';
+import type { MemoryOwnerLiveness } from './memory-owner-liveness';
 import type {
   CuratorLogger,
   SqliteDbProvider,
 } from './sqlite-reader-deps.types';
 
 type ProvenanceState = 'active' | 'aliased' | 'refused';
+
+/** The liveness read and the availability gate the association runs. */
+export type ProvenanceLiveness = Pick<
+  MemoryOwnerLiveness,
+  'isLive' | 'assertAvailable'
+>;
 
 interface ProvenanceRow {
   session_id: string;
@@ -112,7 +121,7 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: Pick<SqliteDbProvider, 'db'>,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS)
-    private readonly liveness: Pick<IMemoryOwnerLiveness, 'isLive'>,
+    private readonly liveness: ProvenanceLiveness,
     @inject(TOKENS.LOGGER)
     private readonly logger: CuratorLogger,
   ) {}
@@ -138,6 +147,7 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
     readonly botId: string;
     readonly workspaceRoot: string;
   }): void {
+    this.liveness.assertAvailable();
     if (isBlank(input.sessionId)) {
       throw new MemoryOwnershipError(
         'PROVENANCE_UNRESOLVED',
@@ -205,6 +215,7 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
     readonly parentSessionId: string;
     readonly workspaceRoot: string;
   }): void {
+    this.liveness.assertAvailable();
     if (isBlank(input.sessionId)) {
       throw new MemoryOwnershipError(
         'PROVENANCE_UNRESOLVED',
@@ -274,13 +285,15 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
 
   /**
    * No row: stores a refused row. An active or aliased session: refuses its
-   * terminal row. An already refused session: no-op.
+   * terminal row. An already refused session: no-op. This revokes an existing
+   * association; a caller that must not revoke one uses {@link refuseIfAbsent}.
    */
   markUnresolved(input: {
     readonly sessionId: string;
     readonly role: BotSessionRole;
     readonly reason: string;
   }): void {
+    this.liveness.assertAvailable();
     if (isBlank(input.sessionId)) {
       throw new MemoryOwnershipError(
         'PROVENANCE_UNRESOLVED',
@@ -313,6 +326,49 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
       role: input.role,
       reason,
     });
+  }
+
+  /**
+   * Stores `sessionId` as refused only when it has no row, in one
+   * `INSERT ... ON CONFLICT DO NOTHING` statement, so an association another
+   * connection committed in the meantime is never revoked. Returns whether
+   * the refused row was inserted. A blank reason stores `unresolved`.
+   */
+  refuseIfAbsent(
+    sessionId: string,
+    reason: string,
+    role: BotSessionRole = 'root',
+  ): boolean {
+    this.liveness.assertAvailable();
+    if (isBlank(sessionId)) {
+      throw new MemoryOwnershipError(
+        'PROVENANCE_UNRESOLVED',
+        'A session refusal requires a session id',
+      );
+    }
+    const refusalReason = isBlank(reason) ? DEFAULT_REFUSAL_REASON : reason;
+    const now = Date.now();
+    const inserted =
+      Number(
+        this.db
+          .prepare(
+            `INSERT INTO bot_session_provenance
+               (session_id, role, state, bot_id, workspace_root,
+                parent_session_id, alias_of, refusal_reason, created_at,
+                updated_at)
+             VALUES (?, ?, 'refused', NULL, NULL, NULL, NULL, ?, ?, ?)
+             ON CONFLICT(session_id) DO NOTHING`,
+          )
+          .run(sessionId, role, refusalReason, now, now).changes,
+      ) > 0;
+    if (inserted) {
+      this.logger.warn('[bot-provenance] absent session stored as refused', {
+        sessionId,
+        role,
+        reason: refusalReason,
+      });
+    }
+    return inserted;
   }
 
   rekey(fromSessionId: string, toSessionId: string): void {
@@ -349,6 +405,9 @@ export class SqliteBotSessionProvenance implements IBotSessionAssociation {
     if (fromSessionId === toSessionId) return;
     const from = this.row(fromSessionId);
     if (!from) return;
+    // Gated only once `from` has provenance, so an ordinary session's re-key
+    // keeps working on a host whose ownership registration is incomplete.
+    this.liveness.assertAvailable();
 
     const toRow = this.row(toSessionId);
     let target: ProvenanceRow | null = null;

@@ -141,9 +141,12 @@ describe('ObservationQueueStore (native-gated)', () => {
     const { service, store } = await bootstrap();
     jest.useFakeTimers();
     try {
-      for (let i = 0; i < 20; i++) store.enqueue({
-        sessionId: 'capped', workspaceRoot: null, kind: 'tool-use',
-      });
+      for (let i = 0; i < 20; i++)
+        store.enqueue({
+          sessionId: 'capped',
+          workspaceRoot: null,
+          kind: 'tool-use',
+        });
       // The scheduled tick writes one bounded batch, then schedules the rest.
       jest.runOnlyPendingTimers();
       expect(store.pendingCount).toBe(4);
@@ -679,13 +682,19 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
     const { service, store } = await bootstrap();
     try {
       for (let i = 0; i < 64; i++) {
-        store.enqueue({ sessionId: 'batch-c', workspaceRoot: null, kind: 'tool-use' });
+        store.enqueue({
+          sessionId: 'batch-c',
+          workspaceRoot: null,
+          kind: 'tool-use',
+        });
       }
       // The threshold commits one bounded transaction immediately.
       expect(store.pendingCount).toBe(48);
-      const row = service.db.prepare(
-        "SELECT COUNT(*) AS n FROM observation_queue WHERE session_id = 'batch-c'",
-      ).get() as { n: number };
+      const row = service.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM observation_queue WHERE session_id = 'batch-c'",
+        )
+        .get() as { n: number };
       expect(row.n).toBe(16);
     } finally {
       service.close();
@@ -696,7 +705,11 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
     const { service, store } = bootstrap();
     try {
       for (let i = 0; i < 48; i++) {
-        store.enqueue({ sessionId: 'public-flush', workspaceRoot: null, kind: 'tool-use' });
+        store.enqueue({
+          sessionId: 'public-flush',
+          workspaceRoot: null,
+          kind: 'tool-use',
+        });
       }
       store.flush();
       expect(store.pendingCount).toBe(0);
@@ -706,31 +719,46 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
     }
   });
 
-  maybe('synchronous reads and rekey drain every pending bounded batch', async () => {
-    const { service, store } = await bootstrap();
-    try {
-      for (let i = 0; i < 64; i++) {
-        store.enqueue({ sessionId: 'drain-all', workspaceRoot: null, kind: 'tool-use' });
-      }
-      expect(store.drainForSession('drain-all')).toHaveLength(64);
-      expect(store.pendingCount).toBe(0);
+  maybe(
+    'synchronous reads and rekey drain every pending bounded batch',
+    async () => {
+      const { service, store } = await bootstrap();
+      try {
+        for (let i = 0; i < 64; i++) {
+          store.enqueue({
+            sessionId: 'drain-all',
+            workspaceRoot: null,
+            kind: 'tool-use',
+          });
+        }
+        expect(store.drainForSession('drain-all')).toHaveLength(64);
+        expect(store.pendingCount).toBe(0);
 
-      for (let i = 0; i < 64; i++) {
-        store.enqueue({ sessionId: 'count-all', workspaceRoot: null, kind: 'tool-use' });
-      }
-      expect(store.countUnprocessed('count-all')).toBe(64);
-      expect(store.pendingCount).toBe(0);
+        for (let i = 0; i < 64; i++) {
+          store.enqueue({
+            sessionId: 'count-all',
+            workspaceRoot: null,
+            kind: 'tool-use',
+          });
+        }
+        expect(store.countUnprocessed('count-all')).toBe(64);
+        expect(store.pendingCount).toBe(0);
 
-      for (let i = 0; i < 64; i++) {
-        store.enqueue({ sessionId: 'old-id', workspaceRoot: null, kind: 'tool-use' });
+        for (let i = 0; i < 64; i++) {
+          store.enqueue({
+            sessionId: 'old-id',
+            workspaceRoot: null,
+            kind: 'tool-use',
+          });
+        }
+        expect(store.backfillSessionId('old-id', 'new-id')).toBe(64);
+        expect(store.countUnprocessed('new-id')).toBe(64);
+        expect(store.countUnprocessed('old-id')).toBe(0);
+      } finally {
+        service.close();
       }
-      expect(store.backfillSessionId('old-id', 'new-id')).toBe(64);
-      expect(store.countUnprocessed('new-id')).toBe(64);
-      expect(store.countUnprocessed('old-id')).toBe(0);
-    } finally {
-      service.close();
-    }
-  });
+    },
+  );
   maybe('dispose writes the pending batch rather than losing it', async () => {
     const { service, store } = await bootstrap();
     try {
@@ -914,7 +942,11 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
     } as unknown as SqliteConnectionService;
     const store = new ObservationQueueStore(logger, connection);
 
-    store.enqueue({ sessionId: 'retry-a', workspaceRoot: null, kind: 'tool-use' });
+    store.enqueue({
+      sessionId: 'retry-a',
+      workspaceRoot: null,
+      kind: 'tool-use',
+    });
     for (let attempt = 0; attempt < 5; attempt++) store.flush();
     expect(logger.warn).toHaveBeenCalledTimes(1);
 
@@ -929,18 +961,26 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
 
   it('stops after one failed transaction and refuses a stale read', () => {
     const logger = makeLogger();
-    const transaction = jest.fn(() => { throw new Error('SQLITE_BUSY'); });
+    const transaction = jest.fn(() => {
+      throw new Error('SQLITE_BUSY');
+    });
     const connection = {
       db: { prepare: jest.fn(() => ({ run: jest.fn() })), transaction },
     } as unknown as SqliteConnectionService;
     const store = new ObservationQueueStore(logger, connection);
     for (let i = 0; i < 15; i++) {
-      store.enqueue({ sessionId: 'busy', workspaceRoot: null, kind: 'tool-use' });
+      store.enqueue({
+        sessionId: 'busy',
+        workspaceRoot: null,
+        kind: 'tool-use',
+      });
     }
     store.flush();
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(store.pendingCount).toBe(15);
-    expect(() => store.peekForSession('busy')).toThrow('Observation queue persistence failed');
+    expect(() => store.peekForSession('busy')).toThrow(
+      'Observation queue persistence failed',
+    );
     expect(transaction).toHaveBeenCalledTimes(1);
   });
 });
@@ -985,7 +1025,9 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
   function idsUnder(sessionId: string): number[] {
     return (
       fixture.db
-        .prepare('SELECT id FROM observation_queue WHERE session_id = ? ORDER BY id')
+        .prepare(
+          'SELECT id FROM observation_queue WHERE session_id = ? ORDER BY id',
+        )
         .all(sessionId) as Array<{ id: number }>
     ).map((r) => r.id);
   }
@@ -1002,24 +1044,27 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
   }
 
   describe('scoped reads apply the predicate before the LIMIT', () => {
-    it.each(GROUPS)('drain, peek and count return only the %s rows', (group) => {
-      const corpus = fixture.seedOwnershipCorpus();
-      const scope = corpus.queueScopes[group];
-      const [first, second] = corpus.queue[group];
+    it.each(GROUPS)(
+      'drain, peek and count return only the %s rows',
+      (group) => {
+        const corpus = fixture.seedOwnershipCorpus();
+        const scope = corpus.queueScopes[group];
+        const [first, second] = corpus.queue[group];
 
-      const drained = store.drainForSession(
-        corpus.mixedSessionId,
-        2,
-        undefined,
-        scope,
-      );
-      expect(drained.map((r) => r.id)).toEqual([first, second]);
+        const drained = store.drainForSession(
+          corpus.mixedSessionId,
+          2,
+          undefined,
+          scope,
+        );
+        expect(drained.map((r) => r.id)).toEqual([first, second]);
 
-      const peeked = store.peekForSession(corpus.mixedSessionId, 2, scope);
-      expect(peeked.map((r) => r.id)).toEqual([second, first]);
+        const peeked = store.peekForSession(corpus.mixedSessionId, 2, scope);
+        expect(peeked.map((r) => r.id)).toEqual([second, first]);
 
-      expect(store.countUnprocessed(corpus.mixedSessionId, scope)).toBe(2);
-    });
+        expect(store.countUnprocessed(corpus.mixedSessionId, scope)).toBe(2);
+      },
+    );
 
     it('defaults to the ordinary scope', () => {
       const corpus = fixture.seedOwnershipCorpus();
@@ -1112,7 +1157,11 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
     it('writes a live bot row under the admitted root with its owner and actor', () => {
       fixture.seedBot(FIXTURE_BOT_A);
       store.enqueue(
-        { sessionId: 's-live', workspaceRoot: FIXTURE_ROOT_W2, kind: 'tool-use' },
+        {
+          sessionId: 's-live',
+          workspaceRoot: FIXTURE_ROOT_W2,
+          kind: 'tool-use',
+        },
         botScopeA,
       );
       store.flush();
@@ -1137,7 +1186,11 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
         kind: 'tool-use',
       });
       store.enqueue(
-        { sessionId: 's-flush', workspaceRoot: FIXTURE_ROOT_W1, kind: 'tool-use' },
+        {
+          sessionId: 's-flush',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          kind: 'tool-use',
+        },
         botScopeA,
       );
       // Case (e): the tombstone keeps the bot's memory, yet its actor is no
@@ -1146,7 +1199,11 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
       store.flush();
 
       expect(storedRows('s-flush')).toEqual([
-        { workspace_root: FIXTURE_ROOT_W1, owner_bot_id: null, acting_bot_id: null },
+        {
+          workspace_root: FIXTURE_ROOT_W1,
+          owner_bot_id: null,
+          acting_bot_id: null,
+        },
       ]);
       expect(store.pendingCount).toBe(0);
       expect(captures).toEqual(['s-flush']);
@@ -1170,7 +1227,12 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
     it('refuses a bot scope without an actor or root at enqueue', () => {
       store.enqueue(
         { sessionId: 's-blank', workspaceRoot: null, kind: 'tool-use' },
-        { kind: 'bot', actingBotId: ' ', ownerBotId: null, root: FIXTURE_ROOT_W1 },
+        {
+          kind: 'bot',
+          actingBotId: ' ',
+          ownerBotId: null,
+          root: FIXTURE_ROOT_W1,
+        },
       );
       expect(store.pendingCount).toBe(0);
     });
@@ -1178,7 +1240,11 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
     it('keeps the two-argument construction working and drops bot rows fail-closed', () => {
       fixture.seedBot(FIXTURE_BOT_A);
       const bare = new ObservationQueueStore(logger, fixture.connection);
-      bare.enqueue({ sessionId: 's-bare', workspaceRoot: null, kind: 'tool-use' });
+      bare.enqueue({
+        sessionId: 's-bare',
+        workspaceRoot: null,
+        kind: 'tool-use',
+      });
       bare.enqueue(
         { sessionId: 's-bare', workspaceRoot: null, kind: 'tool-use' },
         botScopeA,
@@ -1300,6 +1366,55 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
       });
     });
 
+    it('never revokes a destination associated between the rollback and the refusal marker', () => {
+      const corpus = fixture.seedOwnershipCorpus();
+      fixture.association.registerRoot({
+        sessionId: corpus.mixedSessionId,
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+      const association = fixture.association;
+      const originalGet = association.get.bind(association);
+      let raced = false;
+      // The marker step reads the source after the rollback; at that point
+      // another host commits a valid association for the destination.
+      const getSpy = jest
+        .spyOn(association, 'get')
+        .mockImplementation((sessionId: string) => {
+          if (
+            !raced &&
+            sessionId === corpus.mixedSessionId &&
+            !fixture.db.inTransaction
+          ) {
+            raced = true;
+            association.registerRoot({
+              sessionId: 's-to',
+              botId: FIXTURE_BOT_A,
+              workspaceRoot: FIXTURE_ROOT_W1,
+            });
+          }
+          return originalGet(sessionId);
+        });
+
+      try {
+        expect(
+          ownershipCode(() =>
+            store.backfillSessionId(corpus.mixedSessionId, 's-to'),
+          ),
+        ).toBe('PROVENANCE_UNRESOLVED');
+      } finally {
+        getSpy.mockRestore();
+      }
+
+      expect(raced).toBe(true);
+      expect(fixture.association.get('s-to')).toMatchObject({
+        state: 'active',
+        role: 'root',
+        botId: FIXTURE_BOT_A,
+        viaAlias: null,
+      });
+    });
+
     it('throws on a re-key target registered to another bot and leaves the queue unchanged', () => {
       fixture.seedOwnershipCorpus();
       const ids = [0, 1].map(() =>
@@ -1321,9 +1436,9 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
         workspaceRoot: FIXTURE_ROOT_W1,
       });
 
-      expect(
-        ownershipCode(() => store.backfillSessionId('s-a', 's-c')),
-      ).toBe('PROVENANCE_UNRESOLVED');
+      expect(ownershipCode(() => store.backfillSessionId('s-a', 's-c'))).toBe(
+        'PROVENANCE_UNRESOLVED',
+      );
       expect(idsUnder('s-a')).toEqual(ids);
       expect(idsUnder('s-c')).toEqual([]);
       expect(fixture.association.get('s-a')).toMatchObject({
@@ -1342,7 +1457,49 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
       });
 
       expect(store.backfillSessionId(corpus.mixedSessionId, 's-to')).toBe(8);
-      expect(fixture.association.get('s-to')).toMatchObject({ state: 'refused' });
+      expect(fixture.association.get('s-to')).toMatchObject({
+        state: 'refused',
+      });
+    });
+  });
+
+  describe('held re-key helpers (review fix 4)', () => {
+    it('reports bot provenance only for a session with a row', () => {
+      fixture.seedBot(FIXTURE_BOT_A);
+      fixture.association.registerRoot({
+        sessionId: 's-a',
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+
+      expect(store.hasBotProvenance('s-a')).toBe(true);
+      expect(store.hasBotProvenance('s-ordinary')).toBe(false);
+      expect(store.hasBotProvenance('')).toBe(false);
+    });
+
+    it("refuses a bot session's unknown destination with the source role", () => {
+      fixture.seedBot(FIXTURE_BOT_A);
+      fixture.association.registerRoot({
+        sessionId: 's-a',
+        botId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+
+      expect(
+        store.refuseDestinationOfBot('s-a', 's-a2', 'rekey-unavailable'),
+      ).toBe(true);
+      expect(fixture.association.get('s-a2')).toMatchObject({
+        state: 'refused',
+        role: 'root',
+        refusalReason: 'rekey-unavailable',
+      });
+    });
+
+    it("never refuses an ordinary session's destination", () => {
+      expect(
+        store.refuseDestinationOfBot('s-ordinary', 's-o2', 'rekey-unavailable'),
+      ).toBe(false);
+      expect(fixture.association.get('s-o2')).toBeNull();
     });
   });
 });
