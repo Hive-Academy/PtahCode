@@ -22,7 +22,7 @@ const finding = (lensName: string): ReviewFinding => ({
   verification: 'cross-family', suggestedDiff: null, fixPrompt: 'p',
 } as ReviewFinding);
 
-function render(stages: StageRecord[], findings: ReviewFinding[] = []): HTMLElement {
+function render(stages: StageRecord[], findings: ReviewFinding[] | null = []): HTMLElement {
   const fixture = TestBed.createComponent(ReviewLensTableComponent);
   fixture.componentRef.setInput('run', run(stages));
   fixture.componentRef.setInput('findings', findings);
@@ -58,6 +58,14 @@ describe('ReviewLensTableComponent', () => {
     expect(cells.map(cell => cell.textContent?.trim())).toEqual(['2', '0']);
     expect(cells[0].classList.contains('text-base-content-muted')).toBe(false);
     expect(cells[1].classList.contains('text-base-content-muted')).toBe(true);
+  });
+
+  it('shows a dash, not a zero, while findings are not loaded', () => {
+    const el = render([lens('security')], null);
+    const cell = el.querySelector('table tbody td [data-testid="review-lens-findings-unknown"]');
+    expect(cell?.textContent).toContain('—');
+    expect(cell?.querySelector('.sr-only')?.textContent).toBe('Findings not loaded');
+    expect(el.querySelector('table tbody td span.text-xl')?.textContent?.trim()).not.toBe('0');
   });
 
   it('draws a duration meter only for a known duration with a maximum', () => {

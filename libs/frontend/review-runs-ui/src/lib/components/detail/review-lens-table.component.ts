@@ -51,7 +51,11 @@ const FAMILY_LOOK = {
       <ptah-status class="shrink-0 [&_.ptah-status-glyph]:!hidden" [status]="row.status" [label]="row.statusLabel" appearance="inline" size="sm" />
     </ng-template>
     <ng-template #findingsFigure let-row>
-      <span class="text-xl font-bold leading-none tabular-nums" [class.text-base-content-muted]="!row.findings">{{ row.findings }}</span>
+      @if (row.findings === null) {
+        <span class="text-xl font-bold leading-none tabular-nums text-base-content-muted" data-testid="review-lens-findings-unknown"><span aria-hidden="true">—</span><span class="sr-only">Findings not loaded</span></span>
+      } @else {
+        <span class="text-xl font-bold leading-none tabular-nums" [class.text-base-content-muted]="!row.findings">{{ row.findings }}</span>
+      }
     </ng-template>
     <ng-template #duration let-row>
       <span class="block font-semibold tabular-nums">
@@ -149,7 +153,8 @@ const FAMILY_LOOK = {
 })
 export class ReviewLensTableComponent {
   public readonly run = input.required<ReviewRun>();
-  public readonly findings = input<readonly ReviewFinding[]>([]);
+  /** Findings of the run; null while they load or after a load error, so no lens shows a false 0. */
+  public readonly findings = input<readonly ReviewFinding[] | null>([]);
   protected readonly cpuIcon = Cpu;
   protected readonly repeatIcon = Repeat;
   protected readonly rows = computed(() => {
@@ -167,7 +172,7 @@ export class ReviewLensTableComponent {
         status: STAGE_STATUS[lens.status],
         statusLabel: reviewStatusLabel(lens.status),
         tone: stageMeterTone(lens.status),
-        findings: findings.filter(finding => finding.lens === lens.scope).length,
+        findings: findings === null ? null : findings.filter(finding => finding.lens === lens.scope).length,
         duration: durationMs === null ? '' : formatStageDuration(durationMs),
         tokens: lens.usage ? compactTokensDisplay(lens.usage) : tokensDisplay(null),
         cost: costDisplay(lens.usage),

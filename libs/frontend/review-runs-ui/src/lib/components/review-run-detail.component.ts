@@ -61,7 +61,7 @@ import { usableListing } from './review-lanes/review-lane-options';
               @if (sameFamilyVerification()) { <span ptahBadge tone="warn"><span class="ptah-badge-text">Weaker evidence · same-family verification</span></span> }
             </div>
             @if (lenses().length) {
-              <ptah-review-lens-table class="mt-2" [run]="run()" [findings]="findings()" data-testid="review-detail-lenses" />
+              <ptah-review-lens-table class="mt-2" [run]="run()" [findings]="findingsState() === 'ready' ? findings() : null" data-testid="review-detail-lenses" />
             } @else { <p class="text-sm text-base-content-muted">Lens records unavailable.</p> }
           </section>
           <section class="mt-6"><h3 class="text-ptah-section-title">Findings</h3>
