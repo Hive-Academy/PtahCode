@@ -106,18 +106,20 @@ Seven settings bound child sessions. They are read each time a session is starte
 | Setting                                     | Default   | Range           | Meaning                                                                                                                                   |
 | ------------------------------------------- | --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `ptah.agentSessions.maxConcurrent`          | `0`       | 0 to 50         | Live children across the whole host. `0` means no limit. An idle child still counts until it is stopped. A start beyond a positive limit is refused (`cap-reached`). Heavy checks are already bounded by the machine-wide verify lock, so this setting bounds only the number of live sessions. |
-| `ptah.agentSessions.maxRuntimeMinutes`      | `120`     | 5 to 720        | Wall-clock cap per child, in minutes; starts an automatic handoff.                                                                        |
-| `ptah.agentSessions.runtimeWarnLeadMinutes` | `10`      | 1 to 60         | Minutes before the cap to warn the child; always below the cap.                                                                           |
-| `ptah.agentSessions.handoffGraceMinutes`    | `15`      | 1 to 120        | Minutes after the cap before a busy child is interrupted for recovery.                                                                    |
-| `ptah.agentSessions.maxSuccessions`         | `8`       | 0 to 50         | Maximum automatic successors; `0` ends the child at the cap.                                                                             |
+| `ptah.agentSessions.maxRuntimeMinutes`      | `120`     | 5 to 720        | Wall-clock reminder period per child, in minutes. Advisory only: nothing is paused, interrupted or handed off by the host.             |
+| `ptah.agentSessions.runtimeWarnLeadMinutes` | `10`      | 1 to 60         | Minutes before the end of each period to send the reminder; always below the period.                                                    |
+| `ptah.agentSessions.handoffGraceMinutes`    | `15`      | 1 to 120        | No longer used by the runtime reminder. The key is kept for compatibility.                                                               |
+| `ptah.agentSessions.maxSuccessions`         | `8`       | 0 to 50         | Maximum successors for one child (handoffs the child asks for, and recovery after an unexpected end).                                    |
 | `ptah.agentSessions.permissionDenyWindowMs` | `60000`   | 0 to 600000     | How long a prompt outside the policy waits in the child's tab before it is denied. `0` denies at once.                                    |
 | `ptah.agentSessions.bashAllowlist`          | see below | list of strings | Bash command prefixes a child may run without asking.                                                                                     |
 
 A number outside its range is clamped, and a value of the wrong type falls back to the default. For the allowlist, any entry that is not a string makes the whole list fall back to the default; blank entries are dropped, and an explicit empty list means every Bash command needs approval.
 
-## Runtime cap and automatic handoff
+## Runtime reminder and handoff
 
-At the cap minus `runtimeWarnLeadMinutes`, the host asks the child to finish its step, write `HANDOFF.md`, and call `ptah_session_handoff`. At the cap, the host starts a successor at once if the child is idle. A busy child finishes its turn first. If it is still busy at the cap plus `handoffGraceMinutes`, the host interrupts the turn and starts a successor with a recovery prompt. The successor keeps the same worktree, branch, and parent, adopts running CLI lanes, and receives a fresh runtime cap.
+The runtime setting is advisory. At `maxRuntimeMinutes` minus `runtimeWarnLeadMinutes`, the host sends the child a reminder: finish the current task or milestone, and do not stop mid-task. The host never pauses the child, never denies its tools, never interrupts its turn, and never starts a successor because of the runtime. The reminder repeats once per period while the child keeps working. An idle child with no pending work gets no reminder.
+
+A child hands off only when it decides to: at a milestone boundary, with substantial work left, it writes `HANDOFF.md` and calls `ptah_session_handoff`. The successor keeps the same worktree, branch, and parent, adopts running CLI lanes, and starts a fresh reminder period. A child whose task is complete reports and stays idle; it needs no handoff.
 
 If a child's session ends unexpectedly and does not return in 30 seconds, the host also starts a recovery successor. Unexpected ends include stream exit, provider error, settings re-initialization, and compaction abort. The parent receives one `handed-off` signal with verdict `unverified` and the successor id.
 

@@ -7,11 +7,8 @@ import type {
 } from '@ptah-extension/platform-core';
 import type { AuthEnv, EffectiveCapabilitySet } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
-import {
-  SdkQueryRunner,
-  keepMcpServersOnArgv,
-  type OneShotRunInput,
-} from './sdk-query-runner.service';
+import { SdkQueryRunner, type OneShotRunInput } from './sdk-query-runner.service';
+import { MCP_HEADER_ENV_PREFIX } from './mcp-servers-delivery';
 import { oneShotGatewayDenyHook } from '../permission/one-shot-gateway-deny-hook';
 import type { SdkQueryOptions } from './sdk-query-options-builder';
 import type { SdkRuntimeStateService } from './sdk-runtime-state.service';
@@ -26,22 +23,53 @@ import type {
   HookJSONOutput,
 } from '../types/sdk-types/claude-sdk.types';
 
-describe('keepMcpServersOnArgv', () => {
-  it('keeps MCP configs on argv when the caller did not choose', () => {
-    const options: SdkQueryOptions = { mcpServers: {} };
+// ---------------------------------------------------------------------------
+// TASK_2026_2392: the MCP bearer token never reaches the CLI argv
+// ---------------------------------------------------------------------------
 
-    keepMcpServersOnArgv(options);
+describe('SdkQueryRunner: MCP servers delivery (TASK_2026_2392)', () => {
+  /** What the SDK would put after `--mcp-config` on the `'argv'` path. */
+  const argvJson = (options: SdkQueryOptions): string =>
+    JSON.stringify({ mcpServers: options.mcpServers ?? {} });
 
-    expect(options.mcpServersDelivery).toBe('argv');
+  it('uses initialize for the SDK-bundled Claude Code', async () => {
+    const options = await harness().run();
+
+    expect(options.pathToClaudeCodeExecutable).toBeUndefined();
+    expect(options.mcpServersDelivery).toBe('initialize');
+    expect(options.mcpServers?.['ptah']).toBeDefined();
   });
 
-  it('leaves a caller choice alone', () => {
-    const options: SdkQueryOptions = { mcpServersDelivery: 'initialize' };
+  it('uses initialize for a detected Claude Code with a supported version', async () => {
+    const options = await harness(undefined, null, {
+      path: '/opt/claude/cli.js',
+      version: '2.1.333',
+    }).run();
 
-    keepMcpServersOnArgv(options);
-
+    expect(options.pathToClaudeCodeExecutable).toBe('/opt/claude/cli.js');
     expect(options.mcpServersDelivery).toBe('initialize');
   });
+
+  it.each([
+    ['unknown', undefined],
+    ['old', '2.1.200'],
+  ])(
+    'puts only env references on argv for an %s version',
+    async (_label, version) => {
+      const options = await harness(undefined, null, {
+        path: '/opt/claude/cli.js',
+        version,
+      }).run();
+
+      expect(options.mcpServersDelivery).toBe('argv');
+      expect(argvJson(options)).not.toContain('test-token');
+      expect(argvJson(options)).toContain(`\${${MCP_HEADER_ENV_PREFIX}`);
+      const moved = Object.entries(options.env ?? {}).filter(([key]) =>
+        key.startsWith(MCP_HEADER_ENV_PREFIX),
+      );
+      expect(moved.map(([, value]) => value)).toEqual(['Bearer test-token']);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -83,9 +111,16 @@ interface Harness {
   logger: ReturnType<typeof createMockLogger>;
 }
 
+/** The Claude Code the runtime state reports, when a test sets one. */
+interface CliFixture {
+  path: string;
+  version?: string;
+}
+
 function harness(
   gateway?: GatewayStub,
   capabilityResolver: typeof verifiedResolver | null = null,
+  cli?: CliFixture,
 ): Harness {
   const logger = createMockLogger();
   const queryFn = jest.fn(() => ({
@@ -105,12 +140,14 @@ function harness(
       getHealth: jest
         .fn()
         .mockReturnValue({ status: 'available', lastCheck: Date.now() }),
-      getCliJsPath: jest.fn().mockReturnValue(null),
+      getCliJsPath: jest.fn().mockReturnValue(cli?.path ?? null),
+      getCliVersion: jest.fn().mockReturnValue(cli?.version),
       hasInitialized: jest.fn().mockReturnValue(true),
     } as unknown as SdkRuntimeStateService,
     {
       getQueryFunction: jest.fn().mockResolvedValue(queryFn),
       getCliJsPath: jest.fn().mockResolvedValue(null),
+      cachedCliVersionFor: jest.fn().mockReturnValue(undefined),
     } as unknown as SdkModuleLoader,
     {
       createHooks: jest.fn().mockReturnValue({}),

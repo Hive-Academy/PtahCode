@@ -109,7 +109,7 @@ export class GitHubReleaseService {
       case 'windows':
         return lower.endsWith('.exe');
       case 'macos':
-        return lower.endsWith('.dmg') || lower.includes('-mac.zip');
+        return lower.endsWith('.dmg') || lower.endsWith('-mac.zip');
       case 'linux':
         return lower.endsWith('.appimage') || lower.endsWith('.deb');
     }

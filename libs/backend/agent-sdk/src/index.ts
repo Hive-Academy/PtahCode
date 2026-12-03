@@ -704,6 +704,14 @@ export {
   type ClaudeRunPolicyKey,
 } from './lib/helpers/claude-certified-launch';
 export { claudeIdentityReference } from './lib/helpers/claude-identity-reference';
+export {
+  CLAUDE_MCP_INITIALIZE_MIN_VERSION,
+  McpServersDeliveryRefusal,
+  type McpServersDeliveryRefusalReason,
+  claudeSupportsMcpInitializeDelivery,
+  secureMcpServersDelivery,
+  type SecureMcpServersDeliveryInput,
+} from './lib/helpers/mcp-servers-delivery';
 export * from './lib/helpers/named-account-prompt-gate';
 // Named Claude account host bindings (TASK_2026_719 B17): a certifying host
 // replaces the null defaults `registerSdkServices` binds to these tokens.

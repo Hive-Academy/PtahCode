@@ -14,6 +14,7 @@ import {
   buildSessionName,
   certifiedNamedEnv,
   deriveWorkspaceLabel,
+  secureMcpServersDelivery,
   type ClaudeActualLaunch,
   type Options,
   type SdkPermissionHandler,
@@ -124,6 +125,8 @@ export interface ClaudeSdkLaneOptionsInput {
   processSpawner: ISdkProcessSpawner;
   /** Ambient executable; a named lane uses the certified one instead. */
   executable?: string;
+  /** `--version` of the ambient executable, when known. */
+  executableVersion?: string;
   /** Phase tool profile. Its denials are appended to the built-in preset. */
   phase?: {
     readonly toolProfile?: { readonly disallowedTools?: readonly string[] };
@@ -288,13 +291,18 @@ export function buildClaudeSdkLaneOptions(
         onStderr: handleChildStderr,
       }),
     hooks: assembly.hooks,
-    // See keepMcpServersOnArgv in agent-sdk: the installed CLI may predate
-    // stdin delivery of MCP configs.
-    mcpServersDelivery: 'argv',
     pathToClaudeCodeExecutable: certified
       ? certified.executable.sdkExecutablePath
       : executable,
   };
+  // Keep the MCP bearer token off argv (TASK_2026_2392). A certified env is
+  // digest-checked, so a certified launch on an old Claude Code is refused.
+  secureMcpServersDelivery(options, {
+    claudeVersion: certified
+      ? certified.executable.version
+      : input.executableVersion,
+    envLocked: certified !== undefined,
+  });
   // Last, so the gate sees the final hooks and permission callback.
   return withLaneToolGate(options, input.laneToolGate);
 }

@@ -40,7 +40,7 @@ import {
   CliType,
   OUTCOME_EFFORT_SOURCES,
   normalizeWorkspaceRoot,
-  isAgentBudgetStopReason,
+  formatBudgetAskNotice,
   formatBudgetAskReadOnly,
   formatBudgetPauseNotice,
   formatAgentActionNotice,
@@ -151,13 +151,11 @@ import {
   resolveLaneAccountResume,
 } from './lane-resume-gate';
 import { LaneBudgetGuard } from './lane-budget-guard';
-import { AgentBudgetCoordinator } from './agent-budget-coordinator';
 import { createLaneBudget } from './lane-budget-deadline';
 import {
   deliverLaneBudgetWarning,
-  laneBudgetNotice,
   LaneBudgetTelemetry,
-  releaseLaneBudgetNotice,
+  seedResumedBudgetNotices,
   takeHeldBudgetWarning,
   type LaneBudgetWarningOutcome,
 } from './lane-budget-telemetry';
@@ -596,36 +594,17 @@ export class AgentProcessManager {
         const settings = this.spawnEnvironment.resolveAgentBudgetSettings();
         for (const [agentId, tracked] of this.agents) {
           if (!tracked.budget) continue;
-          if (tracked.info.status !== 'running') {
-            // Update settled ledgers before any continuation can consult them.
-            const completedAt = Date.parse(tracked.info.completedAt ?? '');
-            const idle = tracked.budget.updateSettings(
-              settings,
-              Number.isFinite(completedAt) ? completedAt : Date.now(),
-            );
-            tracked.info = { ...tracked.info, agentBudget: tracked.budget.record() };
-            const latch = tracked.laneAdmission?.budget;
-            if (latch?.action === 'paused' && latch.reason === 'telemetry-unavailable') continue;
-            const notice = laneBudgetNotice(idle);
-            if (notice?.action === 'paused')
-              this.publishLaneNotice(agentId, 'budget', notice);
-            else if (latch && releaseLaneBudgetNotice(tracked))
-              this.releaseHeldWork(agentId, tracked);
-            continue;
-          }
-          const admission = tracked.budget.updateSettings(settings);
+          tracked.budget.updateSettings(settings);
           tracked.info = {
             ...tracked.info,
             agentBudget: tracked.budget.record(),
           };
-          // Re-armed for every phase: a raised limit moves both the ask and
-          // the pause point, and a paused lane still keeps its deadline.
+          if (tracked.info.status !== 'running') continue;
           this.budgetTelemetry.armDeadline(
             agentId,
             tracked,
             () => this.agents.get(agentId) === tracked,
           );
-          this.budgetTelemetry.dispatch(agentId, tracked, { admission });
         }
       });
   }
@@ -779,6 +758,8 @@ export class AgentProcessManager {
     tracked: TrackedAgent,
     notice: AgentActionNotice,
   ): string {
+    if (notice.actor === 'ptah-budget' && notice.action === 'asked-handoff' && notice.reason !== 'repeat-call')
+      return formatBudgetAskNotice(notice, agentId);
     if (notice.action !== 'paused')
       return formatAgentActionNotice(notice, { id: agentId });
     if (tracked.sdkHandle?.honorsLaneToolGate)
@@ -1166,39 +1147,6 @@ export class AgentProcessManager {
     };
   }
 
-  /**
-   * Consult the resume gate for a `resumeSessionId` spawn (TASK_2026_597,
-   * R9.1). Every adapter `doSpawn` reaches accepts a resume id, so the only
-   * question left is whether resuming is worth its cost.
-   *
-   * On `resume` the request goes through unchanged. On `fresh` the resume id
-   * is dropped and the lane is started with a handoff task built from the
-   * records this host holds for that session: the new message, the original
-   * task, the previous final text and the files it changed. No git process.
-   */
-  /** The pause notice when the lane's persisted ledger is at its pause ceiling. */
-  private pausedBudgetNotice(
-    latest: TrackedAgent | undefined,
-  ): AgentActionNotice | undefined {
-    const record = latest?.info.agentBudget;
-    if (!latest || !record) return undefined;
-    // Measured at the lane's last activity, not now: an ended lane is not
-    // paused only because wall-clock time passed since it stopped.
-    const { completedAt, lastActivityAt, startedAt } = latest.info;
-    const endedAt = Date.parse(completedAt ?? lastActivityAt ?? startedAt);
-    const measuredAt = Number.isFinite(endedAt)
-      ? endedAt
-      : Date.parse(startedAt);
-    const notice = laneBudgetNotice(
-      createLaneBudget(
-        this.spawnEnvironment.resolveAgentBudgetSettings(),
-        startedAt,
-        record,
-      ).admission(measuredAt),
-    );
-    return notice?.action === 'paused' ? notice : undefined;
-  }
-
   private assertResumeOwnerNotPaused(cli: CliType, resumeSessionId: string): void {
     for (const tracked of this.agents.values()) {
       const { info } = tracked;
@@ -1242,24 +1190,9 @@ export class AgentProcessManager {
       .reverse()
       .find((tracked) => tracked.info.lastRequestContext !== undefined)
       ?.info.lastRequestContext;
-    const pausedBudgetNotice = this.pausedBudgetNotice(latest);
-
     const gate = await this.resumeGate.evaluate({
       cli,
       cliSessionId: resumeSessionId,
-      ...(pausedBudgetNotice ? { pausedBudgetNotice } : {}),
-      ...(latest?.info.agentBudget ||
-      isAgentBudgetStopReason(latest?.info.stopReason)
-        ? {
-            ...(latest.info.agentBudget
-              ? { budget: latest.info.agentBudget }
-              : {}),
-            ...(latest.info.stopReason
-              ? { stopReason: latest.info.stopReason }
-              : {}),
-            budgetSettings: this.spawnEnvironment.resolveAgentBudgetSettings(),
-          }
-        : {}),
       accountReference: latest ? laneAccountFields(latest.info) : undefined,
       accountBindings: this.cliDetection.getAdapter(cli)?.accountBindings,
       ...(Number.isFinite(lastActivityAt) ? { lastActivityAt } : {}),
@@ -2081,16 +2014,16 @@ export class AgentProcessManager {
     }
     if (externalOwner) tracked.externalOwner = externalOwner;
 
-    const previousBudget = info.cliSessionId
-      ? previousResumeRecord(this.agents.values(), info.cli, info.cliSessionId)
-          ?.agentBudget
-      : undefined;
+    const previousBudget = previousResumeRecord(
+      this.agents.values(), info.cli, info.cliSessionId, agentId,
+    )?.agentBudget;
     const budget = createLaneBudget(
       this.spawnEnvironment.resolveAgentBudgetSettings(),
       this.spawnLaunchTimes.get(tracked) ?? info.startedAt,
       previousBudget,
     );
     tracked.budget = budget;
+    if (previousBudget) seedResumedBudgetNotices(tracked, previousBudget);
     tracked.info = { ...tracked.info, agentBudget: budget.record() };
     tracked.laneNoticeChanged = (current) => {
       if (this.disposing || this.agents.get(agentId) !== tracked) return;
@@ -2127,9 +2060,6 @@ export class AgentProcessManager {
           tracked,
           () => this.agents.get(agentId) === tracked,
         );
-        this.budgetTelemetry.dispatch(agentId, tracked, {
-          admission: decision,
-        });
       }
     };
     sdkHandle.onOutput((data: string) => {
@@ -3531,19 +3461,6 @@ export class AgentProcessManager {
       );
     }
 
-    const admission = tracked.budget?.admission();
-    const ceiling = admission ? laneBudgetNotice(admission) : undefined;
-    if (ceiling?.action === 'paused') {
-      this.publishLaneNotice(agentId, 'budget', ceiling);
-      throw new AgentLanePausedError(formatBudgetPauseNotice(ceiling, agentId));
-    }
-    // Historical records only: new code never stamps a budget stop reason.
-    if (isAgentBudgetStopReason(tracked.info.stopReason)) {
-      throw new AgentContinueError(
-        'released',
-        'Ptah budget monitor recorded an exhausted lane budget. Start a fresh lane.',
-      );
-    }
   }
 
   async continueConversation(
@@ -3619,8 +3536,8 @@ export class AgentProcessManager {
       );
       if (sdkHandle.prepareContinuation)
         preparedContinuation = await sdkHandle.prepareContinuation(message, content);
-      // The await let `stop()`, an idle release or a budget pause run: check
-      // admission again before the record turns `running`.
+      // The await may let another action change the lane. Check admission
+      // again before the record turns `running`.
       if (this.agents.get(agentId) !== tracked)
         throw new AgentContinueError('released', 'Lane was replaced while preparing the turn.');
       this.assertLaneAdmitsTurn(agentId, tracked);
@@ -4489,8 +4406,6 @@ export class AgentProcessManager {
     this.signalLaneCompletion(tracked);
     clearLaneAdmission(tracked, 'repeat');
     clearLaneAdmission(tracked, 'inactivity');
-    if (tracked.laneAdmission?.budget?.action === 'paused' && tracked.budget?.admission().phase !== 'paused')
-      releaseLaneBudgetNotice(tracked);
     this.outputBuffer.discard(agentId);
 
     this.scheduleCleanup(agentId);
@@ -4560,25 +4475,6 @@ export class AgentProcessManager {
             : new Error('Queued message flush failed'),
         );
       });
-  }
-
-  /**
-   * Dispatch work held by a pause once the pause has cleared. Only an idle
-   * lane drains here; a running lane drains at its own settle point.
-   */
-  private releaseHeldWork(agentId: string, tracked: TrackedAgent): void {
-    if (this.agents.get(agentId) !== tracked) return;
-    if (isLanePaused(tracked)) return;
-    const status = tracked.info.status;
-    if (status === 'running' || status === 'starting') return;
-    this.scheduleCleanup(agentId);
-    this.scheduleIdleRelease(agentId);
-    if (tracked.pendingMessages.length === 0) return;
-    this.logger.info('[AgentProcessManager] Releasing work held by a pause', {
-      agentId,
-      held: tracked.pendingMessages.length,
-    });
-    this.flushQueuedMessages(agentId, tracked);
   }
 
   /**
