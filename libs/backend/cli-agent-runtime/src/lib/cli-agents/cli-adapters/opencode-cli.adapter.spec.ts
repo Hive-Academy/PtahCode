@@ -464,7 +464,7 @@ describe('OpencodeCliAdapter', () => {
       expect(argsArg[argsArg.length - 1]).toContain('Do the thing');
       expect(
         argsArg[argsArg.length - 1].match(
-          /Lane policy id: ptah-lane-policy-v1/g,
+          /Lane policy id: ptah-lane-policy-v2/g,
         ),
       ).toHaveLength(1);
     });
@@ -1987,13 +1987,15 @@ describe('OpencodeCliAdapter', () => {
       await handle.done;
     });
 
-    it('leads the MCP URL with /agent/{id} when one was reserved', async () => {
+    it.each([undefined, 'ses_restored'])('offers one authenticated Ptah server and each instruction (resume=%s)', async (resumeSessionId) => {
+      expect(adapter.supportsMcp).toBe(true);
       const handle = await adapter.runSdk({
         task: 'X',
         workingDirectory: '/proj',
         mcpPort: 51820,
         mcpToken: 'lane-token',
         agentId: 'agent-7',
+        resumeSessionId,
       });
       collect(handle);
 
@@ -2003,9 +2005,20 @@ describe('OpencodeCliAdapter', () => {
       };
       // The agent segment is how the server learns WHICH spawn is calling
       // (TASK_2026_402) — the child never names itself.
-      expect(parsed.mcp.ptah.url).toBe(
-        'http://localhost:51820/auth/lane-token/agent/agent-7/workspace/%2Fproj',
-      );
+      expect(parsed.mcp).toEqual({
+        ptah: {
+          type: 'remote',
+          url: 'http://localhost:51820/auth/lane-token/agent/agent-7/workspace/%2Fproj',
+          enabled: true,
+        },
+      });
+      const [, args] = mockSpawnCli.mock.calls[0] as [string, string[]];
+      if (resumeSessionId) expect(args).toContain(resumeSessionId);
+      const prompt = args.at(-1) ?? '';
+      expect(prompt.match(/Lane policy id:/g)).toHaveLength(1);
+      expect(prompt.match(/Two-way messaging:/g)).toHaveLength(1);
+      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+      expect(prompt).toContain('The host attaches the Ptah MCP server as `ptah`.');
 
       currentChild?.emitClose(0);
       await handle.done;

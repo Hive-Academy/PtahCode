@@ -550,6 +550,8 @@ function handleInitialize(request: MCPRequest, logger: Logger): MCPResponse {
   };
 }
 
+const warnedOversizedAntigravityTools = new Set<string>();
+
 /**
  * Handle tools/list request
  * Returns available tools, filtering by namespace toggles and platform capabilities.
@@ -602,7 +604,7 @@ async function handleToolsList(
 ): Promise<MCPResponse> {
   const profile = resolveMcpToolProfile(request);
   const capability = requestCapability(request);
-  let tools = composeEffectiveToolList(
+  const tools = composeEffectiveToolList(
     resolveMcpCaller(request),
     profile,
     capability,
@@ -612,25 +614,30 @@ async function handleToolsList(
 
   markEagerTools(tools, deps, profile);
   declareResultBudgets(tools);
-  // agy silently drops any oversized tool declaration (TASK_2026_2331); shorten
-  // only this caller's descriptions, as a separate post-processing pass. Every
-  // other caller's `tools` array is untouched. Reassigned, not mutated in
-  // place: some tool definitions are module-level singletons shared by every
-  // caller, so compactToolsForAntigravity returns a new array instead.
-  if (request._callerCli === ANTIGRAVITY_CALLER_CLI) {
-    tools = compactToolsForAntigravity(tools);
-  }
-  // Appended after the eager and budget passes: gateway tools stay deferred
-  // and pass through unchanged, after Ptah's byte-stable list.
+  // Gateway tools stay deferred and follow the host list.
   const gatewayTools = await listGatewayToolsForList(
     request,
     gatewayBridgeContext(request, deps),
   );
+  const warnOversized = (name: string, bytes: number): void => {
+    const key = JSON.stringify([name, bytes]);
+    if (warnedOversizedAntigravityTools.has(key)) return;
+    warnedOversizedAntigravityTools.add(key);
+    runObserver(() => deps.logger.warn('[MCP] Antigravity tool declaration exceeds budget', { name, bytes }));
+  };
 
   return {
     jsonrpc: '2.0',
     id: request.id,
-    result: { tools: [...tools, ...gatewayTools] },
+    result: {
+      tools:
+        request._callerCli === ANTIGRAVITY_CALLER_CLI
+          ? [
+              ...compactToolsForAntigravity(tools, warnOversized, { hostValidated: true }),
+              ...compactToolsForAntigravity(gatewayTools, warnOversized),
+            ]
+          : [...tools, ...gatewayTools],
+    },
   };
 }
 

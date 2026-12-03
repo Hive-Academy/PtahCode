@@ -1,9 +1,8 @@
 /**
  * Source-under-test: `McpIntentStore` v2 (TASK_2026_853, D-1).
  *
- * Every case uses a temp store path and temp workspace roots carrying a `.git`
- * marker, so the canonical-root walk stops inside the temp tree and nothing
- * reaches the developer's real `~/.ptah`.
+ * Every case uses a temp store path and temp workspace roots carrying a `.ptah`
+ * marker. This takes precedence over a marker in the parent temp directory.
  */
 
 import {
@@ -17,7 +16,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { dirname, join, relative } from 'path';
 import {
   mcpApprovalFingerprint,
   type McpServerConfig,
@@ -27,6 +26,7 @@ import {
   McpIntentPersistError,
   McpIntentScopeError,
   McpIntentStore,
+  defaultMcpIntentPath,
   isMcpIntentServable,
   mcpIntentWorkspaceKey,
   type HarnessMcpIntent,
@@ -66,7 +66,7 @@ describe('McpIntentStore (v2)', () => {
 
   const workspace = (name: string): string => {
     const root = join(tmp, name);
-    mkdirSync(join(root, '.git'), { recursive: true });
+    mkdirSync(join(root, '.ptah'), { recursive: true });
     return root;
   };
 
@@ -88,6 +88,39 @@ describe('McpIntentStore (v2)', () => {
 
   afterEach(() => {
     rmSync(tmp, { recursive: true, force: true });
+  });
+
+  describe('defaultMcpIntentPath', () => {
+    const original = process.env['PTAH_MCP_INTENT_PATH'];
+
+    afterEach(() => {
+      if (original === undefined) delete process.env['PTAH_MCP_INTENT_PATH'];
+      else process.env['PTAH_MCP_INTENT_PATH'] = original;
+    });
+
+    it('resolves a non-blank override and uses it for default construction', () => {
+      const override = join(tmp, 'overrides', 'intents.json');
+      process.env['PTAH_MCP_INTENT_PATH'] = `  ${relative(process.cwd(), override)}  `;
+      expect(defaultMcpIntentPath(tmp)).toBe(override);
+
+      new McpIntentStore().record({
+        provenance: 'user',
+        serverKey: 'fixture',
+        registryName: 'fixture',
+        config: stdio,
+        targets: ['vscode'],
+        scope: 'workspace',
+        workspaceRoot: wsA,
+      });
+      expect(new McpIntentStore(override).listFor(wsA)).toHaveLength(1);
+    });
+
+    it('uses the home-directory path when the override is absent or blank', () => {
+      delete process.env['PTAH_MCP_INTENT_PATH'];
+      expect(defaultMcpIntentPath(tmp)).toBe(join(tmp, '.ptah', 'mcp-installed.json'));
+      process.env['PTAH_MCP_INTENT_PATH'] = '   ';
+      expect(defaultMcpIntentPath(tmp)).toBe(join(tmp, '.ptah', 'mcp-installed.json'));
+    });
   });
 
   describe('round trip', () => {

@@ -637,7 +637,7 @@ export function buildAgentNamespace(
           // A Ptah CLI lane's task string goes to the SDK verbatim and never
           // passes through `buildTaskPrompt`, so the completion contract is
           // rendered here from the SAME function the rival-CLI adapters use
-          // (TASK_2026_515). Two call sites, one text.
+          // (TASK_2026_515), with the messaging block included here.
           const ptahCliTask =
             `${prepared.task}${deliveryText ? `\n\n${deliveryText}` : ''}\n\n` +
             renderLaneCompletionContract({
@@ -648,6 +648,7 @@ export function buildAgentNamespace(
               taskFolder: request.taskFolder,
               deliverables: request.deliverables,
               canUsePtahMcp: registry.hasMcpPort?.() === true,
+              includeMessaging: !prepared.resumeSessionId,
             });
 
           const result = await registry.spawnAgent(

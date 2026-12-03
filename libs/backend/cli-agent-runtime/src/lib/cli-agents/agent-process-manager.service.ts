@@ -12,7 +12,10 @@ import { antigravityModelPool } from './limits/antigravity-pool';
 import { randomUUID } from 'node:crypto';
 import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
-import { laneMcpTokenCapability } from './lane-mcp-token-rule';
+import {
+  laneMcpTokenCapability,
+  laneMcpUsesSdkAssembly,
+} from './lane-mcp-token-rule';
 import { worktreeMainRoot } from './git-main-checkout-root';
 import { injectable, inject } from 'tsyringe';
 import { EventEmitter } from 'eventemitter3';
@@ -1753,7 +1756,7 @@ export class AgentProcessManager {
       {
         mcpPort,
         expectsMcp,
-        missingCredential: laneMcpCapability !== null && !issuedMcpToken,
+        missingCredential: !laneMcpUsesSdkAssembly(cli) && !issuedMcpToken,
       },
       {
         requestedModel: requestedModelForLog(request.model),
@@ -2185,7 +2188,12 @@ export class AgentProcessManager {
     else if (mcp.missingCredential) warnMcp('no-credential');
     else if (sdkHandle.mcpConfigWriteFailed)
       warnMcp('config-write-failed');
-    if (mcp?.expectsMcp && mcp.mcpPort && this.attachmentProbe) {
+    if (
+      mcp?.expectsMcp &&
+      mcp.mcpPort &&
+      !mcp.missingCredential &&
+      this.attachmentProbe
+    ) {
       const port = mcp.mcpPort;
       const probe = this.attachmentProbe;
       const warnUnattached = (

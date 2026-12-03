@@ -38,7 +38,8 @@ import type {
   AgentRoleDefinition,
   PtahCliConfig,
 } from '@ptah-extension/shared';
-import type { SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKUserMessage, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { IMcpCallerCredentials } from '@ptah-extension/platform-core';
 
 // The `agent-generation` barrel reaches tree-sitter's `import.meta.url`, which
 // this Jest transform cannot parse. Only the DI token is needed.
@@ -76,6 +77,7 @@ jest.mock('@ptah-extension/agent-sdk', () => {
 import { PtahCliRegistry } from './ptah-cli-registry';
 import { PtahCliSpawnOptions } from './helpers/ptah-cli-spawn-options.service';
 import { renderRoleBlock } from '../cli-agents/cli-adapters/cli-adapter.utils';
+import { renderLaneCompletionContract } from '../cli-agents/lane-reporting-contract';
 import type { ISdkProcessSpawner } from '../spawn/sdk-process-spawner.port';
 
 // The probe payload (system prompts across 7 cases routinely exceed 100 KB
@@ -255,15 +257,24 @@ async function captureSpawnOptions(
   values: Record<string, unknown>,
   outputStyleName: string | undefined,
   role?: AgentRoleDefinition,
+  lane?: { agentId: string; credentials: IMcpCallerCredentials; resumeSessionId?: string },
 ): Promise<{
   options: Options;
   logger: ReturnType<typeof createMockLogger>;
+  firstTurn: string;
 }> {
   const logger = createMockLogger();
   let captured: Options | undefined;
-  const queryFn = jest.fn((args: { options?: Options }) => {
+  let firstTurn = '';
+  const queryFn = jest.fn((args: { options?: Options; prompt: AsyncIterable<SDKUserMessage> }) => {
     captured = args.options;
-    return emptyStream();
+    if (!lane) return emptyStream();
+    return (async function* () {
+      const turn = await args.prompt[Symbol.asyncIterator]().next();
+      const content: unknown = turn.value?.message.content;
+      if (typeof content === 'string') firstTurn = content;
+      yield* emptyStream();
+    })();
   });
   const config = {
     get: jest.fn((key: string) => values[key]),
@@ -280,12 +291,14 @@ async function captureSpawnOptions(
     {
       getProjectGuidanceContent: jest.fn().mockResolvedValue(undefined),
     } as never,
-    undefined,
+    lane ? { getPort: () => 51821 } : undefined,
     {
       resolveSessionFields: jest
         .fn()
         .mockResolvedValue(outputStyleName ? { outputStyleName } : {}),
     } as never,
+    undefined,
+    lane?.credentials,
   );
   const dummyProcess: SpawnedProcess = {
     stdin: {} as never,
@@ -334,14 +347,44 @@ async function captureSpawnOptions(
     { get: jest.fn(() => undefined) } as unknown as never, // configManager
     spawner,
   );
-  await registry.spawnAgent(
+  const result = await registry.spawnAgent(
     BASE_CONFIG.id,
-    'do work',
-    role ? { role } : undefined,
+    lane ? `do work\n\n${renderLaneCompletionContract({
+      canUsePtahMcp: registry.hasMcpPort(),
+      includeMessaging: !lane.resumeSessionId,
+    })}` : 'do work',
+    lane ? { agentId: lane.agentId, resumeSessionId: lane.resumeSessionId } : role ? { role } : undefined,
   );
   if (!captured) throw new Error('spawnAgent did not call query()');
-  return { options: captured, logger };
+  if (lane && 'handle' in result) await result.handle.done;
+  return { options: captured, logger, firstTurn };
 }
+
+describe('Ptah CLI lane parity', () => {
+  it.each([undefined, 'restored-thread'])('builds exactly one authenticated SDK server and completion contract (resume=%s)', async (resumeSessionId) => {
+    const agentId = 'parity-lane';
+    const token = 't'.repeat(43);
+    const credentials: jest.Mocked<IMcpCallerCredentials> = {
+      issue: jest.fn().mockReturnValue(token),
+      revokeSubject: jest.fn(),
+    };
+    const { options, firstTurn } = await captureSpawnOptions({}, undefined, undefined, {
+      agentId, credentials, resumeSessionId,
+    });
+    expect(credentials.issue).toHaveBeenCalledTimes(1);
+    expect(options.resume).toBe(resumeSessionId);
+    expect(options.mcpServers).toEqual({
+      ptah: expect.objectContaining({
+        type: 'http',
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    });
+    const instructions = JSON.stringify(options.systemPrompt) + '\n' + firstTurn;
+    expect(instructions.match(/Lane policy id:/g)).toHaveLength(1);
+    expect(instructions.match(/## Before you exit/g)).toHaveLength(1);
+    expect(instructions.split('Two-way messaging:')).toHaveLength(resumeSessionId ? 1 : 2);
+  });
+});
 
 type CaseName =
   | 'enabled-unset'

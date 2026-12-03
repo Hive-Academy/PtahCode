@@ -1,5 +1,6 @@
 import type { McpGatewayScope } from '@ptah-extension/platform-core';
 import type { EffectiveCapabilitySet } from '@ptah-extension/shared';
+import { gatewayToolName } from './gateway-tool-naming';
 import {
   GATEWAY_BACKOFF_INITIAL_MS,
   GATEWAY_COLD_START_BUDGET_MS,
@@ -583,6 +584,54 @@ describe('McpGateway', () => {
   });
 
   describe('callTool', () => {
+    it.each([
+      ['query_docs', 'query-docs'],
+      ['query-docs', 'query_docs'],
+    ])('routes colliding tool names independently with %s listed first', async (...names) => {
+      const h = harness([endpoint('context7')], {
+        context7: {
+          listTools: async () => names.map((name) => tool(name)),
+        },
+      });
+      const suffixed = names.map((name) => gatewayToolName('context7', name, true));
+      const listed = await h.gateway.listTools(SESSION);
+      expect(listed.map(({ name }) => name)).toEqual(suffixed);
+      const callTool = h.clients.get('context7')?.callTool;
+      for (const [index, name] of suffixed.entries()) {
+        await h.gateway.callTool(SESSION, name, {});
+        expect(callTool).toHaveBeenNthCalledWith(index + 1, names[index], {}, undefined);
+      }
+    });
+
+    it.each([
+      ['query-docs', 'query_docs'],
+      ['query_docs', 'query-docs'],
+    ])('retires the bare route for %s after a colliding sibling arrives', async (first, sibling) => {
+      let upstreamTools = [tool(first)];
+      const h = harness([endpoint('context7')], {
+        context7: { listTools: async () => upstreamTools },
+      });
+      const bare = 'context7__query_docs';
+      const initial = await h.gateway.listTools(SESSION);
+      expect(initial.map(({ name }) => name)).toEqual([bare]);
+      await h.gateway.callTool(SESSION, bare, {});
+      const callTool = h.clients.get('context7')?.callTool;
+      expect(callTool).toHaveBeenCalledWith(first, {}, undefined);
+
+      upstreamTools = [tool(first), tool(sibling)];
+      h.options.get('context7')?.onToolsChanged?.();
+      await settle();
+      const updated = await h.gateway.listTools(SESSION);
+      expect(updated.map(({ name }) => name)).toEqual(
+        [first, sibling].map((name) => gatewayToolName('context7', name, true)),
+      );
+      expect(await h.gateway.callTool(SESSION, bare, {})).toEqual({
+        content: [{ type: 'text', text: `Unknown gateway tool: ${bare}` }],
+        isError: true,
+      });
+      expect(callTool).toHaveBeenCalledTimes(1);
+    });
+
     it('forwards to the upstream name with the signal and passes the result through', async () => {
       const h = harness([endpoint('zernio')], {
         zernio: {

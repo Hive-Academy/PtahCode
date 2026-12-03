@@ -63,7 +63,7 @@
 
 import { readFileSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { z } from 'zod';
 import {
   mcpApprovalFingerprint,
@@ -337,9 +337,16 @@ export class McpIntentScopeError extends Error {
   }
 }
 
-/** Default location: `~/.ptah/mcp-installed.json`. */
+/**
+ * Location of this process's MCP intent store.
+ *
+ * A non-blank `PTAH_MCP_INTENT_PATH` resolves to an absolute path and takes
+ * precedence over the home-directory default. Isolated harnesses can set it
+ * per launch to use their own file.
+ */
 export function defaultMcpIntentPath(homeDir: string = homedir()): string {
-  return join(homeDir, '.ptah', 'mcp-installed.json');
+  const override = process.env['PTAH_MCP_INTENT_PATH']?.trim();
+  return override ? resolve(override) : join(homeDir, '.ptah', 'mcp-installed.json');
 }
 
 /**

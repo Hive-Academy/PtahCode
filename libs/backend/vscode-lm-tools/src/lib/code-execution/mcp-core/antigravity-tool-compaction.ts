@@ -1,125 +1,246 @@
+import { isDeepStrictEqual } from 'node:util';
+
 /**
- * Antigravity tool-size compaction (TASK_2026_2331).
- *
- * agy (Antigravity CLI, ACP) silently drops any Ptah MCP tool declaration
- * whose `name + description + JSON.stringify(inputSchema)` exceeds roughly
- * 2.1 KB — evidence: `.ptah/specs/TASK_2026_2329_7f4a/live-test-results.md`
- * on branch `fix/full-auto-yolo-providers` (live run against a real agy
- * client): tools at or below 2,124 B survived (e.g. `ptah_task_create`),
- * larger ones were silently dropped from the model's own tool list
- * (`ptah_agent_spawn` 8,679 B, `ptah_session_start` 4,981 B,
- * `ptah_route_decide` 3,473 B, `ptah_grep` 2,290 B,
- * `ptah_harness_create_skill` 2,154 B, and others). The exact
- * Antigravity/Gemini-side limit is NOT independently confirmed anywhere in
- * this repo or in agy's own docs — this budget is only set safely under the
- * largest confirmed-surviving size observed in that live test.
+ * Antigravity CLI caches each tool as JSON with `name`, `description`, and
+ * `parameters`. In the 2026-12-03 live run (TASK_2026_2391_6671), the largest
+ * declaration visible to the model was 1,520 B and the smallest omitted
+ * declaration was 1,562 B. Leave headroom with a 1,400 B budget.
  */
-export const ANTIGRAVITY_TOOL_DECLARATION_BUDGET = 2048;
+export const ANTIGRAVITY_TOOL_DECLARATION_BUDGET = 1400;
 
 /** The `cli` query marker Antigravity's Ptah MCP attachment is tagged with. */
 export const ANTIGRAVITY_CALLER_CLI = 'antigravity';
 
-/** The shape `compactToolsForAntigravity` needs — never widened to the full tool type. */
 interface SizedToolDeclaration {
   name: string;
   description: string;
   inputSchema?: unknown;
 }
 
-/** UTF-8 byte length: the live-test evidence measured agy's limit in bytes, not UTF-16 code units. */
-function byteLength(value: string): number {
-  return Buffer.byteLength(value, 'utf8');
+/** Approximate the Go cache size, including HTML and line-separator escapes. */
+function goJsonSize(value: unknown): number {
+  const json = JSON.stringify(value);
+  return Buffer.byteLength(json, 'utf8')
+    + (json.match(/[<>&]/g)?.length ?? 0) * 5
+    + (json.match(/[\u2028\u2029]/g)?.length ?? 0) * 3;
 }
 
-/** `name + description + JSON.stringify(inputSchema)`, the size agy enforces, in bytes. */
-function declarationSize(tool: SizedToolDeclaration): number {
-  return (
-    byteLength(tool.name) +
-    byteLength(tool.description) +
-    byteLength(JSON.stringify(tool.inputSchema ?? {}))
-  );
+function declarationSize({
+  name,
+  description,
+  inputSchema,
+}: SizedToolDeclaration): number {
+  return goJsonSize({ name, description, parameters: inputSchema });
 }
 
-/**
- * The first sentence or paragraph of a description, whichever is shorter —
- * a meaningful prefix rather than an arbitrary character cut. Falls back to
- * the whole description when neither a sentence end nor a blank line is
- * found (e.g. a one-line description with no terminal punctuation).
- */
 function firstMeaningfulChunk(description: string): string {
   const paragraphBreak = description.indexOf('\n\n');
   const paragraph =
     paragraphBreak === -1 ? description : description.slice(0, paragraphBreak);
   const sentenceMatch = /^[\s\S]*?[.!?](?=\s|$)/.exec(paragraph);
-  return sentenceMatch ? sentenceMatch[0].trimEnd() : paragraph.trimEnd();
+  return (sentenceMatch?.[0] ?? paragraph).trimEnd();
+}
+
+/** Bytes contributed by text inside a JSON string, excluding the quotes. */
+function escapedSize(text: string): number {
+  return goJsonSize(text) - 2;
+}
+
+function shortenDescription(description: string, budget: number): string {
+  if (budget <= 0) return '';
+  const chunk = firstMeaningfulChunk(description);
+  if (escapedSize(chunk) <= budget) return chunk;
+
+  const ellipsis = budget > escapedSize('…') ? '…' : '';
+  let remaining = budget - escapedSize(ellipsis);
+  let prefix = '';
+  for (const character of chunk) {
+    remaining -= escapedSize(character);
+    if (remaining < 0) break;
+    prefix += character;
+  }
+  return prefix.trimEnd() + ellipsis;
+}
+
+const SCHEMA_ANNOTATIONS = new Set([
+  'description', 'examples', 'default', 'title', '$comment',
+]);
+const SCHEMA_MAPS = new Set([
+  'properties', 'patternProperties', 'definitions', '$defs', 'dependencies', 'dependentSchemas',
+]);
+const SUBSCHEMAS = new Set([
+  'additionalProperties', 'unevaluatedProperties', 'propertyNames', 'items',
+  'additionalItems', 'unevaluatedItems', 'prefixItems', 'contains',
+  'anyOf', 'oneOf', 'allOf', 'not', 'if', 'then', 'else', 'contentSchema',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isArrayType(type: unknown): boolean {
+  return type === 'array' || (Array.isArray(type) && type.includes('array'));
+}
+
+function projectTupleItems(entries: readonly unknown[]): unknown {
+  const [first] = entries;
+  if (
+    isRecord(first) && first['type'] !== undefined &&
+    entries.every((entry) => isRecord(entry) && isDeepStrictEqual(entry['type'], first['type']))
+  ) {
+    return first;
+  }
+
+  const distinct: unknown[] = [];
+  for (const entry of entries) {
+    if (!distinct.some((previous) => isDeepStrictEqual(previous, entry))) {
+      distinct.push(entry);
+    }
+  }
+  // Antigravity accepts an item schema but cannot express the positions of tuple entries.
+  return distinct.length > 1 ? { anyOf: distinct } : distinct[0];
+}
+
+function projectSchema(schema: unknown, stripAnnotations: boolean): unknown {
+  if (!isRecord(schema)) return schema;
+  const projected = Object.fromEntries(
+    Object.entries(schema)
+      .filter(([key]) => !stripAnnotations || !SCHEMA_ANNOTATIONS.has(key))
+      .map(([key, value]) => {
+        if (SCHEMA_MAPS.has(key) && isRecord(value)) {
+          // Map keys are property or definition names, even when named "description".
+          const children = Object.entries(value).map(([name, child]) => [
+            name,
+            projectSchema(child, stripAnnotations),
+          ]);
+          return [key, Object.fromEntries(children)];
+        }
+        if (SUBSCHEMAS.has(key)) {
+          const projected = Array.isArray(value)
+            ? value.map((child) => projectSchema(child, stripAnnotations))
+            : projectSchema(value, stripAnnotations);
+          return [key, projected];
+        }
+        return [key, value];
+      }),
+  );
+  if (isArrayType(projected['type'])) {
+    const { items, prefixItems, additionalItems } = projected;
+    const tuple: readonly unknown[] | undefined = Array.isArray(prefixItems)
+      ? prefixItems
+      : Array.isArray(items) ? items : undefined;
+    if (tuple) {
+      const closed = Array.isArray(prefixItems) ? items === false : additionalItems === false;
+      if (closed) {
+        projected['minItems'] ??= tuple.length;
+        projected['maxItems'] ??= tuple.length;
+      }
+      const fallbackItems = Array.isArray(items) ? undefined : items;
+      projected['items'] = projectTupleItems(tuple) ?? fallbackItems ?? { type: 'object' };
+      delete projected['prefixItems'];
+      delete projected['additionalItems'];
+    } else {
+      projected['items'] = items ?? { type: 'object' };
+    }
+  }
+  return projected;
+}
+
+const NESTED_VALIDATION_HINT =
+  'Nested fields are validated by the host. If validation fails, read the error and retry.';
+
+function collapseProperty(schema: unknown, hostValidated: boolean): Record<string, unknown> | undefined {
+  if (!isRecord(schema)) return undefined;
+  const { type, items, minItems, maxItems } = schema;
+  if (type === 'object') return { type };
+  if (!isArrayType(type)) return undefined;
+  // Host validators can describe omitted item constraints in their retry errors.
+  // Gateway callers rely on the advertised item schema to match the upstream.
+  const itemSchema = hostValidated && isRecord(items) && items['type'] !== undefined && !isArrayType(items['type'])
+    ? { type: items['type'] }
+    : items;
+  return {
+    type,
+    items: itemSchema,
+    ...(minItems !== undefined && { minItems }),
+    ...(maxItems !== undefined && { maxItems }),
+  };
+}
+
+function collapseNestedFields(
+  tool: SizedToolDeclaration,
+  hostValidated: boolean,
+): SizedToolDeclaration | undefined {
+  const schema = tool.inputSchema;
+  if (!isRecord(schema) || !isRecord(schema['properties'])) return undefined;
+
+  const properties = { ...schema['properties'] };
+  const collapsed = {
+    ...tool,
+    description: NESTED_VALIDATION_HINT,
+    inputSchema: { ...schema, properties },
+  };
+  const candidates = Object.entries(properties).flatMap(([name, value]) => {
+    const replacement = collapseProperty(value, hostValidated);
+    if (!replacement) return [];
+    const savedBytes = goJsonSize(value) - goJsonSize(replacement);
+    return savedBytes > 0 ? [{ name, replacement, savedBytes }] : [];
+  });
+  if (candidates.length === 0) return undefined;
+
+  // Collapse the largest fields first so smaller fields can keep their shape.
+  candidates.sort((a, b) => b.savedBytes - a.savedBytes);
+  for (const { name, replacement } of candidates) {
+    properties[name] = replacement;
+    if (declarationSize(collapsed) <= ANTIGRAVITY_TOOL_DECLARATION_BUDGET) break;
+  }
+
+  const description = shortenDescription(
+    tool.description,
+    ANTIGRAVITY_TOOL_DECLARATION_BUDGET - declarationSize(collapsed) - 1,
+  );
+  return {
+    ...collapsed,
+    description: description
+      ? `${description} ${NESTED_VALIDATION_HINT}`
+      : NESTED_VALIDATION_HINT,
+  };
 }
 
 /**
- * Cuts `text` to at most `maxBytes` UTF-8 bytes, always at a whole-character
- * boundary (never splitting a multi-byte sequence or a surrogate pair).
+ * Compact only the advertised declarations. The dispatcher's canonical validators
+ * continue to check complete arguments. Keep tools whose declarations still exceed
+ * the budget so their names and required arguments remain intact.
  */
-function truncateToByteBudget(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return '';
-  if (byteLength(text) <= maxBytes) return text;
-  let end = text.length;
-  while (end > 0 && byteLength(text.slice(0, end)) > maxBytes) {
-    end -= 1;
-  }
-  // `end` is a UTF-16 code-unit index, which can land between the two
-  // halves of a surrogate pair. A lone leading (high) surrogate encodes to
-  // UTF-8's replacement character, not a byte prefix of the real character,
-  // so it must be dropped entirely rather than kept.
-  if (end > 0) {
-    const lastUnit = text.charCodeAt(end - 1);
-    if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
-      end -= 1;
-    }
-  }
-  return text.slice(0, end);
-}
+export function compactToolsForAntigravity(
+  tools: readonly SizedToolDeclaration[],
+  onOversized?: (name: string, bytes: number) => void,
+  { hostValidated = false }: { hostValidated?: boolean } = {},
+): SizedToolDeclaration[] {
+  return tools.map((declaration) => {
+    const tool = { ...declaration, inputSchema: projectSchema(declaration.inputSchema, false) };
+    const budget = ANTIGRAVITY_TOOL_DECLARATION_BUDGET;
+    if (declarationSize(tool) <= budget) return tool;
 
-const ELLIPSIS = '…';
-const ELLIPSIS_BYTES = byteLength(ELLIPSIS);
-
-/**
- * Shortens only `description` (never `name`, never `inputSchema` — the
- * schema is required to call the tool correctly) for any tool whose
- * declaration exceeds {@link ANTIGRAVITY_TOOL_DECLARATION_BUDGET}, to the
- * first sentence/paragraph of its description. Returns a new array: a tool
- * under budget is passed through by reference, but an over-budget tool is
- * replaced with a shallow copy rather than mutated in place, because some
- * tool definitions (e.g. the lifecycle tools) are module-level singletons
- * shared by every caller and every future request — mutating one in place
- * would leak this caller's shortened description into everyone else's list.
- *
- * A tool whose `name` + `inputSchema` alone already meet or exceed the
- * budget cannot be brought under it by shortening the description (name and
- * schema are never touched); its description is reduced as far as the
- * remaining allowance permits, down to empty, and the declaration may still
- * read over budget. `ptah_route_decide` is one such tool in this repo: its
- * generated `inputSchema` alone is already close to the budget.
- */
-export function compactToolsForAntigravity<T extends SizedToolDeclaration>(
-  tools: readonly T[],
-): T[] {
-  return tools.map((tool) => {
-    if (declarationSize(tool) <= ANTIGRAVITY_TOOL_DECLARATION_BUDGET) {
-      return tool;
+    const emptyDescription = { ...tool, description: '' };
+    const descriptionBudget = budget - declarationSize(emptyDescription);
+    if (descriptionBudget >= 0) {
+      return { ...tool, description: shortenDescription(tool.description, descriptionBudget) };
     }
 
-    const schemaSize = byteLength(JSON.stringify(tool.inputSchema ?? {}));
-    const descriptionBudget = Math.max(
-      0,
-      ANTIGRAVITY_TOOL_DECLARATION_BUDGET - byteLength(tool.name) - schemaSize,
-    );
-
-    let shortened = firstMeaningfulChunk(tool.description);
-    if (byteLength(shortened) > descriptionBudget) {
-      shortened =
-        descriptionBudget > ELLIPSIS_BYTES
-          ? `${truncateToByteBudget(shortened, descriptionBudget - ELLIPSIS_BYTES).trimEnd()}${ELLIPSIS}`
-          : truncateToByteBudget(shortened, descriptionBudget);
+    const projected = {
+      ...emptyDescription,
+      inputSchema: projectSchema(declaration.inputSchema, true),
+    };
+    const projectedBudget = budget - declarationSize(projected);
+    if (projectedBudget >= 0) {
+      return { ...projected, description: shortenDescription(tool.description, projectedBudget) };
     }
-    return { ...tool, description: shortened };
+    const compacted =
+      collapseNestedFields({ ...projected, description: tool.description }, hostValidated) ??
+      { ...projected, description: shortenDescription(tool.description, escapedSize(NESTED_VALIDATION_HINT)) };
+    const bytes = declarationSize(compacted);
+    if (bytes > budget) onOversized?.(compacted.name, bytes);
+    return compacted;
   });
 }

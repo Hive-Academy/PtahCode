@@ -14,6 +14,35 @@ describe('lane completion contract plan instruction', () => {
   });
 });
 
+describe('lane completion contract messaging', () => {
+  const deliverables = ['/ws/report.md'];
+
+  it('includes the standalone messaging block once when requested', () => {
+    const [messaging, completion] = renderLaneCompletionContract({
+      includeMessaging: true,
+      canUsePtahMcp: true,
+      deliverables,
+    }).split('## Before you exit');
+
+    expect(messaging.split('Two-way messaging:')).toHaveLength(2);
+    expect(messaging.split('MCP server as `ptah`')).toHaveLength(2);
+    expect(messaging.split('Call `ptah_agent_report` only for blockers')).toHaveLength(2);
+    expect(completion).toContain(deliverables[0]);
+    expect(completion).not.toContain('ptah_agent_report');
+  });
+
+  it('uses the final message when a standalone lane has no MCP port', () => {
+    const contract = renderLaneCompletionContract({
+      includeMessaging: true,
+      canUsePtahMcp: false,
+      deliverables,
+    });
+    expect(contract).toContain('in your final message');
+    expect(contract).not.toContain('Two-way messaging:');
+    expect(contract).not.toContain('ptah_agent_report');
+  });
+});
+
 describe('withLanePlanModeInstruction', () => {
   it('appends the instruction when the resolved permission is plan', () => {
     expect(withLanePlanModeInstruction('do work', 'plan')).toBe(

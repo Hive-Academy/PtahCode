@@ -45,7 +45,11 @@
  * `done` resolve with 0 or 1 and never reject; failures become one `error`
  * segment.
  */
-import { createAcpSession, toAcpPromptContent } from '@ptah-extension/acp-runtime';
+import {
+  ANTIGRAVITY_ACP_PTAH_MCP_NAME,
+  createAcpSession,
+  toAcpPromptContent,
+} from '@ptah-extension/acp-runtime';
 import type {
   AcpAvailableCommand,
   AcpPromptError,
@@ -315,14 +319,14 @@ export function createProviderSessionLaneHandle(
   });
 
   /** Wait for the lane's Ptah MCP attachment before the first prompt. */
-  const awaitMcpAttachment = async (): Promise<void> => {
+  const awaitMcpAttachment = async (): Promise<boolean> => {
     if (
       !options.attachmentProbe ||
       !options.agentId ||
       !options.mcpPort ||
       !session.attachedMcpServers()
     ) {
-      return;
+      return false;
     }
     const attachmentWait = new AbortController();
     const attached = await Promise.race([
@@ -362,6 +366,7 @@ export function createProviderSessionLaneHandle(
           'Ptah MCP did not connect within 15s; report in your final message.',
       });
     }
+    return attached !== undefined;
   };
 
   /**
@@ -461,7 +466,7 @@ export function createProviderSessionLaneHandle(
     if (!setup.ok || abort.signal.aborted) return 1;
     const sessionId = session.getSessionId();
     if (!sessionId || !(await persistAccountBinding(sessionId))) return 1;
-    await awaitMcpAttachment();
+    const mcpConnected = await awaitMcpAttachment();
     if (abort.signal.aborted || session.isClosed()) return 1;
     taskPromptSent = true;
     return runTurn(
@@ -474,7 +479,14 @@ export function createProviderSessionLaneHandle(
         // resumeDeliveredPreambles is passed, so both blocks stay in this
         // first prompt. Same-process continuations (continueTurn) still send
         // bare messages and keep their dedup.
-        { ...options, resumeRestoresContext: setup.restoredContext },
+        {
+          ...options,
+          mcpToken: mcpConnected ? options.mcpToken : undefined,
+          resumeRestoresContext: setup.restoredContext,
+          ptahMcpDisplayName: profile.vendor === 'antigravity'
+            ? ANTIGRAVITY_ACP_PTAH_MCP_NAME
+            : undefined,
+        },
         profile.vendor,
       ),
     );

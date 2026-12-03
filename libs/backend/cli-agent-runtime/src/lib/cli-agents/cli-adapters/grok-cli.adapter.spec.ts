@@ -552,7 +552,7 @@ describe('GrokCliAdapter', () => {
       expect(
         JSON.stringify(
           paramsOf(received.find(byMethod('session/prompt'))),
-        ).match(/Lane policy id: ptah-lane-policy-v1/g),
+        ).match(/Lane policy id: ptah-lane-policy-v2/g),
       ).toHaveLength(1);
       expect(handle.getSessionId?.()).toBe('grok-sess-2');
       expect(handle.supportsContinuation?.()).toBe(true);

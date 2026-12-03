@@ -82,7 +82,7 @@ describe('PtahCliSpawnOptions — role delivery', () => {
     expect(content).not.toContain('## Project Guidance');
     expect(content.indexOf(GUIDANCE)).toBeLessThan(roleIndex);
     expect(content.endsWith(PTAH_LANE_POLICY)).toBe(true);
-    expect(occurrences(content, 'Lane policy id: ptah-lane-policy-v1')).toBe(1);
+    expect(occurrences(content, 'Lane policy id: ptah-lane-policy-v2')).toBe(1);
   });
 
   it('declares preamble delivery over the system prompt', async () => {

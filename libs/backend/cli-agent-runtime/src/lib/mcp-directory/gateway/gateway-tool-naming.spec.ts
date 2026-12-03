@@ -21,12 +21,12 @@ describe('gateway tool naming', () => {
   });
 
   describe('sanitizeGatewayAlias', () => {
-    it('lowercases to [a-z0-9-] and collapses dashes', () => {
-      expect(sanitizeGatewayAlias('My_Server.Name!!')).toBe('my-server-name');
-      expect(sanitizeGatewayAlias('--a__b--')).toBe('a-b');
+    it('lowercases to [a-z0-9_] and collapses separators', () => {
+      expect(sanitizeGatewayAlias('My_Server.Name!!')).toBe('my_server_name');
+      expect(sanitizeGatewayAlias('--a__b--')).toBe('a_b');
     });
 
-    it('caps the alias at 20 chars without a trailing dash', () => {
+    it('caps the alias at 20 chars without a trailing underscore', () => {
       const alias = sanitizeGatewayAlias('abcdefghijklmnopqrs-tuvwxyz');
       expect(alias).toBe('abcdefghijklmnopqrs');
       expect(sanitizeGatewayAlias('x'.repeat(40))).toHaveLength(
@@ -61,26 +61,26 @@ describe('gateway tool naming', () => {
         'example',
       );
       expect(connectorAliasBase('k', 'https://tools.acme.io/mcp')).toBe(
-        'tools-acme',
+        'tools_acme',
       );
       expect(connectorAliasBase('k', 'https://mcp.my-host.dev:8443/x')).toBe(
-        'my-host',
+        'my_host',
       );
     });
 
     it('keeps a dotless host and an IP address readable', () => {
       expect(connectorAliasBase('oauth-localhost-8080-mcp')).toBe(
-        'localhost-8080-mcp',
+        'localhost_8080_mcp',
       );
       expect(connectorAliasBase('k', 'http://127.0.0.1:3000/mcp')).toBe(
-        '127-0-0-1',
+        '127_0_0_1',
       );
     });
   });
 
   describe('configAliasBase', () => {
     it('sanitizes the config key', () => {
-      expect(configAliasBase('Linear Tools')).toBe('linear-tools');
+      expect(configAliasBase('Linear Tools')).toBe('linear_tools');
     });
   });
 
@@ -175,9 +175,15 @@ describe('gateway tool naming', () => {
       expect(isValidGatewayToolName(name)).toBe(true);
     });
 
-    it('replaces invalid characters and hashes so sanitized names stay distinct', () => {
-      const dotted = gatewayToolName('github', 'repo.list');
-      const spaced = gatewayToolName('github', 'repo list');
+    it('replaces hyphens and other invalid characters with underscores', () => {
+      const alias = configAliasBase('parity-echo');
+      expect(gatewayToolName(alias, 'query-docs')).toBe('parity_echo__query_docs');
+      expect(gatewayToolName('github', 'repo.list')).toBe('github__repo_list');
+    });
+
+    it('hashes the original names when sanitized names collide', () => {
+      const dotted = gatewayToolName('github', 'repo.list', true);
+      const spaced = gatewayToolName('github', 'repo list', true);
       expect(dotted).toBe(`github__repo_list_${hex('repo.list', 6)}`);
       expect(dotted).not.toBe(spaced);
       expect(isValidGatewayToolName(dotted)).toBe(true);
@@ -207,8 +213,9 @@ describe('gateway tool naming', () => {
   });
 
   describe('isValidGatewayToolName', () => {
-    it('accepts [A-Za-z0-9_-] up to 53 chars only', () => {
-      expect(isValidGatewayToolName('a__B-1')).toBe(true);
+    it('accepts [A-Za-z0-9_] up to 53 chars only', () => {
+      expect(isValidGatewayToolName('a__B_1')).toBe(true);
+      expect(isValidGatewayToolName('a__B-1')).toBe(false);
       expect(isValidGatewayToolName('')).toBe(false);
       expect(isValidGatewayToolName('a.b')).toBe(false);
       expect(isValidGatewayToolName('a'.repeat(54))).toBe(false);
