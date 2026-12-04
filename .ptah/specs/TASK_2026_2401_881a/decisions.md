@@ -12,4 +12,6 @@
 | D7 | Anthropic Admin usage/cost API (needs `sk-ant-admin` key) is out of scope; reported to the user as a follow-up | a normal key cannot call it | user-reserved (new credential type) |
 | D8 | One CLI lane at a time (3.3 GB free of 13.9 GB); frontend batch runs as an in-process Claude subagent | memory `lane-concurrency-memory-limit` | evidence |
 | D10 | User (16:25): Claude 5-hour usage at 93% — all heavy work (review, fixes, CI fixes) goes to CLI lanes; orchestrator stays thin | user instruction | user |
+| D11 | Kimi Code aliases (`kimi-for-coding`, `kimi-for-coding-highspeed`, `kimi-code/*` forms) are estimated at the published `kimi-k2.7-code` API rate, basis covered-by-subscription | no published per-token rate for the alias | user (19:33) |
+| D12 | Grok as a main-chat provider is out of scope; Grok analytics uses its disk-reported cost | research report | evidence |
 | D9 | Router picked antigravity for all implement phases by tie-break; antigravity shows Claude/GPT weekly limit reached, so backend batches go to codex (confirmed room). Review: Claude code-logic-reviewer (different family from codex) | ptah_agent_list limits | evidence |
