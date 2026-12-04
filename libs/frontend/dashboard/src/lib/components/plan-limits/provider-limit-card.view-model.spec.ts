@@ -84,6 +84,29 @@ describe('provider-limit-card.view-model', () => {
     );
     expect([reached.statusTone, reached.statusGlyph]).toEqual(['err', '⚠']);
     expect([near.statusTone, near.statusGlyph]).toEqual(['warn', '▲']);
+    expect([reached.lastKnown, reached.statusText]).toEqual([false, 'Limit reached']);
+  });
+
+  it('shows an owner with no current reading as last known, not as a current limit', () => {
+    const card = buildProviderLimitCard(
+      owner(
+        [win({ used: { kind: 'percent', percent: 100 }, usedSource: 'provider-api' })],
+        {
+          status: 'service-unavailable',
+          unavailableReason: 'no-open-session',
+          source: undefined,
+          readAt: undefined,
+        },
+      ),
+      true,
+      NOW,
+      TIME,
+    );
+    expect(card.lastKnown).toBe(true);
+    expect(card.statusText).toMatch(/^Last known: /);
+    expect([card.statusTone, card.statusGlyph]).toEqual(['neutral', null]);
+    expect(card.sourceLine).toBe('No recent reading');
+    expect(card.primaryValueText).not.toBe('Used: unknown');
   });
 
   it('uses the warn tone near the limit', () => {

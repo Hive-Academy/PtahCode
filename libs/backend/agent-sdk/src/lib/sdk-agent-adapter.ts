@@ -1246,12 +1246,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // restore. It is keyed by the tab id until the SDK reports the canonical
     // id (see createSessionIdCallback).
     const statsLease = this.statsOwner.startNew(trackingId as string);
+    const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
     this.statsOwner.beginRun(
       trackingId as string,
       statsLease.generation,
       sessionToken,
       null,
-      { phaseKind: config.phase?.kind, executorType: 'session' },
+      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId },
     );
 
     const resolvedProjectPath = config?.projectPath || os.homedir();
@@ -1266,7 +1267,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionToken,
       statsLease.generation,
       config?.tabId,
-      providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
+      usageProviderId,
       config.pluginConfigAncestorRoots,
       config.phase,
     );
@@ -1759,12 +1760,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
     });
     if (config?.phase)
       this.phaseBySession.set(sessionId as string, config.phase);
+    const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
     this.statsOwner.beginRun(
       sessionId as string,
       statsRun.generation,
       sessionToken,
       statsRun.candidate,
-      { phaseKind: phase?.kind, executorType: 'session' },
+      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId },
     );
 
     const resumeCallback = async (
@@ -1793,9 +1795,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       );
 
       await this.metadataStore.touch(realSessionId);
-      const launchedProviderId = blankToUndefined(
-        providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
-      );
+      const launchedProviderId = blankToUndefined(usageProviderId);
       if (launchedProviderId) {
         try {
           await this.metadataStore.updateProvider(
@@ -2375,6 +2375,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         preparedRun.generation,
         sessionToken,
         preparedRun.candidate,
+        { providerId: launchedProviderId },
       );
     }
 

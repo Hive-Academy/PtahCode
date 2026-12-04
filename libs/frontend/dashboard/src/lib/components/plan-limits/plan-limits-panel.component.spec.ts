@@ -95,6 +95,90 @@ describe('PlanLimitsPanelComponent', () => {
     expect(chips?.querySelectorAll('ul > li [data-testid="provider-limit-chip"]')).toHaveLength(1);
   });
 
+  it.each(['none', 'anthropic', 'openai-codex'])(
+    'shows an unresolved Claude owner as No recent reading alongside %s',
+    (otherProvider) => {
+      const unresolved = owner('anthropic', 'Claude identity unavailable (no email)', {
+        owner: {
+          key: 'anthropic#unknown:0123456789abd525',
+          providerId: 'anthropic',
+          identityKind: 'unknown',
+          label: 'Claude identity unavailable (no email)',
+        },
+        unknownReason: 'missing-account-email',
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+        windowSetEstablished: false,
+      });
+      const reading = owner(otherProvider, 'Account with usage', {
+        status: 'stale',
+        windows: [windowFixture()],
+      });
+      const el = render(
+        otherProvider === 'none' ? snapshotOf(unresolved) : snapshotOf(unresolved, reading),
+      );
+
+      const unresolvedCard = cards(el).find((card) =>
+        textOf(card).includes('Claude identity unavailable'),
+      );
+      expect(unresolvedCard).toBeDefined();
+      expect(textOf(unresolvedCard?.querySelector('[data-testid="provider-limit-status"]'))).toBe(
+        'No recent reading',
+      );
+      expect(textOf(unresolvedCard).match(/No recent reading/g)).toHaveLength(1);
+      expect(unresolvedCard?.querySelector('[data-testid="provider-limit-selected"]')).toBeNull();
+      const selected = el.querySelector('[data-testid="provider-limit-selected"]');
+      if (otherProvider === 'anthropic') {
+        expect(textOf(selected?.closest('[data-testid="provider-limit-card"]'))).toContain(
+          'Account with usage',
+        );
+      } else {
+        expect(selected).toBeNull();
+      }
+    },
+  );
+
+  it('counts current near-limit owners and still shows last-known readings on their cards', () => {
+    const el = render(snapshotOf(
+      owner('anthropic', 'Claude', { windows: [windowFixture()] }),
+      owner('openai-codex', 'Codex', {
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+        windows: [windowFixture()],
+      }),
+    ));
+
+    expect(textOf(cards(el)[1])).toContain('Last known: near limit');
+    expect(textOf(el)).toContain('1 near limit');
+    expect(textOf(el)).not.toContain('2 near limit');
+  });
+
+  it('keeps reported Grok quota windows visible alongside a session-less Grok owner', () => {
+    const el = render(snapshotOf(
+      owner('grok', 'Grok CLI', {
+        status: 'no-usage-source',
+        unavailableReason: 'no-open-session',
+        windowSetEstablished: false,
+      }),
+      owner('grok', 'Grok account', {
+        source: 'provider-api',
+        readAt: NOW,
+        windows: [
+          windowFixture({ key: 'other:first' }),
+          windowFixture({ key: 'other:second' }),
+        ],
+      }, 'fedcba9876543210'),
+    ));
+    providerId.set('grok');
+    fixture.detectChanges();
+
+    const [grok] = cards(el);
+    expect(grok.dataset['provider']).toBe('grok');
+    expect(textOf(grok)).toContain('Selected for chat');
+    expect(grok.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(1);
+  });
+
   it('follows the persisted provider selection and loads for it', () => {
     const el = render(
       snapshotOf(

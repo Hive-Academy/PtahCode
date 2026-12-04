@@ -1,27 +1,34 @@
 import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
-import { SessionStatsRepository } from '@ptah-extension/persistence-sqlite';
+import { canonicalUsageProviderId, isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
+import { ANALYTICS_VALUATION_LIMIT, SessionStatsRepository, type AnalyticsUsageOverride } from '@ptah-extension/persistence-sqlite';
 import type { UsageFact, UsageRepositoryTotals, UsageSummary, UsageSummaryParams, UsageSourceStatus, UsageTopSession } from '@ptah-extension/shared';
 import { ClaudeLedgerSource } from './sources/claude-ledger.source';
 import { CliSessionSource } from './cli-session.source';
 import { CodexSource } from './sources/codex.source';
 import { OpenCodeSource } from './sources/opencode.source';
 import { GrokSource } from './sources/grok.source';
+import { KimiSource } from './sources/kimi.source';
 import { UsagePricingService } from './usage-pricing.service';
+import { ABORTED, untilAborted } from './usage-deadline';
 import type { UsageContribution, UsageSource, UsageSourceResult } from './usage-source.types';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 
 const DAY_MS = 86_400_000;
 const LEDGER_SLICE_MS = 3_600_000;
 const SOURCE_BUDGET_MS = 10_000;
+// Reserve room for source reads and ledger aggregation within Electron's 24 s RPC.
+const CODEX_MODEL_BUDGET_MS = 5_000;
 const SOURCE_ABORT_GRACE_MS = 1_000;
 const MAX_FACTS = 100_000;
 /** Source ids in the same order as `UsageAnalyticsService.sources`. */
-const EXTERNAL_SOURCE_IDS = ['codex', 'opencode', 'grok', 'antigravity', 'ollama-cloud'] as const;
+const EXTERNAL_SOURCE_IDS = ['codex', 'opencode', 'grok', 'kimi-cli', 'antigravity', 'ollama-cloud'] as const;
+type PriceSource = UsageSummary['pricing']['source'];
+type ValuationRows = Awaited<ReturnType<SessionStatsRepository['getAnalyticsValuationRows']>>;
 
 @injectable()
 export class UsageAnalyticsService {
+  private readonly codex = new CodexSource();
   private readonly sources: readonly UsageSource[];
   private readonly sourceIds: readonly string[];
 
@@ -31,7 +38,7 @@ export class UsageAnalyticsService {
     @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'warn'>,
     @inject(SessionStatsRepository, { isOptional: true }) private readonly statsRepository?: SessionStatsRepository,
   ) {
-    const external = [new CodexSource(), new OpenCodeSource(), new GrokSource(), new CliSessionSource('antigravity'), new CliSessionSource('ollama-cloud')];
+    const external = [this.codex, new OpenCodeSource(), new GrokSource(), new KimiSource(), new CliSessionSource('antigravity'), new CliSessionSource('ollama-cloud')];
     this.sources = statsRepository ? external : [claude, ...external];
     this.sourceIds = statsRepository ? EXTERNAL_SOURCE_IDS : ['claude-ledger', ...EXTERNAL_SOURCE_IDS];
   }
@@ -53,107 +60,18 @@ export class UsageAnalyticsService {
     const subagents = new Set<string>();
     const invalidSessionSources = new Set<string>();
     const ledgerCodexSessions = new Map<string, boolean>();
+    const ledgerKimiTurns = new Map<string, boolean>();
     let workspaceKey: string | undefined;
     let messageCount = 0;
-    let priceSource: 'openrouter' | 'bundled' | 'unavailable' = 'unavailable';
+    let priceSource: PriceSource = 'unavailable';
     let repositories: UsageRepositoryTotals[] | undefined;
-    if (this.statsRepository) {
-      try {
-        // The repository derives the ledger key; folding here would lose POSIX case.
-        workspaceKey = workspacePath;
-        if (signal?.aborted) throw new Error('time-budget');
-        const coverage = await this.statsRepository.getWorkspaceCoverage(workspaceKey);
-        let factLimitReached = false;
-        let hasReplay = false;
-        for (let cursor = since; cursor < until; cursor += signal ? LEDGER_SLICE_MS : until - since) {
-          if (signal?.aborted) break;
-          const ledgerGroups = await this.statsRepository.getWorkspaceUsageGroups(workspaceKey, cursor, Math.min(until, cursor + (signal ? LEDGER_SLICE_MS : until - since)));
-          for (const row of ledgerGroups) {
-          if (row.source === 'replay') hasReplay = true;
-          if (signal?.aborted) break;
-          const costSource = row.has_unpriced === 0 && (row.cost_authority === 'provider-reported' || row.cost_authority === 'model-priced')
-            ? row.cost_authority : 'unpriced';
-          const fact: UsageFact = {
-            day: row.day, providerId: row.provider_id, modelId: row.model_id,
-            sourceId: 'claude-ledger', costSource,
-            inputUncachedTokens: row.input_tokens, outputTokens: row.output_tokens,
-            cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens,
-            costUsd: costSource === 'unpriced' ? null : (row.known_cost_micro_usd ?? 0) / 1_000_000,
-            ...(row.known_cost_micro_usd !== null ? { knownCostUsd: row.known_cost_micro_usd / 1_000_000 } : {}),
-            cacheSavingsUsd: null,
-          };
-          const key = JSON.stringify([fact.day, fact.providerId, fact.modelId, fact.sourceId, fact.costSource, row.source]);
-          const prior = groups.get(key);
-          if (!prior && groups.size >= MAX_FACTS) { factLimitReached = true; continue; }
-          groups.set(key, prior ? {
-            ...fact,
-            inputUncachedTokens: prior.inputUncachedTokens + fact.inputUncachedTokens,
-            outputTokens: prior.outputTokens + fact.outputTokens,
-            cacheReadTokens: prior.cacheReadTokens + fact.cacheReadTokens,
-            cacheWriteTokens: prior.cacheWriteTokens + fact.cacheWriteTokens,
-            costUsd: prior.costUsd === null || fact.costUsd === null ? null : prior.costUsd + fact.costUsd,
-            ...mergeKnownCost(prior.knownCostUsd, fact.knownCostUsd),
-          } : fact);
-          }
-          await yieldImmediate();
-        }
-        if (!signal?.aborted) {
-        ledgerSessionCount = await this.statsRepository.getWorkspaceSessionCount(workspaceKey, since, until);
-        await yieldImmediate();
-        if (signal?.aborted) throw new Error('time-budget');
-        messageCount += await this.statsRepository.getWorkspaceMessageCount(workspaceKey, since, until);
-        await yieldImmediate();
-        if (signal?.aborted) throw new Error('time-budget');
-        const topRows = await this.statsRepository.getWorkspaceTopSessions(workspaceKey, since, until);
-        await yieldImmediate();
-        for (const row of topRows) {
-          ledgerTopSessions.push(UsageTopSessionSchema.parse({
-            sessionId: row.session_id,
-            title: (row.title.trim() || `Session ${row.session_id.slice(0, 8)}`).slice(0, 500),
-            providerId: row.provider_id,
-            modelId: row.model_id,
-            costUsd: row.known_cost_micro_usd === null ? null : row.known_cost_micro_usd / 1_000_000,
-            unpriced: row.has_unpriced === 1,
-            tokens: row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens,
-            messageCount: row.message_count,
-            subagentCount: 0,
-            lastActive: new Date(row.last_active_ms).toISOString(),
-          }));
-        }
-        }
-        statuses.push({ sourceId: 'claude-ledger', status: 'partial', ...(coverage ? { coverageStart: new Date(coverage.first_captured_at_ms).toISOString().slice(0, 10) } : {}), reason: signal?.aborted ? 'time-budget' : factLimitReached
-          ? 'fact-limit' : coverage
-            ? hasReplay ? 'Historical replay included; coverage may remain incomplete; subagent counts unavailable' : `Historical sessions were not backfilled; data starts ${new Date(coverage.first_captured_at_ms).toISOString()}; subagent counts unavailable`
-            : 'Historical sessions were not backfilled; no live usage captured yet' });
-      } catch (error: unknown) {
-        if (signal?.aborted) {
-          statuses.push({ sourceId: 'claude-ledger', status: 'partial', reason: 'time-budget' });
-        } else {
-        this.logger.warn('[UsageAnalytics] Session ledger unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
-        statuses.push({ sourceId: 'claude-ledger', status: 'unavailable', reason: 'Session ledger unavailable' });
-        }
-      }
-    }
-    if (this.statsRepository && workspaceKey && !signal?.aborted) {
-      try {
-        const ids = await this.statsRepository.getWorkspaceRepositoryIds(workspaceKey, since, until);
-        await yieldImmediate();
-        repositories = [];
-        let lastRepositoryYield = performance.now();
-        for (const id of ids) {
-          if (signal?.aborted) break;
-          const totals = await this.statsRepository.getRepositoryUsageTotals(id, since, until);
-          repositories.push({ ...totals, worktreePaths: totals.worktreePaths.slice(0, 1000) });
-          if (performance.now() - lastRepositoryYield >= 20) {
-            await yieldImmediate();
-            if (signal?.aborted) break;
-            lastRepositoryYield = performance.now();
-          }
-        }
-      } catch (error: unknown) {
-        this.logger.warn('[UsageAnalytics] Repository totals unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
-      }
-    }
+    let repositoryIds: string[] = [];
+    const overrides: AnalyticsUsageOverride[] = [];
+    const catalogBudget = new AbortController();
+    const takeBudget = (ms: number): AbortSignal => {
+      const deadline = AbortSignal.timeout(ms);
+      return signal ? AbortSignal.any([signal, deadline]) : deadline;
+    };
     // Start independent disk/SQLite readers together. Consume in source order so
     // deduplication, partial statuses, and fact-limit behavior remain stable.
     const sourceBudgets: AbortController[] = [];
@@ -190,6 +108,166 @@ export class UsageAnalyticsService {
           (error: unknown) => ({ ok: false as const, error, timedOut: budget.signal.aborted && !signal?.aborted, abortedAtRead: signal?.aborted === true }))
         .finally(() => { clearTimeout(timer); clearTimeout(graceTimer); signal?.removeEventListener('abort', onAbort); });
     });
+    if (this.statsRepository) {
+      try {
+        // The repository derives the ledger key; folding here would lose POSIX case.
+        workspaceKey = workspacePath;
+        if (signal?.aborted) throw new Error('time-budget');
+        const coverage = await this.statsRepository.getWorkspaceCoverage(workspaceKey);
+        const byHour = new Map<number, AnalyticsUsageOverride[]>();
+        const valuationReasons = new Set<string>();
+        try {
+          if (!signal?.aborted) repositoryIds = await this.statsRepository.getWorkspaceRepositoryIds(workspaceKey, since, until);
+        } catch (error: unknown) {
+          this.logger.warn('[UsageAnalytics] Repository identities unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+        }
+        let valuationStep = 'candidate read';
+        try {
+          if (!signal?.aborted) {
+            const candidates = await this.statsRepository.getAnalyticsValuationRows(workspaceKey, since, until);
+            if (candidates.length > ANALYTICS_VALUATION_LIMIT) valuationReasons.add('row limit');
+            const known: ValuationRows = [];
+            const legacy: ValuationRows = [];
+            const threadIds = new Set<string>();
+            for (const row of candidates.slice(0, ANALYTICS_VALUATION_LIMIT)) {
+              if (row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID) {
+                if (row.nativeSessionId) {
+                  legacy.push(row);
+                  threadIds.add(row.nativeSessionId);
+                }
+              } else {
+                known.push(row);
+              }
+            }
+            const value = async (rows: ValuationRows, models: ReadonlyMap<string, string | null>, step: string) => {
+              if (!rows.length) return;
+              const valued = await valueLedgerRows(rows, models, this.pricing, takeBudget(SOURCE_BUDGET_MS), catalogBudget);
+              if (valued.timedOut) valuationReasons.add(`${step} time budget`);
+              if (valued.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = valued.priceSource;
+              for (const { timestampMs, ...override } of valued.overrides) {
+                overrides.push(override);
+                const hour = Math.floor(timestampMs / LEDGER_SLICE_MS) * LEDGER_SLICE_MS;
+                const slice = byHour.get(hour);
+                if (slice) slice.push(override);
+                else byHour.set(hour, [override]);
+              }
+            };
+            valuationStep = 'known-model pricing';
+            await value(known, new Map(), valuationStep);
+            if (threadIds.size && !signal?.aborted) {
+              valuationStep = 'Codex model lookup';
+              const modelSignal = takeBudget(CODEX_MODEL_BUDGET_MS);
+              const models = await untilAborted(this.codex.readLedgerModels(threadIds, modelSignal), modelSignal);
+              if (models === ABORTED || modelSignal.aborted) {
+                valuationReasons.add('Codex model lookup time budget');
+              } else {
+                valuationStep = 'Codex pricing';
+                await value(legacy, models, valuationStep);
+              }
+            }
+          }
+        } catch (error: unknown) {
+          valuationReasons.add(`${valuationStep} error`);
+          this.logger.warn('[UsageAnalytics] Ledger valuation unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+        }
+        let factLimitReached = false;
+        let hasReplay = false;
+        for (let cursor = since; cursor < until; cursor += signal ? LEDGER_SLICE_MS : until - since) {
+          if (signal?.aborted) break;
+          const ledgerGroups = await this.statsRepository.getWorkspaceUsageGroups(
+            workspaceKey, cursor, Math.min(until, cursor + (signal ? LEDGER_SLICE_MS : until - since)),
+            signal ? byHour.get(cursor) : overrides,
+          );
+          for (const row of ledgerGroups) {
+          if (row.source === 'replay') hasReplay = true;
+          if (signal?.aborted) break;
+          const costSource = row.has_unpriced === 0 && (row.cost_authority === 'provider-reported' || row.cost_authority === 'model-priced')
+            ? row.cost_authority : 'unpriced';
+          const fact: UsageFact = {
+            day: row.day, providerId: canonicalUsageProviderId(row.provider_id, row.model_id), modelId: row.model_id,
+            sourceId: 'claude-ledger', costSource,
+            inputUncachedTokens: row.input_tokens, outputTokens: row.output_tokens,
+            cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens,
+            costUsd: costSource === 'unpriced' ? null : (row.known_cost_micro_usd ?? 0) / 1_000_000,
+            ...(row.known_cost_micro_usd !== null ? { knownCostUsd: row.known_cost_micro_usd / 1_000_000 } : {}),
+            cacheSavingsUsd: null,
+          };
+          const key = JSON.stringify([fact.day, fact.providerId, fact.modelId, fact.sourceId, fact.costSource, row.source]);
+          const prior = groups.get(key);
+          if (!prior && groups.size >= MAX_FACTS) { factLimitReached = true; continue; }
+          groups.set(key, prior ? {
+            ...fact,
+            inputUncachedTokens: prior.inputUncachedTokens + fact.inputUncachedTokens,
+            outputTokens: prior.outputTokens + fact.outputTokens,
+            cacheReadTokens: prior.cacheReadTokens + fact.cacheReadTokens,
+            cacheWriteTokens: prior.cacheWriteTokens + fact.cacheWriteTokens,
+            costUsd: prior.costUsd === null || fact.costUsd === null ? null : prior.costUsd + fact.costUsd,
+            ...mergeKnownCost(prior.knownCostUsd, fact.knownCostUsd),
+          } : fact);
+          }
+          await yieldImmediate();
+        }
+        if (!signal?.aborted) {
+        ledgerSessionCount = await this.statsRepository.getWorkspaceSessionCount(workspaceKey, since, until);
+        await yieldImmediate();
+        if (signal?.aborted) throw new Error('time-budget');
+        messageCount += await this.statsRepository.getWorkspaceMessageCount(workspaceKey, since, until);
+        await yieldImmediate();
+        if (signal?.aborted) throw new Error('time-budget');
+        const topRows = await this.statsRepository.getWorkspaceTopSessions(workspaceKey, since, until, overrides);
+        await yieldImmediate();
+        for (const row of topRows) {
+          ledgerTopSessions.push(UsageTopSessionSchema.parse({
+            sessionId: row.session_id,
+            title: (row.title.trim() || `Session ${row.session_id.slice(0, 8)}`).slice(0, 500),
+            providerId: canonicalUsageProviderId(row.provider_id, row.model_id),
+            modelId: row.model_id,
+            costUsd: row.known_cost_micro_usd === null ? null : row.known_cost_micro_usd / 1_000_000,
+            unpriced: row.has_unpriced === 1,
+            tokens: row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens,
+            messageCount: row.message_count,
+            subagentCount: 0,
+            lastActive: new Date(row.last_active_ms).toISOString(),
+          }));
+        }
+        }
+        statuses.push({ sourceId: 'claude-ledger', status: 'partial', ...(coverage ? { coverageStart: new Date(coverage.first_captured_at_ms).toISOString().slice(0, 10) } : {}), reason: signal?.aborted ? 'time-budget' : factLimitReached
+          ? 'fact-limit' : valuationReasons.size ? `Stored usage valuation is partial (${[...valuationReasons].join(', ')})` : coverage
+            ? hasReplay ? 'Historical replay included; coverage may remain incomplete; subagent counts unavailable' : `Historical sessions were not backfilled; data starts ${new Date(coverage.first_captured_at_ms).toISOString()}; subagent counts unavailable`
+            : 'Historical sessions were not backfilled; no live usage captured yet' });
+      } catch (error: unknown) {
+        if (signal?.aborted) {
+          statuses.push({ sourceId: 'claude-ledger', status: 'partial', reason: 'time-budget' });
+        } else {
+        this.logger.warn('[UsageAnalytics] Session ledger unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+        statuses.push({ sourceId: 'claude-ledger', status: 'unavailable', reason: 'Session ledger unavailable' });
+        }
+      }
+    }
+    if (this.statsRepository && workspaceKey && !signal?.aborted) {
+      try {
+        repositories = [];
+        let lastRepositoryYield = performance.now();
+        for (const id of repositoryIds) {
+          if (signal?.aborted) break;
+          const foreignRows = await this.statsRepository.getOtherWorktreeValuationRows(workspaceKey, id, since, until);
+          const foreign = await valueLedgerRows(foreignRows, new Map(), this.pricing, takeBudget(SOURCE_BUDGET_MS), catalogBudget);
+          const totals = await this.statsRepository.getRepositoryUsageTotals(id, since, until, [...overrides, ...foreign.overrides]);
+          const reasons = [foreign.capped ? 'row limit' : null, foreign.timedOut ? 'time budget' : null].filter(Boolean);
+          repositories.push({
+            ...totals, worktreePaths: totals.worktreePaths.slice(0, 1000),
+            ...(reasons.length ? { valuationPartialReason: `Other worktree valuation reached its ${reasons.join(' and ')}` } : {}),
+          });
+          if (performance.now() - lastRepositoryYield >= 20) {
+            await yieldImmediate();
+            if (signal?.aborted) break;
+            lastRepositoryYield = performance.now();
+          }
+        }
+      } catch (error: unknown) {
+        this.logger.warn('[UsageAnalytics] Repository totals unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+      }
+    }
     for (const [sourceIndex] of this.sources.entries()) {
       const sourceId = this.sourceIds[sourceIndex];
       if (signal?.aborted) {
@@ -208,7 +286,9 @@ export class UsageAnalyticsService {
         let overflow = false;
         let interrupted = false;
         let lastYield = performance.now();
-        for (const contribution of result.contributions) {
+        for (const raw of result.contributions) {
+          const contribution = sourceId === 'codex' && !usableModel(raw.modelId)
+            ? { ...raw, modelId: UNATTRIBUTED_MODEL_ID } : raw;
           if (performance.now() - lastYield >= 20) {
             await yieldImmediate();
             lastYield = performance.now();
@@ -223,10 +303,21 @@ export class UsageAnalyticsService {
             }
             if (overlaps) continue;
           }
+          if (sourceId === 'kimi-cli' && contribution.sessionId && this.statsRepository && workspaceKey) {
+            const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
+            let overlaps = ledgerKimiTurns.get(turnKey);
+            if (overlaps === undefined) {
+              overlaps = await this.statsRepository.hasWorkspaceKimiTurn(
+                workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
+              );
+              ledgerKimiTurns.set(turnKey, overlaps);
+            }
+            if (overlaps) continue;
+          }
           const dedupKey = `${contribution.sourceId}:${contribution.key}`;
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
-          const priced = await untilAborted(this.pricing.price(contribution), signal);
+          const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
           const key = JSON.stringify([day, contribution.providerId, contribution.modelId, contribution.sourceId, priced.costSource]);
@@ -338,17 +429,54 @@ export function mergeKnownCost(
   return { knownCostUsd: (prior ?? 0) + (next ?? 0) };
 }
 
-const ABORTED: unique symbol = Symbol('aborted');
+function usableModel(model: string): boolean {
+  return model !== 'unknown' && !isUsageSentinelModelId(model) && UsageTopSessionSchema.shape.modelId.safeParse(model).success;
+}
 
-/** Stops this caller's wait on abort; the shared work behind `work` keeps running for other callers. */
-function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | typeof ABORTED> {
-  if (!signal) return work;
-  if (signal.aborted) return Promise.resolve(ABORTED);
-  return new Promise<T | typeof ABORTED>((resolve, reject) => {
-    const onAbort = (): void => resolve(ABORTED);
-    signal.addEventListener('abort', onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
+async function valueLedgerRows(
+  rows: ValuationRows,
+  models: ReadonlyMap<string, string | null>,
+  pricing: Pick<UsagePricingService, 'price'>,
+  signal: AbortSignal,
+  catalogBudget: AbortController,
+) {
+  const overrides: (AnalyticsUsageOverride & { timestampMs: number })[] = [];
+  let priceSource: PriceSource = 'unavailable';
+  let lastYield = performance.now();
+  let timedOut = false;
+  for (const row of rows.slice(0, ANALYTICS_VALUATION_LIMIT)) {
+    if (performance.now() - lastYield >= 20) {
+      await yieldImmediate();
+      lastYield = performance.now();
+    }
+    if (signal.aborted) { timedOut = true; break; }
+    const observedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
+      ? models.get(row.nativeSessionId) : undefined;
+    const resolvedModel = observedModel && usableModel(observedModel) ? observedModel : undefined;
+    const modelId = resolvedModel ?? row.modelId;
+    const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;
+    let costMicroUsd: number | undefined;
+    if (row.needsPrice && usableModel(modelId) && inputTokens !== null && outputTokens !== null &&
+        cacheReadTokens !== null && cacheWriteTokens !== null) {
+      const priced = await untilAborted(pricing.price({
+        key: String(rowId), timestampMs, providerId: row.providerId, modelId, sourceId: 'claude-ledger',
+        // The repository normalizes gross Codex lane input to disjoint buckets.
+        inputUncachedTokens: inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+      }, catalogBudget), signal);
+      if (priced === ABORTED) { timedOut = true; break; }
+      if (priced.costSource === 'model-priced' && priced.costUsd !== null) {
+        const microUsd = Math.round(priced.costUsd * 1_000_000);
+        if (Number.isSafeInteger(microUsd) && microUsd >= 0) {
+          costMicroUsd = microUsd;
+          if (priced.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = priced.priceSource;
+        }
+      }
+    }
+    if (resolvedModel !== undefined || costMicroUsd !== undefined) {
+      overrides.push({ rowId, revision, timestampMs, modelId: resolvedModel, costMicroUsd });
+    }
+  }
+  return { overrides, priceSource, timedOut, capped: rows.length > ANALYTICS_VALUATION_LIMIT };
 }
 
 function validContribution(row: UsageContribution, since: number, until: number): boolean {

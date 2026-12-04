@@ -39,8 +39,11 @@ describe('Haiku context tiers', () => {
     });
     expect(calculateExactMessageCost('claude-haiku-5-5', { input: 1000, output: 1000 }, { ...options, contextTokens }).totalCost).toBeCloseTo(.0006);
   });
-  it('keeps unknown context unpriced and selects the high tier above the boundary', () => {
-    expect(calculateExactMessageCost('claude-haiku-5-5', { input: 1, output: 1 }, options).totalCost).toBeNull();
+  it('estimates spend at the base tier for unknown context and uses the high tier above the boundary', () => {
+    const usage = { input: 1000, output: 1000 };
+    expect(calculateExactMessageCost('claude-haiku-5-5', usage, options).totalCost).toBeCloseTo(.0006, 10);
+    expect(calculateExactMessageCost('claude-haiku-5-5', usage, { ...options, contextTokens: 100_001 }).totalCost)
+      .toBeCloseTo(.003, 10);
     expect(findAnthropicRate('claude-haiku-5-5', 100_001)).toMatchObject({ inputCostPerToken: .5e-6, cacheCreation1hCostPerToken: 1e-6 });
   });
 });

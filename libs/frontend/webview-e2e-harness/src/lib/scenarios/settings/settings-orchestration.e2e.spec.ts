@@ -331,8 +331,9 @@ for (const host of HOSTS) {
     test('Tiers: a tier pick sends ptahCli:update with the full {sonnet, opus, haiku} object (D5)', async ({
       page,
     }) => {
-      const dialog = await openGlmTiers(page);
       const before = getFixtureState(page).calls.length;
+      const dialog = await openGlmTiers(page);
+      await expectCall(page, before, 'ptahCli:listModels', { id: GLM_ID });
       const search = dialog.locator(
         '[data-tier="sonnet"] input[role="combobox"]',
       );

@@ -32,7 +32,6 @@ import {
   formatChartUsd,
   formatCompactTokens,
   formatCount,
-  formatShare,
   formatTableUsd,
   providerDisplayName,
 } from './usage-formatting';
@@ -133,8 +132,6 @@ export class UsageDashboardComponent {
   protected readonly repositoryIcon = FolderGit2;
   protected readonly formatCount = formatCount;
   protected readonly formatCompactTokens = formatCompactTokens;
-  protected readonly formatShare = formatShare;
-  protected readonly formatTableUsd = formatTableUsd;
 
   protected readonly chartMode = signal<'cost' | 'tokens'>('cost');
 

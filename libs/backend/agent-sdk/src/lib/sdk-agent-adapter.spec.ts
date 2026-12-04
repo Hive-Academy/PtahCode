@@ -1624,16 +1624,22 @@ describe('SdkAgentAdapter', () => {
       },
     );
 
-    it('records the executed shared-auth route when a new session reports its real ID', async () => {
+    it.each([undefined, 'openrouter'])('records the executed provider in stats and metadata (capacity route: %s)', async (capacityProviderId) => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
         sdkQuery: createFakeQuery(),
         initialModel: 'claude',
         abortController: new AbortController(),
-        capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+        capacityRoute: capacityProviderId ? { kind: 'proxy', providerId: capacityProviderId } : undefined,
       } as ExecuteQueryResult);
-      await h.adapter.startChatSession(makeSessionConfig());
+      const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+      const config = {
+        ...makeSessionConfig(),
+        ...(!capacityProviderId && { providerProfile: { providerId: 'openrouter' } as ProviderProfile }),
+      };
+      await h.adapter.startChatSession(config);
+      expect(beginRun.mock.calls[0][4]).toMatchObject({ providerId: 'openrouter' });
       const resolved =
         h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
       if (!resolved) throw new Error('Expected session ID callback');

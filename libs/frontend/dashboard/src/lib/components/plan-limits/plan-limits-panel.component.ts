@@ -193,10 +193,10 @@ export class PlanLimitsPanelComponent {
   });
 
   protected readonly reachedCount = computed(
-    () => this.cards().filter((card) => card.state === 'limit-reached').length,
+    () => this.cards().filter((card) => card.state === 'limit-reached' && !card.lastKnown).length,
   );
   protected readonly nearCount = computed(
-    () => this.cards().filter((card) => card.state === 'near-limit').length,
+    () => this.cards().filter((card) => card.state === 'near-limit' && !card.lastKnown).length,
   );
 
   protected readonly hasSelectedCard = computed(() => this.groups().selected.length > 0);

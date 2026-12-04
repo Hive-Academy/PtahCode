@@ -140,16 +140,21 @@ describe('UsageDashboardComponent', () => {
     expect(worktrees?.textContent).toContain('/ws/a/tree');
   });
 
-  it('shows a repository share of the known cost and hides worktrees when there are none', async () => {
+  it('shows repository cost above the workspace total with the repository valuation reason', async () => {
     answerUsage(usageCall(0), {
       ...usageSummary([factSonnetDay18]),
       repositories: [{ repositoryId: '/work/ptah-extension.git', worktreePaths: [],
         inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0,
-        knownCostMicroUsd: 500000, hasUnknownTokens: false }],
+        knownCostMicroUsd: 3500000, hasUnknownTokens: false,
+        valuationPartialReason: 'Other worktree valuation reached its row limit' }],
     });
     await settle();
     expect(text('usage-repository-name')).toBe('ptah-extension');
-    expect(text('usage-repository-share')).toBe('25% of $2.00 known cost');
+    expect(text('usage-repository-cost')).toContain('$3.50');
+    expect(text('usage-repository-token-count')).toBe('1,200');
+    expect(text('usage-repository-valuation-reason')).toBe('Other worktree valuation reached its row limit');
+    expect(el().querySelector('[data-testid="usage-repository-share"]')).toBeNull();
+    expect(text('usage-repository-cost')).not.toContain('$2.00');
     expect(el().querySelector('[data-testid="usage-repository-coverage"]')).toBeNull();
     expect(el().querySelector('ul[aria-label="Worktree paths"]')).toBeNull();
   });

@@ -50,7 +50,7 @@ it('keeps native Haiku tier selection after normalization', () => {
   const model = 'anthropic/claude-haiku-5.5-20261118';
   const tokens = { input: 1000, output: 0 };
   const options = { billingMode: 'api-key', pricingProvider: 'anthropic' } as const;
-  expect(calculateExactMessageCost(model, tokens, options).costUnavailableReason).toBe('rate-missing');
+  expect(calculateExactMessageCost(model, tokens, options)).toMatchObject({ totalCost: 0.0001, costBasis: 'estimated' });
   expect(calculateExactMessageCost(model, tokens, { ...options, contextTokens: 100_000 }).totalCost).toBeCloseTo(0.0001);
   expect(calculateExactMessageCost(model, tokens, { ...options, contextTokens: 100_001 }).totalCost).toBeCloseTo(0.0005);
 });

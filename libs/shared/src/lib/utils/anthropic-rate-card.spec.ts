@@ -17,21 +17,27 @@ describe('dated Anthropic rates', () => {
       cacheCreationCostPerToken: Number(write) * 1e-6, cacheReadCostPerToken: Number(read) * 1e-6,
       catalogVersion: '2026-11-18' });
   });
-  it('requires explicit context evidence for Haiku dual tariff', () => {
-    for (const count of [undefined, NaN, -1]) expect(findAnthropicRate('claude-haiku-5-5', count)).toBeNull();
-    expect(findAnthropicRate('claude-haiku-5-5', 100_001)?.inputCostPerToken).toBe(.5e-6);
-    expect(ANTHROPIC_RATE_CARD['claude-haiku-5-5']).toBeUndefined();
+  it.each([undefined, NaN, -1, Infinity, 100_000.5, 100_000])('uses the Haiku base tier for context %s', context => {
+    expect(findAnthropicRate('claude-haiku-5-5', context)).toMatchObject({
+      inputCostPerToken: .10 * 1e-6, outputCostPerToken: .50 * 1e-6,
+      cacheCreationCostPerToken: .125 * 1e-6, cacheReadCostPerToken: .01 * 1e-6,
+    });
   });
-  it('bundles fourteen unconditional IDs and resolves the fifteenth only with explicit Haiku context', () => {
-    expect(Object.keys(ANTHROPIC_RATE_CARD)).toHaveLength(14);
-    expect(DEFAULT_MODEL_PRICING['claude-haiku-5-5']).toBeUndefined();
-    for (const context of [undefined]) {
-      expect(findAnthropicRate('claude-haiku-5-5', context)).toBeNull();
-    }
+  it('uses the Haiku high tier above the boundary', () => {
     expect(findAnthropicRate('claude-haiku-5-5', 100_001)).toMatchObject({
       inputCostPerToken: .50 * 1e-6, outputCostPerToken: 2.50 * 1e-6,
       cacheCreationCostPerToken: .625 * 1e-6, cacheReadCostPerToken: .05 * 1e-6,
     });
+  });
+  it('bundles sixteen unconditional model IDs', () => {
+    expect(Object.keys(ANTHROPIC_RATE_CARD).sort()).toEqual([
+      'claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-4-5',
+      'claude-opus-4', 'claude-opus-4-1', 'claude-opus-4-5', 'claude-opus-4-6',
+      'claude-opus-4-7', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5',
+      'claude-sonnet-4', 'claude-sonnet-4-5', 'claude-sonnet-4-6',
+      'claude-sonnet-5', 'claude-sonnet-5-5',
+    ]);
+    expect(DEFAULT_MODEL_PRICING['claude-haiku-5-5']).toBeUndefined();
   });
   it.each(['claude-opus', 'claude-opus-5-5-20261118', 'anthropic/claude-opus-5-5', 'constructor'])('rejects non-exact ID %s', id => {
     expect(findAnthropicRate(id)).toBeNull();

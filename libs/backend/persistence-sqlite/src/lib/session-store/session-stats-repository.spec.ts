@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,6 +72,49 @@ const contribution: SessionUsageContribution = {
 };
 
 describe('SessionStatsRepository', () => {
+  it.each([
+    ['claude-code', 'claude-sonnet-4'],
+    ['claude-subscription', 'claude-sonnet-4'],
+    [' CLAUDE-CLI ', 'claude-sonnet-4'],
+    ['unknown', 'anthropic/claude-sonnet-4'],
+    ['unknown', 'Opus 5.5 (medium)'],
+    ['unknown', 'Haiku 4.5'],
+    ['unknown', 'Sonnet 4.5'],
+    ['codex', 'gpt-5'],
+    ['codex-cli', 'gpt-5'],
+  ])('merges historical %s rows for %s and counts distinct sessions', async (alias, modelId) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const base = { ...contribution, modelId, workspaceKey: '/work/a' };
+      const providerId = canonicalUsageProviderId(alias, modelId);
+      await repository.recordUsage({ ...base, providerId: alias });
+      await repository.recordUsage({ ...base, providerId, eventKey: 'second' });
+      expect(await repository.getWorkspaceUsageGroups('/work/a', 0, 172_800_000)).toMatchObject([
+        { provider_id: providerId, model_id: modelId, input_tokens: 40, known_cost_micro_usd: 300, session_count: 1 },
+      ]);
+    } finally { store.close(); }
+  });
+
+  it.each(['replay first', 'live first'])('deduplicates mismatched provider ids with %s', async (arrivalOrder) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const base = { ...contribution, modelId: 'claude-sonnet-4', workspaceKey: '/work/a' };
+      const replay = { ...base, providerId: 'claude', producer: 'transcript-replay', eventKey: 'replay', source: 'replay' as const };
+      const live = { ...base, providerId: 'unknown' };
+      const otherProvider = { ...replay, providerId: 'openrouter', eventKey: 'other-provider' };
+      for (const row of arrivalOrder === 'replay first' ? [replay, otherProvider, live] : [live, replay, otherProvider]) {
+        await repository.recordUsage(row);
+      }
+      expect(store.raw.prepare('SELECT event_key, billable FROM session_usage_turns ORDER BY event_key').all()).toEqual([
+        { event_key: 'other-provider', billable: 1 },
+        { event_key: 'replay', billable: 0 },
+        { event_key: 'result-a', billable: 1 },
+      ]);
+    } finally { store.close(); }
+  });
+
   it('retries unresolved repository rows after seven days and clears the marker on a path change', async () => {
     const store = openTestStore();
     try {
@@ -248,11 +292,13 @@ describe('SessionStatsRepository', () => {
       };
       await sink.recordUsage(event);
       await sink.recordUsage({ ...event, sessionId: 'sdk-session', producer: 'sdk-owner',
-        runId: 'sdk-run', nativeThreadId: null, eventKey: 'sdk-result', providerId: 'anthropic',
-        missingReason: null });
+        runId: 'sdk-run', nativeThreadId: null, eventKey: 'sdk-result', providerId: null,
+        models: [{ ...event.models[0], modelId: 'claude-sonnet-4' }], missingReason: null });
       expect(store.raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 2 });
-      expect(store.raw.prepare('SELECT input_tokens, cache_read_tokens, native_thread_id FROM session_usage_turns WHERE session_id = ?').get('ptah-session'))
-        .toMatchObject({ input_tokens: 2, cache_read_tokens: null, native_thread_id: 'native-thread' });
+      expect(store.raw.prepare('SELECT provider_id, model_id, input_tokens, cache_read_tokens, native_thread_id FROM session_usage_turns WHERE session_id = ?').get('ptah-session'))
+        .toMatchObject({ provider_id: 'openai-codex', model_id: UNATTRIBUTED_MODEL_ID, input_tokens: 2, cache_read_tokens: null, native_thread_id: 'native-thread' });
+      expect(store.raw.prepare('SELECT provider_id FROM session_usage_turns WHERE session_id = ?').get('sdk-session'))
+        .toMatchObject({ provider_id: 'anthropic' });
     } finally { store.close(); }
   });
 
@@ -410,6 +456,100 @@ describe('SessionStatsRepository', () => {
       store.close();
     }
   });
+  it.each([
+    ['claude', 'anthropic', 'anthropic', 'sdk', 'session-a'],
+    ['codex', 'openai-codex', 'openai-codex', 'codex-checkpoint', 'codex-replay'],
+  ])('excludes stored billable overlap across %s and %s', async (liveProvider, replayProvider, canonical, producer, replaySession) => {
+    const store = openTestStore();
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id,
+         coverage_start_ms, coverage_end_ms, billable, repository_id)
+        VALUES (?, ?, 'thread-a', ?, ?, 1, ?, '/work/a', ?, 'model-a', ?,
+                'provider-reported', 20, 10, 3, 2, ?, ?, ?, ?, 1, 'repo-a')`);
+      insert.run('session-a', producer, 'live', 'live', 100, liveProvider, 'live', 150, null, 80, 100);
+      insert.run(replaySession, 'history', 'replay', 'replay', 90, replayProvider, 'replay', 150, 'thread-a', null, null);
+
+      const repository = new SessionStatsRepository(store);
+      const groups = await repository.getWorkspaceUsageGroups('/work/a', 0, 200);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]).toMatchObject({ provider_id: canonical, source: 'live', known_cost_micro_usd: 150 });
+      const top = await repository.getWorkspaceTopSessions('/work/a', 0, 200);
+      expect(top).toHaveLength(1);
+      expect(top[0]).toMatchObject({ session_id: 'session-a', known_cost_micro_usd: 150, message_count: 1 });
+      expect(await repository.getWorkspaceMessageCount('/work/a', 0, 200)).toBe(1);
+      expect(await repository.getRepositoryUsageTotals('repo-a', 0, 200))
+        .toMatchObject({ knownCostMicroUsd: 150, inputTokens: 20 });
+
+      insert.run(replaySession, 'history', 'later', 'later', 101, replayProvider, 'replay', 25, 'thread-a', null, null);
+      expect(await repository.getWorkspaceUsageGroups('/work/a', 0, 200)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ source: 'replay', known_cost_micro_usd: 25 }),
+      ]));
+      expect(store.raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns WHERE billable = 1').get())
+        .toMatchObject({ count: 3 });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps replay outside an Anthropic CLI lane thread or coverage window billable in analytics', async () => {
+    const store = openTestStore();
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, known_cost_micro_usd,
+         native_thread_id, coverage_start_ms, coverage_end_ms, billable, repository_id)
+        VALUES ('session-a', ?, 'run-a', ?, ?, 1, ?, '/work/a', ?, 'model-a', ?,
+                'provider-reported', 20, ?, ?, ?, ?, 1, 'repo-a')`);
+      insert.run('cli-lane', 'live', 'live', 100, 'anthropic', 'live', 150, 'thread-a', 80, 100);
+      insert.run('history', 'overlap', 'overlap', 90, 'claude', 'replay', 1000, 'thread-a', null, null);
+      insert.run('history', 'other-thread', 'other-thread', 90, 'claude', 'replay', 25, 'thread-b', null, null);
+      insert.run('history', 'outside-window', 'outside-window', 101, 'claude', 'replay', 40, 'thread-a', null, null);
+      insert.run('sdk', 'other-provider', 'other-provider', 100, 'antigravity', 'live', 75, 'thread-a', 80, 100);
+
+      const repository = new SessionStatsRepository(store);
+      const groups = await repository.getWorkspaceUsageGroups('/work/a', 0, 200);
+      expect(groups).toHaveLength(3);
+      expect(groups).toEqual(expect.arrayContaining([
+        expect.objectContaining({ provider_id: 'anthropic', source: 'live', known_cost_micro_usd: 150 }),
+        expect.objectContaining({ provider_id: 'anthropic', source: 'replay', known_cost_micro_usd: 65 }),
+        expect.objectContaining({ provider_id: 'antigravity', source: 'live', known_cost_micro_usd: 75 }),
+      ]));
+      expect(await repository.getRepositoryUsageTotals('repo-a', 0, 200))
+        .toMatchObject({ knownCostMicroUsd: 290, inputTokens: 80 });
+      expect(await repository.getWorkspaceMessageCount('/work/a', 0, 200)).toBe(4);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID])(
+    'keeps %s usage in session totals without ranking it as the model',
+    async (modelId) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        await repository.recordUsage({ ...contribution, workspaceKey: '/work/a' });
+        await repository.recordUsage({
+          ...contribution, workspaceKey: '/work/a', eventKey: 'sentinel', modelId, knownCostMicroUsd: 900,
+        });
+        await repository.recordUsage({
+          ...contribution, workspaceKey: '/work/a', sessionId: 'sentinel-only', modelId, knownCostMicroUsd: 800,
+        });
+
+        const top = await repository.getWorkspaceTopSessions('/work/a', 0, 172_800_000);
+        expect(top).toMatchObject([
+          { session_id: 'session-a', model_id: contribution.modelId, known_cost_micro_usd: 1050 },
+          { session_id: 'sentinel-only', model_id: 'unknown', known_cost_micro_usd: 800 },
+        ]);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
   it('uses the time index for a workspace aggregate on a large temp database', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-plan-'));
     const store = openTestStore(join(dir, 'synthetic.sqlite'));
@@ -431,14 +571,15 @@ describe('SessionStatsRepository', () => {
         ready: async () => ({
           ...database,
           prepare: (sql: string) => {
-            if (sql.includes('GROUP BY day')) aggregateSql = sql;
+            if (sql.includes(' AS day,') && sql.includes('GROUP BY')) aggregateSql = sql;
             return database.prepare(sql);
           },
         }),
       };
-      await new SessionStatsRepository(tracked).getWorkspaceUsageGroups('/work/a', 0, 86_400_000);
+      const overrides = [{ rowId: 1, revision: 1, costMicroUsd: 40 }];
+      await new SessionStatsRepository(tracked).getWorkspaceUsageGroups('/work/a', 0, 86_400_000, overrides);
       expect(aggregateSql).toContain('FROM session_usage_turns');
-      const plan = store.raw.prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`).all('/work/a', 0, 86_400_000);
+      const plan = store.raw.prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`).all(JSON.stringify(overrides), '/work/a', 0, 86_400_000);
       expect(plan.some((row) => String(row['detail']).includes('USING INDEX idx_session_usage_turns_time'))).toBe(true);
     } finally {
       store.close();
@@ -1007,12 +1148,12 @@ describe('provider-session usage', () => {
       });
       const stats = await repository.getSessionStats('agy-session', 'c:/repo');
       expect(stats).toMatchObject({
-        provider_id: 'antigravity-cli', input_tokens: 207, known_cost_micro_usd: 600, has_unpriced: 1,
+        provider_id: 'antigravity', input_tokens: 207, known_cost_micro_usd: 600, has_unpriced: 1,
       });
       const groups = await repository.getWorkspaceUsageGroups('c:/repo', 0, 10_000);
       expect(groups.map((row) => [row.provider_id, row.model_id])).toEqual([
-        ['antigravity-cli', 'gemini-4-hydrogen-low'],
-        ['antigravity-cli', 'gemini-pro-orchestrator'],
+        ['antigravity', 'gemini-4-hydrogen-low'],
+        ['antigravity', 'gemini-pro-orchestrator'],
       ]);
     } finally { store.close(); }
   });

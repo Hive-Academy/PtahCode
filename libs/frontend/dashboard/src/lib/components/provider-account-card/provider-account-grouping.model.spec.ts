@@ -7,7 +7,7 @@ import {
   TIME,
 } from './provider-account-test.fixtures';
 describe('provider hierarchy', () => {
-  it('keeps selected unavailable owners featured, retaining snapshot order', () => {
+  it('keeps a selected unavailable owner featured when it is the only account', () => {
     const a = ownerFixture({
       owner: {
         key: 'a',
@@ -18,20 +18,38 @@ describe('provider hierarchy', () => {
       status: 'service-unavailable',
       windows: [],
     });
-    const b = ownerFixture({ owner: { ...a.owner, key: 'b' } });
-    const groups = groupProviderAccounts(
-      [b, a, ownerFixture()],
-      'selected',
-      NOW,
-      TIME,
-    );
-    expect(groups.selected.map((record) => record.owner.owner.key)).toEqual([
-      'b',
-      'a',
-    ]);
-    expect(groups.selected[1]?.view.identity).toContain('unavailable');
+    const groups = groupProviderAccounts([a, ownerFixture()], 'selected', NOW, TIME);
+    expect(groups.selected.map((record) => record.owner.owner.key)).toEqual(['a']);
+    expect(groups.selected[0]?.view.identity).toContain('unavailable');
     expect(groups.other).toHaveLength(1);
-    expect(groups.withoutReadings).toHaveLength(0);
+  });
+  it('marks only the account in use as Selected when a provider lists several', () => {
+    const stale = ownerFixture({
+      owner: { key: 'old', providerId: 'anthropic', identityKind: 'account', label: 'Claude account' },
+      status: 'stale',
+      staleSince: NOW - 3_600_000,
+      unavailableReason: 'no-open-session',
+    });
+    const current = ownerFixture({
+      owner: { ...stale.owner, key: 'current' },
+      readAt: NOW - 60_000,
+    });
+    const groups = groupProviderAccounts([stale, current], 'anthropic', NOW, TIME);
+    expect(groups.selected.map((record) => record.owner.owner.key)).toEqual(['current']);
+    expect([...groups.other, ...groups.withoutReadings].map((record) => record.owner.owner.key)).toEqual(['old']);
+    expect(groups.other.concat(groups.withoutReadings).every((record) => !record.isSelectedProvider)).toBe(true);
+  });
+  it('prefers the newest reading, then snapshot order, among current accounts', () => {
+    const owner = (key: string, readAt?: number) =>
+      ownerFixture({ owner: { key, providerId: 'anthropic', identityKind: 'account', label: 'Account' }, readAt });
+    expect(
+      groupProviderAccounts([owner('a', NOW - 9000), owner('b', NOW - 1000)], 'anthropic', NOW, TIME)
+        .selected.map((record) => record.owner.owner.key),
+    ).toEqual(['b']);
+    expect(
+      groupProviderAccounts([owner('a'), owner('b')], 'anthropic', NOW, TIME)
+        .selected.map((record) => record.owner.owner.key),
+    ).toEqual(['a']);
   });
   // grok-cli and opencode-cli are reserved provider-session ids with no
   // registry entry yet, so only antigravity-cli is a live chat provider here.

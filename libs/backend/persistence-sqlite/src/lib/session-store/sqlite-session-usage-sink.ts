@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type {
   SessionUsageContribution as LiveUsageContribution,
   SessionUsageSink,
@@ -244,8 +245,8 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
       runId: event.runId,
       turnId: event.turnId ?? '',
       eventKey,
-      modelId: model.modelId ?? '__unattributed__',
-      providerId: event.providerId ?? 'unknown',
+      modelId: model.modelId ?? UNATTRIBUTED_MODEL_ID,
+      providerId: canonicalUsageProviderId(event.providerId, model.modelId),
       occurredAtMs: event.occurredAtMs,
       inputTokens: model.inputTokens,
       outputTokens: model.outputTokens,
@@ -276,8 +277,8 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
         runId: event.runId,
         turnId: event.turnId ?? '',
         eventKey,
-        modelId: '__unattributed__',
-        providerId: event.providerId ?? 'unknown',
+        modelId: UNATTRIBUTED_MODEL_ID,
+        providerId: canonicalUsageProviderId(event.providerId, UNATTRIBUTED_MODEL_ID),
         occurredAtMs: event.occurredAtMs,
         inputTokens: null,
         outputTokens: null,
@@ -313,8 +314,8 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
         runId: event.runId,
         turnId: event.turnId ?? '',
         eventKey,
-        modelId: '__session_residual__',
-        providerId: event.providerId ?? 'unknown',
+        modelId: SESSION_RESIDUAL_MODEL_ID,
+        providerId: canonicalUsageProviderId(event.providerId, SESSION_RESIDUAL_MODEL_ID),
         occurredAtMs: event.occurredAtMs,
         inputTokens: 0,
         outputTokens: 0,
