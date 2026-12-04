@@ -24,6 +24,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import { parentLanePermission } from './parent-lane-permission';
+import { assertCreatedSkillProjection } from './namespace-builders/created-skill-projection';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import type { AgentMessageCoordinator } from '@ptah-extension/cli-agent-runtime';
 import { TOKENS, Logger, FileSystemManager } from '@ptah-extension/vscode-core';
@@ -1078,6 +1079,16 @@ export class PtahAPIBuilder {
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           // Same root source as `getPluginPaths`: never the home fallback.
           getPolicyWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+          reconcileCreatedSkill: async (workspaceRoot, skillId, sourceDir) => {
+            if (!this.harnessReconciler) {
+              throw new Error('Harness reconciliation is unavailable on this host');
+            }
+            const health = await this.harnessReconciler.reconcile(workspaceRoot, {
+              mode: 'full',
+              reason: 'harness:create-skill',
+            });
+            assertCreatedSkillProjection(health, workspaceRoot, skillId, sourceDir);
+          },
           getCallerSdkSessionId: () => this.resolveCallerLiveSessionId(),
           getProposingTurnStartedAt: (sessionId, workspaceRoot) => {
             if (!workspaceRoot) {

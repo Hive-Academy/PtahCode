@@ -50,6 +50,8 @@ import {
   createAcpSession,
   toAcpPromptContent,
 } from '@ptah-extension/acp-runtime';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type {
   AcpAvailableCommand,
   AcpPromptError,
@@ -58,6 +60,7 @@ import type {
   AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
+import { resolveHarnessWorkspaceRoot } from '@ptah-extension/harness-sync';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
@@ -93,6 +96,36 @@ import {
 } from './lane-acp-spawn';
 import { buildLaneMcpAttachments } from './lane-mcp-attachments';
 import { laneStderrLine } from './lane-stderr-redaction';
+
+/** Grok does not load the workspace AGENTS.md that Codex and Claude receive natively. */
+function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined {
+  const root = resolveHarnessWorkspaceRoot(cwd);
+  const guidance: string[] = [];
+  const directories: string[] = [];
+  let directory = resolve(cwd);
+  while (true) {
+    directories.push(directory);
+    if (directory === root) break;
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  for (const directory of directories.reverse()) {
+    try {
+      const content = readFileSync(join(directory, 'AGENTS.md'), 'utf8').trim();
+      if (content) guidance.push(content);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      logger?.warn('[AcpSessionHandle] Could not read Grok workspace guidance', {
+        directory,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (guidance.length === 0) return undefined;
+  // Keep the first prompt bounded even when a project has large guidance files.
+  return Buffer.from(guidance.join('\n\n')).subarray(0, 16_384).toString('utf8');
+}
 
 /**
  * The per-turn sections every ACP lane manifest declares (B8, D9, D12).
@@ -301,7 +334,7 @@ export function createProviderSessionLaneHandle(
     profile,
     options: {
       ...options,
-      mcp: buildLaneMcpAttachments(options),
+    mcp: buildLaneMcpAttachments(options, profile.vendor === 'grok' ? 'grok' : undefined),
       attachMethod: 'resume',
       attachFailure: 'new-session',
       promptTimeoutMs: LANE_ACP_PROMPT_TIMEOUT_MS,
@@ -481,6 +514,14 @@ export function createProviderSessionLaneHandle(
         // bare messages and keep their dedup.
         {
           ...options,
+          ...(profile.vendor === 'grok' && !setup.restoredContext
+            ? {
+                projectGuidance: [
+                  options.projectGuidance,
+                  grokWorkspaceGuidance(options.workingDirectory, logger),
+                ].filter(Boolean).join('\n\n') || undefined,
+              }
+            : {}),
           mcpToken: mcpConnected ? options.mcpToken : undefined,
           resumeRestoresContext: setup.restoredContext,
           ptahMcpDisplayName: profile.vendor === 'antigravity'

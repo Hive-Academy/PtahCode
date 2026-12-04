@@ -109,6 +109,7 @@ function makeDeps(
     sessionId?: string;
     saveProposal?: jest.Mock;
     getProposingTurnStartedAt?: jest.Mock;
+    reconcileCreatedSkill?: jest.Mock;
   } = {},
 ): {
   deps: HarnessNamespaceDependencies;
@@ -177,6 +178,7 @@ function makeDeps(
       'policyWorkspaceRoot' in overrides
         ? overrides.policyWorkspaceRoot
         : 'D:/ws',
+    reconcileCreatedSkill: overrides.reconcileCreatedSkill,
     broadcast,
     getCallerSdkSessionId: () => overrides.sessionId ?? 'sdk-1',
     getProposingTurnStartedAt,
@@ -1379,6 +1381,34 @@ describe('resolveEffectivePluginPaths (spawned-agent getPluginPaths)', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildHarnessNamespace — createSkill', () => {
+  it('reconciles the active workspace after writing an authored source', async () => {
+    existsSync.mockReturnValue(false);
+    const reconcileCreatedSkill = jest.fn(async () => {
+      expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+    });
+    const { deps } = makeDeps({ reconcileCreatedSkill });
+
+    await buildHarnessNamespace(deps).createSkill('House Style', 'd', '# Body');
+
+    expect(reconcileCreatedSkill).toHaveBeenCalledWith(
+      'D:/ws',
+      'house-style',
+      path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-house-style', 'skills', 'house-style'),
+    );
+  });
+
+  it('reports a projection failure with the retained source path', async () => {
+    existsSync.mockReturnValue(false);
+    const { deps } = makeDeps({
+      reconcileCreatedSkill: jest.fn().mockRejectedValue(new Error('copy failed')),
+    });
+
+    await expect(
+      buildHarnessNamespace(deps).createSkill('House Style', 'd', '# Body'),
+    ).rejects.toThrow(/source was created.*native skill projection failed: copy failed/);
+    expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+  });
+
   it('sanitizes the name, creates the skill dir, writes frontmatter and returns paths', async () => {
     existsSync.mockReturnValue(false);
     const { deps, logger } = makeDeps();

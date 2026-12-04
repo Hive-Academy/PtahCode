@@ -448,6 +448,8 @@ export interface HarnessNamespaceDependencies {
    * workspace layer.
    */
   getPolicyWorkspaceRoot: () => string | undefined;
+  /** Project the newly written source into native skill directories. */
+  reconcileCreatedSkill?: (workspaceRoot: string, skillId: string, sourceDir: string) => Promise<void>;
   getCallerSdkSessionId: () => string | undefined;
   getProposingTurnStartedAt: (
     sessionId: string,
@@ -565,6 +567,7 @@ export function buildHarnessNamespace(
     mcpInstaller,
     getWorkspaceRoot,
     getPolicyWorkspaceRoot,
+    reconcileCreatedSkill,
     getCallerSdkSessionId,
     getProposingTurnStartedAt,
     saveProposal,
@@ -786,9 +789,8 @@ export function buildHarnessNamespace(
       // The policy root, not getWorkspaceRoot(): that one falls back to the
       // home folder, which would make "no folder open" look like a workspace
       // and write a "workspace" skill into ~/.ptah/plugins.
-      const workspacePluginsDirPath = workspacePluginsDir(
-        getPolicyWorkspaceRoot(),
-      );
+      const policyWorkspaceRoot = getPolicyWorkspaceRoot();
+      const workspacePluginsDirPath = workspacePluginsDir(policyWorkspaceRoot);
 
       if (resolvedScope === 'workspace' && workspacePluginsDirPath === null) {
         throw new Error(
@@ -861,6 +863,19 @@ export function buildHarnessNamespace(
       ].join('\n');
 
       await writeFile(skillMdPath, skillContent, 'utf-8');
+
+      // The Marketplace installer reconciles after writing its source. Do the
+      // same here: a health refresh is read-only and cannot publish this skill.
+      if (policyWorkspaceRoot && reconcileCreatedSkill) {
+        try {
+          await reconcileCreatedSkill(policyWorkspaceRoot, sanitizedName, skillDir);
+        } catch (error: unknown) {
+          throw new Error(
+            `Skill source was created at ${skillMdPath}, but native skill projection failed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+      }
 
       logger.info(
         `[Harness] Created ${resolvedScope}-scoped skill "${name}" at ${skillMdPath}`,

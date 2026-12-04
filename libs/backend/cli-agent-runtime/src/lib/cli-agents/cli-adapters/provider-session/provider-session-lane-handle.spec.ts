@@ -5,6 +5,9 @@
  * of the former `acp-session-handle.spec.ts`, assertions unchanged; the
  * runtime-only case (SDK load failure) lives in `acp-session-runtime.spec.ts`.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   CliAdapterManifest,
   CliOutputSegment,
@@ -936,6 +939,28 @@ describe('createProviderSessionLaneHandle — resume', () => {
     sourcePath: '/ws/reviewer.md',
     bytes: 16,
   };
+
+  it('delivers root AGENTS.md to a Grok lane started in a subdirectory', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      mkdirSync(join(cwd, 'sub'));
+      mkdirSync(join(cwd, 'sub', 'child'));
+      writeFileSync(join(cwd, 'AGENTS.md'), 'GROK-WORKSPACE-GUIDANCE');
+      writeFileSync(join(cwd, 'sub', 'AGENTS.md'), 'GROK-INTERMEDIATE-GUIDANCE');
+      const h = start({
+        profile: { vendor: 'grok' },
+        options: { workingDirectory: join(cwd, 'sub', 'child') },
+      });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+      expect(prompt).toContain('GROK-WORKSPACE-GUIDANCE');
+      expect(prompt).toContain('GROK-INTERMEDIATE-GUIDANCE');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   it('omits project guidance and the role only when agy restored the session (round 4)', async () => {
     const h = start({ options: { resumeSessionId: 'old-session', role: ROLE } });
