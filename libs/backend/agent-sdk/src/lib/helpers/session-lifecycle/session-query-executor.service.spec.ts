@@ -369,6 +369,49 @@ describe('hosted Claude runtime cancellation', () => {
     expect(record.nativeTurnActive).toBe(true);
   });
 
+  it('wakes a quiet waiter on root idle after an acknowledged interrupt and still classifies a late result', async () => {
+    const logger = makeLogger();
+    const h = makeHarness('ask', {}, { logger });
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const rec = h.registry.find(tab);
+    if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
+    const state = {
+      type: 'system', subtype: 'session_state_changed', session_id,
+      uuid: '33333333-3333-3333-3333-333333333333',
+    } as const;
+
+    const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+    await h.streamPump.sendMessage(tab, 'First turn');
+    await input.next();
+    rec.currentTurnUserMessageUuid = 'interrupted-uuid';
+    await run.onMessage({ ...state, state: 'running' } as SDKMessage);
+    await run.onMessage(assistant);
+    const control = new SessionControl(
+      makeLogger(), h.registry, {} as ISdkPermissionHandler,
+      {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+    );
+    await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
+    expect(rec.nativeTurnActive).toBe(true);
+
+    const settled = jest.fn();
+    const quiet = whenRootQuiet(rec, rec.token).then(settled);
+    // The interrupted turn ends with root idle and no root result.
+    await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
+    await quiet;
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(isRootBusy(rec)).toBe(false);
+
+    // A later turn starts; the interrupted turn's result then arrives late.
+    await h.streamPump.sendMessage(tab, 'Follow-up turn');
+    await input.next();
+    rec.currentTurnUserMessageUuid = 'follow-up-uuid';
+    await run.onMessage({ ...result, user_message_uuid: 'interrupted-uuid' } as SDKMessage);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+      classification: 'stale-turn', tabId: tab, turnSequence: 1, operationId: expect.any(String),
+    }));
+    await input.return?.();
+  });
+
   it.each([false, true])(
     'recovers the next yielded turn after an interrupt (identified late result: %s)',
     async (lateResult) => {
