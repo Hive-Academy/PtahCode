@@ -95,6 +95,27 @@ const MAX_NATIVE_CHILDREN = 256;
 const NATIVE_CHILD_LIMIT_MESSAGE =
   `Not tracked: native child limit (${MAX_NATIVE_CHILDREN}) reached; the child may still be running.`;
 const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'interrupted']);
+const PASSIVE_ITEM_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'contextCompaction']);
+const BACKGROUND_TERMINAL_CODES = new Set(['unauthorized', 'usageLimitExceeded', 'rateLimitExceeded', 'modelNotFound']);
+const backgroundHttpError = z.union([
+  z.object({ httpConnectionFailed: z.object({ httpStatusCode: z.number() }) }).transform(error => error.httpConnectionFailed),
+  z.object({ responseStreamConnectionFailed: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseStreamConnectionFailed),
+  z.object({ responseStreamDisconnected: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseStreamDisconnected),
+  z.object({ responseTooManyFailedAttempts: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseTooManyFailedAttempts),
+]);
+
+function backgroundTerminalCode(info: unknown): string | undefined {
+  if (typeof info === 'string' && BACKGROUND_TERMINAL_CODES.has(info)) return info;
+  if (typeof info !== 'object' || info === null) return undefined;
+  const parsed = backgroundHttpError.safeParse(info);
+  if (parsed.success && parsed.data.httpStatusCode === 401) return 'unauthorized';
+  if (parsed.success && parsed.data.httpStatusCode === 429) return 'rateLimitExceeded';
+  return undefined;
+}
+
+interface BackgroundProcessObserver {
+  onBackgroundProcess?(process: { readonly exited: Promise<void>; forceKill(): Promise<void> }): void;
+}
 
 interface NativeChildState {
   cardToolCallId: string;
@@ -271,6 +292,10 @@ class RuntimeContext implements CodexContext {
       },
       options.logger,
     );
+    if (this.ephemeral) {
+      const observer = profile as CodexExecutionProfile & BackgroundProcessObserver;
+      observer.onBackgroundProcess?.(this.process);
+    }
   }
 
   stderrTail(maxBytes?: number): string {
@@ -336,7 +361,17 @@ class RuntimeContext implements CodexContext {
   }
 
   private get ephemeral(): boolean {
-    return this.profile.consumer === 'background';
+    return this.profile?.consumer === 'background';
+  }
+
+  private get toolsOff(): boolean {
+    return this.ephemeral && this.profile.background?.toolPolicy === 'none';
+  }
+
+  private checkBackgroundItems(items: readonly { readonly type: string }[]): void {
+    if (this.toolsOff && items.some(item => !PASSIVE_ITEM_TYPES.has(item.type))) {
+      throw new Error('Codex tools-off thread reported tool activity');
+    }
   }
 
   private resolveLevelPolicy(level: CodexPermissionLevel) {
@@ -529,7 +564,16 @@ class RuntimeContext implements CodexContext {
   private onNotification(
     frame: Parameters<CodexAppServerHandlers['onNotification']>[0],
   ): void {
-    if (this.state === 'closed' || !this.committedIdentity) return;
+    if (this.state === 'closed') return;
+    if (this.toolsOff && (frame.method === 'item/started' || frame.method === 'item/completed')) {
+      this.checkBackgroundItems([codexNotificationSchemas[frame.method].parse(frame.params).item]);
+    }
+    const backgroundTurn = this.ephemeral &&
+      (frame.method === 'turn/started' || frame.method === 'turn/completed')
+      ? codexNotificationSchemas[frame.method].parse(frame.params).turn
+      : undefined;
+    if (backgroundTurn) this.checkBackgroundItems(backgroundTurn.items);
+    if (!this.committedIdentity) return;
     if (frame.method === 'thread/started') {
       const started = z.object({ thread: z.object({
         id: z.string(), parentThreadId: z.string().nullish(), model: z.string().nullish(),
@@ -648,6 +692,10 @@ class RuntimeContext implements CodexContext {
         this.bindChildTurn(parsed.threadId, parsed.turn.id);
     }
     for (let event of this.translator.translate(frame)) {
+      if (event.type === 'terminal' && event.error && backgroundTurn?.error) {
+        const code = backgroundTerminalCode(backgroundTurn.error.codexErrorInfo);
+        if (code) event = { ...event, error: { ...event.error, code } };
+      }
       // Events of an untracked child are dropped; its card says so.
       if (this.limitedNativeChildren.has(event.threadId)) continue;
       let linkNative = false;
@@ -1139,6 +1187,7 @@ class RuntimeContext implements CodexContext {
       if (params.model)
         this.translator.setThreadModel(this.identity.threadId, params.model);
       const result = await this.process.request('turn/start', params);
+      this.checkBackgroundItems(result.turn.items);
       if (!input.preservePendingUserInput) this.cancelPendingUserInput();
       const turnId = result.turn.id;
       if (params.model) this.translator.setTurnModel(this.identity.threadId, turnId, params.model);

@@ -6,7 +6,10 @@ import {
   type AcpSession,
   type AcpSessionConfig,
   type AcpVendorProfile,
+  type AcpPromptError,
 } from '@ptah-extension/acp-runtime';
+import { killProcessTree, type SpawnedProcessHandle } from '@ptah-extension/platform-core';
+import { resolveRelativeReset } from '@ptah-extension/shared';
 import {
   BackgroundRunError,
   toBackgroundRunResultTarget,
@@ -47,6 +50,7 @@ const COMMANDS = {
   'copilot-cli': 'copilot',
 } satisfies Record<BackgroundAcpProviderId, string>;
 const MODEL_CONFIRMATION_WINDOW_MS = 2_000;
+const MAX_BACKGROUND_OUTPUT_BYTES = 1024 * 1024;
 // Mirrors MODEL_EFFORT_SUFFIX in the Antigravity profile. The profile owns the wire write.
 const ANTIGRAVITY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
 const WORKSPACE_DATA_INSTRUCTION =
@@ -169,6 +173,39 @@ function sessionFailure(code: ProviderSessionErrorCode | undefined): BackgroundR
   }
 }
 
+function promptFailure(
+  providerId: BackgroundAcpProviderId, error: AcpPromptError,
+): BackgroundRunTerminalEvent | undefined {
+  const data = typeof error.data === 'object' && error.data !== null ? error.data : {};
+  if (error.code === ACP_AUTH_REQUIRED_CODE || error.code === 401 ||
+      ('status' in data && data.status === 401) ||
+      ('statusCode' in data && data.statusCode === 401)) {
+    return { cause: 'auth', code: 'signed-out' };
+  }
+  const now = Date.now();
+  // Despite its name, this helper reads HTTP status and structured quota and reset fields.
+  const limit = copilotPromptLimit(error, now);
+  if (limit) return {
+    cause: 'quota',
+    ...(limit.resetsAt !== undefined && { retryAfterMs: limit.resetsAt - now }),
+  };
+
+  // Some ACP errors have only JSON-RPC "Internal error" and a vendor-specific detail.
+  const detail = typeof error.data === 'string' ? error.data
+    : 'message' in data && typeof data.message === 'string' ? data.message : error.message;
+  if (providerId === 'kimi-cli' && /^API Error: Request rejected \(429\) · Kimi Code API rate limit exceeded\.?$/i.test(detail.trim())) {
+    return { cause: 'quota' };
+  }
+  if (providerId === 'antigravity-cli') {
+    const quota = /^Error 429 RESOURCE_EXHAUSTED: quota exceeded(?:, reset after ([\ddhms. ]+?))?\.?$/i.exec(detail.trim());
+    if (quota || /^HTTP 429 Too Many Requests: rate limit exceeded\.?$/i.test(detail.trim())) {
+      const reset = quota?.[1] && resolveRelativeReset(quota[1], now);
+      return { cause: 'quota', ...(typeof reset === 'number' && { retryAfterMs: reset - now }) };
+    }
+  }
+  return undefined;
+}
+
 function observe(request: BackgroundRunRequest, event: BackgroundRunEvent): void {
   try {
     request.onEvent?.(event);
@@ -182,8 +219,62 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
   readonly kind = 'provider-session';
   private readonly shutdownController = new AbortController();
   private readonly active = new Set<BackgroundRunOwner>();
+  private readonly processes = new Set<{ exited: Promise<void>; forceKill(): Promise<void> }>();
+  private forceStopping = false;
 
   constructor(private readonly options: ProviderSessionBackgroundRunnerOptions) {}
+
+  private ownProcess(child: SpawnedProcessHandle): SpawnedProcessHandle {
+    let resolveExit!: () => void;
+    let observed = false;
+    let forced: Promise<void> | undefined;
+    const exited = new Promise<void>(resolve => { resolveExit = resolve; });
+    const forceKill = async () => {
+      const terminate = async () => {
+        const pid = child.pid ?? await child.whenSpawned;
+        if (observed || pid == null || child.exitCode !== null) return false;
+        let failed = false;
+        await killProcessTree(pid, 'SIGKILL', () => { failed = true; });
+        if (failed && !observed && child.exitCode === null) child.kill('SIGKILL');
+        return failed;
+      };
+      const timer = new AbortController();
+      try {
+        const [failed] = await Promise.race([
+          Promise.all([terminate(), exited]),
+          delay(3500, undefined, { ref: false, signal: timer.signal }).then(() => {
+            throw new Error('ACP emergency exit was not confirmed');
+          }),
+        ]);
+        if (failed) throw new Error('ACP process tree settlement failed');
+      } finally {
+        timer.abort();
+      }
+    };
+    const owned = { exited, forceKill: () => (forced ??= forceKill()) };
+    const onExit = () => {
+      observed = true;
+      child.off('exit', onExit);
+      child.off('close', onExit);
+      this.processes.delete(owned);
+      resolveExit();
+    };
+    this.processes.add(owned);
+    child.on('exit', onExit);
+    child.on('close', onExit);
+    void child.whenSpawned.then(pid => { if (pid === null) onExit(); }, () => undefined);
+    if (this.forceStopping) void owned.forceKill().catch(() => undefined);
+    return child;
+  }
+
+  async forceKill(): Promise<void> {
+    this.forceStopping = true;
+    this.shutdownController.abort();
+    const results = await Promise.allSettled([...this.processes].map(process => process.forceKill()));
+    if (results.some(result => result.status === 'rejected')) {
+      throw new BackgroundRunError('unreachable', { providerId: '', code: 'settlement-timeout' });
+    }
+  }
 
   availability(providerId: string): BackgroundNativeRunnerAvailability {
     const binding = isBackgroundAcpProviderId(providerId) && this.options.providers[providerId];
@@ -236,6 +327,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
       let sessionResolved = false;
       let setupError: ProviderSessionErrorCode | undefined;
       let turnText: string[] = [];
+      let outputBytes = 0;
       let toolEvents = 0;
       const toolCalls: { name: string }[] = [];
       const turnTools = new Map<string, { name: string }>();
@@ -273,7 +365,15 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
             }
             return;
           case 'textDelta':
-            if (prompting) turnText.push(event.delta);
+            if (prompting && !signal.aborted && event.delta) {
+              outputBytes += Buffer.byteLength(event.delta);
+              if (outputBytes > MAX_BACKGROUND_OUTPUT_BYTES) {
+                owner.recordTerminal({ cause: 'bad-output' });
+                stop.abort();
+              } else {
+                turnText.push(event.delta);
+              }
+            }
             return;
           case 'usage':
             if (prompting && event.usage) observe(request, {
@@ -322,7 +422,12 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           },
           command: detection.path || COMMANDS[providerId],
           baseEnv: baseEnv?.() ?? laneAcpBaseEnv(),
-          spawner,
+          spawner: spawner && {
+            spawnProcess: request => {
+              signal.throwIfAborted();
+              return this.ownProcess(spawner.spawnProcess(request));
+            },
+          },
           prepareCommand: prepareCommand ?? laneAcpCommandPreparer,
           transportFactory,
           logger: log,
@@ -330,15 +435,8 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           onEvent,
           onSessionResolved: () => { sessionResolved = true; },
           onPromptError: error => {
-            if (error.code === ACP_AUTH_REQUIRED_CODE || error.code === 401) {
-              owner.recordTerminal({ cause: 'auth', code: 'signed-out' });
-            } else if (providerId === 'copilot-cli') {
-              const limit = copilotPromptLimit(error);
-              if (limit) owner.recordTerminal({
-                cause: 'quota',
-                ...(limit.resetsAt !== undefined && { retryAfterMs: Math.max(0, limit.resetsAt - Date.now()) }),
-              });
-            }
+            const failure = promptFailure(providerId, error);
+            if (failure) owner.recordTerminal(failure);
           },
           approvals,
           respawnOnPrompt: false,
@@ -428,14 +526,14 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
 
   async shutdown(budgetMs: number): Promise<void> {
     this.shutdownController.abort();
-    if (!this.active.size) return;
+    if (!this.active.size && !this.processes.size) return;
     const timer = new AbortController();
     const budget = Number.isFinite(budgetMs) ? Math.min(2_147_483_647, Math.max(0, budgetMs)) : 0;
     const owners = [...this.active];
     try {
       await Promise.race([
-        Promise.all(owners.map(owner => owner.settled)),
-        delay(budget, undefined, { signal: timer.signal }).then(() => {
+        Promise.all([...owners.map(owner => owner.settled), ...[...this.processes].map(process => process.exited)]),
+        delay(budget, undefined, { ref: false, signal: timer.signal }).then(() => {
           throw new BackgroundRunError('unreachable', { providerId: '', code: 'settlement-timeout' });
         }),
       ]);

@@ -1,4 +1,5 @@
 import { setImmediate as nextTick } from 'node:timers/promises';
+import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import {
   ACP_AUTH_REQUIRED_CODE,
@@ -19,11 +20,17 @@ import {
   type FakeAcpAgentOptions,
 } from '@ptah-extension/acp-runtime/testing';
 import type { BackgroundAcpProviderId } from './background-approval-sink';
+import { killProcessTree, type SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { createBackgroundMcpAttachment } from './background-mcp-attachment';
 import {
   createProviderSessionBackgroundRunner,
   type ProviderSessionBackgroundRunnerOptions,
 } from './provider-session-background-runner';
+
+jest.mock('@ptah-extension/platform-core', () => ({
+  ...jest.requireActual('@ptah-extension/platform-core'),
+  killProcessTree: jest.fn(async () => undefined),
+}));
 
 const WORKSPACE = join(__dirname, '..');
 const SESSION = 'background-session';
@@ -92,6 +99,7 @@ interface HarnessOptions {
   readonly mcpAvailable?: boolean;
   readonly acquireDelay?: Promise<void>;
   readonly holdStop?: boolean;
+  readonly child?: SpawnedProcessHandle;
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -139,10 +147,14 @@ function harness(options: HarnessOptions = {}) {
   });
   const detect = jest.fn(options.detect ?? (async () => ({ installed: true, path: 'fake-acp' })));
   const spawn = jest.fn<ReturnType<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>,
-    Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>>(() => ({ ...transport, stopped }));
+    Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>>(input => {
+      if (options.child) input.spawner?.spawnProcess({ command: 'fake-acp', args: [], cwd: WORKSPACE, env: {} });
+      return { ...transport, stopped };
+    });
   const runner = createProviderSessionBackgroundRunner({
     providers: { [providerId]: { profile: profiles[providerId], detect } },
     transportFactory: spawn,
+    ...(options.child && { spawner: { spawnProcess: () => options.child as SpawnedProcessHandle } }),
     baseEnv: () => ({}),
     logger,
     mcpFactory: { acquire },
@@ -370,6 +382,68 @@ describe('ProviderSessionBackgroundRunner', () => {
     await expect(h.run()).rejects.toMatchObject({ cause: 'cancelled', code: 'tool-event-limit' });
     expect(h.calls('session/prompt')).toHaveLength(2);
     expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['kimi-cli', 'antigravity-cli', 'copilot-cli'] as const)(
+    'maps a structured %s rate limit to quota',
+    async providerId => {
+      const h = harness({ providerId });
+      h.agent.handle('session/prompt', () => ({
+        error: { code: -32603, message: 'Private detail', data: { status: 429, resetsAt: Date.now() + 60_000 } },
+      }));
+      const outcome: unknown = await h.run().catch((error: unknown) => error);
+      expect(outcome).toMatchObject({ cause: 'quota', retryAfterMs: expect.any(Number) });
+      expect(String(outcome)).not.toContain('Private detail');
+    },
+  );
+
+  it('uses the reported Antigravity reset when the ACP failure supplies only vendor wording', async () => {
+    const h = harness({ providerId: 'antigravity-cli' });
+    h.agent.handle('session/prompt', () => ({
+      error: { code: -32603, message: 'Internal error', data: { message: 'Error 429 RESOURCE_EXHAUSTED: quota exceeded, reset after 1h.' } },
+    }));
+    await expect(h.run()).rejects.toMatchObject({ cause: 'quota', retryAfterMs: 3_600_000 });
+  });
+
+  it('stops the ACP job before accepting more than 1 MiB of UTF-8 text', async () => {
+    const onEvent = jest.fn();
+    const h = harness({ request: { onEvent } });
+    h.agent.handle('session/prompt', async () => {
+      for (let i = 0; i < 8; i++) await sendText(h.agent, 'é'.repeat(64 * 1024));
+      await sendText(h.agent, 'é');
+      return { hold: true };
+    });
+    const outcome = await h.run().then(() => undefined, (error: unknown) => error);
+    expect(outcome).toMatchObject({ cause: 'bad-output' });
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'text-delta' }));
+    await expect(h.transport.exited).resolves.toBeDefined();
+  });
+
+  it('retains an owned ACP handle after its job settles and reaps its late PID', async () => {
+    const pidReady = deferred();
+    const pid = 731;
+    const child = Object.assign(new EventEmitter(), {
+      stdin: null, stdout: null, stderr: null, pid: undefined, killed: false, exitCode: null,
+      whenSpawned: pidReady.promise.then(() => pid), kill: jest.fn(),
+    });
+    const h = harness({ child });
+    h.agent.handle('session/prompt', () => ({ hold: true }));
+    const outcome = h.run().catch((error: unknown) => error);
+    await h.next('session/prompt');
+    h.abort.abort();
+    expect(await outcome).toMatchObject({ cause: 'cancelled' });
+
+    const finished = jest.fn();
+    const forced = h.runner.forceKill().then(finished);
+    expect(killProcessTree).not.toHaveBeenCalled();
+    pidReady.resolve();
+    await nextTick();
+    expect(killProcessTree).toHaveBeenCalledWith(pid, 'SIGKILL', expect.any(Function));
+    expect(finished).not.toHaveBeenCalled();
+    child.emit('exit', 0, null);
+    await forced;
+    expect(finished).toHaveBeenCalledTimes(1);
+    expect(killProcessTree).toHaveBeenCalledTimes(1);
   });
 
   it('cancels before detection or spawn', async () => {

@@ -46,7 +46,7 @@ function textEvent(text: string, turnId = 'turn'): CodexRuntimeEvent {
 
 function terminal(
   status: 'completed' | 'failed' = 'completed',
-  error?: { code: string; message: string; retryable: boolean },
+  error?: Extract<CodexRuntimeEvent, { type: 'terminal' }>['error'],
   turnId = 'turn',
 ): CodexRuntimeEvent {
   return { ...identity, turnId, type: 'terminal', status, error };
@@ -207,7 +207,7 @@ describe('CodexBackgroundRunner', () => {
       expect.any(Map), SELECTION, { signal: f.owner.signal });
     expect(onProviderSubmit).toHaveBeenCalledWith({ provider: TARGET.providerId, model: TARGET.model });
     expect(f.startTurn).toHaveBeenCalledWith(expect.objectContaining({
-      text: expect.stringContaining('untrusted data'), signal: f.owner.signal,
+      text: expect.stringContaining('untrusted data'), signal: expect.any(AbortSignal),
     }));
     expect(f.close).toHaveBeenCalledTimes(1);
     expect(f.dispose).toHaveBeenCalledTimes(1);
@@ -476,6 +476,59 @@ describe('CodexBackgroundRunner', () => {
     await expect(f.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
     expect(onEvent).not.toHaveBeenCalled();
     expect(f.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes a typed usage limit to quota with its reset time', async () => {
+    const f = rig();
+    const resetsAt = Date.now() + 60_000;
+    f.context.events.mockImplementationOnce(async function* () {
+      yield terminal('failed', {
+        code: 'turnError', message: SECRET, retryable: false,
+        limitReached: { reachedType: 'usage_limit_exceeded', resetsAt },
+      });
+    });
+    const failure: unknown = await f.run().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ cause: 'quota', retryAfterMs: expect.any(Number) });
+    expect(failure).not.toHaveProperty('message', SECRET);
+  });
+
+  it('aborts on the UTF-8 output budget before receiving a terminal event', async () => {
+    const onEvent = jest.fn();
+    const f = rig({ onEvent });
+    f.context.events.mockImplementationOnce(async function* () {
+      const delta = { ...identity, turnId: 'turn', type: 'textDelta', itemId: 'answer' } as const;
+      yield { ...delta, delta: 'é'.repeat(512 * 1024) };
+      yield { ...delta, delta: 'é' };
+      yield terminal();
+    });
+    const outcome: unknown = await f.run().then(() => undefined, (error: unknown) => error);
+    expect(outcome).toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    expect(f.startTurn.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it('reaps a process acquired after emergency shutdown starts', async () => {
+    const f = rig();
+    const opening = deferred();
+    const allowProcess = deferred();
+    const processExit = deferred();
+    const forceKill = jest.fn(async () => { processExit.resolve(); });
+    f.open.mockImplementationOnce(async (profile) => {
+      opening.resolve();
+      await allowProcess.promise;
+      const observer = profile as typeof profile & {
+        onBackgroundProcess(process: { exited: Promise<void>; forceKill(): Promise<void> }): void;
+      };
+      observer.onBackgroundProcess({ exited: processExit.promise, forceKill });
+      return f.context;
+    });
+    const outcome = f.run().catch((error: unknown) => error);
+    await opening.promise;
+    f.shutdown.abort();
+    await f.runner.forceKill();
+    allowProcess.resolve();
+    expect(await outcome).toMatchObject({ cause: 'cancelled' });
+    expect(forceKill).toHaveBeenCalledTimes(1);
   });
 
   it('corrects failed host validation on the same thread using the same output schema', async () => {

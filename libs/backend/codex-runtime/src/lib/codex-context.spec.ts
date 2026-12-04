@@ -16,6 +16,50 @@ import { CodexChildBudgetTap } from './codex-child-budget-tap';
 import { settleCodexChildBudgetEvent } from './codex-child-budget-observer';
 import { DEFAULT_AGENT_BUDGET_SETTINGS } from '@ptah-extension/shared';
 
+describe('tools-off Codex item admission', () => {
+  it.each([
+    { type: 'plan', id: 'plan', text: 'example' },
+    { type: 'imageView', id: 'image', path: 'fixture.png' },
+    { type: 'futureTool', id: 'new-tool' },
+  ])('rejects $type before translation can drop or reclassify it', item => {
+    const context = Object.assign(Object.create(RuntimeContext.prototype), {
+      profile: { consumer: 'background', background: { toolPolicy: 'none' } },
+    }) as RuntimeContext;
+    const notify = Reflect.get(context, 'onNotification');
+    expect(() => Reflect.apply(notify, context, [{
+      method: 'item/started',
+      params: { threadId: 'thread', turnId: 'turn', item, startedAtMs: 0 },
+    }])).toThrow('Codex tools-off thread reported tool activity');
+  });
+});
+
+it.each([
+  ['unauthorized', 'unauthorized'],
+  ['rateLimitExceeded', 'rateLimitExceeded'],
+  [{ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, 'rateLimitExceeded'],
+])('keeps a safe typed Codex background terminal code for %j', (codexErrorInfo, code) => {
+  const admitEvent = jest.fn();
+  const context = Object.assign(Object.create(RuntimeContext.prototype), {
+    profile: { consumer: 'background', background: { toolPolicy: 'none' } },
+    state: 'running',
+    committedIdentity: { contextId: 'context', processGeneration: 1, threadId: 'thread' },
+    translator: new CodexEventTranslator('context', 1),
+    limitedNativeChildren: new Set(),
+    terminalTurns: new Set(),
+    admitEvent,
+  }) as RuntimeContext;
+  Reflect.apply(Reflect.get(context, 'onNotification'), context, [{
+    method: 'turn/completed',
+    params: { threadId: 'thread', turn: {
+      id: 'turn', items: [], status: 'failed', error: { codexErrorInfo, message: 'private provider detail' },
+    } },
+  }]);
+  expect(admitEvent).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'terminal', error: expect.objectContaining({ code }),
+  }), undefined);
+  expect(JSON.stringify(admitEvent.mock.calls)).not.toContain('private provider detail');
+});
+
 describe('native child event admission', () => {
   it('does not seed an unreported child model from the observed root model', () => {
     const translator = new CodexEventTranslator('context', 1);

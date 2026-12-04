@@ -203,6 +203,7 @@ describe('CodexAppServerProcess', () => {
     const starting = runtime.start();
 
     await runtime.close();
+    await expect(runtime.exited).resolves.toBeUndefined();
     resolveExecutable(executable);
 
     await expect(starting).rejects.toThrow();
@@ -223,7 +224,37 @@ describe('CodexAppServerProcess', () => {
     );
 
     await expect(runtime.start()).rejects.toThrow('Codex initialization failed');
+    await expect(runtime.exited).resolves.toBeUndefined();
     expect(spawner.spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('settles the exit receipt when a spawner reports that no child started', async () => {
+    Object.defineProperty(child, 'pid', { value: undefined });
+    Object.defineProperty(child, 'whenSpawned', { value: Promise.resolve(null) });
+    const starting = expect(runtime.start()).rejects.toThrow();
+    child.emit('error', new Error('synthetic spawn failure'));
+    await starting;
+    await expect(runtime.exited).resolves.toBeUndefined();
+    child.finish();
+  });
+
+  it('immediately kills an owned Windows tree and waits for observed exit', async () => {
+    useWindowsExecutableFixture();
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const started = runtime.start();
+    child.send({ id: 1, result: { ...initializeResult, codexHome: activeProfile.normalizedHome } });
+    await started;
+    const forced = runtime.forceKill();
+    expect(runtime.forceKill()).toBe(forced);
+    expect(killProcessTree).toHaveBeenCalledTimes(1);
+    expect(killProcessTree).toHaveBeenCalledWith(42, 'SIGKILL', expect.any(Function));
+    const observed = jest.fn();
+    void forced.then(observed);
+    await Promise.resolve();
+    expect(observed).not.toHaveBeenCalled();
+    child.emit('exit', 0, null);
+    await forced;
+    expect(observed).toHaveBeenCalledTimes(1);
   });
 
   it.each(['win32', 'linux'] as const)(
