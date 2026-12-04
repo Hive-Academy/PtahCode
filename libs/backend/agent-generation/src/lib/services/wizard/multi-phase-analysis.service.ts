@@ -151,18 +151,61 @@ class SetupPhaseOutputConflictError extends Error {
   }
 }
 
+const FENCE_MARKER = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+function unwrapOuterMarkdownFence(text: string): string {
+  const lines = text.trim().split(/(?<=\n)|(?<=\r)(?!\n)/);
+  const opening = FENCE_MARKER.exec(lines[0].trimEnd());
+  if (!opening || !/^(?:markdown|md)?$/i.test(opening[2].trim())) return text;
+
+  // The closer is the last line, so inner fenced blocks (```stack-summary) stay in the document.
+  const last = lines.length - 1;
+  const closing = last > 0 ? FENCE_MARKER.exec(lines[last].trimEnd()) : null;
+  return closing && closing[1].startsWith(opening[1]) && !closing[2].trim()
+    ? lines.slice(1, last).join('')
+    : text;
+}
+
+export function canonicalizePhaseHeading(heading: string): string {
+  return heading.normalize('NFKC').trim()
+    .replace(/[ \t]*[:.]$/, '')
+    .replace(/^(`+)([^`]+)\1$/, '$2')
+    .replace(/^(\*\*|__|\*|_)(?![*_])(.+?)(?<![*_])\1$/, '$2')
+    .replace(/^(`+)([^`]+)\1$/, '$2')
+    .trim()
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
+    .replace(/\s*([<+])\s*/g, '$1')
+    .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
+    .replace(/\s+/g, ' ')
+    .replace(/[:.]$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+type PhaseTextValidationFailure = {
+  ok: false;
+  check: 'empty' | 'done-only' | 'too-large' | 'missing-sections';
+  missing?: number[];
+};
+
 function validatePhaseText(
   text: string,
   requiredSections: readonly string[],
-): { ok: true } | { ok: false } {
-  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES || !text.trim() || /^done[.]?$/i.test(text.trim())) {
-    return { ok: false };
-  }
+): { ok: true } | PhaseTextValidationFailure {
+  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES) return { ok: false, check: 'too-large' };
+  const document = unwrapOuterMarkdownFence(text);
+  const trimmed = document.trim();
+  if (!trimmed) return { ok: false, check: 'empty' };
+  if (/^done[.]?$/i.test(trimmed)) return { ok: false, check: 'done-only' };
 
   const headings = new Set<string>();
   let fence: string | undefined;
-  for (const line of text.split(/\r\n|\n|\r/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  for (const line of document.split(/\r\n|\n|\r/)) {
+    const marker = FENCE_MARKER.exec(line);
     if (marker) {
       if (!fence) fence = marker[1];
       else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
@@ -170,9 +213,12 @@ function validatePhaseText(
     }
     if (fence) continue;
     const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
-    if (heading) headings.add(heading[1].replace(/[ \t]+#+[ \t]*$/, '').trim());
+    if (heading) headings.add(canonicalizePhaseHeading(heading[1].replace(/[ \t]+#+[ \t]*$/, '')));
   }
-  return requiredSections.every((section) => headings.has(section)) ? { ok: true } : { ok: false };
+  const missing = requiredSections.flatMap((section, index) =>
+    headings.has(canonicalizePhaseHeading(section)) ? [] : [index + 1],
+  );
+  return missing.length ? { ok: false, check: 'missing-sections', missing } : { ok: true };
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -183,12 +229,14 @@ function formatNativePhaseFailure(
   error: unknown,
   providerId: string,
   jobId?: string,
+  validationFailure?: PhaseTextValidationFailure,
 ): string {
   const failure = error instanceof BackgroundRunError ? error : undefined;
   const cause = error instanceof SetupPhaseOutputConflictError
     ? error.cause
     : (failure?.cause ?? 'unreachable');
   const id = failure?.jobId ?? jobId;
+  const validation = failure?.cause === 'bad-output' ? validationFailure : undefined;
   return [
     'setup_phase_failed',
     'reason=' + cause,
@@ -197,6 +245,8 @@ function formatNativePhaseFailure(
     ...(failure?.stage ? ['stage=' + failure.stage] : []),
     ...(failure?.code ? ['code=' + failure.code] : []),
     ...(failure?.retryAfterMs !== undefined ? ['retryAfterMs=' + failure.retryAfterMs] : []),
+    ...(validation ? ['check=' + validation.check] : []),
+    ...(validation?.missing ? ['missing=' + validation.missing.join(',')] : []),
   ].join(' ');
 }
 
@@ -879,7 +929,12 @@ export class MultiPhaseAnalysisService {
   ): Promise<boolean> {
     const started = Date.now();
     const destination = join(checkpoint.slugDir, filename);
-    const validateText = (text: string) => validatePhaseText(text, REQUIRED_SECTIONS[phaseIndex]);
+    let validationFailure: PhaseTextValidationFailure | undefined;
+    const validateText = (text: string) => {
+      const outcome = validatePhaseText(text, REQUIRED_SECTIONS[phaseIndex]);
+      validationFailure = outcome.ok ? undefined : outcome;
+      return outcome;
+    };
     let result: BackgroundRunResult | undefined;
     let normalized: Uint8Array;
 
@@ -924,7 +979,7 @@ export class MultiPhaseAnalysisService {
         throw new SetupPhaseOutputConflictError();
       }
       if (signal.aborted) return false;
-      normalized = normalizeEolBytes(Buffer.from(result.text, 'utf8'));
+      normalized = normalizeEolBytes(Buffer.from(unwrapOuterMarkdownFence(result.text), 'utf8'));
       await this.storageService.writePhaseFile(
         checkpoint.slugDir,
         filename,
@@ -939,7 +994,7 @@ export class MultiPhaseAnalysisService {
         return false;
       }
       const jobId = error instanceof BackgroundRunError ? error.jobId ?? result?.jobId : result?.jobId;
-      const failure = formatNativePhaseFailure(error, target.providerId, jobId);
+      const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
       this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}`);
       await checkpoint.markFailed(phaseId, Date.now() - started, failure, jobId ?? null);
       return true;

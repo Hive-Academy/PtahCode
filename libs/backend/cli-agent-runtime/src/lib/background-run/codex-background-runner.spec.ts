@@ -40,8 +40,8 @@ function deferred<T = void>() {
 
 const identity = { contextId: 'job', processGeneration: 1, threadId: 'root', sequence: 1 };
 
-function textEvent(text: string, turnId = 'turn'): CodexRuntimeEvent {
-  return { ...identity, turnId, type: 'textFinal', itemId: 'answer', text };
+function textEvent(text: string, turnId = 'turn', itemId = 'answer'): CodexRuntimeEvent {
+  return { ...identity, turnId, type: 'textFinal', itemId, text };
 }
 
 function terminal(
@@ -552,6 +552,99 @@ describe('CodexBackgroundRunner', () => {
     expect(f.startTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({
       text: expect.stringContaining('previous response was invalid'), outputSchema,
     }));
+  });
+
+  it.each(['rejects', 'throws'])('selects the last valid document when the validator %s on the closing item', async (closing) => {
+    const document = '# Setup\n\nInstall dependencies.';
+    const onEvent = jest.fn();
+    const validateText = jest.fn((text: string) => {
+      if (closing === 'throws' && text === 'Done.') throw new Error('Invalid candidate');
+      return { ok: text.startsWith('# Setup\n') };
+    });
+    const f = rig({ onEvent, validateText });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent('# Setup\n\nEarlier draft.', 'turn', 'draft');
+      yield textEvent(document);
+      yield textEvent('Done.', 'turn', 'closing');
+      yield terminal();
+    });
+    await expect(f.run()).resolves.toMatchObject({ text: document });
+    expect(onEvent.mock.calls).toEqual([[{ type: 'text-delta', text: document }]]);
+    expect(validateText.mock.calls).toEqual([['Done.'], [document], [document]]);
+    expect(f.startTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('submits the last item to correction on each turn when every text item is invalid', async () => {
+    const onEvent = jest.fn();
+    const f = rig({ onEvent, validateText: () => ({ ok: false }) });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent('First draft');
+      yield textEvent('Done.', 'turn', 'closing');
+      yield terminal();
+    }).mockImplementationOnce(async function* () {
+      yield textEvent('Second draft', 'second');
+      yield textEvent('Still done.', 'second', 'closing');
+      yield terminal('completed', undefined, 'second');
+    });
+    f.startTurn.mockResolvedValueOnce({ threadId: 'root', turnId: 'turn' })
+      .mockResolvedValueOnce({ threadId: 'root', turnId: 'second' });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    expect(onEvent.mock.calls).toEqual([
+      [{ type: 'text-delta', text: 'Done.' }],
+      [{ type: 'text-delta', text: 'Still done.' }],
+    ]);
+    expect(f.startTurn).toHaveBeenCalledTimes(2);
+    expect(f.startTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      text: expect.stringContaining('previous response did not meet the output requirements'),
+    }));
+  });
+
+  it.each([
+    { first: 'Drafting...', last: '{"valid":true}', valid: true },
+    { first: '{"valid":true}', last: 'Done.', valid: false },
+  ])('uses the last item in JSON mode when the last item is $last', async ({ first, last, valid }) => {
+    const onEvent = jest.fn();
+    const validateText = jest.fn((text: string) => ({ ok: text === first }));
+    const f = rig({ onEvent, validateText, outputSchema: { type: 'object' }, maxCorrections: 0 });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent(first, 'turn', 'first');
+      yield textEvent(last);
+      yield terminal();
+    });
+    if (valid) {
+      await expect(f.run()).resolves.toMatchObject({ text: last, json: { valid: true } });
+    } else {
+      await expect(f.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    }
+    expect(onEvent.mock.calls).toEqual([[{ type: 'text-delta', text: last }]]);
+    expect(validateText).not.toHaveBeenCalled();
+    expect(f.startTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates the rejected fallback answer last when no item passes', async () => {
+    const validateText = jest.fn().mockReturnValue({ ok: false });
+    const f = rig({ validateText, maxCorrections: 0 });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent('First draft', 'turn', 'first');
+      yield textEvent(`Done. ${SECRET}`, 'turn', 'closing');
+      yield terminal();
+    });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    expect(validateText.mock.calls).toEqual([[`Done. ${SECRET}`], ['First draft'], [`Done. ${SECRET}`]]);
+  });
+
+  it('withholds a selected earlier document that echoes the attachment bearer', async () => {
+    const onEvent = jest.fn();
+    const validateText = (text: string) => ({ ok: text.startsWith('# Setup\n') });
+    const f = rig({ onEvent, validateText });
+    f.context.events.mockImplementationOnce(async function* () {
+      yield textEvent(`# Setup\n\n${SECRET}`);
+      yield textEvent('Done.', 'turn', 'closing');
+      yield terminal();
+    });
+    await expect(f.run()).rejects.toMatchObject({ cause: 'bad-output', stage: 'turn' });
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(f.startTurn).toHaveBeenCalledTimes(1);
   });
 
   it('counts tool events across a plain-text correction and aborts at the job ceiling', async () => {

@@ -391,7 +391,30 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
             throw owner.classify();
           }
           const messages = [...(drafts.get(turn.turnId)?.values() ?? [])];
-          const answer = messages.at(-1)?.text ?? '';
+          let answer = messages.at(-1)?.text ?? '';
+          if (request.outputSchema === undefined && request.decode === undefined && request.validateText) {
+            let selected = false;
+            for (let index = messages.length - 1; index >= 0 && !selected; index--) {
+              const candidate = messages[index].text;
+              try {
+                if (request.validateText(candidate).ok) {
+                  answer = candidate;
+                  selected = true;
+                }
+              } catch {
+                // A validator exception makes this candidate invalid, as in the correction loop.
+              }
+            }
+            if (!selected && messages.length > 1) {
+              // Validate the fallback answer last, so a caller that records the latest
+              // validation verdict describes the rejected answer, not an earlier item.
+              try {
+                request.validateText(answer);
+              } catch {
+                // Invalid, as above; the correction loop decides the outcome.
+              }
+            }
+          }
           if (bearer && answer.includes(bearer)) {
             owner.recordTerminal({ cause: 'bad-output' });
             throw owner.classify();
