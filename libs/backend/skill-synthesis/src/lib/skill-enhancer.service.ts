@@ -20,6 +20,7 @@ import type {
 } from '@ptah-extension/agent-generation';
 import {
   backgroundRunNetworkSignal,
+  BackgroundRunError,
   isBackgroundRunError,
   SDK_TOKENS,
   type BackgroundRunErrorCause,
@@ -32,7 +33,6 @@ import {
   type QueryOrigin,
 } from './internal-query.interface';
 import { skillQueryLane } from './lanes/lane-runner.service';
-import { resolveJudgeModel } from './model-resolver';
 import {
   ACTIVE_PROVIDER_KEY,
   type ProviderNetworkBackoffs,
@@ -582,23 +582,26 @@ export class SkillEnhancerService {
       }
       this.takeProposal(kind, slug, proposalId);
 
+      const expectedBodyHash = formatSourceHash(proposal.currentBody);
       const written =
         phaseFile !== null && this.skillFileWriter
           ? await this.skillFileWriter.writeEnhancedSkillFile({
               slug: proposal.slug,
               file: phaseFile,
               newBody: proposal.proposedBody,
-              expectedBodyHash: formatSourceHash(proposal.currentBody),
+              expectedBodyHash,
             })
           : proposal.kind === 'skill'
           ? await this.mirror.writeEnhancedSkill({
               slug: proposal.slug,
               newBody: proposal.proposedBody,
+              expectedBodyHash,
             })
           : await this.mirror.writeEnhancedFileClone({
               kind: proposal.kind,
               slug: proposal.slug,
               newBody: proposal.proposedBody,
+              expectedBodyHash,
               workspaceRoot,
             });
 
@@ -1096,15 +1099,19 @@ export class SkillEnhancerService {
       const result = await backgroundRunner.runWithResolution(request, async signal => {
         const target = await targetResolver.resolveTarget(request, signal);
         if (target.runtime !== 'claude-sdk') return target;
-        // Use the same model and auth choices as the direct Enhancement query.
-        const model = request.model || (request.providerId
-          ? ENHANCE_DEFAULT_MODEL_TIER
-          : resolveJudgeModel('inherit', this.workspaceProvider));
+        if (!request.providerId) {
+          if (!target.auth) throw new BackgroundRunError('auth', { providerId: target.providerId });
+          // Attribute submission to the resolved provider even with a custom base URL.
+          return Object.freeze({
+            ...target,
+            auth: Object.freeze({ ...target.auth, providerId: target.providerId }),
+          });
+        }
+        // Preserve the pinned SDK Enhancement lane's model default.
         return Object.freeze({
           ...target,
-          model,
-          modelSource: request.model ? 'pinned' : request.providerId ? 'tier' : 'workspace',
-          auth: request.providerId ? target.auth : null,
+          model: request.model || ENHANCE_DEFAULT_MODEL_TIER,
+          modelSource: request.model ? 'pinned' : 'tier',
         });
       });
       const body = this.cleanCandidate(result.text);

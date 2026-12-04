@@ -62,7 +62,7 @@ import { LazyDiffViewComponent } from './lazy-diff-view.component';
               data-testid="preview-loading"
             >
               <span class="loading loading-spinner loading-sm"></span>
-              Generating and judging a proposal — nothing is written yet.
+              Generating and judging a proposal — this clone is not changed yet.
             </div>
           } @else if (error() && !preview()) {
             <div
@@ -169,7 +169,7 @@ import { LazyDiffViewComponent } from './lazy-diff-view.component';
           class="flex items-center justify-between gap-2 border-t border-base-300 px-4 py-3"
         >
           <span class="text-[11px] text-base-content-muted">
-            Nothing is written until you press Save.
+            This clone is not changed until you press Save.
           </span>
           <span class="flex items-center gap-2">
             <button

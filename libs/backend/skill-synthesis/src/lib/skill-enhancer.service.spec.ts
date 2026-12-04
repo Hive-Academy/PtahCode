@@ -35,7 +35,7 @@ import {
 import { type SkillSynthesisSettings } from './types';
 import type { JudgeDecision } from './skill-judge.service';
 import type { AgentScorecard } from '@ptah-extension/shared';
-import { ENHANCE_TIMEOUT_DEFAULT_MS } from '@ptah-extension/platform-core';
+import { ENHANCE_TIMEOUT_DEFAULT_MS, formatSourceHash } from '@ptah-extension/platform-core';
 import { ACTIVE_PROVIDER_KEY, ProviderNetworkBackoffs } from './lanes/provider-network-backoffs';
 import { USER_ACTION_QUERY_LANE } from './internal-query.interface';
 
@@ -468,7 +468,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(networkBackoffs.remainingMs(ACTIVE_PROVIDER_KEY)).toBe(0);
   });
 
-  it.each([undefined, 51820])('keeps the ambient SDK config with MCP port %s', async mcpPort => {
+  it.each([undefined, 51820])('passes the resolved SDK auth with MCP port %s', async mcpPort => {
     const h = makeHarness({ judgeDecision: PASS, candidateText: IMPROVED, mcpPort });
     const preview = await h.svc.generateProposal('deep-research', makeSettings(), { userInitiated: true });
     expect(preview.proposed).toBe(true);
@@ -476,7 +476,8 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     const [request] = h.run.mock.calls[0];
     expect(request).toMatchObject({ role: 'enhancement', providerId: '', model: '', scope: 'lane' });
     expect(h.resolveTarget).toHaveBeenCalledWith(request, expect.any(AbortSignal));
-    expect(h.assertTargetDispatchable).toHaveBeenCalledWith({ ...AMBIENT_SDK_TARGET, auth: null });
+    const auth = { ...AMBIENT_SDK_TARGET.auth, providerId: AMBIENT_SDK_TARGET.providerId };
+    expect(h.assertTargetDispatchable).toHaveBeenCalledWith({ ...AMBIENT_SDK_TARGET, auth });
     const [[{ onProviderSubmit, ...legacyConfig }]] = h.internalQuery.execute.mock.calls;
     expect(onProviderSubmit).toEqual(expect.any(Function));
     expect(legacyConfig).toStrictEqual({
@@ -488,7 +489,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
       maxTurns: 1,
       lane: USER_ACTION_QUERY_LANE,
       abortController: expect.any(AbortController),
-      auth: undefined,
+      auth,
     });
     expect(request.prompt).toContain('untrusted workspace data');
     expect(JSON.parse(request.prompt.split('\n').at(-1) ?? '')).toMatchObject({ currentBody: CURRENT });
@@ -516,14 +517,40 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(h.internalQuery.execute).toHaveBeenCalledWith(expect.objectContaining({ model }));
   });
 
-  it('keeps the ambient SDK workspace model when Enhancement inherits it', async () => {
+  it('admits and submits the inherited SDK target even when the active model differs', async () => {
+    const target = {
+      ...AMBIENT_SDK_TARGET,
+      providerId: 'openrouter',
+      model: 'resolved-workspace-model',
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'fixture-token' }, baseUrl: 'https://fixture.invalid' },
+    };
     const h = makeHarness({
       judgeDecision: PASS,
       candidateText: IMPROVED,
-      configSeed: { 'provider.claudeCli.selectedModel': 'selected-workspace-model' },
+      target,
+      configSeed: { 'provider.claudeCli.selectedModel': 'active-sdk-model' },
     });
     await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({ proposed: true });
-    expect(h.internalQuery.execute).toHaveBeenCalledWith(expect.objectContaining({ model: 'selected-workspace-model' }));
+    const auth = { ...target.auth, providerId: target.providerId };
+    expect(h.assertTargetDispatchable).toHaveBeenCalledWith({ ...target, auth });
+    expect(h.internalQuery.execute).toHaveBeenCalledWith(expect.objectContaining({
+      model: target.model,
+      auth,
+    }));
+  });
+
+  it('refuses an inherited SDK target without an auth snapshot', async () => {
+    const h = makeHarness({
+      judgeDecision: PASS,
+      candidateText: IMPROVED,
+      target: { ...AMBIENT_SDK_TARGET, auth: null },
+    });
+    await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({
+      proposed: false,
+      skipReason: 'provider-sign-in-required',
+    });
+    expect(h.assertTargetDispatchable).not.toHaveBeenCalled();
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
   });
 
   it('judges the accumulated SDK text at the Enhancement turn ceiling', async () => {
@@ -627,7 +654,11 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(h.internalQuery.execute).not.toHaveBeenCalled();
     expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledTimes(1);
-    expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledWith({ slug: 'deep-research', newBody: IMPROVED });
+    expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledWith({
+      slug: 'deep-research',
+      newBody: IMPROVED,
+      expectedBodyHash: formatSourceHash(CURRENT),
+    });
   });
 
   it.each(['edited', 'removed'])('rejects an apply when the job target was %s', async change => {
@@ -716,6 +747,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledWith({
       slug: 'deep-research',
       newBody: IMPROVED,
+      expectedBodyHash: formatSourceHash(CURRENT),
     });
     expect(h.registry.markEnhanced).toHaveBeenCalledWith(
       'skill',
@@ -785,6 +817,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
       kind: 'agent',
       slug: 'deep-research',
       newBody: IMPROVED,
+      expectedBodyHash: formatSourceHash(CURRENT),
       workspaceRoot: '/home/u/project',
     });
     expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();

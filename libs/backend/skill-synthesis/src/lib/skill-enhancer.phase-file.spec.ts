@@ -124,7 +124,7 @@ function makeHarness(withWriter: boolean): Harness {
       scope: 'lane',
       modelSource: 'workspace',
       authSource: 'inherited-workspace',
-      auth: null,
+      auth: { env: {} },
     }),
     assertTargetDispatchable: jest.fn().mockResolvedValue(undefined),
   } as unknown as IBackgroundTargetResolver;
