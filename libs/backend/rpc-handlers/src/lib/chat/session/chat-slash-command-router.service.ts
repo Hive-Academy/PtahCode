@@ -23,6 +23,7 @@ import {
   SDK_TOKENS,
   SlashCommandInterceptor,
   type ManualCompactAdmission,
+  type SdkAgentAdapter,
   type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
 import {
@@ -225,6 +226,7 @@ export class ChatSlashCommandRouterService {
     workspacePath: string | undefined,
     params: ChatContinueParams & MainSessionAccountSelection & {
       pluginConfigAncestorRoots?: readonly string[];
+      readHandoffBlocker?: () => string | undefined;
     },
   ): Promise<ChatContinueResult | null> {
     const interceptResult = this.slashCommandInterceptor.intercept(prompt);
@@ -500,6 +502,9 @@ export class ChatSlashCommandRouterService {
             enhancedPromptsContent,
             tabId,
             ...(knownSessionChild ? { knownSessionChild: true } : {}),
+            ...(interceptResult.commandName === 'session-handoff' && params.readHandoffBlocker
+              ? { readQueryReplacementBlocker: params.readHandoffBlocker }
+              : {}),
             ...(execution.runtime === 'claude-sdk'
               ? {
                   providerProfile: execution.providerProfile,
@@ -507,7 +512,7 @@ export class ChatSlashCommandRouterService {
                   ...(accountSelection ? { accountSelection } : {}),
                 }
               : {}),
-          },
+          } satisfies Parameters<SdkAgentAdapter['executeSlashCommand']>[2],
         );
         this.streamBroadcaster.streamEventsToWebview(sessionId, stream, tabId);
 

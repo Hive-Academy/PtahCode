@@ -83,7 +83,6 @@ export interface ServerTargetView {
 const STATUS_SOURCE_HINTS: Readonly<Record<ProviderStatusSource, string>> = {
   session: 'Reported by the last session in this workspace',
   oauth: 'Live OAuth connection state',
-  smithery: 'Live Smithery connection state',
   config: 'Configured — no live source has reported on it',
 };
 
@@ -131,7 +130,7 @@ export function formatDetailDate(value: string): string {
  *   Ptah did not write) is removed only after an inline confirmation that
  *   lists its config paths. A blocked row shows a lock banner with the copy
  *   command instead of a button.
- * - Reconnect (OAuth, Smithery) goes through `ConnectorLinksStore.reconnect`,
+ * - Reconnect (OAuth) goes through `ConnectorLinksStore.reconnect`,
  *   the installed-row form of `authorize`.
  * - Use in sessions (TASK_2026_560, plan C10): the capability row for the
  *   server's name offers two switches, one per layer — "This workspace only"
@@ -194,8 +193,6 @@ export class ServerDetailComponent {
   protected readonly confirming = signal(false);
   /** The last removal or reconnect failure, shown inline. */
   protected readonly actionError = signal<string | null>(null);
-  /** Set while Smithery waits for the user to finish setup in the browser. */
-  protected readonly actionInfo = signal<string | null>(null);
 
   private readonly rows = injectProviderRows();
 
@@ -251,11 +248,6 @@ export class ServerDetailComponent {
 
   protected readonly connectedAt = computed(() => {
     const value = this.row()?.dates?.connectedAt;
-    return value === undefined ? null : formatDetailDate(value);
-  });
-
-  protected readonly createdAt = computed(() => {
-    const value = this.row()?.dates?.createdAt;
     return value === undefined ? null : formatDetailDate(value);
   });
 
@@ -320,10 +312,9 @@ export class ServerDetailComponent {
     return ref !== null && this.inventory.pendingIds().has(ref);
   });
 
-  protected readonly canReconnect = computed(() => {
-    const origin = this.row()?.origin;
-    return origin === 'oauth' || origin === 'smithery';
-  });
+  protected readonly canReconnect = computed(
+    () => this.row()?.origin === 'oauth',
+  );
 
   protected readonly reconnecting = computed(() => {
     const row = this.row();
@@ -418,7 +409,6 @@ export class ServerDetailComponent {
       untracked(() => {
         this.confirming.set(false);
         this.actionError.set(null);
-        this.actionInfo.set(null);
         this.lastWriteScope.set(null);
       });
     });
@@ -485,17 +475,12 @@ export class ServerDetailComponent {
     const row = this.row();
     if (row === null || !this.canReconnect()) return;
     this.actionError.set(null);
-    this.actionInfo.set(null);
     const outcome = await this.links.reconnect({
       origin: row.origin,
       serverKey: row.serverKey,
     });
     if (outcome.kind === 'failed') {
       this.actionError.set(outcome.error);
-    } else if (outcome.kind === 'awaiting-setup') {
-      this.actionInfo.set(
-        'Finish the setup in your browser. Ptah checks the connection until it is done.',
-      );
     }
   }
 

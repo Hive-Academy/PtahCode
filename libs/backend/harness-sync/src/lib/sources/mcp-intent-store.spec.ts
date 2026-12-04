@@ -1,9 +1,8 @@
 /**
  * Source-under-test: `McpIntentStore` v2 (TASK_2026_853, D-1).
  *
- * Every case uses a temp store path and temp workspace roots carrying a `.git`
- * marker, so the canonical-root walk stops inside the temp tree and nothing
- * reaches the developer's real `~/.ptah`.
+ * Every case uses a temp store path and temp workspace roots carrying a `.ptah`
+ * marker. This takes precedence over a marker in the parent temp directory.
  */
 
 import {
@@ -17,7 +16,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { dirname, join, relative } from 'path';
 import {
   mcpApprovalFingerprint,
   type McpServerConfig,
@@ -27,6 +26,7 @@ import {
   McpIntentPersistError,
   McpIntentScopeError,
   McpIntentStore,
+  defaultMcpIntentPath,
   isMcpIntentServable,
   mcpIntentWorkspaceKey,
   type HarnessMcpIntent,
@@ -66,7 +66,7 @@ describe('McpIntentStore (v2)', () => {
 
   const workspace = (name: string): string => {
     const root = join(tmp, name);
-    mkdirSync(join(root, '.git'), { recursive: true });
+    mkdirSync(join(root, '.ptah'), { recursive: true });
     return root;
   };
 
@@ -88,6 +88,44 @@ describe('McpIntentStore (v2)', () => {
 
   afterEach(() => {
     rmSync(tmp, { recursive: true, force: true });
+  });
+
+  describe('defaultMcpIntentPath', () => {
+    const original = process.env['PTAH_MCP_INTENT_PATH'];
+
+    afterEach(() => {
+      if (original === undefined) delete process.env['PTAH_MCP_INTENT_PATH'];
+      else process.env['PTAH_MCP_INTENT_PATH'] = original;
+    });
+
+    it('resolves a non-blank override and uses it for default construction', () => {
+      const override = join(tmp, 'overrides', 'intents.json');
+      process.env['PTAH_MCP_INTENT_PATH'] =
+        `  ${relative(process.cwd(), override)}  `;
+      expect(defaultMcpIntentPath(tmp)).toBe(override);
+
+      new McpIntentStore().record({
+        provenance: 'user',
+        serverKey: 'fixture',
+        registryName: 'fixture',
+        config: stdio,
+        targets: ['vscode'],
+        scope: 'workspace',
+        workspaceRoot: wsA,
+      });
+      expect(new McpIntentStore(override).listFor(wsA)).toHaveLength(1);
+    });
+
+    it('uses the home-directory path when the override is absent or blank', () => {
+      delete process.env['PTAH_MCP_INTENT_PATH'];
+      expect(defaultMcpIntentPath(tmp)).toBe(
+        join(tmp, '.ptah', 'mcp-installed.json'),
+      );
+      process.env['PTAH_MCP_INTENT_PATH'] = '   ';
+      expect(defaultMcpIntentPath(tmp)).toBe(
+        join(tmp, '.ptah', 'mcp-installed.json'),
+      );
+    });
   });
 
   describe('round trip', () => {
@@ -404,59 +442,95 @@ describe('McpIntentStore (v2)', () => {
     });
   });
 
-  describe('v1 retirement', () => {
-    const v1 = {
-      version: 1,
+  describe('file versions', () => {
+    it('rejects a v1 file on read and write without changing its bytes', () => {
+      const file = {
+        version: 1,
+        servers: {
+          old: {
+            registryName: 'io.github/old',
+            targets: ['claude', 'codex'],
+            installedAt: '2026-01-01T00:00:00.000Z',
+            config: stdio,
+          },
+        },
+      };
+      writeRaw(`${JSON.stringify(file, null, 2)}\n`);
+      const before = readFileSync(storePath);
+
+      for (const operation of [
+        () => store.listFor(wsA),
+        () =>
+          store.record({
+            provenance: 'user',
+            serverKey: 'new',
+            registryName: 'r',
+            config: http,
+            targets: ['claude'],
+            scope: 'workspace',
+            workspaceRoot: wsA,
+          }),
+      ]) {
+        expect(operation).toThrow(
+          expect.objectContaining({
+            constructor: McpIntentPersistError,
+            code: 'read-failed',
+            path: storePath,
+          }),
+        );
+        expect(readFileSync(storePath)).toEqual(before);
+      }
+    });
+
+    const activeFile = {
+      version: 2,
       servers: {
-        old: {
-          registryName: 'io.github/old',
-          targets: ['claude', 'codex'],
+        active: {
+          registryName: 'io.github/active',
           installedAt: '2026-01-01T00:00:00.000Z',
-          config: stdio,
+          global: { config: http, targets: ['claude'] },
         },
       },
     };
 
-    it('maps every v1 server into retired and none into an active scope', () => {
-      writeRaw(JSON.stringify(v1));
+    it('ignores retired data on read and writes an empty compatibility key', () => {
+      writeRaw(
+        JSON.stringify({
+          ...activeFile,
+          retired: { old: { metadata: 'ignored' } },
+        }),
+      );
 
-      expect(store.listFor(wsA)).toEqual([]);
-      expect(store.scopeOf('old', wsA)).toBeUndefined();
-      expect(store.has('old')).toBe(true);
-      expect(store.listRetired()).toEqual([
-        {
-          serverKey: 'old',
-          registryName: 'io.github/old',
-          config: stdio,
-          targets: ['claude', 'codex'],
-          retiredAt: expect.any(String),
-        },
+      expect(store.listFor(wsA).map((intent) => intent.serverKey)).toEqual([
+        'active',
       ]);
-    });
+      expect(store.has('active')).toBe(true);
+      expect(store.has('old')).toBe(false);
 
-    it('persists v2 with the retired entries on the first write', () => {
-      writeRaw(JSON.stringify(v1));
       store.record({
         provenance: 'user',
         serverKey: 'new',
         registryName: 'r',
-        config: http,
+        config: stdio,
         targets: ['claude'],
         scope: 'workspace',
         workspaceRoot: wsA,
       });
 
       const raw = readRaw();
-      expect(raw['version']).toBe(2);
-      expect(Object.keys(raw['servers'] as object)).toEqual(['new']);
-      expect(raw['retired']).toEqual({
-        old: {
-          registryName: 'io.github/old',
-          targets: ['claude', 'codex'],
-          config: stdio,
-          retiredAt: expect.any(String),
-        },
+      expect(raw).toMatchObject({
+        version: 2,
+        servers: { ...activeFile.servers, new: { registryName: 'r' } },
       });
+      expect(raw['retired']).toEqual({});
+    });
+
+    it('reads a v2 file without the compatibility key', () => {
+      writeRaw(JSON.stringify(activeFile));
+
+      expect(store.listFor(wsA).map((intent) => intent.serverKey)).toEqual([
+        'active',
+      ]);
     });
   });
 
@@ -487,7 +561,6 @@ describe('McpIntentStore (v2)', () => {
         for (const read of [
           () => store.listFor(wsA),
           () => store.listFor(''),
-          () => store.listRetired(),
           () => store.has('k'),
         ]) {
           let thrown: unknown;
@@ -523,7 +596,6 @@ describe('McpIntentStore (v2)', () => {
 
     it('reads a missing file as empty', () => {
       expect(store.listFor(wsA)).toEqual([]);
-      expect(store.listRetired()).toEqual([]);
     });
   });
   describe('config per scope bucket', () => {
@@ -1168,9 +1240,7 @@ describe('McpIntentStore (v2)', () => {
       };
 
       expect(isMcpIntentServable(intent)).toBe(false);
-      expect(
-        isMcpIntentServable({ ...intent, config: stdio }),
-      ).toBe(true);
+      expect(isMcpIntentServable({ ...intent, config: stdio })).toBe(true);
     });
 
     it('keeps a deny across a re-install of the same command', () => {
@@ -1201,9 +1271,9 @@ describe('McpIntentStore (v2)', () => {
         requestedAt: requested,
         decidedAt: expect.any(String),
       });
-      expect(new McpIntentStore(storePath).approvalOf('k', 'workspace', wsA)).toEqual(
-        approval,
-      );
+      expect(
+        new McpIntentStore(storePath).approvalOf('k', 'workspace', wsA),
+      ).toEqual(approval);
     });
 
     it('refuses a decision whose fingerprint is stale, and writes nothing', () => {
@@ -1215,9 +1285,7 @@ describe('McpIntentStore (v2)', () => {
           scope: 'workspace',
           workspaceRoot: wsA,
           decision: 'approved',
-          expectedFingerprint: mcpApprovalFingerprint(
-            stdioWith('other'),
-          ),
+          expectedFingerprint: mcpApprovalFingerprint(stdioWith('other')),
         }),
       ).toThrow(expect.objectContaining({ code: 'command-changed' }));
       expect(readFileSync(storePath, 'utf-8')).toBe(before);
@@ -1362,10 +1430,11 @@ describe('McpIntentStore (v2)', () => {
     it('refuses a workspace decision with no workspace root', () => {
       recordAgent();
       expect(() =>
-        store.setStdioApproval('k', { scope: 'workspace', decision: 'approved' }),
-      ).toThrow(
-        expect.objectContaining({ code: 'workspace-root-required' }),
-      );
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          decision: 'approved',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'workspace-root-required' }));
     });
 
     it('carries the pending state into the global record on makeGlobal', () => {

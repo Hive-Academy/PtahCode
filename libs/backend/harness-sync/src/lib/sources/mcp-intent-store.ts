@@ -2,34 +2,21 @@
  * `~/.ptah/mcp-installed.json` — the record of which MCP servers the user asked
  * Ptah to install, for which targets, and for WHICH WORKSPACE.
  *
- * This file is the SOURCE OF TRUTH for the reconciler's MCP facet. Version 1
- * recorded every install user-globally, so a server added while working in
- * workspace A was written into every other workspace's config files at that
- * workspace's next reconcile. Version 2 (TASK_2026_853, D-1) records each install
- * against a scope:
+ * This v2 file is read by the MCP gateway, which serves the recorded servers,
+ * and by `McpInstallService`. Each install belongs to a scope:
  *
- * - `workspaces[workspaceKey]` — the default. Applies only when reconciling that
+ * - `workspaces[workspaceKey]` — the default. Applies only in that
  *   workspace. `workspaceKey` is the canonical root from
  *   {@link resolveHarnessWorkspaceRoot}, the same normalization the reconciler
  *   keys its lock and manifest on, so a sub-directory cwd and the root agree.
  * - `global` — an explicit opt-in. Applies in every workspace.
  *
- * ## v1 retirement
- *
- * A v1 file cannot say which workspace an install belonged to. Guessing
- * "global" would keep today's leak alive, and guessing "the current workspace"
- * would be wrong for every other one, so every v1 server is mapped into
- * `retired` instead (D-D3). Retired servers are never desired anywhere; the
- * resolver reports their keys so the reconciler removes only proven copies.
- * The mapping happens on read, and the first write persists the v2 shape.
- *
  * ## Config per scope bucket
  *
  * The same key can be installed in two workspaces with different arguments or
  * credentials, so each bucket (`global`, and each `workspaces[key]`) carries its
- * own `config`. A v2 file written by earlier commits of this branch kept one
- * top-level `config` per server; it is read as every bucket's config and never
- * written again.
+ * own `config`. If a bucket has no config, it uses the server's top-level
+ * `config` when present. Writes store config per bucket.
  *
  * ## Approval of an agent-recorded intent (#1506, #1569)
  *
@@ -54,16 +41,15 @@
  * Validated with zod at the file boundary. Only a missing file (ENOENT) reads
  * as EMPTY. A corrupt, schema-invalid or unknown-version file, any other read
  * error (EACCES, EIO, ...) and every failed write throw
- * {@link McpIntentPersistError}. Reading an unreadable file as empty would make
- * reconcile plan the removal of every Ptah-owned MCP entry and let the next
- * write replace the intent the file still holds; a swallowed write would let a
- * caller reconcile as if the request were saved. A corrupt file is never read
+ * {@link McpIntentPersistError}. Reading an unreadable file as empty would let
+ * the next write replace the intent the file still holds; a swallowed write
+ * would let a caller report a request as saved. A corrupt file is never read
  * as global intent either, which would widen an install to every workspace.
  */
 
 import { readFileSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { z } from 'zod';
 import {
   mcpApprovalFingerprint,
@@ -104,21 +90,9 @@ const McpStdioApprovalSchema = z.object({
   decidedAt: z.string().optional(),
 });
 
-const McpIntentEntryV1Schema = z.object({
-  registryName: z.string(),
-  targets: z.array(z.string()),
-  installedAt: z.string(),
-  config: McpServerConfigSchema,
-});
-
-const McpIntentFileV1Schema = z.object({
-  version: z.literal(1),
-  servers: z.record(z.string(), McpIntentEntryV1Schema),
-});
-
 /**
- * `config` is optional only on read, for a v2 file from earlier commits of this
- * branch (top-level config); {@link normalizeV2} fills it. Every write sets it.
+ * On read, {@link normalizeV2} fills missing bucket configs from the server's
+ * top-level config. Every write sets config per bucket.
  */
 const TargetsBucketSchema = z.object({
   targets: z.array(z.string()),
@@ -145,23 +119,10 @@ const McpIntentServerV2StoredSchema = z.object({
   workspaces: z.record(z.string(), WorkspaceBucketSchema).optional(),
 });
 
-const McpRetiredServerSchema = z.object({
-  registryName: z.string(),
-  targets: z.array(z.string()),
-  config: McpServerConfigSchema,
-  retiredAt: z.string(),
-});
-
 const McpIntentFileV2Schema = z.object({
   version: z.literal(2),
   servers: z.record(z.string(), McpIntentServerV2StoredSchema),
-  retired: z.record(z.string(), McpRetiredServerSchema),
 });
-
-const McpIntentFileSchema = z.discriminatedUnion('version', [
-  McpIntentFileV1Schema,
-  McpIntentFileV2Schema,
-]);
 
 type McpServerConfigStored = z.infer<typeof McpServerConfigSchema>;
 
@@ -186,7 +147,6 @@ interface McpIntentServerV2 {
 interface McpIntentFileV2 {
   version: 2;
   servers: Record<string, McpIntentServerV2>;
-  retired: z.infer<typeof McpIntentFileV2Schema>['retired'];
 }
 
 export const MCP_INTENT_VERSION = 2;
@@ -229,14 +189,7 @@ export interface HarnessMcpIntent {
 export function isMcpIntentServable(intent: HarnessMcpIntent): boolean {
   if (intent.approval === undefined) return true;
   if (intent.approval.state !== 'approved') return false;
-  return (
-    intent.approval.fingerprint === mcpApprovalFingerprint(intent.config)
-  );
-}
-
-/** A server carried over from a v1 file. Never desired; see the file header. */
-export interface RetiredMcpIntent extends HarnessMcpIntent {
-  retiredAt: string;
+  return intent.approval.fingerprint === mcpApprovalFingerprint(intent.config);
 }
 
 /** Input of {@link McpIntentStore.record}. */
@@ -296,7 +249,7 @@ export type McpIntentPersistErrorCode = 'read-failed' | 'write-failed';
 
 /**
  * The intent file could not be read (other than "missing") or written. Thrown
- * so no caller reconciles, or reports success, as if the request were saved.
+ * so no caller reports success as if the request were saved.
  * The message is fixed; the filesystem error is `cause` and `path` says where.
  */
 export class McpIntentPersistError extends Error {
@@ -337,9 +290,18 @@ export class McpIntentScopeError extends Error {
   }
 }
 
-/** Default location: `~/.ptah/mcp-installed.json`. */
+/**
+ * Location of this process's MCP intent store.
+ *
+ * A non-blank `PTAH_MCP_INTENT_PATH` resolves to an absolute path and takes
+ * precedence over the home-directory default. Isolated harnesses can set it
+ * per launch to use their own file.
+ */
 export function defaultMcpIntentPath(homeDir: string = homedir()): string {
-  return join(homeDir, '.ptah', 'mcp-installed.json');
+  const override = process.env['PTAH_MCP_INTENT_PATH']?.trim();
+  return override
+    ? resolve(override)
+    : join(homeDir, '.ptah', 'mcp-installed.json');
 }
 
 /**
@@ -352,7 +314,7 @@ export function mcpIntentWorkspaceKey(workspaceRoot: string): string {
 }
 
 function emptyFile(): McpIntentFileV2 {
-  return { version: 2, servers: {}, retired: {} };
+  return { version: 2, servers: {} };
 }
 
 function union(...lists: readonly string[][]): McpInstallTarget[] {
@@ -443,31 +405,9 @@ export class McpIntentStore {
     return intents;
   }
 
-  /** Every retired (v1) server, sorted by key. */
-  listRetired(): RetiredMcpIntent[] {
-    const file = this.read();
-    return Object.keys(file.retired)
-      .sort()
-      .map((serverKey) => {
-        const entry = file.retired[serverKey];
-        return {
-          serverKey,
-          registryName: entry.registryName,
-          config: entry.config,
-          targets: entry.targets as McpInstallTarget[],
-          retiredAt: entry.retiredAt,
-        };
-      });
-  }
-
-  /**
-   * True when Ptah recorded this key in any scope, or retired it from v1.
-   * Either way its config entries are Ptah's, which is what `managedByPtah`
-   * reports.
-   */
+  /** Whether Ptah has an active intent for this key in any scope. */
   has(serverKey: string): boolean {
-    const file = this.read();
-    return serverKey in file.servers || serverKey in file.retired;
+    return Object.prototype.hasOwnProperty.call(this.read().servers, serverKey);
   }
 
   /**
@@ -529,10 +469,6 @@ export class McpIntentStore {
    * keeps the first. Throws {@link McpIntentScopeError} for a workspace record
    * without a workspace root.
    *
-   * A retired entry for the same key is left in place: retirement only guards
-   * how stale v1 copies are removed elsewhere, and an active record wins
-   * wherever it applies.
-   *
    * `config` replaces the config of THIS scope's bucket only; the global
    * bucket and other workspaces keep theirs.
    *
@@ -541,7 +477,7 @@ export class McpIntentStore {
    * {@link nextApproval}.
    *
    * @throws {@link McpIntentPersistError} when the file cannot be read or the
-   *   new state cannot be written; the caller must not reconcile.
+   *   new state cannot be written; the request is then not saved.
    */
   record(input: McpIntentRecordInput): void {
     const root =
@@ -728,8 +664,7 @@ export class McpIntentStore {
     const file = this.read();
     const entry = file.servers[serverKey];
     const key = root === undefined ? undefined : mcpIntentWorkspaceKey(root);
-    const bucket =
-      key === undefined ? entry?.global : entry?.workspaces?.[key];
+    const bucket = key === undefined ? entry?.global : entry?.workspaces?.[key];
     if (entry === undefined || bucket === undefined) {
       throw new McpIntentScopeError(
         'not-recorded',
@@ -806,20 +741,18 @@ export class McpIntentStore {
         cause: error,
       });
     }
-    let parsed: z.infer<typeof McpIntentFileSchema>;
+    let parsed: z.infer<typeof McpIntentFileV2Schema>;
     try {
-      parsed = McpIntentFileSchema.parse(JSON.parse(raw));
+      parsed = McpIntentFileV2Schema.parse(JSON.parse(raw));
     } catch (error: unknown) {
       // Corrupt, schema-invalid or unknown-version file: fail loud (decision
-      // #79/#84). Reading it as empty would make reconcile remove every
-      // Ptah-owned MCP entry and let the next write replace the file.
+      // #79/#84). Reading it as empty would let the next write replace the
+      // file.
       throw new McpIntentPersistError('read-failed', this.path, {
         cause: error,
       });
     }
-    return parsed.version === 2
-      ? normalizeV2(parsed)
-      : retireV1(parsed.servers);
+    return normalizeV2(parsed);
   }
 
   /**
@@ -827,14 +760,14 @@ export class McpIntentStore {
    *
    * Losing this file is losing the DESIRED STATE for every MCP server the user
    * installed, so a transient Windows sharing violation must not be the end of
-   * the attempt. A final failure THROWS {@link McpIntentPersistError}: this
-   * file is what the reconciler applies, so a caller that went on to reconcile
-   * would write nothing for the request (or undo it), report the target as
-   * fine, and lose the request at the next pass.
+   * the attempt. A final failure THROWS {@link McpIntentPersistError}, so no
+   * caller reports a lost request as saved.
    */
   private write(file: McpIntentFileV2): void {
     try {
-      atomicWriteWithRetry(this.path, `${JSON.stringify(file, null, 2)}\n`);
+      // Compatibility key required by Electron 2.0.0 readers.
+      const stored = { ...file, retired: {} };
+      atomicWriteWithRetry(this.path, `${JSON.stringify(stored, null, 2)}\n`);
     } catch (error: unknown) {
       throw new McpIntentPersistError('write-failed', this.path, {
         cause: error,
@@ -1039,8 +972,7 @@ function sameConfig(
 
 /**
  * Give every bucket its config. A bucket without one takes the server's
- * top-level config (a v2 file from earlier commits of this branch); a bucket
- * with neither is dropped, since nothing could be written for it.
+ * top-level config. A bucket with neither is dropped.
  */
 function normalizeV2(
   parsed: z.infer<typeof McpIntentFileV2Schema>,
@@ -1078,22 +1010,5 @@ function normalizeV2(
       servers[serverKey] = next;
     }
   }
-  return { version: 2, servers, retired: parsed.retired };
-}
-
-/** Every v1 server becomes retired; no v1 server is active anywhere (D-D3). */
-function retireV1(
-  servers: z.infer<typeof McpIntentFileV1Schema>['servers'],
-): McpIntentFileV2 {
-  const retiredAt = new Date().toISOString();
-  const file = emptyFile();
-  for (const [serverKey, entry] of Object.entries(servers)) {
-    file.retired[serverKey] = {
-      registryName: entry.registryName,
-      targets: entry.targets,
-      config: entry.config,
-      retiredAt,
-    };
-  }
-  return file;
+  return { version: 2, servers };
 }

@@ -198,6 +198,21 @@ export { MEMORY_TOKENS } from './lib/di/tokens';
 export type { MemoryDIToken } from './lib/di/tokens';
 export { registerMemoryCuratorServices } from './lib/di/register';
 export {
+  registerMemoryOwnershipServices,
+  isMemoryOwnershipComplete,
+  registerUnavailableMemoryOwnership,
+  UnavailableBotMemoryAdmission,
+  UnavailableMemoryOwnerResolver,
+} from './lib/di/register-memory-ownership';
+export { MemoryOwnerLiveness } from './lib/memory-owner-liveness';
+export type { MemoryOwnershipGate } from './lib/memory-owner-liveness';
+export { SqliteBotSessionProvenance } from './lib/sqlite-bot-session-provenance';
+export { MemoryOwnerResolver } from './lib/memory-owner-resolver';
+export { BotMemoryAccess } from './lib/bot-memory-access';
+export { BotMemoryAdmission } from './lib/bot-memory-admission';
+export { MemoryBotRetentionParticipant } from './lib/retention/memory-bot-retention.participant';
+export { UnavailableMemoryRetentionParticipant } from './lib/retention/unavailable-memory-retention.participant';
+export {
   MemoryWriterAdapter,
   sha256Hex,
   formatSeedPrefix,

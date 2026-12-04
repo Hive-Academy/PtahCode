@@ -9,7 +9,6 @@ import {
 } from '@angular/core';
 import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import {
-  QueuedFollowUpStore,
   TabManagerService,
   TabWorkspacePartitionService,
   SessionTurnActivityStore,
@@ -22,13 +21,12 @@ import { MessageDispatchService } from './chat-store/message-dispatch.service';
 import { ChatStore } from './chat.store';
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
 import { SessionHandoffSkillService } from './session-handoff-skill.service';
-import { buildHandoffCommand } from './session-handoff-prompts';
+import { buildHandoffAdvisory } from './session-handoff-prompts';
 
 /** One session that reached its limit with the setting on, and the tab to send to. */
 interface HandoffCandidate {
   readonly tabId: string;
   readonly sessionId: string;
-  readonly budget: SessionBudgetState;
 }
 
 /** A queued hand-off whose session is no longer at its limit. */
@@ -66,9 +64,7 @@ const LOG_CONTEXT = '[SessionAutoHandoff]';
  *   that must wait for a prompt fires once the prompt is answered.
  * - A candidate is claimed atomically in {@link SessionAutoHandoffService}
  *   before the send: once per session, app-wide.
- * - The send goes through the same queued path as the wrap-up button
- *   (`MessageDispatchService.sendOrQueueMessage` with an explicit tab id), so a
- *   running turn queues it and a pending permission is not denied.
+ * - The advisory waits in FollowUpQueueService for an idle session with no live work.
  * - A confirmed skill absence (`missing`) marks the session once. A transient
  *   probe or send failure does not: the claim is released and the next budget
  *   update retries, rate-limited by {@link RETRY_DELAYS_MS} and capped at
@@ -84,7 +80,6 @@ export class SessionAutoHandoffCoordinatorService {
   private readonly partition = inject(TabWorkspacePartitionService);
   private readonly turnActivity = inject(SessionTurnActivityStore);
   private readonly messageDispatch = inject(MessageDispatchService);
-  private readonly followUpStore = inject(QueuedFollowUpStore);
   /** Resolved on first use: the queue service has its own construction-time wiring. */
   private readonly injector = inject(Injector);
   private readonly autoHandoff = inject(SessionAutoHandoffService);
@@ -95,11 +90,7 @@ export class SessionAutoHandoffCoordinatorService {
   private readonly retryRevision = signal(0);
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly reconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Delivery alone does not prove a turn started; retain observations past polling. */
-  private readonly awaitingSettlement = new Map<string, {
-    tabId: string;
-    state: 'waiting' | 'streaming' | 'settled';
-  }>();
+  private readonly awaitingSettlement = new Map<string, { tabId: string; streamed: boolean }>();
   private readonly deferralTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Sessions with a probe or send in flight; guarded synchronously, so a re-run cannot double-fire. */
@@ -110,8 +101,6 @@ export class SessionAutoHandoffCoordinatorService {
   private readonly nextAttemptAt = new Map<string, number>();
   /** Failed attempts per session since the last qualifying change. */
   private readonly failedAttempts = new Map<string, number>();
-  /** Successful command submissions, retained when a stale pending claim is released. */
-  private readonly sentAttempts = new Map<string, number>();
   /** Sessions that exhausted {@link MAX_FAILED_ATTEMPTS}; left alone for this page's lifetime. */
   private readonly givenUp = new Set<string>();
   private readonly loggedSkips = new Set<string>();
@@ -129,22 +118,28 @@ export class SessionAutoHandoffCoordinatorService {
       this.retryRevision();
       const candidates = this.candidates();
       const stale = this.staleQueued();
+      for (const tab of this.budgetTabs()) {
+        const sessionId = tab.claudeSessionId;
+        if (!sessionId || this.autoHandoff.entry(sessionId)?.manualDeliveryTabId !== tab.id) continue;
+        this.autoHandoff.clearManualDelivery(sessionId);
+        this.awaitingSettlement.set(sessionId, { tabId: tab.id, streamed: false });
+        this.scheduleReconcile(tab.id, sessionId, 0);
+      }
       for (const [sessionId, delivery] of this.awaitingSettlement) {
-        const { tabId } = delivery;
-        const tab = this.budgetTabs().find((item) => item.id === tabId);
-        if (!tab || tab.claudeSessionId !== sessionId || this.autoHandoff.entry(sessionId)?.state !== 'delivered') {
+        const tab = this.budgetTabs().find((item) => item.id === delivery.tabId);
+        if (tab?.claudeSessionId !== sessionId || this.autoHandoff.entry(sessionId)?.state !== 'delivered') {
           this.awaitingSettlement.delete(sessionId);
         } else if (tab.status === 'streaming') {
-          delivery.state = 'streaming';
-        } else if (delivery.state === 'streaming') {
-          delivery.state = 'settled';
-          this.scheduleReconcile(tabId, sessionId, 0);
+          delivery.streamed = true;
+        } else if (delivery.streamed) {
+          this.awaitingSettlement.delete(sessionId);
+          this.scheduleReconcile(delivery.tabId, sessionId, 0);
         }
       }
       this.clearObsoleteTimers();
       if (candidates.length === 0 && stale.length === 0) return;
       untracked(() => {
-        for (const item of stale) void this.withdrawStale(item);
+        for (const item of stale) this.withdrawStale(item);
         for (const candidate of candidates) void this.fire(candidate);
       });
     });
@@ -223,14 +218,9 @@ export class SessionAutoHandoffCoordinatorService {
         this.logSkip(sessionId, 'pending permission', tab.id);
         continue;
       }
-      found.push({ tabId: tab.id, sessionId, budget });
+      found.push({ tabId: tab.id, sessionId });
     }
     return found;
-  }
-
-  private atLimit(tabId: string): boolean {
-    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
-    return tab?.sessionBudget?.stage === 'limit';
   }
 
   /** Tabs in both partitions; the tracked reads re-run the effect when either changes. */
@@ -246,9 +236,7 @@ export class SessionAutoHandoffCoordinatorService {
   }
 
   /**
-   * Hand-offs queued on the live estimate of a running turn (D25) whose stage
-   * is no longer `limit`: the turn's result cleared the estimate and the
-   * confirmed stage stayed below the limit. They must not run.
+   * Withdraw automatic advisories when the confirmed stage drops below the limit.
    */
   private staleQueued(): readonly StaleHandoff[] {
     const found: StaleHandoff[] = [];
@@ -258,21 +246,21 @@ export class SessionAutoHandoffCoordinatorService {
       if (tab.sessionBudget.stage === 'limit') continue;
       const entry = this.autoHandoff.entry(sessionId);
       if (entry?.state !== 'pending' || this.withdrawing.has(sessionId)) continue;
-      if (entry.queued && (entry.queued.tabId !== tab.id || !this.followUpStore.isPending(entry.queued.clientMessageId))) continue;
+      if (entry.queued && (entry.queued.tabId !== tab.id)) continue;
       found.push({ sessionId, queued: entry.queued });
     }
     return found;
   }
 
   /** Withdraw one stale queued hand-off; a later confirmed `limit` fires a new one. */
-  private async withdrawStale({ sessionId, queued }: StaleHandoff): Promise<void> {
+  private withdrawStale({ sessionId, queued }: StaleHandoff): void {
     this.withdrawing.add(sessionId);
     try {
       if (!queued) {
         this.autoHandoff.release(sessionId);
         return;
       }
-      const withdrawn = await this.injector.get(FollowUpQueueService).withdraw(queued, { restore: false });
+      const withdrawn = this.injector.get(FollowUpQueueService).withdrawBudgetAdvisory(queued);
       this.logger.info(
         LOG_CONTEXT,
         withdrawn
@@ -295,9 +283,7 @@ export class SessionAutoHandoffCoordinatorService {
   }
 
   /**
-   * Probe the skill, claim the session, and send `/session-handoff` to the
-   * captured tab through the queued send path. Runs untracked: the effect
-   * re-fires it from fresh state whenever something changes.
+   * Claim the session and queue an advisory for the captured tab.
    */
   private async fire(candidate: HandoffCandidate): Promise<void> {
     const { tabId, sessionId } = candidate;
@@ -347,15 +333,12 @@ export class SessionAutoHandoffCoordinatorService {
         this.logSkip(sessionId, 'already claimed', tabId);
         return;
       }
-      if ((this.sentAttempts.get(sessionId) ?? 0) >= MAX_FAILED_ATTEMPTS) {
-        this.autoHandoff.transition(sessionId, 'failed');
-        return;
-      }
       if (!(await this.checkBeforeSend(tabId, sessionId))) {
         this.scheduleReconcile(tabId, sessionId, 1);
         return;
       }
-      if (!this.stillQualifies(tabId, sessionId)) {
+      const qualified = this.stillQualifies(tabId, sessionId);
+      if (!qualified) {
         this.autoHandoff.release(sessionId);
         return;
       }
@@ -365,28 +348,31 @@ export class SessionAutoHandoffCoordinatorService {
         this.deferCompaction(candidate);
         return;
       }
-      const outcome = await this.messageDispatch.sendOrQueueMessage(
-        buildHandoffCommand(target.budget),
-        { tabId },
-      );
-      if (outcome?.success !== true) {
-        // The send path already showed its own failure notice.
-        this.autoHandoff.release(sessionId);
-        this.deferAttempt(sessionId, 'the hand-off send failed');
-        return;
-      }
-      // Queued (the turn runs): delivery is reported by the follow-up store.
-      const queued = outcome.queued ?? null;
-      this.autoHandoff.recordQueued(sessionId, queued);
-      this.sentAttempts.set(sessionId, (this.sentAttempts.get(sessionId) ?? 0) + 1);
-      if (!queued) {
-        // A send that already ran to its end streams nothing afterwards.
-        this.awaitingSettlement.set(sessionId, { tabId, state: outcome.settled === true ? 'settled' : 'waiting' });
-        this.autoHandoff.transition(sessionId, 'delivered');
-      }
-      this.scheduleReconcile(tabId, sessionId, 0);
-      this.logger.info(LOG_CONTEXT, 'automatic hand-off fired', { sessionId, tabId, delivery: queued ? 'queued' : 'sent' });
-      if (queued) this.watchQueued(sessionId, queued);
+      const queued = this.injector.get(FollowUpQueueService).enqueueBudgetAdvisory({
+        tabId,
+        sessionId,
+        content: buildHandoffAdvisory(qualified.budget),
+        automatic: true,
+        isBlocked: () => this.compacting(tabId) || this.messageDispatch.hasPendingPermissionForTab(tabId),
+        onSettled: (outcome) => {
+          if (outcome === 'delivered') {
+            this.awaitingSettlement.set(sessionId, { tabId, streamed: false });
+            this.autoHandoff.transition(sessionId, 'delivered');
+            this.logger.info(LOG_CONTEXT, 'budget hand-off advisory delivered', { sessionId, tabId });
+            this.scheduleReconcile(tabId, sessionId, 0);
+            return;
+          }
+          if (outcome === 'failed') {
+            // A failed RPC can arrive after the query accepted the prompt.
+            // Keep the explicit Retry action available without a second auto-send.
+            this.autoHandoff.transition(sessionId, 'failed');
+          } else {
+            this.autoHandoff.release(sessionId);
+          }
+        },
+      });
+      if (queued) this.autoHandoff.recordQueued(sessionId, queued);
+      else this.autoHandoff.release(sessionId);
     } catch (error: unknown) {
       this.autoHandoff.release(sessionId);
       this.deferAttempt(sessionId, 'the hand-off attempt threw');
@@ -398,33 +384,6 @@ export class SessionAutoHandoffCoordinatorService {
     } finally {
       this.inFlight.delete(sessionId);
     }
-  }
-
-  /**
-   * Follow the queued command to its outcome. Delivered: the hand-off ran.
-   * Withdrawn (Stop, tab closed) or failed: release the claim and retry later,
-   * unless the user cancelled it.
-   */
-  private watchQueued(sessionId: string, queued: QueuedFollowUpRef): void {
-    this.followUpStore.onSettled(queued.clientMessageId, (outcome) => {
-      if (outcome === 'delivered' || outcome === 'steered') {
-        this.awaitingSettlement.set(sessionId, { tabId: queued.tabId, state: 'waiting' });
-        this.autoHandoff.transition(sessionId, 'delivered');
-        this.scheduleReconcile(queued.tabId, sessionId, 0);
-        return;
-      }
-      if (this.autoHandoff.entry(sessionId)?.state === 'cancelled') return;
-      this.autoHandoff.release(sessionId);
-      // Withdrawn because the confirmed stage is below the limit (here, or by
-      // the queue at its send): not a failure. A later limit fires again.
-      if (outcome === 'withdrawn' && !this.atLimit(queued.tabId)) return;
-      this.deferAttempt(
-        sessionId,
-        outcome === 'failed'
-          ? 'the queued hand-off send failed'
-          : 'the queued hand-off was withdrawn before it ran',
-      );
-    });
   }
 
   /**
@@ -463,11 +422,6 @@ export class SessionAutoHandoffCoordinatorService {
       clearTimeout(timer);
       this.reconcileTimers.delete(sessionId);
     }
-    for (const [sessionId, { tabId }] of this.awaitingSettlement) {
-      if (!this.budgetTabs().some((tab) => tab.id === tabId && tab.claudeSessionId === sessionId)) {
-        this.awaitingSettlement.delete(sessionId);
-      }
-    }
   }
 
   private deferCompaction(candidate: HandoffCandidate): void {
@@ -496,7 +450,7 @@ export class SessionAutoHandoffCoordinatorService {
     }
     const status = result.success && result.data ? result.data : { state: 'unavailable' as const };
     if (status.state === 'recorded' || status.state === 'closePending') {
-      this.autoHandoff.transition(sessionId, 'recorded');
+      this.autoHandoff.transition(sessionId, 'recorded', false, status);
       return false;
     }
     if (status.state === 'closeCompleted') {
@@ -533,8 +487,8 @@ export class SessionAutoHandoffCoordinatorService {
       if (!current || current.state === 'cancelled' || current.state === 'completed' || current.state === 'failed' || currentTab?.claudeSessionId !== sessionId) return;
       const status = result.success && result.data ? result.data : { state: 'unavailable' as const };
       if (status.state === 'recorded' || status.state === 'closePending') {
-        this.autoHandoff.transition(sessionId, 'recorded');
-        if (step < 12) this.scheduleReconcile(tabId, sessionId, step + 1);
+        this.autoHandoff.transition(sessionId, 'recorded', false, status);
+        if (step < 12 || status.state === 'closePending') this.scheduleReconcile(tabId, sessionId, step + 1);
         return;
       }
       if (status.state === 'closeCompleted') {
@@ -547,17 +501,6 @@ export class SessionAutoHandoffCoordinatorService {
         this.autoHandoff.release(sessionId);
         this.retryRevision.update((value) => value + 1);
         return;
-      } else if (status.state === 'absent' && current.state === 'delivered' &&
-        this.awaitingSettlement.get(sessionId)?.state === 'settled' && currentTab.status !== 'streaming') {
-        if ((this.sentAttempts.get(sessionId) ?? current.attempts) >= MAX_FAILED_ATTEMPTS) {
-          this.autoHandoff.transition(sessionId, 'failed');
-          return;
-        }
-        if (!this.compacting(tabId) && this.stillQualifies(tabId, sessionId)) {
-          this.autoHandoff.releaseForResend(sessionId);
-          this.retryRevision.update((value) => value + 1);
-          return;
-        }
       }
     } catch (error: unknown) {
       this.logger.warn(LOG_CONTEXT, 'handoff status lookup failed', { tabId, sessionId, error });
@@ -566,7 +509,9 @@ export class SessionAutoHandoffCoordinatorService {
         this.autoHandoff.transition(sessionId, current.state, true);
       }
     }
-    if (step < 12) this.scheduleReconcile(tabId, sessionId, step + 1);
+    if (step < 12 || this.autoHandoff.entry(sessionId)?.retirementDeferred) {
+      this.scheduleReconcile(tabId, sessionId, step + 1);
+    }
   }
 
   /**

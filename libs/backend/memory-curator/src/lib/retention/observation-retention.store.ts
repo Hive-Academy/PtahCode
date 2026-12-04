@@ -48,12 +48,16 @@ const NEXT_SESSION_SQL = `SELECT session_id FROM observation_queue INDEXED BY id
 
 const PROCESSED_IDS_FOR_SESSION_SQL = `SELECT id FROM observation_queue INDEXED BY idx_obs_queue_session
  WHERE session_id = @sid AND processed_at IS NOT NULL AND processed_at < @cutoff
+   AND owner_bot_id IS NULL
  LIMIT @remaining`;
 
-// Re-checks `processed_at IS NOT NULL`, so the never-delete-an-unprocessed-row
-// invariant is local to the statement rather than to the id query before it.
+// Re-checks `processed_at IS NOT NULL` and `owner_bot_id IS NULL`, so the
+// never-delete-an-unprocessed-row invariant and the bot-owned-rows-are-not-
+// retention's invariant (bots phase 2a) are local to the statement rather
+// than to the id query before it. Owned rows belong to their bot's lifecycle.
 const DELETE_IDS_SQL = `DELETE FROM observation_queue
- WHERE id IN (SELECT value FROM json_each(@ids)) AND processed_at IS NOT NULL`;
+ WHERE id IN (SELECT value FROM json_each(@ids)) AND processed_at IS NOT NULL
+   AND owner_bot_id IS NULL`;
 
 const PRUNE_LEDGER_BY_AGE_SQL = `DELETE FROM observation_quarantine WHERE last_quarantined_at < @olderThan`;
 
@@ -61,9 +65,15 @@ const PRUNE_LEDGER_BY_COUNT_SQL = `DELETE FROM observation_quarantine
  WHERE id NOT IN (SELECT id FROM observation_quarantine
                    ORDER BY last_quarantined_at DESC, id DESC LIMIT @maxRows)`;
 
+// The pending, byte and stuck probes feed the ordinary `memory:diagnostics`
+// payload and the retention run's stuck count. Both cover ordinary rows only:
+// bot-owned rows are outside retention (see DELETE_IDS_SQL) and their volume,
+// age and size are private to their bot (bots phase 2a). The fixed
+// `owner_bot_id IS NULL` filter reads the row, so the drain index seek is no
+// longer covering; the seek itself is unchanged.
 const PENDING_SUMMARY_SQL = `SELECT COUNT(*) AS n, MIN(captured_at) AS oldest
  FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL`;
+ WHERE processed_at IS NULL AND owner_bot_id IS NULL`;
 
 /**
  * Payload columns are absent from `idx_obs_queue_drain`, so every matching row
@@ -77,11 +87,11 @@ const PENDING_BYTES_SQL = `SELECT COALESCE(SUM(
  + COALESCE(octet_length(assistant_message),0) + COALESCE(octet_length(user_prompt),0)
  + COALESCE(octet_length(file_path),0)), 0) AS bytes
  FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL`;
+ WHERE processed_at IS NULL AND owner_bot_id IS NULL`;
 
 const STUCK_ELIGIBLE_COUNT_SQL = `SELECT COUNT(*) AS n
  FROM observation_queue INDEXED BY idx_obs_queue_drain
- WHERE processed_at IS NULL AND captured_at < @cutoff`;
+ WHERE processed_at IS NULL AND captured_at < @cutoff AND owner_bot_id IS NULL`;
 
 const LEDGER_COUNT_SQL = `SELECT COUNT(*) AS n FROM observation_quarantine`;
 

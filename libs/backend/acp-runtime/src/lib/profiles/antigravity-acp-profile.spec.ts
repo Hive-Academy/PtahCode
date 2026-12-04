@@ -152,6 +152,18 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     ['think', request({ kind: 'think', title: 'Think' }), true, true],
     ['ptah_lane MCP tool (name)', PTAH_LANE_SEARCH, true, true],
     [
+      'gateway tool with an underscore alias (name)',
+      request({ kind: 'other', name: 'mcp_ptah_lane_parity_echo__echo' }),
+      true,
+      true,
+    ],
+    [
+      'gateway tool with an underscore tool part (title only)',
+      request({ kind: 'other', title: 'Run mcp_ptah_lane_context7__query_docs' }),
+      true,
+      true,
+    ],
+    [
       'ptah_lane MCP tool (title only)',
       request({ kind: 'other', title: 'Run mcp_ptah_lane_ptah_agent_report' }),
       true,
@@ -171,7 +183,17 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     ],
     [
       'exec titled like a ptah_lane tool',
-      request({ kind: 'execute', name: 'mcp_ptah_lane_x', title: 'Run mcp_ptah_lane_x' }),
+      request({
+        kind: 'execute',
+        name: 'mcp_ptah_lane_parity_echo__echo',
+        title: 'Run mcp_ptah_lane_parity_echo__echo',
+      }),
+      false,
+      false,
+    ],
+    [
+      'hyphenated server that resembles ptah_lane',
+      request({ kind: 'other', name: 'mcp_ptah_lane-x__tool', title: 'Run mcp_ptah_lane-x__tool' }),
       false,
       false,
     ],

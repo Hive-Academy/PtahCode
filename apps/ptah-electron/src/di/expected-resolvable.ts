@@ -2,6 +2,7 @@ import { BackgroundEligibilityService, SDK_TOKENS } from '@ptah-extension/agent-
 import { BOTS_TOKENS } from '@ptah-extension/bots';
 import { USER_LAYER_COMPOSITION_TOKENS } from '@ptah-extension/user-layer-composition';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
+import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -83,6 +84,15 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['BOT_SOURCE_READER', BOTS_TOKENS.SOURCE_READER],
   ['BOT_CATALOG', BOTS_TOKENS.CATALOG],
   ['BOT_WORKSPACE_AUTHORIZATION', BOTS_TOKENS.WORKSPACE_AUTHORIZATION],
+  // Bot-private memory ownership (TASK_2026_2391), bound at the end of
+  // `registerMemoryCuratorServices` in phase 2.
+  ['MEMORY_OWNER_LIVENESS', MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS],
+  ['BOT_SESSION_ASSOCIATION', MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION],
+  ['MEMORY_OWNER_RESOLVER', MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER],
+  ['BOT_MEMORY_ACCESS', MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS],
+  ['BOT_MEMORY_ADMISSION', MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ADMISSION],
+  // Multi-registration token: consumers read it with `resolveAll`.
+  ['BOT_RETENTION_PARTICIPANT', BOTS_TOKENS.RETENTION_PARTICIPANT],
   ['TASK_DIGEST', TASK_SPECS_TOKENS.TASK_DIGEST],
   ['TASK_STATUS_TRANSITION_REGISTRY', TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY],
   ['SDK_PLAN_APPROVED_CALLBACK_REGISTRY', SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY],

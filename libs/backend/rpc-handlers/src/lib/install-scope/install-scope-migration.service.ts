@@ -1,17 +1,13 @@
 /**
  * The one-time install-scope migration (TASK_2026_853 D-6, Requirement 5).
  *
- * Before this task every skills.sh install landed in the user-global
- * `~/.ptah/plugins/ptah-skillssh-*` and every MCP install was recorded
- * user-globally, so both reached every workspace. Workspace scope is now the
- * default; this service moves an existing machine onto it, once:
+ * Migrates legacy global skills.sh installs as workspace scope becomes the
+ * default:
  *
- *   1. Retire. Every global `ptah-skillssh-*` root id goes into the retired
- *      registry (`~/.ptah/plugins/.ptah-skillssh-retired.json`, D-2). v1 MCP
- *      servers are already retired by the intent store's read mapping (D-1);
- *      they become ledger items here. Bundled plugins, `external/`,
- *      `ptah-harness-*` roots and the claude.ai-synced skills under
- *      `~/.claude/skills/synced` are never listed, so never touched (AC7).
+ *   1. Retire. Legacy global `ptah-skillssh-*` root ids go into the retired
+ *      registry (`~/.ptah/plugins/.ptah-skillssh-retired.json`, D-2). Bundled
+ *      plugins, `external/`, `ptah-harness-*` roots and the claude.ai-synced
+ *      skills under `~/.claude/skills/synced` are outside this discovery (AC7).
  *   2. Global deletes with proof. A retired root is deleted only when
  *      `verifyOwnedRoot` says `owned` (v2 metadata, owner marker, every file
  *      hashed, nothing unlisted, no link). Every other root — every v1 root
@@ -53,9 +49,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   HARNESS_SYNC_TOKENS,
-  McpIntentStore,
   atomicWriteWithRetry,
-  defaultMcpIntentPath,
   resolveHarnessWorkspaceRoot,
   type HarnessReconcileOptions,
 } from '@ptah-extension/harness-sync';
@@ -69,7 +63,6 @@ import {
   SKILLS_SH_RETIRED_FILE,
   USER_LAYER_AGENTS_DIR_NAME,
   harnessPathIdentity,
-  mcpRetiredItemId,
   isRetiredSkillsShRoot,
   parseSkillsShRetiredRegistry,
   skillsShRetiredItemId,
@@ -110,7 +103,7 @@ export type InstallScopeItemOutcome = (typeof ITEM_OUTCOMES)[number];
 const LedgerItemSchema = z.object({
   kind: z.enum(['skills-sh', 'mcp']),
   retired: z.boolean(),
-  /** ISO-8601; the retired registry's / intent store's own `retiredAt`. */
+  /** ISO-8601 timestamp for the item's retirement. */
   retiredAt: z.string().optional(),
   /** The global source root left on disk because it is not proven owned. */
   onDisk: z.string().optional(),
@@ -159,7 +152,7 @@ export type InstallScopeLedger = z.infer<typeof LedgerSchema>;
 
 /** The four numbers the notice shows (design spec §3). */
 export interface InstallScopeMigrationCounts {
-  /** Ledger items retired (skills.sh roots and v1 MCP servers). */
+  /** Items marked retired in the ledger. */
   retired: number;
   /** Union of every item's `removedPaths`. */
   removed: number;
@@ -289,11 +282,6 @@ export interface InstallScopeCloneReaper {
   ): Promise<ReapResult>;
 }
 
-/** The slice of `McpIntentStore` the retire step uses. */
-export interface InstallScopeRetiredMcpSource {
-  listRetired(): ReadonlyArray<{ serverKey: string; retiredAt: string }>;
-}
-
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
@@ -304,7 +292,6 @@ export class InstallScopeMigrationService {
   /** Skill store home: `~/.ptah`, or `~/.ptah-dev` in dev Electron. */
   private readonly storeDir: string;
   private readonly reaper: InstallScopeCloneReaper;
-  private readonly mcpIntents: InstallScopeRetiredMcpSource;
 
   /**
    * Every ledger read-modify-write (a run, a dismissal) runs one at a time in
@@ -333,14 +320,11 @@ export class InstallScopeMigrationService {
      */
     homeDir: string | null = null,
     reaper: InstallScopeCloneReaper | null = null,
-    mcpIntents: InstallScopeRetiredMcpSource | null = null,
   ) {
     this.homeDir = homeDir ?? os.homedir();
     this.storeDir =
       homeDir === null ? resolvePtahHomeDir() : path.join(homeDir, '.ptah');
     this.reaper = reaper ?? createCloneReaper(logger);
-    this.mcpIntents =
-      mcpIntents ?? createMcpIntentSource(defaultMcpIntentPath(this.homeDir));
   }
 
   /** `~/.ptah/migrations/install-scope.json`. */
@@ -540,16 +524,11 @@ export class InstallScopeMigrationService {
   // ------------------------------------------------------- step 1: retire
 
   /**
-   * Fix the item set: every global skills.sh root and every retired MCP
-   * server. The registry is written BEFORE the ledger names an item retired,
-   * so a crash in between re-runs this step (both writes are merges).
-   *
-   * Every read that can throw (the MCP intent store, the plugin listing) runs
-   * BEFORE the registry write: a corrupt intent file stops the run with no
-   * skills.sh root retired and no ledger, so nothing changed (decision #85).
+   * Discover legacy global skills.sh roots. The registry is written before
+   * the ledger names a root retired, so a crash in between re-runs this step
+   * and merges the entries.
    */
   private async retire(ledger: InstallScopeLedger): Promise<void> {
-    const retiredMcp = this.mcpIntents.listRetired();
     const rootIds = await this.listGlobalSkillsShRoots();
     const registry = await this.writeRetiredRegistry(rootIds);
 
@@ -560,18 +539,6 @@ export class InstallScopeMigrationService {
         kind: 'skills-sh',
         retired: true,
         retiredAt: registry.roots[rootId]?.retiredAt,
-        removedPaths: {},
-        keptPaths: {},
-        failedPaths: {},
-      };
-    }
-    for (const server of retiredMcp) {
-      const itemId = mcpRetiredItemId(server.serverKey);
-      if (own(ledger.items, itemId)) continue;
-      ledger.items[itemId] = {
-        kind: 'mcp',
-        retired: true,
-        retiredAt: server.retiredAt,
         removedPaths: {},
         keptPaths: {},
         failedPaths: {},
@@ -678,8 +645,7 @@ export class InstallScopeMigrationService {
     }
     const registry = parseRegistry(raw);
     if (registry === null) {
-      // With no skills.sh item the registry decides nothing, so a malformed
-      // file must not hold an MCP-only run.
+      // A run with no skills.sh ledger items can proceed without the registry.
       if (sortedItems(ledger, 'skills-sh').length === 0) {
         return { version: 1, roots: {} };
       }
@@ -1276,12 +1242,6 @@ export class InstallScopeMigrationService {
 
 function createCloneReaper(logger: Logger): InstallScopeCloneReaper {
   return new UserLayerOrphanReaper(logger, new UserLayerFsOps(logger));
-}
-
-function createMcpIntentSource(
-  intentPath: string,
-): InstallScopeRetiredMcpSource {
-  return new McpIntentStore(intentPath);
 }
 
 function parseLedger(raw: string): InstallScopeLedger | null {

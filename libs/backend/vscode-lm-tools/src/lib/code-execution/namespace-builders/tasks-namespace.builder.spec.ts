@@ -1344,35 +1344,87 @@ describe('ptah_task_create deadlines', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  it('returns the generated request ID and readiness phase when index startup stalls', async () => {
+  it('creates the task when index startup never resolves (a cold index is not a readiness failure)', async () => {
     const { tasks, writer, index } = build();
     index.ensureStarted.mockImplementation(() => new Promise(() => undefined));
     const pending = tasks.create({ title: 'Cold index', type: 'FEATURE' });
-    await jest.runAllTimersAsync();
-    await expect(pending).resolves.toMatchObject({
-      ok: false,
-      code: 'TASK_CREATE_TIMEOUT',
-      phase: 'readiness',
-      outcome: 'no-claim',
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({
+      ok: true,
+      task: { id: 'TASK_2026_400' },
       requestId: expect.stringMatching(/^req_/),
     });
-    expect(writer.create).not.toHaveBeenCalled();
+    expect(index.ensureStarted).toHaveBeenCalledWith(ROOT);
+    expect(writer.create).toHaveBeenCalledTimes(1);
   });
 
-  it('reports an unknown outcome when readiness stalls for a supplied request ID', async () => {
+  it('creates the task when index startup rejects, keeping a supplied request ID', async () => {
     const { tasks, writer, index } = build();
     const requestId = 'create-retry';
-    index.ensureStarted.mockImplementation(() => new Promise(() => undefined));
-    const pending = tasks.create({ title: 'Cold index retry', type: 'FEATURE', requestId });
-    await jest.runAllTimersAsync();
-    await expect(pending).resolves.toMatchObject({
-      ok: false,
-      code: 'TASK_CREATE_TIMEOUT',
-      phase: 'readiness',
-      outcome: 'unknown',
-      requestId,
+    index.ensureStarted.mockRejectedValue(new Error('index offline'));
+    await expect(
+      tasks.create({ title: 'Failed index', type: 'FEATURE', requestId }),
+    ).resolves.toMatchObject({ ok: true, requestId });
+    expect(writer.create).toHaveBeenCalledWith(
+      ROOT,
+      { title: 'Failed index', type: 'FEATURE' },
+      expect.objectContaining({ requestId }),
+    );
+  });
+
+  it('logs per-step durations and the index start outcome at readiness end', async () => {
+    const info = jest.fn();
+    const writer = {
+      create: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
+      updateMetadata: jest.fn(),
+    };
+    const index = {
+      ensureStarted: jest.fn(() => new Promise<void>(() => undefined)),
+      list: jest.fn(),
+      getDetail: jest.fn(),
+    };
+    const tasks = buildTasksNamespace({
+      getWriter: () => writer as unknown as TaskSpecWriterLike,
+      getIndex: () => index as unknown as TaskSpecIndexLike,
+      getWorkspaceRoot: () => ROOT,
+      logger: { info, warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as never,
     });
-    expect(writer.create).not.toHaveBeenCalled();
+    const pending = tasks.create({ title: 'Traced', type: 'FEATURE', requestId: 'trace-1' });
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({ ok: true });
+    const end = info.mock.calls.find(
+      ([message, meta]) => message === '[tasks] task create phase' && meta?.event === 'end',
+    );
+    expect(end?.[1]).toMatchObject({
+      requestId: 'trace-1',
+      outcome: 'ok',
+      indexStart: 'pending',
+    });
+  });
+
+  it('returns pending index visibility and retry guidance alongside the created id', async () => {
+    const { tasks, writer } = build();
+    writer.create.mockResolvedValueOnce({
+      success: true,
+      task: summary({ id: 'TASK_2026_400' }),
+      requestId: 'pending-index',
+      indexPending: true,
+    });
+
+    await expect(tasks.create({
+      title: 'Pending index',
+      type: 'FEATURE',
+      requestId: 'pending-index',
+    })).resolves.toMatchObject({
+      ok: true,
+      task: { id: 'TASK_2026_400' },
+      requestId: 'pending-index',
+      indexPending: true,
+      note: expect.stringContaining(
+        'The task may take a moment to appear in ptah_task_list. Reuse the returned task id or retry with the same requestId.',
+      ),
+    });
+    await expect(tasks.list({})).resolves.toMatchObject({ ok: true, tasks: [] });
   });
 
   it('preserves the supplied request ID and writer timeout details', async () => {

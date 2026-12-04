@@ -1,9 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import type { ReviewRun } from '@ptah-extension/review-contracts';
 import {
-  PtahDescriptionItemComponent, PtahDescriptionListComponent, PtahDisclosureComponent,
+  PtahBadgeDirective, PtahDescriptionItemComponent, PtahDescriptionListComponent, PtahDisclosureComponent,
   PtahRelativeTimeComponent, PtahRingComponent, PtahStatComponent, PtahTimerComponent,
 } from '@ptah-extension/ui';
+import { CircleCheck, Info, LucideAngularModule } from 'lucide-angular';
 import { costDisplay, tokensDisplay, USAGE_UNKNOWN, type UsageFigure } from '../review-usage-format';
 import { attemptDuration, lensCount, lensOutcomeCounts } from './review-run-metrics';
 import { ReviewRunChartsComponent } from './review-run-charts.component';
@@ -22,7 +23,7 @@ function tileFigure(figure: UsageFigure, running: boolean, unit?: string) {
 @Component({
   selector: 'ptah-review-run-summary',
   standalone: true,
-  imports: [PtahDescriptionItemComponent, PtahDescriptionListComponent, PtahDisclosureComponent,
+  imports: [LucideAngularModule, PtahBadgeDirective, PtahDescriptionItemComponent, PtahDescriptionListComponent, PtahDisclosureComponent,
     PtahRelativeTimeComponent, PtahRingComponent, PtahStatComponent, PtahTimerComponent, ReviewRunChartsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -82,7 +83,10 @@ function tileFigure(figure: UsageFigure, running: boolean, unit?: string) {
         @if (run().coverage.length; as count) {
           <ptah-disclosure [label]="'Coverage notes (' + count + ')'" size="sm" [open]="count <= 4">
             <ul class="flex flex-wrap gap-x-3 gap-y-1" data-testid="review-detail-coverage-notes">
-              @for (note of run().coverage; track $index) { <li class="break-all font-mono text-xs text-base-content-muted">{{ note }}</li> }
+              @for (note of run().coverage; track $index) {
+                <!-- The shared badge is one fixed-height nowrap line; a coverage note must wrap whole instead of ending in an ellipsis. -->
+                <li class="min-w-0"><span ptahBadge appearance="soft" size="sm" class="!h-auto max-w-full !whitespace-normal py-0.5"><lucide-angular [img]="noteIcon(note)" class="size-3.5 shrink-0" aria-hidden="true" /><span class="ptah-badge-text !overflow-visible !whitespace-normal break-all font-mono">{{ note }}</span></span></li>
+              }
             </ul>
           </ptah-disclosure>
         }
@@ -93,6 +97,7 @@ function tileFigure(figure: UsageFigure, running: boolean, unit?: string) {
 export class ReviewRunSummaryComponent {
   public readonly run = input.required<ReviewRun>();
   public readonly loading = input(false);
+  protected noteIcon(note: string) { return /-complete$|:available$/.test(note) ? CircleCheck : Info; }
   protected readonly running = computed(() => this.run().status === 'running');
   protected readonly count = computed(() => lensCount(this.run()));
   protected readonly durationKnown = computed(() => attemptDuration(this.run(), Date.now()).kind !== 'unknown');

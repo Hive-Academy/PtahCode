@@ -2,7 +2,10 @@ import type { MemoryGraphResult } from '@ptah-extension/shared';
 import type { ResolvedMemoryGraphParams } from './memory-graph';
 import type { MemorySearchResponse } from './memory.types';
 import type { CodeSymbolHitPage } from '@ptah-extension/memory-contracts';
-import type { MemoryListPage } from '@ptah-extension/memory-contracts';
+import type {
+  MemoryListPage,
+  MemoryPartition,
+} from '@ptah-extension/memory-contracts';
 import type { MemoryChunk } from './memory.types';
 import type {
   CodeSymbolSearchParams,
@@ -30,16 +33,22 @@ export interface ISearchWorkerFactory {
   databaseConfig(): SearchWorkerDatabaseConfig;
 }
 
+/**
+ * Memory reads take an optional trailing `partition`. Absent keeps the legacy
+ * root semantics; present asks the worker to filter by that owner/root partition.
+ */
 export interface ISqliteSearchWorker {
   graphMemories(
     params: ResolvedMemoryGraphParams,
     deadlineMs?: number,
+    partition?: MemoryPartition,
   ): Promise<MemoryGraphResult | null>;
   searchMemory(
     query: string,
     topK: number,
     workspaceRoot?: string | null,
     deadlineMs?: number,
+    partition?: MemoryPartition,
   ): Promise<MemorySearchResponse>;
   searchSymbols(
     query: string,
@@ -50,6 +59,13 @@ export interface ISqliteSearchWorker {
     params: CodeSymbolSearchParams,
     deadlineMs?: number,
   ): Promise<CodeSymbolSearchResult>;
-  listMemories(workspaceRoot: string, limit: number): Promise<MemoryListPage>;
-  getChunks(memoryId: string): Promise<readonly MemoryChunk[]>;
+  listMemories(
+    workspaceRoot: string,
+    limit: number,
+    partition?: MemoryPartition,
+  ): Promise<MemoryListPage>;
+  getChunks(
+    memoryId: string,
+    partition?: MemoryPartition,
+  ): Promise<readonly MemoryChunk[]>;
 }

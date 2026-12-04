@@ -1,6 +1,5 @@
 import type {
   AgentActionNotice,
-  AgentActionReason,
   LaneCompletionSignal,
   LaneDeliverableCheck,
 } from '@ptah-extension/shared';
@@ -35,12 +34,12 @@ function deliverableLine(check: LaneDeliverableCheck): string {
 
 /**
  * Who stopped the lane and why, for a lane the host stopped. Decodes historical
- * stop reasons only: new code never stamps a budget or repeat-call stop.
+ * budget stop reasons and repeat-call stops.
  */
 function hostStopLine(signal: LaneCompletionSignal): string | undefined {
   if (!signal.stopReason) return undefined;
   if (isAgentBudgetStop(signal))
-    return `Stopped by Ptah (agent budget), not by the caller: ${signal.stopReason}; limit: ${signal.budgetLimit ?? 'configured limit'}.${signal.stopReason === 'budget' ? ' Budget warning: finish current work, report progress, and prepare a short handoff before a fresh lane.' : ''}`;
+    return `Stopped by Ptah (agent budget), not by the caller: ${signal.stopReason}; limit: ${signal.budgetLimit ?? 'configured limit'}.`;
   const calls =
     signal.toolCalls !== undefined ? ` (${signal.toolCalls} tool calls)` : '';
   const why =
@@ -49,11 +48,6 @@ function hostStopLine(signal: LaneCompletionSignal): string | undefined {
       : 'repeated the same call';
   return `Stopped by Ptah: ${why}${calls}. The caller did not stop it.`;
 }
-
-/** Reasons whose pause outlives the lane: the lifetime ledger stays over its limit. */
-const LEDGER_PAUSE_REASONS: ReadonlySet<AgentActionReason> = new Set<AgentActionReason>([
-  'weighted-budget', 'raw-budget', 'context-budget', 'duration', 'telemetry-unavailable',
-]);
 
 /**
  * The lane's last Ptah notice, in the past tense: the lane has already returned, so it is
@@ -65,10 +59,7 @@ function actionNoticeLine(notice: AgentActionNotice, agentId: string): string {
   if (notice.action === 'asked-handoff')
     return `Ptah notice: ${actor} asked ${agentId} for a handoff because ${because}. The lane has since returned; check that its report covers the remaining work.`;
   if (notice.action === 'paused') {
-    const next = LEDGER_PAUSE_REASONS.has(notice.reason)
-      ? 'A resume of this CLI session starts a fresh lane instead.'
-      : 'Review its report before you resume it.';
-    return `Ptah notice: ${actor} paused new work for ${agentId} because ${because}. The lane has since returned. ${next}`;
+    return `Ptah notice: ${actor} paused new work for ${agentId} because ${because}. The lane has since returned. Review its report before you resume it.`;
   }
   return `Ptah notice: ${actor} ended ${agentId} because ${because}.`;
 }
@@ -79,7 +70,7 @@ function isAgentBudgetStop(signal: LaneCompletionSignal): boolean {
 
 function nextAction(signal: LaneCompletionSignal): string {
   if (isAgentBudgetStop(signal))
-    return 'Next: resume is refused for this CLI session. Read the progress pointer and deliverables, then start a fresh lane with the remaining work.';
+    return 'Next: read the progress pointer and deliverables, then resume with the remaining work when a CLI Session ID is present.';
   switch (signal.verdict) {
     case 'delivered':
       if (signal.stopReason) {
@@ -152,9 +143,7 @@ export function buildLaneCompletionEnvelope(
     `Reports sent by this lane before it ended: ${signal.reportsDelivered}.`,
   );
   if (signal.cliSessionId)
-    lines.push(isAgentBudgetStop(signal)
-      ? `CLI Session ID: ${signal.cliSessionId} — resume is refused after this budget stop.`
-      : `CLI Session ID: ${signal.cliSessionId} — pass it as resume_session_id to continue this lane instead of respawning it.`);
+    lines.push(`CLI Session ID: ${signal.cliSessionId} — pass it as resume_session_id to continue this lane instead of respawning it.`);
   if (isAgentBudgetStop(signal))
     lines.push(`Progress pointer: ${(signal.progressPointer ?? `CLI Session ID ${signal.cliSessionId ?? 'unavailable'}; inspect lane ${signal.agentId} output`).slice(0, 240)}`);
   // The latest action notice is context only: the lane's own ending is its cause.

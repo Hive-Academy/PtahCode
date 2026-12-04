@@ -750,7 +750,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.cliInstallation = await this.cliDetector.findExecutable();
 
       if (this.cliInstallation) {
-        this.runtimeState.setCliJsPath(this.cliInstallation.cliJsPath ?? null);
+        this.runtimeState.setCliJsPath(
+          this.cliInstallation.cliJsPath ?? null,
+          this.cliInstallation.version,
+        );
         this.logger.info('[SdkAgentAdapter] Claude CLI found', {
           path: this.cliInstallation.path,
           source: this.cliInstallation.source,
@@ -2265,6 +2268,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
           (providerProfile?.cliJsPath ?? this.runtimeState.getCliJsPath()) ||
           undefined,
         authEnvOverride: providerProfile?.authEnv,
+        ...(config.readQueryReplacementBlocker
+          ? { readQueryReplacementBlocker: config.readQueryReplacementBlocker }
+          : {}),
         beforeRelaunch: async () => {
           prepared.run = await this.prepareStatsForRun(
             sessionId,

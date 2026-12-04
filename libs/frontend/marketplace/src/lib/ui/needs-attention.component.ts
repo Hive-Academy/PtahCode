@@ -32,7 +32,6 @@ import {
  * - `server`: that server's detail under the installed list
  *   (`/marketplace/servers/<serverRef>`).
  * - `servers`: the installed list.
- * - `smithery`: the Smithery source page.
  * - `harness`: Skills & Plugins, the page that carries the harness health
  *   badge and its repair flow (`skills-section.component.ts:69`); there is no
  *   harness route of its own.
@@ -43,8 +42,6 @@ export function needsAttentionLink(target: NeedsAttentionTarget): string[] {
       return [...marketplaceRouteLink({ page: 'servers' }), target.ref];
     case 'servers':
       return marketplaceRouteLink({ page: 'servers' });
-    case 'smithery':
-      return marketplaceRouteLink({ page: 'servers', source: 'smithery' });
     case 'harness':
       return marketplaceRouteLink({ page: 'skills' });
   }

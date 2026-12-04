@@ -11,10 +11,11 @@
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import * as vscode from 'vscode';
 import {
+  formatPermissionHostClosure,
   MESSAGE_TYPES,
   type ISdkPermissionHandler,
-  type PermissionResponse,
 } from '@ptah-extension/shared';
+import { PermissionClosureRequestSchema, PermissionResponseSchema } from '@ptah-extension/shared/schemas';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '../di/tokens';
 import type { Logger } from '../logging';
@@ -228,7 +229,8 @@ export class WebviewMessageHandlerService {
           return;
 
         case MESSAGE_TYPES.SDK_PERMISSION_RESPONSE:
-          await this.handleSdkPermissionResponse(webviewId, message);
+        case MESSAGE_TYPES.SDK_PERMISSION_CLOSE:
+          await this.handleSdkPermissionResponse(webviewId, webview, message);
           return;
 
         case MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE:
@@ -441,28 +443,45 @@ export class WebviewMessageHandlerService {
    * - Message type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE ('chat:permission-response')
    * - Handler: SdkPermissionHandler.handleResponse()
    *
-   * NOTE: This handler ONLY processes SDK permissions.
-   * MCP permissions use a separate message type and handler.
+   * Older MCP cards also use the SDK message type.
    */
   private async handleSdkPermissionResponse(
     webviewId: string,
+    webview: vscode.Webview,
     message: WebviewMessage,
   ): Promise<void> {
     try {
-      const payload = (message.payload || message.response) as
-        | {
-            id?: string;
-            decision?: PermissionResponse['decision'];
-            modifiedInput?: Readonly<Record<string, unknown>>;
-            reason?: string;
-          }
-        | undefined;
-      const requestId = String(payload?.id ?? '');
+      const closing = message.type === MESSAGE_TYPES.SDK_PERMISSION_CLOSE;
+      const payload = message.payload ?? message.response;
+      const closure = closing
+        ? PermissionClosureRequestSchema.safeParse(message.payload)
+        : undefined;
+      if (closure && !closure.success) return;
+
+      const answer = PermissionResponseSchema.safeParse(payload);
+      if (!closure && !answer.success) {
+        this.logger.warn(`[${webviewId}] Dropped invalid SDK permission response`, {
+          requestId: typeof payload?.['id'] === 'string' ? payload['id'] : undefined,
+        });
+        return;
+      }
+      const origin = closure && (closure.data.kind === 'expired' ? 'host-timeout' : 'host-delivery-failed');
+      const response = closure && origin
+        ? { id: closure.data.id, decision: 'deny' as const, reason: formatPermissionHostClosure(origin), origin }
+        : answer.data;
+      if (!response) return;
+      const requestId = response.id;
 
       // Older webview cards send the SDK message type for MCP approvals.
       // Consume a matching MCP request before handing the ID to the SDK handler.
-      if (payload && this.permissionPromptService?.resolveRequest(payload)) {
+      if (this.permissionPromptService?.resolveRequest(response)) {
         this.logger.info(`[${webviewId}] MCP Permission response processed`, { requestId });
+        if (origin) {
+          await webview.postMessage({
+            type: MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
+            payload: { id: requestId },
+          });
+        }
         return;
       }
 
@@ -471,16 +490,14 @@ export class WebviewMessageHandlerService {
           this.runtimeContainer.resolve<ISdkPermissionHandler>(
             SDK_PERMISSION_HANDLER_TOKEN,
           );
-        const decision = payload?.decision ?? 'deny';
-        permissionHandler.handleResponse(requestId, {
-          id: requestId,
-          decision,
-          modifiedInput: payload?.modifiedInput,
-          reason: payload?.reason,
-        });
+        if (origin) {
+          permissionHandler.cancelRequest?.(requestId, origin);
+        } else if (!permissionHandler.handleResponse(requestId, response)) {
+          return;
+        }
         this.logger.info(`[${webviewId}] SDK Permission response processed`, {
           requestId,
-          decision,
+          ...(origin ? { origin } : { decision: response.decision }),
         });
       } else {
         this.logger.warn(`[${webviewId}] SdkPermissionHandler not registered`, {

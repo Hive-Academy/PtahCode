@@ -15,14 +15,12 @@ import {
  * (`ptah-connectors-catalog.live.spec.ts` in `cli-agent-runtime`). What they DO
  * prove is that a hand-edited entry cannot reach the Connectors surface in a
  * state the surface has no branch for: a duplicate id, a category with no chip,
- * an `oauth-*` entry with nothing to connect to, or a `smithery` entry with no
- * server to install.
+ * or an `oauth-*` entry with nothing to connect to.
  */
 describe('PTAH_CONNECTORS', () => {
   const ALL_KINDS: readonly PtahConnectorKind[] = [
     'oauth-dcr',
     'oauth-app',
-    'smithery',
   ];
 
   it('is not empty', () => {
@@ -56,7 +54,7 @@ describe('PTAH_CONNECTORS', () => {
     }
   });
 
-  it('only uses the three known kinds', () => {
+  it('only uses the two known kinds', () => {
     for (const connector of PTAH_CONNECTORS) {
       expect(ALL_KINDS).toContain(connector.kind);
     }
@@ -71,41 +69,11 @@ describe('PTAH_CONNECTORS', () => {
     }
   });
 
-  it('never gives an oauth-* entry a smitheryQualifiedName', () => {
-    for (const connector of PTAH_CONNECTORS) {
-      if (connector.kind.startsWith('oauth-')) {
-        expect(connector.smitheryQualifiedName).toBeUndefined();
-      }
-    }
-  });
-
-  it('gives every smithery entry a qualified name and no URL', () => {
-    const smithery = PTAH_CONNECTORS.filter((c) => c.kind === 'smithery');
-    expect(smithery.length).toBeGreaterThan(0);
-    for (const connector of smithery) {
-      expect(
-        connector.smitheryQualifiedName?.trim().length ?? 0,
-      ).toBeGreaterThan(0);
-      // The Connections API accepts `@scope/name` or a bare name only.
-      expect(connector.smitheryQualifiedName as string).toMatch(
-        /^@?[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9_-]*)?$/,
-      );
-      expect(connector.url).toBeUndefined();
-    }
-  });
-
   it('never lists the same MCP server URL twice', () => {
     const urls = PTAH_CONNECTORS.map((c) => c.url).filter(
       (u): u is string => u !== undefined,
     );
     expect(new Set(urls).size).toBe(urls.length);
-  });
-
-  it('never lists the same Smithery qualified name twice', () => {
-    const names = PTAH_CONNECTORS.map((c) => c.smitheryQualifiedName).filter(
-      (n): n is string => n !== undefined,
-    );
-    expect(new Set(names).size).toBe(names.length);
   });
 
   it('records verifiedAt as an ISO date that is a real day', () => {
@@ -164,7 +132,7 @@ describe('PTAH_CONNECTORS', () => {
     }
   });
 
-  it('never gives an oauth-dcr or smithery entry setupSteps', () => {
+  it('never gives an oauth-dcr entry setupSteps', () => {
     for (const connector of PTAH_CONNECTORS) {
       if (connector.kind !== 'oauth-app') {
         expect(connector.setupSteps).toBeUndefined();
@@ -229,13 +197,6 @@ describe('PTAH_CONNECTORS', () => {
     const sameBrandFamilies: Readonly<Record<string, readonly string[]>> = {
       atlassian: ['atlassian', 'atlassian-v2'],
       asana: ['asana', 'asana-v2'],
-      exa: ['exa', 'exa-smithery'],
-      hubspot: ['hubspot', 'hubspot-smithery'],
-      gmail: ['gmail-smithery', 'google-gmail'],
-      'google-calendar': ['googlecalendar-smithery', 'google-calendar'],
-      'google-drive': ['googledrive-smithery', 'google-drive'],
-      'google-docs': ['googledocs-smithery', 'google-docs'],
-      'google-sheets': ['googlesheets-smithery', 'google-sheets'],
     };
 
     const idsBySlug = new Map<string, string[]>();
@@ -254,8 +215,7 @@ describe('PTAH_CONNECTORS', () => {
   // ── one product, one row (TASK_2026_379 C3) ───────────────────────────────
 
   it('gives every entry a distinct label', () => {
-    // Two rows can be the same vendor — Asana v1 and v2, Gmail direct and via
-    // Smithery — but a user picks a card by its label, so two cards that read
+    // Two rows can be the same vendor — Asana v1 and v2 — but a user picks a card by its label, so two cards that read
     // the same are two cards nobody can choose between.
     const labels = PTAH_CONNECTORS.map((c) => c.label);
     expect(new Set(labels).size).toBe(labels.length);
@@ -341,7 +301,6 @@ describe('ptahConnectorKindHint', () => {
   it.each<[PtahConnectorKind, string]>([
     ['oauth-dcr', 'Signs in with your browser'],
     ['oauth-app', 'Needs an app you create with the provider'],
-    ['smithery', 'Managed by Smithery'],
   ])('describes %s as "%s"', (kind, expected) => {
     expect(ptahConnectorKindHint(kind)).toBe(expected);
   });

@@ -724,6 +724,28 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
     // Pending set unchanged (pure-vec 7 re-deferred via INSERT OR IGNORE).
     expect(r2.readPendingVecVersions()).toEqual(VEC_VERSIONS);
   });
+
+  it('refuses a registry truncated at 87 once the ledger records 88', async () => {
+    const db = new FakeSqliteDatabase();
+    const migrations = loadMigrations();
+
+    const current = new SqliteMigrationRunner(db, createMockLogger());
+    await current.applyAll(migrations, { vecExtensionLoaded: false });
+    expect(current.readAppliedVersions().has(88)).toBe(true);
+    expect(db.tables.has('bot_session_provenance')).toBe(true);
+    expect(db.tables.has('memory_chunks_owned_fts')).toBe(true);
+
+    const older = new SqliteMigrationRunner(db, createMockLogger());
+    await expect(
+      older.applyAll(
+        migrations.filter((m) => m.version < 88),
+        { vecExtensionLoaded: false },
+      ),
+    ).rejects.toThrow(
+      /version 88, but this build only bundles up to 87\. Refusing to downgrade/,
+    );
+    expect(older.readAppliedVersions().has(88)).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

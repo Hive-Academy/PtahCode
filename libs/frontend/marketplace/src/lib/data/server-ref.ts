@@ -6,7 +6,7 @@
  * installed through the harness config and through Claude's user config at
  * once. The ref therefore carries both halves in ONE path segment, so
  * `servers/:serverRef` never competes with the static source paths
- * (`servers/smithery` is a source, `servers/smithery:foo` is a server).
+ * (`servers/registry` is a source, `servers/oauth:foo` is a server).
  *
  * Decoding splits at the FIRST `:`. No {@link McpServerOrigin} contains a colon,
  * so everything after it is the key, colons included. Pure and total: a
@@ -32,7 +32,6 @@ const KNOWN_ORIGINS: Readonly<Record<McpServerOrigin, true>> = {
   'harness-config': true,
   'ptah-intent': true,
   'claude-user': true,
-  smithery: true,
   oauth: true,
   'claude-connector': true,
 };

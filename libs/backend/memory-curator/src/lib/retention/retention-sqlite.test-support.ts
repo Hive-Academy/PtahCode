@@ -217,7 +217,7 @@ export function openRetentionTestDb(
     loadVec(raw);
   }
   const versions = options.memorySchema
-    ? [2, 7, 10, 15, 16, 17, 18, 19, 43, 44, 47, 48, 52, 53]
+    ? [2, 7, 10, 15, 16, 17, 18, 19, 43, 44, 47, 48, 52, 53, 88]
     : [14, 16, 43, 47, 52, 53];
   for (const version of versions) {
     const migration = MIGRATIONS.find((item) => item.version === version);
@@ -238,6 +238,10 @@ export function openRetentionTestDb(
       ALTER TABLE memory_retention_state ADD COLUMN preview_archive_eligible INTEGER;
       ALTER TABLE memory_retention_state ADD COLUMN preview_delete_eligible INTEGER;
       ALTER TABLE memory_retention_state ADD COLUMN preview_over_cap INTEGER;
+      -- 0088 owner columns that every queue statement reads (0088 itself
+      -- needs the memory tables, which this schema leaves out).
+      ALTER TABLE observation_queue ADD COLUMN owner_bot_id TEXT NULL;
+      ALTER TABLE observation_queue ADD COLUMN acting_bot_id TEXT NULL;
     `);
   }
   const issued: string[] = [];

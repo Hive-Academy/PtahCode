@@ -17,6 +17,9 @@ import type { Logger } from '@ptah-extension/vscode-core';
 
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import type { ITaskIndexNotifier } from './task-index.port';
+import { TaskIndexService } from './task-index.service';
+import { InMemoryTaskIndexStore } from './task-index.store';
+import { TaskScannerService } from './task-scanner.service';
 import { NoOpTaskFolderVisibility } from './task-folder-visibility.port';
 import {
   TaskWriterService,
@@ -43,11 +46,13 @@ function makeLogger(): Logger & { warn: jest.Mock } {
  */
 class GatedNotifier implements ITaskIndexNotifier {
   readonly calls: Array<{ root: string; folder: string }> = [];
-  private readonly pending: Array<() => void> = [];
+  private readonly pending: Array<(error?: Error) => void> = [];
 
   applyFolderChange(workspaceRoot: string, folderName: string): Promise<void> {
     this.calls.push({ root: workspaceRoot, folder: folderName });
-    return new Promise<void>((resolve) => this.pending.push(resolve));
+    return new Promise<void>((resolve, reject) => {
+      this.pending.push((error) => error ? reject(error) : resolve());
+    });
   }
 
   /** Resolves when `count` notifications are waiting to be released. */
@@ -60,10 +65,10 @@ class GatedNotifier implements ITaskIndexNotifier {
     }
   }
 
-  releaseNext(): void {
+  releaseNext(error?: Error): void {
     const next = this.pending.shift();
     if (next === undefined) throw new Error('no pending notification');
-    next();
+    next(error);
   }
 }
 
@@ -103,8 +108,11 @@ async function seed(
   }
 }
 
-function makeWriter(notifier: ITaskIndexNotifier, logger = makeLogger()) {
-  const fs = createMockFileSystemProvider();
+function makeWriter(
+  notifier: ITaskIndexNotifier,
+  logger = makeLogger(),
+  fs = createMockFileSystemProvider(),
+) {
   const writer = new TaskWriterService(
     fs,
     logger,
@@ -165,9 +173,199 @@ describe('TaskWriterService write-settle signal', () => {
     expect(settled).toEqual([]);
 
     notifier.releaseNext();
-    expect((await write).success).toBe(true);
+    const result = await write;
+    expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty('indexPending');
     expect(writer.hasWriteInFlight(ROOT_A)).toBe(false);
     expect(settled).toEqual([{ workspaceRoot: ROOT_A }]);
+  });
+
+  it('returns a create while a cold index notification is still pending, and stays in flight until it finishes', async () => {
+    // `waitForPending` yields through `setImmediate`, so keep it real.
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const notifier = new GatedNotifier();
+      const { fs, writer, settled } = makeWriter(notifier);
+
+      const write = writer.create(ROOT_A, { title: 'Cold index', type: 'FEATURE' });
+      await notifier.waitForPending(1);
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      const result = await Promise.race([write, Promise.resolve('unsettled')]);
+      expect(result).toMatchObject({ success: true });
+      if (typeof result === 'string' || !result.success) return;
+      // The carrier is on disk before the result returns (file first).
+      expect(
+        await fs.exists(path.join(ROOT_A, '.ptah', 'specs', result.task.id, CARRIER_FILE)),
+      ).toBe(true);
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(true);
+      expect(settled).toEqual([]);
+
+      notifier.releaseNext();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(false);
+      expect(settled).toEqual([{ workspaceRoot: ROOT_A }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns the validated carrier if it is written less than two seconds before the response deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const notifier = new GatedNotifier();
+      const { fs, writer, settled } = makeWriter(notifier);
+      const writeFile = fs.writeFile.getMockImplementation();
+      if (!writeFile) throw new Error('expected a mock carrier write implementation');
+      let releaseCarrier!: () => void;
+      const carrierGate = new Promise<void>((resolve) => { releaseCarrier = resolve; });
+      fs.writeFile.mockImplementationOnce(async (file, content) => {
+        await carrierGate;
+        await writeFile(file, content);
+      });
+      const started = Date.now();
+      const input = { title: 'Late carrier', type: 'FEATURE' } as const;
+      const options = {
+        requestId: 'late-carrier',
+        preClaimDeadlineMs: started + 10_000,
+        responseDeadlineMs: started + 15_000,
+      };
+      const write = writer.create(ROOT_A, input, options);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fs.writeFile).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(13_500);
+      releaseCarrier();
+      await notifier.waitForPending(1);
+      const { folder } = notifier.calls[0];
+      expect(await fs.exists(path.join(ROOT_A, '.ptah', 'specs', folder, CARRIER_FILE))).toBe(true);
+      await jest.advanceTimersByTimeAsync(1_500);
+
+      const result = await Promise.race([write, Promise.resolve('unsettled')]);
+      expect(result).toMatchObject({
+        success: true,
+        task: { id: folder },
+        requestId: options.requestId,
+        indexPending: true,
+      });
+      await expect(writer.create(ROOT_A, input, options)).resolves.toEqual(result);
+      expect(notifier.calls).toHaveLength(1);
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(true);
+      expect(settled).toEqual([]);
+
+      notifier.releaseNext();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(false);
+      expect(settled).toEqual([{ workspaceRoot: ROOT_A }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('signals pending visibility when the index store stays offline through the notification', async () => {
+    const fs = createMockFileSystemProvider();
+    const logger = makeLogger();
+    const store = new InMemoryTaskIndexStore(logger);
+    jest.spyOn(store, 'isReady').mockReturnValue(false);
+    const index = new TaskIndexService(logger, fs, new TaskScannerService(fs, logger), store);
+    try {
+      await fs.createDirectory(path.join(ROOT_A, '.ptah', 'specs'));
+      await index.ensureStarted(ROOT_A);
+      const { writer } = makeWriter(index, logger, fs);
+
+      const result = await writer.create(ROOT_A, { title: 'Offline store', type: 'FEATURE' });
+
+      expect(result).toMatchObject({ success: true, indexPending: true });
+      expect((await index.list(ROOT_A)).tasks).toEqual([]);
+    } finally {
+      index.dispose();
+    }
+  });
+
+  it('signals pending visibility while a warm index has not listed the new carrier yet', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const fs = createMockFileSystemProvider();
+    const logger = makeLogger();
+    const index = new TaskIndexService(
+      logger, fs, new TaskScannerService(fs, logger), new InMemoryTaskIndexStore(logger),
+    );
+    try {
+      await fs.createDirectory(path.join(ROOT_A, '.ptah', 'specs'));
+      await index.ensureStarted(ROOT_A);
+      const notifier = new GatedNotifier();
+      const { writer, settled } = makeWriter({
+        async applyFolderChange(root, folder) {
+          await notifier.applyFolderChange(root, folder);
+          await index.applyFolderChange(root, folder);
+        },
+      }, logger, fs);
+      const write = writer.create(ROOT_A, { title: 'Warm index', type: 'FEATURE' });
+      await notifier.waitForPending(1);
+      const { folder } = notifier.calls[0];
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      await expect(Promise.race([write, Promise.resolve('unsettled')])).resolves.toMatchObject({
+        success: true,
+        indexPending: true,
+        task: { id: folder },
+      });
+      expect((await index.list(ROOT_A)).tasks).toEqual([]);
+      expect(settled).toEqual([]);
+
+      notifier.releaseNext();
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect((await index.list(ROOT_A)).tasks).toMatchObject([{ id: folder }]);
+      expect(settled).toEqual([{ workspaceRoot: ROOT_A }]);
+    } finally {
+      index.dispose();
+      jest.useRealTimers();
+    }
+  });
+
+  it('settles a detached create when both the gated notifier and its warning sink fail', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const notifier = new GatedNotifier();
+      const { writer, logger, settled } = makeWriter(notifier);
+      logger.warn.mockImplementation(() => { throw new Error('warning sink failed'); });
+      const write = writer.create(ROOT_A, { title: 'Failed notification', type: 'FEATURE' });
+      await notifier.waitForPending(1);
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(Promise.race([write, Promise.resolve('unsettled')])).resolves.toMatchObject({
+        success: true,
+      });
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(true);
+
+      notifier.releaseNext(new Error('index failed'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[task-specs] index notify failed',
+        expect.objectContaining({ error: 'index failed' }),
+      );
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(false);
+      expect(settled).toEqual([{ workspaceRoot: ROOT_A }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('publishes a failed create even when the error sink throws', async () => {
+    jest.useFakeTimers();
+    try {
+      const { fs, writer, logger } = makeWriter(new CountingNotifier());
+      fs.writeFile.mockRejectedValue(new Error('carrier write failed'));
+      jest.spyOn(logger, 'error').mockImplementation(() => { throw new Error('error sink failed'); });
+      const write = writer.create(ROOT_A, { title: 'Failed carrier', type: 'FEATURE' });
+      await jest.advanceTimersByTimeAsync(0);
+
+      await expect(Promise.race([write, Promise.resolve('unsettled')])).resolves.toMatchObject({
+        success: false,
+        error: { code: 'WRITE_FAILED' },
+      });
+      expect(writer.hasWriteInFlight(ROOT_A)).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('counts adoptFolder until its notification finishes', async () => {

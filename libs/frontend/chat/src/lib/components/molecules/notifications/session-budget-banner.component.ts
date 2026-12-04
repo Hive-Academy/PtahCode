@@ -104,7 +104,7 @@ let nextBannerId = 0;
               <span
                 class="text-base-content-muted"
                 data-testid="session-budget-auto-queued"
-                >&nbsp;· Auto hand-off queued, runs after this turn</span
+                >&nbsp;· Automatic handoff queued</span
               >
             }
           </p>
@@ -122,6 +122,17 @@ let nextBannerId = 0;
                 aria-label="Cancel the automatic hand-off"
                 (click)="cancelAutoHandoff.emit()"
                 data-testid="session-budget-auto-cancel"
+              >
+                Cancel
+              </button>
+            }
+            @if (manualWrapUpQueued()) {
+              <button
+                type="button"
+                ptahButton variant="ghost" size="xs"
+                aria-label="Cancel the wrap-up request"
+                (click)="cancelManualWrapUp.emit()"
+                data-testid="session-budget-manual-cancel"
               >
                 Cancel
               </button>
@@ -149,6 +160,12 @@ let nextBannerId = 0;
               Dismiss
             </button>
           </div>
+          @if (advisoryWait(); as waiting) {
+            <p class="w-full break-words text-base-content-muted" data-testid="session-budget-wait">{{ waiting }}</p>
+          }
+          @if (handoffNotice(); as notice) {
+            <p class="w-full break-words text-base-content-muted" data-testid="session-budget-handoff-notice">{{ notice }}</p>
+          }
         </div>
       </section>
     }
@@ -172,6 +189,9 @@ export class SessionBudgetBannerComponent {
 
   /** True while the automatic hand-off is queued and can still be cancelled. */
   readonly autoHandoffQueued = input(false);
+  readonly manualWrapUpQueued = input(false);
+  readonly advisoryWait = input<string | null>(null);
+  readonly handoffNotice = input<string | null>(null);
 
   /** "Wrap up & hand off". */
   readonly wrapUp = output<void>();
@@ -179,6 +199,7 @@ export class SessionBudgetBannerComponent {
   readonly dismiss = output<void>();
   /** "Cancel" on a queued automatic hand-off. */
   readonly cancelAutoHandoff = output<void>();
+  readonly cancelManualWrapUp = output<void>();
 
   protected readonly tooltip = computed(() => {
     const measure = this.budget()?.measure;
@@ -215,7 +236,7 @@ export class SessionBudgetBannerComponent {
     if (!this.budget() || (display !== 'handoff' && display !== 'limit')) {
       return null;
     }
-    return this.dismissedStage() === display && !this.autoHandoffQueued()
+    return this.dismissedStage() === display && !this.autoHandoffQueued() && !this.manualWrapUpQueued()
       ? null
       : display;
   });

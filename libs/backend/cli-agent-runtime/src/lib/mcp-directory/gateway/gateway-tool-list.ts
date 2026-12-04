@@ -6,7 +6,7 @@
  */
 
 import type { McpGatewayTool } from '@ptah-extension/platform-core';
-import { buildGatewayToolName } from './gateway-tool-naming';
+import { assignGatewayToolNames } from './gateway-tool-naming';
 import type { GatewayEndpoint, GatewaySourcesLogger } from './server-sources';
 import type { UpstreamTool } from './upstream-client';
 
@@ -36,15 +36,26 @@ export function buildGatewayToolList(input: GatewayToolListInput): {
   for (const endpoint of input.endpoints) {
     const alias = input.aliases.get(endpoint.key);
     const listed = input.toolsOf(endpoint.key);
-    if (listed === undefined || alias === undefined) continue;
+    if (listed === undefined) continue;
+    if (alias === undefined) {
+      input.logger?.debug('MCP gateway skipped a server without an alias', {
+        server: endpoint.serverName,
+      });
+      continue;
+    }
     if (listed === null) {
       input.onMissing(endpoint.key);
       continue;
     }
     const display = endpoint.serverName;
+    const names = assignGatewayToolNames(
+      alias,
+      listed.map(({ name }) => name),
+      input.hostToolNames,
+    );
     for (const tool of listed) {
-      const name = buildGatewayToolName(alias, tool.name, input.hostToolNames);
-      if (name === null || routes.has(name)) {
+      const name = names.get(tool.name);
+      if (name === undefined || routes.has(name)) {
         input.logger?.debug('MCP gateway skipped a tool name', {
           server: display,
           tool: tool.name,

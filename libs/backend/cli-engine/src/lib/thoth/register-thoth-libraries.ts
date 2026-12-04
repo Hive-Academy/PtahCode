@@ -19,7 +19,9 @@ import {
   type SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import {
+  isMemoryOwnershipComplete,
   registerMemoryCuratorServices,
+  registerUnavailableMemoryOwnership,
   MEMORY_TOKENS,
 } from '@ptah-extension/memory-curator';
 import {
@@ -244,6 +246,19 @@ function ensureMemoryContractFallbacks(
     logger.warn(
       '[CLI DI] Memory-contract tokens unregistered after Track 1; installed no-op fallbacks so MemoryPromptInjector can resolve',
       { tokens: missing },
+    );
+  }
+
+  // Bot-private memory ownership is gated, not trusted by presence: a Track 1
+  // throw can leave real reader/lister bindings and some owner bindings in
+  // place. Unlike the fill-absent rule above, the refusing owner services are
+  // registered over any existing binding (last registration wins), so owned
+  // access, admission and session resolution refuse MEMORY_UNAVAILABLE and
+  // bot delete refuses instead of skipping memory.
+  if (!isMemoryOwnershipComplete(container)) {
+    registerUnavailableMemoryOwnership(container);
+    logger.warn(
+      '[CLI DI] Memory ownership registration incomplete after Track 1; bot-private memory refuses MEMORY_UNAVAILABLE',
     );
   }
 }

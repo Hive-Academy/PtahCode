@@ -12,7 +12,7 @@ import * as path from 'path';
 import { PTAH_LANE_POLICY } from '@ptah-extension/cli-agent-runtime';
 import { PTAH_CORE_SYSTEM_PROMPT } from '@ptah-extension/agent-sdk';
 
-const CANARY_LINE = 'Lane policy id: ptah-lane-policy-v1';
+const CANARY_LINE = 'Lane policy id: ptah-lane-policy-v2';
 
 const SHARED_TOOL_NAMES = [
   'ptah_workspace_analyze',
@@ -23,6 +23,12 @@ const SHARED_TOOL_NAMES = [
   'ptah_ast_analyze',
   'ptah_context_enrich_file',
   'ptah_lsp_references',
+  'ptah_lsp_definitions',
+  'ptah_get_dirty_files',
+  'ptah_relevance_rank_files',
+  'ptah_project_detect_monorepo',
+  'ptah_count_tokens',
+  'ptah_get_symbol_index',
   'ptah_get_dependents',
   'ptah_get_diagnostics',
   'ptah_memory_search',
@@ -102,8 +108,25 @@ describe('lane policy stays aligned with the parent prompt and agent-lanes', () 
     }
   });
 
+  it('uses focused verification for lanes while the parent can use the Nx wrapper', () => {
+    expect(PTAH_LANE_POLICY).toContain('Read and follow lane verification rules in the workspace CLAUDE.md or AGENTS.md');
+    expect(PTAH_LANE_POLICY).toContain('nx run-many (including ptah_run_check)');
+    expect(PTAH_LANE_POLICY).toContain('never run workspace-wide checks');
+    expect(PTAH_LANE_POLICY).toContain('Ptah file tools are read-only');
+    expect(PTAH_LANE_POLICY).toContain('source/type checks do not prove visual quality');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('ptah_run_check { project, targets }');
+  });
+
   it('carries the canary line exactly once', () => {
     expect(PTAH_LANE_POLICY.split(CANARY_LINE).length - 1).toBe(1);
+  });
+
+  it('defers headless escalation to the reporting rules', () => {
+    const headlessLine = PTAH_LANE_POLICY.split('\n').find((line) =>
+      line.startsWith('You run headless'),
+    );
+    expect(headlessLine).toContain('Escalate only genuinely reserved decisions under the reporting rules.');
+    expect(headlessLine).not.toContain('ptah_agent_report');
   });
 
   it('teaches the UI render rule in agent-lanes §3 and names the policy', () => {

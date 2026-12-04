@@ -139,10 +139,17 @@ describe('CLI bots composition', () => {
       PLATFORM_TOKENS.WORKSPACE_PROVIDER,
       TOKENS.CONFIG_MANAGER,
       TOKENS.AUTH_SECRETS_SERVICE,
-      ...Object.values(BOTS_TOKENS),
+      // RETENTION_PARTICIPANT is a multi-registration token that the
+      // memory curator contributes; this composition alone binds none.
+      ...Object.values(BOTS_TOKENS).filter(
+        (token) => token !== BOTS_TOKENS.RETENTION_PARTICIPANT,
+      ),
     ]) {
       expect(container.resolve(token)).toBeDefined();
     }
+    expect(container.isRegistered(BOTS_TOKENS.RETENTION_PARTICIPANT)).toBe(
+      false,
+    );
     expect(container.resolve(BOTS_TOKENS.APPLICATION)).toBeInstanceOf(
       BotApplicationService,
     );

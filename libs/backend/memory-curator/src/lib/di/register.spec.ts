@@ -19,7 +19,11 @@
 import 'reflect-metadata';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { container } from 'tsyringe';
+import {
+  container,
+  type DependencyContainer,
+  type InjectionToken,
+} from 'tsyringe';
 import { NoopTracer, TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
@@ -30,9 +34,36 @@ import {
   registerPersistenceSqliteServices,
   type IEmbedder,
 } from '@ptah-extension/persistence-sqlite';
-import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  NullBotMemoryAccess,
+  createAdmittedBotAccess,
+  type IBotMemoryAccess,
+  type IBotMemoryAdmission,
+  type IBotSessionAssociation,
+  type IMemoryOwnerLiveness,
+  type IMemoryOwnerResolver,
+} from '@ptah-extension/memory-contracts';
+import {
+  BOTS_TOKENS,
+  type BotRetentionParticipant,
+} from '@ptah-extension/bots';
+import type { BotRecord } from '@ptah-extension/shared';
 import { MEMORY_TOKENS } from './tokens';
 import { registerMemoryCuratorServices } from './register';
+import {
+  isMemoryOwnershipComplete,
+  registerUnavailableMemoryOwnership,
+} from './register-memory-ownership';
+import { MemoryOwnerLiveness } from '../memory-owner-liveness';
+import type { MemoryOwnershipGate } from '../memory-owner-liveness';
+import { SqliteBotSessionProvenance } from '../sqlite-bot-session-provenance';
+import { MemoryOwnerResolver } from '../memory-owner-resolver';
+import { BotMemoryAccess } from '../bot-memory-access';
+import { BotMemoryAdmission } from '../bot-memory-admission';
+import { MemoryBotRetentionParticipant } from '../retention/memory-bot-retention.participant';
+import { UnavailableMemoryRetentionParticipant } from '../retention/unavailable-memory-retention.participant';
 import { MemoryCuratorService } from '../memory-curator.service';
 import type { MemorySearchService } from '../memory-search.service';
 import type { ICuratorLLM } from '../curator-llm/curator-llm.interface';
@@ -41,7 +72,9 @@ import { ObservationRetentionStore } from '../retention/observation-retention.st
 import { MemoryLifecycleStore } from '../retention/memory-lifecycle.store';
 import { MemoryLifecycleService } from '../retention/memory-lifecycle.service';
 import { MEMORY_RETENTION_LIMITS } from '../retention/memory-retention-config';
+import { FIXTURE_BOT_A } from '../testing/memory-ownership.fixture';
 import {
+  migrationSql,
   openRetentionTestDb,
   removeRetentionTempDirs,
   seedMemory,
@@ -67,7 +100,7 @@ describe('registerMemoryCuratorServices — memory retention reach', () => {
   afterEach(() => t.close());
   afterAll(() => removeRetentionTempDirs());
 
-  function buildContainer() {
+  function buildContainer(prepare?: (child: DependencyContainer) => void) {
     const child = container.createChildContainer();
     const logger = makeLogger();
     child.register(TOKENS.LOGGER, { useValue: logger });
@@ -92,6 +125,7 @@ describe('registerMemoryCuratorServices — memory retention reach', () => {
     child.register(PERSISTENCE_TOKENS.VEC_STATUS, {
       useValue: { available: true },
     });
+    prepare?.(child);
     registerMemoryCuratorServices(child, logger);
     return child;
   }
@@ -283,5 +317,289 @@ describe('registerMemoryCuratorServices — memory retention reach', () => {
     expect((service as unknown as { governor: unknown }).governor).toBe(
       governor,
     );
+  });
+
+  describe('bot memory ownership (bots phase 2a)', () => {
+    const ROOT = '/work/w1';
+    const BOT = { id: 'bot-a' } as unknown as BotRecord;
+
+    /** Calls `onRegister` for every `register` (and `registerInstance`) call. */
+    function interceptRegister(
+      child: DependencyContainer,
+      onRegister: (token: InjectionToken<unknown>) => void,
+    ): void {
+      const original = child.register.bind(child) as (
+        ...args: unknown[]
+      ) => DependencyContainer;
+      jest.spyOn(child, 'register').mockImplementation(((
+        token: InjectionToken<unknown>,
+        ...rest: unknown[]
+      ) => {
+        onRegister(token);
+        return original(token, ...rest);
+      }) as DependencyContainer['register']);
+    }
+
+    /** Builds a container whose registrar throws when `failAt` is registered. */
+    function buildFailingContainer(
+      failAt: InjectionToken<unknown>,
+    ): DependencyContainer {
+      let captured: DependencyContainer | undefined;
+      expect(() =>
+        buildContainer((child) => {
+          captured = child;
+          interceptRegister(child, (token) => {
+            if (token === failAt) throw new Error('injected registrar failure');
+          });
+        }),
+      ).toThrow('injected registrar failure');
+      if (!captured) throw new Error('container was not built');
+      jest.restoreAllMocks();
+      return captured;
+    }
+
+    function codeOf(fn: () => unknown): string | undefined {
+      try {
+        fn();
+      } catch (error: unknown) {
+        if (error instanceof MemoryOwnershipError) return error.code;
+        throw error;
+      }
+      return undefined;
+    }
+
+    function admittedAccess() {
+      return createAdmittedBotAccess({
+        principalBotId: 'bot-a',
+        partition: { kind: 'owned', ownerBotId: 'bot-a', root: ROOT },
+        runRoot: ROOT,
+      });
+    }
+
+    it('registers the gate first as incomplete and completes it last', () => {
+      const tokens: InjectionToken<unknown>[] = [];
+      const gateWhileOwnerRegistered: boolean[] = [];
+      const built = buildContainer((c) => {
+        interceptRegister(c, (token) => {
+          tokens.push(token);
+          if (token === BOTS_TOKENS.RETENTION_PARTICIPANT) {
+            gateWhileOwnerRegistered.push(
+              c.resolve<MemoryOwnershipGate>(
+                MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE,
+              ).registrationComplete,
+            );
+          }
+        });
+      });
+      expect(tokens[0]).toBe(MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE);
+      expect(
+        tokens.filter((t) => t === MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE),
+      ).toHaveLength(1);
+      // The participant is the last owner registration; the gate is still open.
+      expect(gateWhileOwnerRegistered).toEqual([false]);
+      expect(
+        built.resolve<MemoryOwnershipGate>(MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE)
+          .registrationComplete,
+      ).toBe(true);
+      expect(isMemoryOwnershipComplete(built)).toBe(true);
+    });
+
+    it('resolves every owner token to its implementation type', () => {
+      const child = buildContainer();
+      const liveness = child.resolve(
+        MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS,
+      );
+      expect(liveness).toBeInstanceOf(MemoryOwnerLiveness);
+      expect(
+        child.resolve(MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION),
+      ).toBeInstanceOf(SqliteBotSessionProvenance);
+      expect(
+        child.resolve(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER),
+      ).toBeInstanceOf(MemoryOwnerResolver);
+      expect(
+        child.resolve(MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ADMISSION),
+      ).toBeInstanceOf(BotMemoryAdmission);
+      const access = child.resolve(MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS);
+      expect(access).toBeInstanceOf(BotMemoryAccess);
+      // Owned upsert goes through the registrar's single MemoryWriterAdapter.
+      expect((access as unknown as { writer: unknown }).writer).toBe(
+        child.resolve(PLATFORM_TOKENS.MEMORY_WRITER),
+      );
+      // Singleton: every owner service shares one liveness instance.
+      expect(child.resolve(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS)).toBe(
+        liveness,
+      );
+      const participants = child.resolveAll<BotRetentionParticipant>(
+        BOTS_TOKENS.RETENTION_PARTICIPANT,
+      );
+      expect(participants).toHaveLength(1);
+      expect(participants[0]).toBeInstanceOf(MemoryBotRetentionParticipant);
+    });
+
+    it('a throw after MEMORY_READER/MEMORY_LISTER are bound fails the registrar and leaves the gate incomplete', () => {
+      const child = buildFailingContainer(MEMORY_TOKENS.CORPUS_STORE);
+      expect(child.isRegistered(MEMORY_CONTRACT_TOKENS.MEMORY_READER)).toBe(
+        true,
+      );
+      expect(child.isRegistered(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER)).toBe(
+        true,
+      );
+      expect(
+        child.resolve<MemoryOwnershipGate>(MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE)
+          .registrationComplete,
+      ).toBe(false);
+      expect(isMemoryOwnershipComplete(child)).toBe(false);
+      expect(
+        child.isRegistered(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER),
+      ).toBe(false);
+    });
+
+    it('a throw inside owner registration leaves bound owner services refusing MEMORY_UNAVAILABLE', () => {
+      const child = buildFailingContainer(BOTS_TOKENS.RETENTION_PARTICIPANT);
+      expect(isMemoryOwnershipComplete(child)).toBe(false);
+      const resolver = child.resolve<IMemoryOwnerResolver>(
+        MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER,
+      );
+      expect(resolver).toBeInstanceOf(MemoryOwnerResolver);
+      expect(codeOf(() => resolver.resolveForSession('s-1', ROOT))).toBe(
+        'MEMORY_UNAVAILABLE',
+      );
+      const admission = child.resolve<IBotMemoryAdmission>(
+        MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ADMISSION,
+      );
+      expect(
+        codeOf(() =>
+          admission.admit({
+            botId: 'bot-a',
+            runRoot: ROOT,
+            requested: { root: ROOT },
+          }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+    });
+
+    it('a throw inside owner registration leaves the surviving liveness and association ports refusing', () => {
+      // The default test DB has no `bots` table; 0084 adds it so the bot is
+      // genuinely live and only the incomplete gate can refuse it.
+      t.raw.exec(migrationSql(84));
+      t.raw
+        .prepare(
+          `INSERT INTO bots (id, schema_version, revision, definition_json, scope_kind,
+             workspace_root, name, enabled, created_at, updated_at)
+           VALUES (?, 1, 1, '{}', 'user', NULL, 'fixture-bot', 1, 1, 1)`,
+        )
+        .run(FIXTURE_BOT_A);
+      const child = buildFailingContainer(BOTS_TOKENS.RETENTION_PARTICIPANT);
+      expect(isMemoryOwnershipComplete(child)).toBe(false);
+
+      const liveness = child.resolve<IMemoryOwnerLiveness>(
+        MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS,
+      );
+      expect(liveness.isLive(FIXTURE_BOT_A)).toBe(false);
+
+      const association = child.resolve<IBotSessionAssociation>(
+        MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION,
+      );
+      expect(
+        codeOf(() =>
+          association.registerRoot({
+            sessionId: 's-1',
+            botId: FIXTURE_BOT_A,
+            workspaceRoot: ROOT,
+          }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      const rows = t.raw
+        .prepare('SELECT COUNT(*) AS n FROM bot_session_provenance')
+        .get() as { n: number };
+      expect(rows.n).toBe(0);
+    });
+
+    it('registerUnavailableMemoryOwnership refuses resolver, access, admission and retention', async () => {
+      const child = buildFailingContainer(MEMORY_TOKENS.CORPUS_STORE);
+      registerUnavailableMemoryOwnership(child);
+
+      const resolver = child.resolve<IMemoryOwnerResolver>(
+        MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER,
+      );
+      expect(codeOf(() => resolver.resolveForSession('s-1', null))).toBe(
+        'MEMORY_UNAVAILABLE',
+      );
+      const admission = child.resolve<IBotMemoryAdmission>(
+        MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ADMISSION,
+      );
+      expect(
+        codeOf(() =>
+          admission.admit({
+            botId: 'bot-a',
+            runRoot: ROOT,
+            requested: { root: ROOT },
+          }),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      const access = child.resolve<IBotMemoryAccess>(
+        MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS,
+      );
+      expect(access).toBe(NullBotMemoryAccess);
+      await expect(
+        access.search(admittedAccess(), 'q', 5),
+      ).rejects.toMatchObject({ code: 'MEMORY_UNAVAILABLE' });
+      await expect(
+        access.upsertOwned(admittedAccess(), {} as never),
+      ).rejects.toMatchObject({ code: 'MEMORY_UNAVAILABLE' });
+
+      const participants = child.resolveAll<BotRetentionParticipant>(
+        BOTS_TOKENS.RETENTION_PARTICIPANT,
+      );
+      expect(participants).toHaveLength(1);
+      expect(participants[0]).toBeInstanceOf(
+        UnavailableMemoryRetentionParticipant,
+      );
+      expect(participants[0].ownsMemory).toBe(true);
+      expect(participants[0].inspect(BOT).supported).toBe(false);
+    });
+
+    it('registerUnavailableMemoryOwnership overrides existing owner bindings (last registration wins)', () => {
+      const child = buildFailingContainer(BOTS_TOKENS.RETENTION_PARTICIPANT);
+      // Simulate a participant bound before the failure: the gated real one.
+      child.register(BOTS_TOKENS.RETENTION_PARTICIPANT, {
+        useClass: MemoryBotRetentionParticipant,
+      });
+      registerUnavailableMemoryOwnership(child);
+      expect(child.resolve(MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS)).toBe(
+        NullBotMemoryAccess,
+      );
+      expect(
+        codeOf(() =>
+          child
+            .resolve<IMemoryOwnerResolver>(
+              MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER,
+            )
+            .resolveForSession('s-1', null),
+        ),
+      ).toBe('MEMORY_UNAVAILABLE');
+      const participants = child.resolveAll<BotRetentionParticipant>(
+        BOTS_TOKENS.RETENTION_PARTICIPANT,
+      );
+      expect(participants.map((p) => p.constructor)).toEqual([
+        MemoryBotRetentionParticipant,
+        UnavailableMemoryRetentionParticipant,
+      ]);
+      // Both refuse: the gated real participant reports unsupported too.
+      for (const participant of participants) {
+        expect(participant.ownsMemory).toBe(true);
+        expect(participant.inspect(BOT).supported).toBe(false);
+      }
+    });
+
+    it('isMemoryOwnershipComplete is false without a gate and for an incomplete gate', () => {
+      const bare = container.createChildContainer();
+      expect(isMemoryOwnershipComplete(bare)).toBe(false);
+      const gate: MemoryOwnershipGate = { registrationComplete: false };
+      bare.registerInstance(MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE, gate);
+      expect(isMemoryOwnershipComplete(bare)).toBe(false);
+      gate.registrationComplete = true;
+      expect(isMemoryOwnershipComplete(bare)).toBe(true);
+    });
   });
 });

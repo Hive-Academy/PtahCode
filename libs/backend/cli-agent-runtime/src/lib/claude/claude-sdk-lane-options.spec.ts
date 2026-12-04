@@ -22,6 +22,7 @@ import {
   capabilityFlagsFor,
   capabilityIsolationOptions,
   certifiedEnvDigest,
+  McpServersDeliveryRefusal,
   resolveClaudeBuiltinPolicy,
   unverifiedCapabilityPolicy,
   withClaudeBuiltinSkillDenials,
@@ -154,6 +155,17 @@ function certifiedLaunch(): ClaudeCertifiedLaunchContext {
   };
 }
 
+const NAMED_ROUTE = {
+  kind: 'named',
+  provider: 'claude',
+  profileId: 'profile',
+  canonicalConfigDir: 'D:/accounts/selected',
+  routeFingerprint: 'fingerprint',
+  routeRevision: 0,
+  authEpoch: 0,
+  runId: 'run',
+} as ClaudeAccountNamedRoute;
+
 describe('buildClaudeSdkLaneOptions — strict MCP from the gateway (C11)', () => {
   it('runs strict when the assembly says the gateway serves the lane', () => {
     const options = buildClaudeSdkLaneOptions(
@@ -267,16 +279,6 @@ describe('buildClaudeSdkLaneOptions — Claude built-in policy (TASK_2026_853)',
 
 describe('buildClaudeSdkLaneOptions — account-synced skills (TASK_2026_853 Phase B)', () => {
   const SYNCED = ['anthropic-skills:docs', 'anthropic-skills:pdf'];
-  const NAMED_ROUTE = {
-    kind: 'named',
-    provider: 'claude',
-    profileId: 'profile',
-    canonicalConfigDir: 'D:/accounts/selected',
-    routeFingerprint: 'fingerprint',
-    routeRevision: 0,
-    authEpoch: 0,
-    runId: 'run',
-  } as ClaudeAccountNamedRoute;
 
   it('ambient lane: qualified synced keys ride the flag tier next to the Phase A denials', () => {
     const options = buildClaudeSdkLaneOptions(
@@ -343,6 +345,59 @@ describe('buildClaudeSdkLaneOptions — account-synced skills (TASK_2026_853 Pha
     expect(() =>
       assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final'),
     ).not.toThrow();
+  });
+});
+
+describe('buildClaudeSdkLaneOptions — MCP bearer stays off argv (TASK_2026_2392)', () => {
+  const TOKEN = 'lane-sentinel-token';
+  const withPtah = (): PtahSpawnAssembly => ({
+    ...assemblyFor(verifiedPolicy()),
+    mcpServers: {
+      ptah: {
+        type: 'http',
+        url: 'http://localhost:51821/agent/abcdef-run/workspace/w',
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      },
+    },
+  });
+  const certifiedAt = (version: string): ClaudeCertifiedLaunchContext => {
+    const launch = certifiedLaunch();
+    return { ...launch, executable: { ...launch.executable, version } };
+  };
+
+  it('ambient lane on a supported Claude Code: stdin delivery', () => {
+    const input = laneInput(withPtah());
+    input.executableVersion = '2.1.333';
+    const options = buildClaudeSdkLaneOptions(input);
+    expect(options.mcpServersDelivery).toBe('initialize');
+    expect(options.env?.['PTAH_MCP_HEADER_0']).toBeUndefined();
+  });
+
+  it('ambient lane on an unknown Claude Code: env reference on argv', () => {
+    const options = buildClaudeSdkLaneOptions(laneInput(withPtah()));
+    expect(options.mcpServersDelivery).toBe('argv');
+    expect(JSON.stringify(options.mcpServers)).not.toContain(TOKEN);
+    expect(options.env?.['PTAH_MCP_HEADER_0'] === `Bearer ${TOKEN}`).toBe(true);
+  });
+
+  it('named lane on a supported Claude Code: stdin delivery, certified env intact', () => {
+    const launch = certifiedAt('2.1.333');
+    const input = laneInput(withPtah());
+    input.accountRoute = NAMED_ROUTE;
+    input.launch = launch;
+    const options = buildClaudeSdkLaneOptions(input);
+    expect(options.mcpServersDelivery).toBe('initialize');
+    expect(options.env).toEqual(launch.env);
+    expect(() =>
+      assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final'),
+    ).not.toThrow();
+  });
+
+  it('named lane on an older Claude Code: refused, never on argv', () => {
+    const input = laneInput(withPtah());
+    input.accountRoute = NAMED_ROUTE;
+    input.launch = certifiedAt('2.1.310');
+    expect(() => buildClaudeSdkLaneOptions(input)).toThrow(McpServersDeliveryRefusal);
   });
 });
 

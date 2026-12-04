@@ -5010,6 +5010,40 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
     return h;
   }
 
+  it('checks a handoff guard after metadata preparation and before ending the live query', async () => {
+    const h = slashHarness();
+    await h.adapter.initialize();
+    const sessionId = 'sess-1' as SessionId;
+    const endSession = jest.fn();
+    const executeQuery = jest.fn();
+    const lifecycle = Object.assign(Object.create(SessionLifecycleManager.prototype), {
+      logger: h.logger,
+      _registry: { find: () => ({ realSessionId: sessionId }) },
+      _control: { endSession },
+      _queryExecutor: { executeQuery },
+    }) as SessionLifecycleManager;
+    h.sessionLifecycle.executeSlashCommandQuery.mockImplementation(
+      lifecycle.executeSlashCommandQuery.bind(lifecycle),
+    );
+    const message = 'Work is still running: task-a. Nothing was closed.';
+    let workStarted = false;
+    const readQueryReplacementBlocker = () => workStarted ? message : undefined;
+    expect(readQueryReplacementBlocker()).toBeUndefined();
+    h.metadataStore.get.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      workStarted = true;
+      return null;
+    });
+
+    await expect(h.adapter.executeSlashCommand(sessionId, '/session-handoff', {
+      readQueryReplacementBlocker,
+    })).rejects.toThrow(message);
+
+    expect(endSession).not.toHaveBeenCalled();
+    expect(executeQuery).not.toHaveBeenCalled();
+    expect(h.streamTransformer.transform).not.toHaveBeenCalled();
+  });
+
   it('a named slash relaunch runs the named lifecycle with the resolved selection', async () => {
     const h = slashHarness();
     await h.adapter.initialize();

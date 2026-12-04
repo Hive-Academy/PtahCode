@@ -21,6 +21,17 @@ interface CountRow {
   readonly n: number;
 }
 
+const UNOWNED_MEMORIES_SQL =
+  'SELECT COUNT(*) AS n FROM memories WHERE owner_bot_id IS NULL';
+const UNOWNED_CHUNKS_SQL =
+  'SELECT COUNT(*) AS n FROM memory_chunks mc JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
+const OWNED_CHUNKS_SQL =
+  'SELECT COUNT(*) AS n FROM memory_chunks mc JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NOT NULL';
+const UNOWNED_VEC_SQL =
+  'SELECT COUNT(*) AS n FROM memory_chunks_vec v JOIN memory_chunks mc ON mc.rowid = v.rowid JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
+const UNOWNED_VEC_ROWIDS_SQL =
+  'SELECT COUNT(*) AS n FROM memory_chunks_vec_rowids v JOIN memory_chunks mc ON mc.rowid = v.rowid JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
+
 @injectable()
 export class MemoryDiagnosticsService {
   constructor(
@@ -58,57 +69,89 @@ export class MemoryDiagnosticsService {
     };
   }
 
+  /**
+   * Public counts cover the unowned partition only, so adding bot-owned rows
+   * never changes them (0088). The coherence checks also compare the owned
+   * chunks with `memory_chunks_owned_fts` and every chunk with the vec table;
+   * those internal totals never leave this method, only `coherent` and the
+   * mismatch names do.
+   */
   private readDbHealth(): MemoryDbHealth {
     const vecLoaded = this.vecStatus.available;
     const db = this.sqlite.db;
     const countErrors: string[] = [];
+    const count = (label: string, sql: string): number =>
+      this.safeCount(db, label, [sql], countErrors);
 
-    const memories = this.safeCount(db, 'memories', countErrors);
-    const memory_chunks = this.safeCount(db, 'memory_chunks', countErrors);
-    const memory_chunks_fts = this.safeCount(
-      db,
+    const memories = count('memories', UNOWNED_MEMORIES_SQL);
+    const memory_chunks = count('memory_chunks', UNOWNED_CHUNKS_SQL);
+    const memory_chunks_fts = count(
       'memory_chunks_fts_docsize',
-      countErrors,
+      'SELECT COUNT(*) AS n FROM memory_chunks_fts_docsize',
     );
-    const code_symbols = this.safeCount(db, 'code_symbols', countErrors);
+    const ownedChunks = count('memory_chunks_owned', OWNED_CHUNKS_SQL);
+    const ownedFts = count(
+      'memory_chunks_owned_fts_docsize',
+      'SELECT COUNT(*) AS n FROM memory_chunks_owned_fts_docsize',
+    );
+    const code_symbols = count(
+      'code_symbols',
+      'SELECT COUNT(*) AS n FROM code_symbols',
+    );
     const memory_chunks_vec = vecLoaded
-      ? this.safeVecCount(
+      ? this.safeCount(
           db,
           'memory_chunks_vec',
-          'memory_chunks_vec_rowids',
+          [UNOWNED_VEC_SQL, UNOWNED_VEC_ROWIDS_SQL],
+          countErrors,
+        )
+      : 0;
+    const allChunksVec = vecLoaded
+      ? this.safeCount(
+          db,
+          'memory_chunks_vec',
+          [
+            'SELECT COUNT(*) AS n FROM memory_chunks_vec',
+            'SELECT COUNT(*) AS n FROM memory_chunks_vec_rowids',
+          ],
           countErrors,
         )
       : 0;
     const code_symbols_vec = vecLoaded
-      ? this.safeVecCount(
+      ? this.safeCount(
           db,
           'code_symbols_vec',
-          'code_symbols_vec_rowids',
+          [
+            'SELECT COUNT(*) AS n FROM code_symbols_vec',
+            'SELECT COUNT(*) AS n FROM code_symbols_vec_rowids',
+          ],
           countErrors,
         )
       : 0;
 
     const failedTables = new Set(countErrors.map((e) => e.split(':')[0]));
+    const counted = (...labels: string[]): boolean =>
+      labels.every((label) => !failedTables.has(label));
     const mismatches: string[] = [];
     if (
       vecLoaded &&
-      !failedTables.has('memory_chunks') &&
-      !failedTables.has('memory_chunks_vec') &&
-      memory_chunks !== memory_chunks_vec
+      counted('memory_chunks', 'memory_chunks_owned', 'memory_chunks_vec') &&
+      memory_chunks + ownedChunks !== allChunksVec
     ) {
       mismatches.push('memory_chunks/memory_chunks_vec');
     }
-    if (
-      !failedTables.has('memory_chunks') &&
-      !failedTables.has('memory_chunks_fts_docsize') &&
-      memory_chunks !== memory_chunks_fts
-    ) {
+    const unownedFtsMismatch =
+      counted('memory_chunks', 'memory_chunks_fts_docsize') &&
+      memory_chunks !== memory_chunks_fts;
+    const ownedFtsMismatch =
+      counted('memory_chunks_owned', 'memory_chunks_owned_fts_docsize') &&
+      ownedChunks !== ownedFts;
+    if (unownedFtsMismatch || ownedFtsMismatch) {
       mismatches.push('memory_chunks/memory_chunks_fts');
     }
     if (
       vecLoaded &&
-      !failedTables.has('code_symbols') &&
-      !failedTables.has('code_symbols_vec') &&
+      counted('code_symbols', 'code_symbols_vec') &&
       code_symbols !== code_symbols_vec
     ) {
       mismatches.push('code_symbols/code_symbols_vec');
@@ -127,53 +170,33 @@ export class MemoryDiagnosticsService {
     };
   }
 
+  /**
+   * Runs each statement in turn until one succeeds; a vec table count falls
+   * back to its rowid shadow table. Records the last failure under `label`
+   * and returns 0 when every statement fails.
+   */
   private safeCount(
     db: SqliteConnectionService['db'],
-    table: string,
+    label: string,
+    statements: readonly string[],
     errors: string[],
   ): number {
-    try {
-      return this.count(db, table);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      errors.push(`${table}: ${message}`);
-      this.logger.warn('[memory-curator] db-health count failed', {
-        table,
-        error: message,
-      });
-      return 0;
-    }
-  }
-
-  private safeVecCount(
-    db: SqliteConnectionService['db'],
-    table: string,
-    shadowTable: string,
-    errors: string[],
-  ): number {
-    try {
-      return this.count(db, table);
-    } catch {
+    let message = '';
+    for (const sql of statements) {
       try {
-        return this.count(db, shadowTable);
-      } catch (shadowErr: unknown) {
-        const message =
-          shadowErr instanceof Error ? shadowErr.message : String(shadowErr);
-        errors.push(`${table}: ${message}`);
-        this.logger.warn('[memory-curator] db-health vec count failed', {
-          table,
-          shadowTable,
-          error: message,
-        });
-        return 0;
+        const row = db.prepare(sql).get() as CountRow | undefined;
+        return row?.n ?? 0;
+      } catch (err: unknown) {
+        // degradation-audit: reported - the next statement is tried; when all
+        // fail the count is logged at warn and listed in countErrors.
+        message = err instanceof Error ? err.message : String(err);
       }
     }
-  }
-
-  private count(db: SqliteConnectionService['db'], table: string): number {
-    const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as
-      | CountRow
-      | undefined;
-    return row?.n ?? 0;
+    errors.push(`${label}: ${message}`);
+    this.logger.warn('[memory-curator] db-health count failed', {
+      table: label,
+      error: message,
+    });
+    return 0;
   }
 }

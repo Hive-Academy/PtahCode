@@ -38,6 +38,15 @@ export interface ISecretStorage {
   delete(key: string): Promise<void>;
 
   /**
+   * Delete every stored entry whose key starts with `prefix`, by key only:
+   * no value is read or decrypted, so an entry the current keyring cannot
+   * decrypt is removed too. Writes at most once and returns the number of
+   * removed entries. An empty prefix removes nothing. Absent on stores that
+   * cannot list their keys.
+   */
+  deleteKeysWithPrefix?(prefix: string): Promise<number>;
+
+  /**
    * Event fired when a secret changes.
    * Replaces: vscode.SecretStorage.onDidChange
    */

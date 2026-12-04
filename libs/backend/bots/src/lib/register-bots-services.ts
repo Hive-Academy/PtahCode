@@ -13,6 +13,7 @@ import {
 import {
   BotApplicationService,
   type BotApplicationDependencies,
+  type BotRetentionParticipant,
 } from './bot-application.service';
 
 /** Resolves dependencies only on first application use in either host. */
@@ -37,7 +38,14 @@ export function registerBotsServices(
             c.resolve<BotWorkspaceAuthorizationPort>(
               BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
             ),
-          retentionParticipants: deps.retentionParticipants ?? [],
+          // No registration resolves to none, which delete refuses (fail closed).
+          retentionParticipants:
+            deps.retentionParticipants ??
+            (c.isRegistered(BOTS_TOKENS.RETENTION_PARTICIPANT, true)
+              ? c.resolveAll<BotRetentionParticipant>(
+                  BOTS_TOKENS.RETENTION_PARTICIPANT,
+                )
+              : []),
           logger:
             deps.logger ??
             (c.isRegistered(TOKENS.LOGGER)

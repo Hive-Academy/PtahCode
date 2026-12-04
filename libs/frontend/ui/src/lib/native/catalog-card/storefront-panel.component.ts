@@ -2,9 +2,9 @@
  * StorefrontPanelComponent - Single storefront panel for forms and gates.
  *
  * The one-panel treatment of the storefront card language, for content that
- * is not a card grid: the Custom URL form, Smithery's API-key gate and setup
- * form, the external marketplaces "add marketplace" form, and the Registry /
- * Smithery install-and-config expansion. Purely presentational: the consumer
+ * is not a card grid: the Custom URL form, the external marketplaces "add
+ * marketplace" form, and the Registry install-and-config expansion. Purely
+ * presentational: the consumer
  * owns the form, its state and its actions.
  *
  * Structure: a `<section>` labelled by its own heading, so the panel is a

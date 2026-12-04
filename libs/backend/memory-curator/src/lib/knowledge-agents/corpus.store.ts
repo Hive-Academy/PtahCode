@@ -288,7 +288,8 @@ export class CorpusStore {
   /**
    * Joins `corpus_memories` to `memories` and returns the priming view
    * (subject + 5-field summary + type) in `ord` order. Returns [] when the
-   * corpus does not exist or has no members.
+   * corpus does not exist or has no members. Corpora are unowned-only: a
+   * bot-owned member row (`owner_bot_id` set) never reaches a prime.
    */
   getCorpusMemoriesForPriming(name: string): readonly {
     readonly id: string;
@@ -314,6 +315,7 @@ export class CorpusStore {
            JOIN memories m ON m.id = cm.memory_id
           WHERE cm.corpus_id = ?
             AND m.quarantined_at IS NULL
+            AND m.owner_bot_id IS NULL
           ORDER BY cm.ord ASC`,
       )
       .all(corpus.id) as Array<{

@@ -6,8 +6,6 @@ import { provideRouter } from '@angular/router';
 import { GitHubReleaseService, ParsedRelease, SeoService } from '@ptah-web/core';
 import { DownloadPageComponent } from './download-page.component';
 
-const latestReleaseUrl = 'https://github.com/Hive-Academy/PtahCode/releases/latest';
-
 function makeRelease(overrides: Partial<ParsedRelease> = {}): ParsedRelease {
   return {
     version: '1.0.0',
@@ -53,10 +51,6 @@ function renderDownloadPage(options: {
   return { fixture, service, seo };
 }
 
-function platformLinks(root: HTMLElement): HTMLAnchorElement[] {
-  return Array.from(root.querySelectorAll<HTMLAnchorElement>('[aria-label="Download platforms"] a'));
-}
-
 function expandRelease(fixture: ComponentFixture<DownloadPageComponent>, version: string): void {
   const root = fixture.nativeElement as HTMLElement;
   const button = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes(version));
@@ -64,42 +58,7 @@ function expandRelease(fixture: ComponentFixture<DownloadPageComponent>, version
   fixture.detectChanges();
 }
 
-describe('DownloadPageComponent release fallback', () => {
-  afterEach(() => TestBed.resetTestingModule());
-
-  it.each([
-    { loading: true, label: 'initial server render' },
-    { loading: false, error: 'GitHub API rate limit reached.', label: 'API error' },
-    { loading: false, label: 'empty API response' },
-  ])('keeps a platform destination in the $label', ({ loading, error }) => {
-    const root = renderDownloadPage({ loading, error }).fixture.nativeElement as HTMLElement;
-    const links = platformLinks(root);
-
-    expect(links.map((link) => link.textContent?.trim())).toEqual([
-      'Download for Windows',
-      'Download for macOS',
-      'Download for Linux',
-    ]);
-    expect(links.map((link) => link.href)).toEqual(Array(3).fill(latestReleaseUrl));
-    expect(links.every((link) => link.getAttribute('rel') === 'noopener noreferrer')).toBe(true);
-    if (!loading && !error) {
-      expect(root.textContent).toContain('No release details are available right now');
-    }
-  });
-
-  it('keeps direct asset links when the API returns a release', () => {
-    const release = makeRelease();
-    const { fixture } = renderDownloadPage({ loading: false, releases: [release] });
-    const root = fixture.nativeElement as HTMLElement;
-    expandRelease(fixture, '1.0.0');
-    const asset = root.querySelector<HTMLAnchorElement>('a[href$="PtahCode.exe"]');
-
-    expect(platformLinks(root)).toHaveLength(3);
-    expect(asset?.href).toBe(release.windows[0].downloadUrl);
-  });
-});
-
-describe('DownloadPageComponent hero and release details', () => {
+describe('DownloadPageComponent hero card', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it('sets the page SEO and fetches three releases after render', async () => {
@@ -113,29 +72,101 @@ describe('DownloadPageComponent hero and release details', () => {
     expect(service.fetchReleases).toHaveBeenCalledWith(3);
   });
 
-  it('renders two sections: the stage with the platform downloads, then the releases', () => {
-    const root = renderDownloadPage({ loading: true }).fixture.nativeElement as HTMLElement;
+  it('renders two sections: the stage with the hero card, then the releases', () => {
+    const root = renderDownloadPage({ loading: false, releases: [makeRelease()] }).fixture.nativeElement as HTMLElement;
     const sections = Array.from(root.querySelectorAll('main > * > section'));
     const stage = root.querySelector('section[aria-labelledby="download-title"]');
 
     expect(sections.map((section) => section.getAttribute('aria-labelledby'))).toEqual(['download-title', 'releases-title']);
     expect(root.querySelector('h1')?.textContent?.trim()).toBe('Download PtahCode');
-    expect(stage?.querySelector('[aria-label="Download platforms"]')).not.toBeNull();
     expect(stage?.querySelector('ptah-lightfall')).not.toBeNull();
     expect(stage?.querySelector('img[src$="command-center.jpg"]')).toBeNull();
-    expect(stage?.querySelector('a[href="#releases"]')).not.toBeNull();
-    expect(root.querySelector('#releases')?.textContent).toContain('Choose your installer on the latest GitHub release page.');
+    expect(root.querySelector('#releases')?.textContent).toContain('Previous versions stay available here');
   });
 
-  it('shows the latest version in the hero once releases load', () => {
+  it('shows the latest release as an always-expanded, non-collapsible card in the stage', () => {
+    const release = makeRelease();
+    const root = renderDownloadPage({ loading: false, releases: [release] }).fixture.nativeElement as HTMLElement;
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
+    const card = stage.querySelector('.rl-release');
+
+    expect(card?.querySelector('.rl-version')?.textContent?.trim()).toBe('1.0.0');
+    expect(card?.querySelector('.rl-badge')?.textContent?.trim()).toBe('Latest');
+    expect(card?.querySelector('.rl-date')?.textContent?.trim()).toBe('Oct 1, 2026');
+    expect(card?.querySelector('button.rl-toggle')).toBeNull();
+    expect(stage.textContent).toContain('Windows Installer (.exe)');
+    const notes = Array.from(stage.querySelectorAll<HTMLAnchorElement>('a')).find((a) => a.textContent?.includes('View release notes'));
+    expect(notes?.href).toBe(release.releaseUrl);
+  });
+
+  it('shows a loading state in the stage before releases arrive, with real destinations', () => {
+    const root = renderDownloadPage({ loading: true }).fixture.nativeElement as HTMLElement;
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
+
+    expect(stage.textContent).toContain('Loading the latest release');
+    expect(stage.querySelector('.rl-release')).toBeNull();
+    // A prerendered page (or one with JavaScript disabled) never leaves the loading branch,
+    // so it needs a real installer destination even before the GitHub request settles.
+    expect(stage.querySelector<HTMLAnchorElement>('a[href="https://apps.microsoft.com/detail/9N80K3HFX0JT"]')).not.toBeNull();
+    expect(stage.querySelector<HTMLAnchorElement>('a[href="https://github.com/Hive-Academy/PtahCode/releases"]')).not.toBeNull();
+  });
+
+  it('flags a cached hero release as stale when a later refresh fails', () => {
+    const release = makeRelease();
+    const root = renderDownloadPage({ loading: false, releases: [release], error: 'GitHub API rate limit reached.' })
+      .fixture.nativeElement as HTMLElement;
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
+
+    expect(stage.querySelector('.rl-release')).not.toBeNull();
+    expect(stage.textContent).toContain('Showing a cached version');
+  });
+
+  it('falls back to an all-releases link when the API errors out', () => {
+    const root = renderDownloadPage({ loading: false, error: 'GitHub API rate limit reached.' }).fixture.nativeElement as HTMLElement;
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
+    const link = stage.querySelector<HTMLAnchorElement>('a[href="https://github.com/Hive-Academy/PtahCode/releases"]');
+
+    expect(stage.textContent).toContain('GitHub API rate limit reached.');
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('falls back to an all-releases link when no release details are available', () => {
+    const root = renderDownloadPage({ loading: false }).fixture.nativeElement as HTMLElement;
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
+
+    expect(stage.textContent).toContain('No release details are available right now.');
+    expect(stage.querySelector<HTMLAnchorElement>('a[href="https://github.com/Hive-Academy/PtahCode/releases"]')).not.toBeNull();
+  });
+});
+
+describe('DownloadPageComponent release history', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('lists only the older releases, since the stage already shows the latest one', () => {
+    const latest = makeRelease();
+    const older = makeRelease({ version: '0.1.70', tagName: 'electron-v0.1.70' });
+    const root = renderDownloadPage({ loading: false, releases: [latest, older] }).fixture.nativeElement as HTMLElement;
+    const list = root.querySelector('#releases') as HTMLElement;
+
+    expect(list.textContent).not.toContain('2.0.0');
+    expect(list.querySelectorAll('.rl-release')).toHaveLength(1);
+    expect(list.querySelector('.rl-version')?.textContent?.trim()).toBe('0.1.70');
+    expect(list.querySelector('.rl-badge')).toBeNull();
+  });
+
+  it('explains there is no history yet when only the latest release exists', () => {
     const root = renderDownloadPage({ loading: false, releases: [makeRelease()] }).fixture.nativeElement as HTMLElement;
+    const list = root.querySelector('#releases') as HTMLElement;
 
-    expect(root.querySelector('.dl-meta')?.textContent).toContain('Latest 1.0.0');
+    expect(list.textContent).toContain('No earlier releases yet');
   });
 
-  it('offers the Microsoft Store when a release has no Windows asset', () => {
-    const { fixture } = renderDownloadPage({ loading: false, releases: [makeRelease({ windows: [] })] });
-    expandRelease(fixture, '1.0.0');
+  it('offers the Microsoft Store when an older release has no Windows asset', () => {
+    const latest = makeRelease();
+    const older = makeRelease({ version: '0.1.70', tagName: 'electron-v0.1.70', windows: [] });
+    const { fixture } = renderDownloadPage({ loading: false, releases: [latest, older] });
+    expandRelease(fixture, '0.1.70');
     const root = fixture.nativeElement as HTMLElement;
     const store = root.querySelector<HTMLAnchorElement>('[data-testid="microsoft-store-link"]');
 
@@ -144,18 +175,19 @@ describe('DownloadPageComponent hero and release details', () => {
     expect(root.textContent).toContain('No Linux builds');
   });
 
-  it('links the expanded release to its notes and collapses on a second click', () => {
-    const release = makeRelease();
-    const { fixture } = renderDownloadPage({ loading: false, releases: [release] });
+  it('links an expanded older release to its notes and collapses on a second click', () => {
+    const latest = makeRelease();
+    const older = makeRelease({ version: '0.1.70', tagName: 'electron-v0.1.70' });
+    const { fixture } = renderDownloadPage({ loading: false, releases: [latest, older] });
     const root = fixture.nativeElement as HTMLElement;
-    expandRelease(fixture, '1.0.0');
+    expandRelease(fixture, '0.1.70');
 
     const notes = Array.from(root.querySelectorAll<HTMLAnchorElement>('a')).find((a) => a.textContent?.includes('View release notes'));
-    expect(notes?.href).toBe(release.releaseUrl);
-    expect(root.querySelector('.rl-toggle')?.getAttribute('aria-expanded')).toBe('true');
+    expect(notes?.href).toBe(older.releaseUrl);
+    expect(root.querySelector('#releases .rl-toggle')?.getAttribute('aria-expanded')).toBe('true');
 
-    expandRelease(fixture, '1.0.0');
-    expect(root.querySelector('.rl-toggle')?.getAttribute('aria-expanded')).toBe('false');
+    expandRelease(fixture, '0.1.70');
+    expect(root.querySelector('#releases .rl-toggle')?.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('retries the fetch from the error state', () => {

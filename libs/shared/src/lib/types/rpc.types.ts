@@ -566,26 +566,6 @@ import type {
   McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
-  McpDirectorySetSmitheryApiKeyParams,
-  McpDirectorySetSmitheryApiKeyResult,
-  McpDirectoryGetSmitheryKeyStatusParams,
-  McpDirectoryGetSmitheryKeyStatusResult,
-  McpDirectoryResolveSmitheryParams,
-  McpDirectoryResolveSmitheryResult,
-  McpDirectoryInstallSmitheryParams,
-  McpDirectoryInstallSmitheryResult,
-  McpDirectoryUninstallSmitheryParams,
-  McpDirectoryUninstallSmitheryResult,
-  McpDirectoryListSmitheryInstalledParams,
-  McpDirectoryListSmitheryInstalledResult,
-  McpDirectorySmitheryAccountParams,
-  McpDirectorySmitheryAccountResult,
-  McpDirectoryListSmitheryConnectionsParams,
-  McpDirectoryListSmitheryConnectionsResult,
-  McpDirectorySmitheryConnectionStatusParams,
-  McpDirectorySmitheryConnectionStatusResult,
-  McpDirectoryOpenSmitherySetupParams,
-  McpDirectoryOpenSmitherySetupResult,
   McpDirectoryConnectOAuthParams,
   McpDirectoryConnectOAuthResult,
   McpDirectoryProbeOAuthDiscoveryParams,
@@ -1398,6 +1378,18 @@ export interface RpcMethodRegistry
         | 'closeCompleted'
         | 'unavailable';
       successorSessionId: string | null;
+      retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+      retirementWorkCount?: number;
+    };
+  };
+  'session:handoffWorkStatus': {
+    params: { sessionId: string; tabId: string };
+    result: {
+      state: 'quiet' | 'busy' | 'unknown';
+      work?: ReadonlyArray<{
+        kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
+        ids: readonly string[];
+      }>;
     };
   };
   'session:handoffCloseResult': {
@@ -2205,46 +2197,6 @@ export interface RpcMethodRegistry
   'mcpDirectory:getPopular': {
     params: McpDirectoryGetPopularParams;
     result: McpDirectoryGetPopularResult;
-  };
-  'mcpDirectory:setSmitheryApiKey': {
-    params: McpDirectorySetSmitheryApiKeyParams;
-    result: McpDirectorySetSmitheryApiKeyResult;
-  };
-  'mcpDirectory:getSmitheryKeyStatus': {
-    params: McpDirectoryGetSmitheryKeyStatusParams;
-    result: McpDirectoryGetSmitheryKeyStatusResult;
-  };
-  'mcpDirectory:resolveSmithery': {
-    params: McpDirectoryResolveSmitheryParams;
-    result: McpDirectoryResolveSmitheryResult;
-  };
-  'mcpDirectory:installSmithery': {
-    params: McpDirectoryInstallSmitheryParams;
-    result: McpDirectoryInstallSmitheryResult;
-  };
-  'mcpDirectory:uninstallSmithery': {
-    params: McpDirectoryUninstallSmitheryParams;
-    result: McpDirectoryUninstallSmitheryResult;
-  };
-  'mcpDirectory:listSmitheryInstalled': {
-    params: McpDirectoryListSmitheryInstalledParams;
-    result: McpDirectoryListSmitheryInstalledResult;
-  };
-  'mcpDirectory:smitheryAccount': {
-    params: McpDirectorySmitheryAccountParams;
-    result: McpDirectorySmitheryAccountResult;
-  };
-  'mcpDirectory:listSmitheryConnections': {
-    params: McpDirectoryListSmitheryConnectionsParams;
-    result: McpDirectoryListSmitheryConnectionsResult;
-  };
-  'mcpDirectory:smitheryConnectionStatus': {
-    params: McpDirectorySmitheryConnectionStatusParams;
-    result: McpDirectorySmitheryConnectionStatusResult;
-  };
-  'mcpDirectory:openSmitherySetup': {
-    params: McpDirectoryOpenSmitherySetupParams;
-    result: McpDirectoryOpenSmitherySetupResult;
   };
   'mcpDirectory:connectOAuth': {
     params: McpDirectoryConnectOAuthParams;
@@ -3880,6 +3832,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'session:getOrganization': true,
   'session:handoffChain': true,
   'session:handoffStatus': true,
+  'session:handoffWorkStatus': true,
   'session:handoffCloseResult': true,
   'session:linkTask': true,
   'session:unlinkTask': true,
@@ -4068,16 +4021,6 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'mcpDirectory:setStdioApproval': true,
   'mcpDirectory:makeGlobal': true,
   'mcpDirectory:getPopular': true,
-  'mcpDirectory:setSmitheryApiKey': true,
-  'mcpDirectory:getSmitheryKeyStatus': true,
-  'mcpDirectory:resolveSmithery': true,
-  'mcpDirectory:installSmithery': true,
-  'mcpDirectory:uninstallSmithery': true,
-  'mcpDirectory:listSmitheryInstalled': true,
-  'mcpDirectory:smitheryAccount': true,
-  'mcpDirectory:listSmitheryConnections': true,
-  'mcpDirectory:smitheryConnectionStatus': true,
-  'mcpDirectory:openSmitherySetup': true,
   'mcpDirectory:connectOAuth': true,
   'mcpDirectory:probeOAuthDiscovery': true,
   'mcpDirectory:oauthStatus': true,

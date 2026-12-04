@@ -24,7 +24,6 @@ import { filter, map } from 'rxjs';
 import {
   ArrowLeft,
   CircleAlert,
-  KeyRound,
   LucideAngularModule,
   RotateCw,
   Search,
@@ -201,7 +200,6 @@ export class ConnectorsPageComponent {
   protected readonly SearchIcon = Search;
   protected readonly AlertIcon = CircleAlert;
   protected readonly RetryIcon = RotateCw;
-  protected readonly KeyIcon = KeyRound;
   protected readonly BackIcon = ArrowLeft;
 
   protected readonly connectors = PTAH_CONNECTORS;
@@ -211,10 +209,6 @@ export class ConnectorsPageComponent {
     { length: SKELETON_COUNT },
     (_, index) => index,
   );
-  protected readonly smitheryKeyLink = marketplaceRouteLink({
-    page: 'servers',
-    source: 'smithery',
-  });
   protected readonly customUrlLink = marketplaceRouteLink({
     page: 'servers',
     source: 'custom-url',
@@ -282,8 +276,6 @@ export class ConnectorsPageComponent {
           status: link.status,
           detail: link.detail ?? null,
           busy: this.links.isBusy(connector),
-          polling: this.links.isPolling(connector),
-          managedElsewhere: link.managedElsewhere === true,
         };
       },
     ),
@@ -327,8 +319,6 @@ export class ConnectorsPageComponent {
   );
 
   protected readonly gridCards = computed<ConnectorCardState[]>(() => {
-    const smitheryUnavailable = this.links.smitheryUnavailable();
-    const timedOut = this.tracker.timedOutIds();
     const errors = new Map(
       this.errorsAt('grid').map((e) => [e.connectorId, e.message] as const),
     );
@@ -337,11 +327,7 @@ export class ConnectorsPageComponent {
       return connectorCardState(connector, {
         status: link.status,
         detail: link.detail ?? null,
-        managedElsewhere: link.managedElsewhere === true,
         busy: this.links.isBusy(connector),
-        polling: this.links.isPolling(connector),
-        smitheryUnavailable,
-        timedOut: timedOut.has(connector.id),
         error: errors.get(connector.id) ?? null,
       });
     });
@@ -495,11 +481,6 @@ export class ConnectorsPageComponent {
     card: ConnectorCardState,
   ): void {
     void this.act(action, card.connector, 'grid');
-  }
-
-  protected retryTimedOut(card: ConnectorCardState): void {
-    if (card.locked) return;
-    void this.tracker.retry(card.connector, 'grid');
   }
 
   protected retryLoad(): void {

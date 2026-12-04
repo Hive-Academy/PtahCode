@@ -734,8 +734,49 @@ jobs:
           msstore reconfigure --tenantId "$env:MSSTORE_TENANT_ID" --sellerId "$env:MSSTORE_SELLER_ID" --clientId "$env:MSSTORE_CLIENT_ID" --clientSecret "$env:MSSTORE_CLIENT_SECRET"
           if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed" }
 
-      # Assumption: msstore publish accepts an .appx path for an MSIX product;
-      # confirmed by the first real submission.
+      # Run 46986134024 (v2.0.0) failed here with "We could not find a project
+      # publisher for the project at '...store.appx'". Confirmed in the
+      # msstore-cli v0.4.4 source (MSStore.CLI/Commands/PublishCommand.cs +
+      # ProjectConfigurators/MSIXProjectPublisher.cs): `publish`'s pathOrUrl
+      # argument is handed to FindProjectPublisherAsync, which only accepts a
+      # direct package file when CanPublishAsync's extension check matches -
+      # and PackageFilesExtensionInclude is '.msix', '.msixbundle',
+      # '.msixupload' (ordinal, case-sensitive). '.appx' is not in that list
+      # and is never treated as a project directory either, so it always
+      # fails with the exact error above; -i/--inputDirectory only narrows a
+      # directory search and cannot name the file directly (same source).
+      # electron-builder's `appx` target has no option to emit '.msix'
+      # instead (confirmed via electron.build/docs/appx vs .../msix), and
+      # switching to its separate, beta `msix` target would need a new
+      # toolchain (modern winCodeSign) and re-validating the package
+      # identity already approved in Partner Center for the appx build - out
+      # of scope for a CLI-invocation bug. '.appx' and '.msix' are the same
+      # underlying container (AppxManifest/AppxBlockMap/AppxSignature); the
+      # Store reads the manifest inside the package, not the local filename
+      # given to the CLI, and Partner Center already accepted this exact
+      # .appx manually. So we hand msstore a renamed copy (same bytes, no
+      # rebuild) to satisfy its extension check.
+      #
+      # Known one-time limitation (flagged in PR #1642 review, confirmed in
+      # Helpers/IStorePackagedAPIExtensions.cs): msstore only marks an
+      # existing submission package for replacement when its extension
+      # matches the new upload. The first submission here was a manually
+      # uploaded '.appx'; this '.msix' upload cannot match and replace it, so
+      # the legacy '.appx' stays in the package list until removed by hand.
+      # Every later run uploads '.msix' against '.msix' and replaces
+      # correctly, so this only affects the first post-migration submission.
+      # Fix it in Partner Center, not by re-running this workflow: a rerun
+      # uploads again, and for a product with a prior published submission
+      # `msstore publish` deletes the pending draft and reseeds a new one
+      # from that published submission, discarding any manual cleanup (see
+      # "Check for legacy Store package" below).
+      #
+      # Always upload with --noCommit (never commit here): the "Check for
+      # legacy Store package" step below must inspect the draft BEFORE
+      # anything commits it, since `msstore publish` without --noCommit
+      # commits and waits for processing synchronously, which would be too
+      # late to stop a bad submission. "Commit Microsoft Store submission"
+      # does the actual commit, once the check has passed.
       - name: Submit to Microsoft Store
         if: steps.cfg.outputs.configured == 'true'
         shell: pwsh
@@ -744,11 +785,125 @@ jobs:
         run: |
           $appx = @(Get-ChildItem -Path store-pkg -Filter "*.appx" -Recurse)
           if ($appx.Count -ne 1) { throw "Expected exactly one .appx in store-pkg, found $($appx.Count)" }
-          $publishArgs = @('publish', $appx[0].FullName, '-id', $env:MSSTORE_PRODUCT_ID)
-          if ($env:STORE_MODE -eq 'no-commit') { $publishArgs += '--noCommit' }
+          $msixPath = [System.IO.Path]::ChangeExtension($appx[0].FullName, 'msix')
+          Copy-Item -Path $appx[0].FullName -Destination $msixPath
           "Microsoft Store submission mode: $env:STORE_MODE ($($appx[0].Name))" >> $env:GITHUB_STEP_SUMMARY
-          & msstore @publishArgs
+          & msstore publish $msixPath -id $env:MSSTORE_PRODUCT_ID --noCommit
           if ($LASTEXITCODE -ne 0) { throw "msstore publish failed" }
+
+      # Runs for both modes, always against the still-uncommitted draft left
+      # by --noCommit above. In no-commit mode a failed or unreadable lookup
+      # only warns (nothing is being submitted for certification yet). In
+      # commit mode it fails closed: a failed lookup, an unreadable package
+      # list, or a .appx still in the package list all block "Commit
+      # Microsoft Store submission" below from submitting a package list
+      # with both the old .appx and the new .msix.
+      - name: Check for legacy Store package
+        if: steps.cfg.outputs.configured == 'true'
+        shell: pwsh
+        env:
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          $pkgOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
+          $lookupExitCode = $LASTEXITCODE
+          # msstore submission get prints the draft as a PascalCase JSON document
+          # (MSStore.API.Packaged.Models.DevCenterSubmission, confirmed in
+          # MSStore.CLI/Commands/Submission/GetCommand.cs and
+          # MSStore.API/SourceGenerationContext.cs's UpperCaseNamingPolicy).
+          # ApplicationPackages is always present (possibly empty, never
+          # omitted - DefaultIgnoreCondition is Never), so its absence below
+          # means the lookup failed or did not return a submission document.
+          $submission = $null
+          if ($lookupExitCode -eq 0) {
+            # JsonSerializer writes the top-level '{'/'}' at column 0 (WriteIndented);
+            # anchoring to line starts keeps this from spanning past the submission
+            # object into any later console/status text that also contains braces.
+            $jsonMatch = [regex]::Match($pkgOut, '(?ms)^\{.*?^\}')
+            if ($jsonMatch.Success) {
+              try { $submission = $jsonMatch.Value | ConvertFrom-Json -ErrorAction Stop } catch { $submission = $null }
+            }
+          }
+          # ApplicationPackages is nullable (DevCenterSubmission.ApplicationPackages,
+          # List<ApplicationPackage>?) and JsonSerializer writes an explicit JSON
+          # null for it, so the key can be present while the list itself is
+          # unusable; a null list or an entry with no readable FileName must not
+          # silently count as "zero legacy packages found".
+          $packages = $null
+          if ($submission -and ($submission.PSObject.Properties.Name -contains 'ApplicationPackages')) {
+            $packages = $submission.ApplicationPackages
+          }
+          $packagesReadable = ($null -ne $packages) -and
+            (@($packages | Where-Object { [string]::IsNullOrEmpty($_.FileName) }).Count -eq 0)
+          if ($lookupExitCode -ne 0 -or -not $submission -or -not $packagesReadable) {
+            $msg = "Could not verify Submission $env:MSSTORE_PRODUCT_ID's package list (msstore submission get exited $lookupExitCode). Refusing to assume no legacy .appx package is present."
+            if ($env:STORE_MODE -eq 'commit') {
+              Write-Host "::error::$msg"
+              "### Legacy package check failed`n$msg" >> $env:GITHUB_STEP_SUMMARY
+              throw $msg
+            }
+            Write-Host "::warning::$msg"
+            "### Legacy package check warning`n$msg" >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          # A package pending deletion is already superseded; only an active
+          # legacy entry still blocks the commit.
+          $legacy = @($packages | Where-Object { $_.FileStatus -ne 'PendingDelete' -and $_.FileName -like '*.appx' })
+          if ($legacy.Count -eq 0) { exit 0 }
+          $legacyNames = ($legacy | ForEach-Object { $_.FileName }) -join ', '
+          $msg = "Submission $env:MSSTORE_PRODUCT_ID still lists a legacy .appx package ($legacyNames) alongside the new .msix upload. msstore-cli only replaces a package whose filename extension matches the new upload, so the .appx from the original manual submission was not superseded. Do not re-run this workflow to fix it: msstore publish deletes the pending draft and reseeds a new one from the last published submission on every run, discarding any manual edit. Fix it in Partner Center instead: open the pending submission for product $env:MSSTORE_PRODUCT_ID, remove the legacy .appx package, and submit it there."
+          if ($env:STORE_MODE -eq 'commit') {
+            Write-Host "::error::$msg"
+            "### Legacy package blocked commit`n$msg" >> $env:GITHUB_STEP_SUMMARY
+            throw $msg
+          }
+          Write-Host "::warning::$msg"
+          "### Legacy package warning`n$msg" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Commit Microsoft Store submission
+        if: steps.cfg.outputs.configured == 'true' && env.STORE_MODE == 'commit'
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          & msstore submission publish $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore submission publish failed" }
+          # submission publish only starts commit processing (CommitStarted)
+          # and returns immediately; poll until the Store reports a terminal
+          # status so a CommitFailed (or other) failure fails this job,
+          # instead of only showing up in the unchecked one-shot "Submission
+          # status" step below. The CLI's own poll loop has no built-in cap
+          # (MSStore.CLI/Helpers/IStorePackagedAPIExtensions.cs,
+          # EnumerateSubmissionStatusAsync), so timeout-minutes above bounds it.
+          & msstore submission poll $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore submission poll reported a failed commit" }
+          # poll's own exit code is not enough: HandleLastSubmissionStatusAsync
+          # (same file) only returns non-zero for the literal status
+          # 'CommitFailed'; any other terminal status - including documented
+          # failure statuses such as PreProcessingFailed - still exits 0 as
+          # long as the submission can be re-fetched. Re-read the submission
+          # (same JSON document as "Check for legacy Store package" above) and
+          # fail on an unreadable status or one ending in 'Failed' (CommitFailed,
+          # PreProcessingFailed, CertificationFailed, ReleaseFailed, PublishFailed, ...).
+          # A short pause first gives the read path a moment to catch up with
+          # the write poll just observed, to avoid re-reading a stale status.
+          Start-Sleep -Seconds 5
+          $finalOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
+          $finalLookupExitCode = $LASTEXITCODE
+          $finalStatus = $null
+          if ($finalLookupExitCode -eq 0) {
+            $finalJsonMatch = [regex]::Match($finalOut, '(?ms)^\{.*?^\}')
+            if ($finalJsonMatch.Success) {
+              try { $finalStatus = ($finalJsonMatch.Value | ConvertFrom-Json -ErrorAction Stop).Status } catch { $finalStatus = $null }
+            }
+          }
+          if ($finalLookupExitCode -ne 0 -or [string]::IsNullOrEmpty($finalStatus)) {
+            throw "Could not verify Submission $env:MSSTORE_PRODUCT_ID's status after commit (msstore submission get exited $finalLookupExitCode)."
+          }
+          if ($finalStatus -like '*Failed') {
+            throw "Store submission $env:MSSTORE_PRODUCT_ID reported failure status '$finalStatus' after commit."
+          }
+          "Submission $env:MSSTORE_PRODUCT_ID status after commit: $finalStatus" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Submission status
         if: steps.cfg.outputs.configured == 'true' && env.STORE_MODE == 'commit'

@@ -8,6 +8,11 @@ export const MEMORY_CONTRACT_TOKENS = {
   SYMBOL_SINK: Symbol.for('PtahSymbolSink'),
   TRANSCRIPT_READER: Symbol.for('memory-contracts.TranscriptReader'),
   KNOWLEDGE_AGENT: Symbol.for('PtahKnowledgeAgentService'),
+  MEMORY_OWNER_LIVENESS: Symbol.for('PtahMemoryOwnerLiveness'),
+  BOT_SESSION_ASSOCIATION: Symbol.for('PtahBotSessionAssociation'),
+  MEMORY_OWNER_RESOLVER: Symbol.for('PtahMemoryOwnerResolver'),
+  BOT_MEMORY_ACCESS: Symbol.for('PtahBotMemoryAccess'),
+  BOT_MEMORY_ADMISSION: Symbol.for('PtahBotMemoryAdmission'),
 } as const;
 
 /**

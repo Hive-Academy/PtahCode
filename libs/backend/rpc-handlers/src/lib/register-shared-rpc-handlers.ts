@@ -180,7 +180,7 @@ export function registerSharedRpcHandlers(
   // so a second instance could interleave them. Every host resolves it for
   // the notice handler; only Electron's heavy boot calls `run()` (D-D5).
   // A factory rather than `registerSingleton`: spec tsconfigs emit decorator
-  // metadata, so auto-wiring would also try to resolve the three defaulted
+  // metadata, so auto-wiring would also try to resolve the defaulted
   // spec overrides after the injected four (and fail on `Object`), while
   // di-lint forbids the unregistered tokens an optional `@inject` would need.
   // The factory passes exactly the four injected dependencies, so the

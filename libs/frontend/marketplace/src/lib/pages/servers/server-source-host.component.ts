@@ -6,7 +6,6 @@ import {
   input,
 } from '@angular/core';
 import {
-  Blocks,
   KeyRound,
   LucideAngularModule,
   Server,
@@ -18,14 +17,13 @@ import type { MarketplaceServerSource } from '@ptah-extension/core';
 import { MarketplaceInventoryStore } from '../../data/marketplace-inventory.store';
 import { MarketplaceLayout } from '../../layout/marketplace-layout';
 import { OAuthSurfaceComponent } from '../../oauth-surface.component';
-import { SmitherySurfaceComponent } from '../../smithery-surface.component';
 import { SourceBandComponent } from '../../ui/source-band.component';
 
 /**
  * The reused surfaces this host can mount — one `@case` each in the template.
  * A closed union: a source can only name a surface the template renders.
  */
-export type ServerSourceSurface = 'smithery' | 'mcp-directory' | 'oauth';
+export type ServerSourceSurface = 'mcp-directory' | 'oauth';
 
 /** The band copy of one server source, and the surface it mounts. */
 interface ServerSourcePage {
@@ -43,13 +41,6 @@ interface ServerSourcePage {
 export const SERVER_SOURCE_PAGES: Readonly<
   Record<MarketplaceServerSource, ServerSourcePage>
 > = {
-  smithery: {
-    heading: 'Smithery',
-    description:
-      'Hosted MCP servers, installed and authorized through your Smithery namespace.',
-    icon: Blocks,
-    surface: 'smithery',
-  },
   registry: {
     heading: 'MCP Registry',
     description:
@@ -68,7 +59,7 @@ export const SERVER_SOURCE_PAGES: Readonly<
 
 /**
  * ServerSourceHostComponent — one server source page (`/marketplace/servers/
- * smithery | registry | custom-url`, plan C7 `ServerSourceHost`).
+ * registry | custom-url`, plan C7 `ServerSourceHost`).
  *
  * A {@link SourceBandComponent} (the page's only `<h1>`; the storefront band
  * at wide, the compact row otherwise) above EXACTLY ONE reused surface,
@@ -89,7 +80,6 @@ export const SERVER_SOURCE_PAGES: Readonly<
   imports: [
     LucideAngularModule,
     SourceBandComponent,
-    SmitherySurfaceComponent,
     McpDirectoryBrowserComponent,
     OAuthSurfaceComponent,
   ],
@@ -119,12 +109,6 @@ export const SERVER_SOURCE_PAGES: Readonly<
       </ptah-source-band>
 
       @switch (band().surface) {
-        @case ('smithery') {
-          <ptah-smithery-surface
-            (serverInstalled)="onContentChanged()"
-            (serverUninstalled)="onContentChanged()"
-          />
-        }
         @case ('mcp-directory') {
           <ptah-mcp-directory-browser (serverInstalled)="onContentChanged()" />
         }

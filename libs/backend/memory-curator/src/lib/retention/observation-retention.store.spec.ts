@@ -54,6 +54,16 @@ function count(t: RetentionTestDb, sql: string, ...params: unknown[]): number {
   return Number(row.n);
 }
 
+/** Mark seeded queue rows as owned by a bot (test setup only). */
+function ownObservations(t: RetentionTestDb, ids: readonly number[]): void {
+  t.raw
+    .prepare(
+      `UPDATE observation_queue SET owner_bot_id = 'bot-1'
+        WHERE id IN (SELECT value FROM json_each(?))`,
+    )
+    .run(JSON.stringify(ids));
+}
+
 describe('ObservationRetentionStore (real SQLite)', () => {
   const open: RetentionTestDb[] = [];
   const fresh = (): {
@@ -120,8 +130,7 @@ describe('ObservationRetentionStore (real SQLite)', () => {
       expect(Number(stat.n)).toBe(0);
 
       const planned = Object.entries(OBSERVATION_RETENTION_SQL).filter(
-        ([name, sql]) =>
-          /observation_queue/.test(sql),
+        ([name, sql]) => /observation_queue/.test(sql),
       );
       expect(planned.length).toBeGreaterThanOrEqual(6);
       const violations: string[] = [];
@@ -146,14 +155,18 @@ describe('ObservationRetentionStore (real SQLite)', () => {
       expect(planOf(t, sql.NEXT_SESSION_SQL).join('|')).toContain(
         'USING COVERING INDEX idx_obs_queue_session (session_id>?)',
       );
+      // Not covering since bots phase 2a: the fixed `owner_bot_id IS NULL`
+      // filter reads the row, but the seek on the session index is unchanged.
       expect(planOf(t, sql.PROCESSED_IDS_FOR_SESSION_SQL).join('|')).toContain(
-        'USING COVERING INDEX idx_obs_queue_session (session_id=? AND processed_at>? AND processed_at<?)',
+        'USING INDEX idx_obs_queue_session (session_id=? AND processed_at>? AND processed_at<?)',
       );
+      // Not covering since bots phase 2a: the public probes filter
+      // `owner_bot_id IS NULL`, which reads the row behind the drain seek.
       expect(planOf(t, sql.STUCK_ELIGIBLE_COUNT_SQL).join('|')).toContain(
-        'USING COVERING INDEX idx_obs_queue_drain',
+        'USING INDEX idx_obs_queue_drain',
       );
       expect(planOf(t, sql.PENDING_SUMMARY_SQL).join('|')).toContain(
-        'USING COVERING INDEX idx_obs_queue_drain',
+        'USING INDEX idx_obs_queue_drain',
       );
       expect(planOf(t, sql.PENDING_BYTES_SQL).join('|')).toContain(
         'USING INDEX idx_obs_queue_drain',
@@ -205,6 +218,37 @@ describe('ObservationRetentionStore (real SQLite)', () => {
     for (const [, sql] of deletes) {
       expect(sql).toMatch(/processed_at\s+IS\s+NOT\s+NULL/i);
     }
+  });
+
+  // Bots phase 2a: bot-owned queue rows are never retention's to delete.
+  it('the id DELETE leaves a bot-owned processed row in place even when handed its id', () => {
+    const { t } = fresh();
+    const [owned, unowned] = seedObservations(t.raw, [
+      {
+        sessionId: 'a',
+        kind: 'tool-use',
+        capturedAt: NOW - 30 * DAY,
+        processedAt: NOW - 20 * DAY,
+      },
+      {
+        sessionId: 'a',
+        kind: 'tool-use',
+        capturedAt: NOW - 30 * DAY,
+        processedAt: NOW - 20 * DAY,
+      },
+    ]);
+    ownObservations(t, [owned]);
+    const result = t.raw
+      .prepare(OBSERVATION_RETENTION_SQL.DELETE_IDS_SQL)
+      .run({ ids: JSON.stringify([owned, unowned]) });
+    expect(Number(result.changes)).toBe(1);
+    expect(
+      count(
+        t,
+        'SELECT COUNT(*) AS n FROM observation_queue WHERE id = ?',
+        owned,
+      ),
+    ).toBe(1);
   });
 
   it('the id DELETE leaves an unprocessed row in place even when handed its id', () => {
@@ -322,6 +366,69 @@ describe('ObservationRetentionStore (real SQLite)', () => {
       );
       expect(second).toEqual({ deleted: 2, nextCursor: 'b', exhausted: true });
       expect(count(t, 'SELECT COUNT(*) AS n FROM observation_queue')).toBe(0);
+    });
+
+    it('purges only unowned rows and leaves seeded owned rows byte-identical', () => {
+      const { t, store } = fresh();
+      const ownedIds = seedObservations(t.raw, [
+        ...rows(4, {
+          sessionId: 'a',
+          kind: 'tool-use',
+          capturedAt: NOW - 9 * DAY,
+          processedAt: NOW - 8 * DAY,
+        }),
+        ...rows(2, {
+          sessionId: 'b',
+          kind: 'tool-use',
+          capturedAt: NOW - 30 * DAY,
+          processedAt: NOW - 20 * DAY,
+        }),
+      ]);
+      ownObservations(t, ownedIds);
+      const unownedIds = seedObservations(t.raw, [
+        ...rows(2, {
+          sessionId: 'a',
+          kind: 'tool-use',
+          capturedAt: NOW - 9 * DAY,
+          processedAt: NOW - 8 * DAY,
+        }),
+        ...rows(2, {
+          sessionId: 'b',
+          kind: 'tool-use',
+          capturedAt: NOW - 9 * DAY,
+          processedAt: NOW - 8 * DAY,
+        }),
+      ]);
+      const ownedSnapshot = (): unknown[] =>
+        t.raw
+          .prepare(
+            'SELECT * FROM observation_queue WHERE owner_bot_id IS NOT NULL ORDER BY id',
+          )
+          .all();
+      const before = ownedSnapshot();
+      expect(before).toHaveLength(6);
+
+      // A limit smaller than the owned rows of session 'a': owned rows never
+      // fill the batch, so the cursor still advances past them.
+      const first = store.purgeProcessedBatch(NOW - 7 * DAY, 3, '');
+      expect(first).toEqual({ deleted: 3, nextCursor: 'a', exhausted: false });
+      const second = store.purgeProcessedBatch(
+        NOW - 7 * DAY,
+        3,
+        first.nextCursor,
+      );
+      expect(second).toEqual({ deleted: 1, nextCursor: 'b', exhausted: true });
+
+      for (const id of unownedIds) {
+        expect(
+          count(
+            t,
+            'SELECT COUNT(*) AS n FROM observation_queue WHERE id = ?',
+            id,
+          ),
+        ).toBe(0);
+      }
+      expect(ownedSnapshot()).toEqual(before);
     });
 
     it('visits at most `limit` sessions per batch when none has eligible rows', () => {
@@ -660,6 +767,35 @@ describe('ObservationRetentionStore (real SQLite)', () => {
       });
     });
 
+    it('excludes a private bot pending row from the pending, byte and stuck probes', () => {
+      const { t, store } = fresh();
+      seedObservations(t.raw, [
+        {
+          sessionId: 'a',
+          kind: 'tool-use',
+          capturedAt: NOW - 2 * DAY,
+          processedAt: null,
+          toolResponseText: 'ab',
+        },
+      ]);
+      // An older, larger, stuck-eligible private row that must not show up.
+      t.raw
+        .prepare(
+          `INSERT INTO observation_queue
+             (session_id, workspace_root, kind, tool_response_text, captured_at,
+              processed_at, owner_bot_id, acting_bot_id)
+           VALUES ('bot-s', NULL, 'tool-use', ?, ?, NULL, 'bot-a', 'bot-a')`,
+        )
+        .run('p'.repeat(64), NOW - 40 * DAY);
+      expect(store.readLiveStorage(NOW - 14 * DAY)).toMatchObject({
+        pendingRows: 1,
+        pendingBytes: 2,
+        oldestPendingAt: NOW - 2 * DAY,
+        stuckEligibleRows: 0,
+        readErrors: [],
+      });
+    });
+
     it('does not measure pending bytes above 5000 pending rows', () => {
       const t = openRetentionTestDb();
       open.push(t);
@@ -814,6 +950,4 @@ describe('ObservationRetentionStore (real SQLite)', () => {
       expect(count(t, 'SELECT COUNT(*) AS n FROM observation_queue')).toBe(1);
     });
   });
-
-
 });

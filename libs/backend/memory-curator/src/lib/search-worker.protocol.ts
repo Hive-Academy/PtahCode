@@ -8,6 +8,7 @@
  * receives (no casts across the process boundary).
  */
 import { z } from 'zod';
+import type { MemoryPartition } from '@ptah-extension/memory-contracts';
 import { chunkId, memoryId } from './memory.types';
 import { serializedWorkerErrorSchema } from './search-worker-error';
 
@@ -51,6 +52,36 @@ const graphParamsSchema = z
   })
   .strict();
 
+/** Mirrors `MemoryPartition` (@ptah-extension/memory-contracts) exactly. */
+export const memoryPartitionSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('unowned'),
+      root: z.string().nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('owned'),
+      ownerBotId: z.string().min(1),
+      root: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('workspace'),
+      root: z.string().min(1),
+    })
+    .strict(),
+]);
+
+/** Compile-time guard: every host `MemoryPartition` is a valid wire value. */
+const partitionWireCheck: (
+  partition: MemoryPartition,
+) => z.input<typeof memoryPartitionSchema> = (partition) => partition;
+void partitionWireCheck;
+const partition = memoryPartitionSchema.optional();
+
 const symbolPageParamsSchema = z.object({
   workspaceRoot: z.string().nullable().optional(),
   query: z.string().max(MAX_QUERY_CHARS).optional(),
@@ -70,6 +101,7 @@ export const searchWorkerQuerySchema = z.discriminatedUnion('kind', [
     query: z.string().max(MAX_QUERY_CHARS),
     topK: z.number().int().min(1).max(50),
     workspaceRoot: z.string().nullable().optional(),
+    partition,
     budgetMs,
     sentAtMs,
   }),
@@ -94,6 +126,7 @@ export const searchWorkerQuerySchema = z.discriminatedUnion('kind', [
     id: requestId,
     workspaceRoot: z.string(),
     limit: z.number().int().min(1).max(500),
+    partition,
     budgetMs,
     sentAtMs,
   }),
@@ -101,6 +134,7 @@ export const searchWorkerQuerySchema = z.discriminatedUnion('kind', [
     kind: z.literal('graph'),
     id: requestId,
     params: graphParamsSchema,
+    partition,
     budgetMs,
     sentAtMs,
   }),
@@ -108,6 +142,7 @@ export const searchWorkerQuerySchema = z.discriminatedUnion('kind', [
     kind: z.literal('chunks'),
     id: requestId,
     memoryId: z.string().min(1),
+    partition,
     budgetMs,
     sentAtMs,
   }),

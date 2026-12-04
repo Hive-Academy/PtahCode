@@ -45,7 +45,6 @@ const WIDTHS = [720, 1100, 1750] as const;
 /** Views navigated by nav id, name matched to the report's naming rule. */
 const DISCOVERY_VIEWS: readonly { readonly navId: string; readonly name: string }[] =
   [
-    { navId: 'smithery', name: 'smithery' },
     { navId: 'registry', name: 'registry' },
     { navId: 'custom-url', name: 'custom-url' },
     { navId: 'marketplaces', name: 'external-marketplaces' },
@@ -93,8 +92,7 @@ function pageH1(page: Page) {
  * `mcp-directory-browser.component.ts:135`, `skill-sh-browser.component.ts:134,159`,
  * `catalog-card-skeleton.component.ts:51`); `.loading-spinner` is the daisyUI
  * spinner convention used by views that gate on a single boolean rather than a
- * card grid (e.g. `SmitherySurfaceComponent`'s "resolving key status" spinner,
- * `smithery-surface.component.ts:166-170`). Together they cover every
+ * card grid. Together they cover every
  * discovery view and the dashboard dialog without a per-view selector list.
  */
 async function waitForSettled(page: Page, scope = page.locator('body')): Promise<void> {

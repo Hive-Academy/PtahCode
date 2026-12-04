@@ -35,6 +35,7 @@ import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
 import type {
   CodeSymbolHitPage,
   MemoryListPage,
+  MemoryPartition,
 } from '@ptah-extension/memory-contracts';
 import type { MemoryChunk, MemorySearchResponse } from './memory.types';
 import type {
@@ -75,6 +76,13 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>
   : never;
 type QueryBody = DistributiveOmit<SearchWorkerQuery, 'id'>;
+
+/** The `partition` key only when one is given, so legacy requests stay byte-identical. */
+function partitionField(partition: MemoryPartition | undefined): {
+  partition?: MemoryPartition;
+} {
+  return partition ? { partition } : {};
+}
 
 interface PendingRequest {
   readonly message: SearchWorkerQuery;
@@ -159,6 +167,7 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
   graphMemories(
     params: ResolvedMemoryGraphParams,
     deadlineMs?: number,
+    partition?: MemoryPartition,
   ): Promise<MemoryGraphResult | null> {
     return this.request<MemoryGraphResult | null>(
       {
@@ -169,6 +178,7 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
           kinds: params.kinds ? [...params.kinds] : null,
           edgeKinds: [...params.edgeKinds],
         },
+        ...partitionField(partition),
       },
       this.schemas.graph,
       null,
@@ -181,9 +191,16 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
     topK: number,
     workspaceRoot?: string | null,
     deadlineMs?: number,
+    partition?: MemoryPartition,
   ): Promise<MemorySearchResponse> {
     return this.request(
-      { kind: 'memory', query, topK: clampTopK(topK), workspaceRoot },
+      {
+        kind: 'memory',
+        query,
+        topK: clampTopK(topK),
+        workspaceRoot,
+        ...partitionField(partition),
+      },
       this.schemas.memory,
       { hits: [], bm25Only: true },
       deadlineMs,
@@ -220,7 +237,11 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
     );
   }
 
-  listMemories(workspaceRoot: string, limit: number): Promise<MemoryListPage> {
+  listMemories(
+    workspaceRoot: string,
+    limit: number,
+    partition?: MemoryPartition,
+  ): Promise<MemoryListPage> {
     return this.request(
       {
         kind: 'list',
@@ -228,14 +249,22 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
         limit: Number.isFinite(limit)
           ? Math.max(1, Math.min(500, Math.floor(limit)))
           : 20,
+        ...partitionField(partition),
       },
       this.schemas.list,
       { memories: [], total: 0 },
     );
   }
 
-  getChunks(memoryId: string): Promise<readonly MemoryChunk[]> {
-    return this.request({ kind: 'chunks', memoryId }, this.schemas.chunks, []);
+  getChunks(
+    memoryId: string,
+    partition?: MemoryPartition,
+  ): Promise<readonly MemoryChunk[]> {
+    return this.request(
+      { kind: 'chunks', memoryId, ...partitionField(partition) },
+      this.schemas.chunks,
+      [],
+    );
   }
 
   /**

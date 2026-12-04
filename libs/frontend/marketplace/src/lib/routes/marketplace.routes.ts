@@ -10,7 +10,8 @@
  * ├─ connectors           ConnectorsPageComponent
  * │   └─ :connectorId     ConnectorDetailComponent
  * ├─ servers
- * │   ├─ smithery | registry | custom-url   ServerSourceHostComponent
+ * │   ├─ registry | custom-url   ServerSourceHostComponent
+ * │   ├─ smithery         → '' (retired source; a persisted route lands on the list)
  * │   └─ ''               InstalledServersPageComponent
  * │       └─ :serverRef   ServerDetailComponent
  * ├─ skills
@@ -32,7 +33,7 @@
  *   unselected source fires no RPC.
  * - **Details are single segments.** `serverRef` (`<origin>:<key>`) and
  *   `skillRef` (`<kind>:<id>`) always carry a `:`, and no source id does, so
- *   `servers/smithery` can never be read as a ref. An external plugin id with
+ *   `servers/registry` can never be read as a ref. An external plugin id with
  *   `/` stays one segment because the router percent-encodes it (R6).
  * - **List pages own their detail placement.** Each list page's empty child is
  *   component-less (`{ path: '', children: [] }`, the `app.routes.ts` `chat`
@@ -137,7 +138,10 @@ export const MARKETPLACE_ROUTES: Routes = [
       {
         path: 'servers',
         children: [
-          serverSourceRoute('smithery'),
+          // The Smithery source is retired. A route persisted before that
+          // (`ptahRoute`, `initial-navigation.ts`) would otherwise read
+          // `smithery` as a `:serverRef` and open a "Not found" detail.
+          { path: 'smithery', redirectTo: '' },
           serverSourceRoute('registry'),
           serverSourceRoute('custom-url'),
           listWithDetail(

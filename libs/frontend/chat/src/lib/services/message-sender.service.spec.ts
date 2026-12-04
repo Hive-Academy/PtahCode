@@ -489,6 +489,32 @@ describe('MessageSenderService', () => {
       expect(payload.queueIntent).toBeUndefined();
     });
 
+    it('checks a budget advisory after validation and sends it with require-idle', async () => {
+      const sessionId = 'sess-X' as SessionId;
+      tabsSignal.set([makeTab({ id: 'tab-1', claudeSessionId: sessionId })]);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'session:validate'
+          ? { success: true, data: { exists: true } }
+          : { success: true, data: { success: true } },
+      );
+      const check = jest.fn(async () => {
+        expect(rpcCall.mock.calls.map(([method]) => method)).toContain('session:validate');
+        expect(rpcCall.mock.calls.map(([method]) => method)).not.toContain('chat:continue');
+        return false;
+      });
+      const content = 'The session budget is advisory.';
+      expect(await service.sendBudgetAdvisory(content, 'tab-1', sessionId, check))
+        .toEqual({ success: false, advisoryDeferred: true });
+      expect(tabsSignal()[0].messages).toEqual([]);
+      expect(rpcCall.mock.calls.map(([method]) => method)).not.toContain('chat:continue');
+
+      check.mockResolvedValueOnce(true);
+      await service.sendBudgetAdvisory(content, 'tab-1', sessionId, check);
+      const payload = rpcCall.mock.calls.find(([method]) => method === 'chat:continue')?.[1];
+      expect(payload).toEqual(expect.objectContaining({ prompt: content, sessionId, admission: 'require-idle' }));
+      expect(payload).not.toHaveProperty('queueIntent');
+    });
+
     it('withdraws the bubble and keeps the tab status when the backend says TURN_IN_FLIGHT', async () => {
       tabsSignal.set([
         makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'awaiting-background' }),

@@ -31,6 +31,7 @@ import {
 } from './sdk-query-runner.service';
 import type { OffThreadProcessSpawner } from './off-thread-process-spawner';
 import { SdkError } from '../errors';
+import { McpServersDeliveryRefusal } from './mcp-servers-delivery';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
 import type { SdkRuntimeStateService } from './sdk-runtime-state.service';
 import type { SdkModuleLoader } from './sdk-module-loader';
@@ -87,10 +88,14 @@ function createRuntimeState(
   opts: {
     status?: 'available' | 'error';
     cliJsPath?: string | null;
+    cliVersion?: string;
     initialized?: boolean;
   } = {},
 ): jest.Mocked<
-  Pick<SdkRuntimeStateService, 'getHealth' | 'getCliJsPath' | 'hasInitialized'>
+  Pick<
+    SdkRuntimeStateService,
+    'getHealth' | 'getCliJsPath' | 'getCliVersion' | 'hasInitialized'
+  >
 > {
   return {
     getHealth: jest.fn().mockReturnValue({
@@ -98,16 +103,21 @@ function createRuntimeState(
       lastCheck: Date.now(),
     }),
     getCliJsPath: jest.fn().mockReturnValue(opts.cliJsPath ?? null),
+    getCliVersion: jest.fn().mockReturnValue(opts.cliVersion),
     hasInitialized: jest.fn().mockReturnValue(opts.initialized ?? true),
   };
 }
 
 function createModuleLoader(): jest.Mocked<
-  Pick<SdkModuleLoader, 'getQueryFunction' | 'getCliJsPath'>
+  Pick<
+    SdkModuleLoader,
+    'getQueryFunction' | 'getCliJsPath' | 'cachedCliVersionFor'
+  >
 > {
   return {
     getQueryFunction: jest.fn(),
     getCliJsPath: jest.fn().mockResolvedValue(null),
+    cachedCliVersionFor: jest.fn().mockReturnValue(undefined),
   };
 }
 
@@ -723,6 +733,81 @@ describe('SdkQueryRunner', () => {
 
       expect(options.strictMcpConfig).toBe(true);
       expect(options.skills).toEqual([]);
+    });
+  });
+
+  describe('MCP bearer stays off argv at the interactive funnels (TASK_2026_2392)', () => {
+    const TOKEN = 'runner-sentinel-token';
+    const withPtah = (path: string, env?: Record<string, string>): SdkQueryOptions => ({
+      pathToClaudeCodeExecutable: path,
+      ...(env ? { env } : {}),
+      mcpServers: {
+        ptah: {
+          type: 'http',
+          url: 'http://localhost:51820/session/s/workspace/w',
+          headers: { Authorization: `Bearer ${TOKEN}` },
+        },
+      },
+    });
+
+    it('sends the servers over stdin to the detected Claude Code when its version reads them', () => {
+      const h = makeRunner({
+        runtimeState: { cliJsPath: '/opt/claude/cli.js', cliVersion: '2.1.333' },
+      });
+      h.queryFn.mockReturnValueOnce(createFakeQuery('fresh'));
+      const options = withPtah('/opt/claude/cli.js');
+      h.runner.invokeWithLoadedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        options,
+      );
+      expect(options.mcpServersDelivery).toBe('initialize');
+    });
+
+    it('moves the bearer into the env for a Claude Code of unknown version', () => {
+      const h = makeRunner({ runtimeState: { cliJsPath: '/opt/claude/cli.js' } });
+      h.queryFn.mockReturnValueOnce(createFakeQuery('fresh'));
+      const options = withPtah('/other/claude', {});
+      h.runner.invokeWithLoadedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        options,
+      );
+      expect(options.mcpServersDelivery).toBe('argv');
+      expect(JSON.stringify(options.mcpServers)).not.toContain(TOKEN);
+      expect(options.env?.['PTAH_MCP_HEADER_0'] === `Bearer ${TOKEN}`).toBe(true);
+    });
+
+    it('refuses a named launch that would need the env fallback, before any spawn', () => {
+      const h = makeRunner();
+      const env = { CERTIFIED: '1' };
+      const options = withPtah('/certified/claude', env);
+      expect(() =>
+        h.runner.invokeNamedQuery(
+          h.queryFn as unknown as QueryFunction,
+          emptyPrompt(),
+          options,
+        ),
+      ).toThrow(McpServersDeliveryRefusal);
+      expect(h.queryFn).not.toHaveBeenCalled();
+      expect(options.env).toBe(env);
+    });
+
+    it('lets a named launch with stdin delivery through with its env intact', () => {
+      const h = makeRunner();
+      h.queryFn.mockReturnValueOnce(createFakeQuery('fresh'));
+      const env = { CERTIFIED: '1' };
+      const options: SdkQueryOptions = {
+        ...withPtah('/certified/claude', env),
+        mcpServersDelivery: 'initialize',
+      };
+      h.runner.invokeNamedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        options,
+      );
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+      expect(options.env).toBe(env);
     });
   });
 

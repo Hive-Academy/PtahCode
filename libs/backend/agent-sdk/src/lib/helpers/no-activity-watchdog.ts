@@ -14,6 +14,8 @@ export const NO_ACTIVITY_TIMEOUT_MS = 180_000;
 export const BACKGROUND_TASK_QUIET_TIMEOUT_MS = 600_000;
 export const API_RETRY_MARGIN_MS = 30_000;
 export const API_RETRY_MAX_ACCOUNTED_MS = 900_000;
+const BACKGROUND_CAPABLE_TOOLS = new Set(['Agent', 'Task', 'Bash', 'PowerShell']);
+const WAKEUP_TOOLS = new Set(['ScheduleWakeup', 'CronCreate']);
 
 export type WatchdogTimeoutCause = 'provider-no-response';
 
@@ -145,6 +147,9 @@ export class NoActivityWatchdog {
   private readonly tools = new Map<string, string>();
   private readonly hooks = new Map<string, { event: string; overdue: OverdueWindow }>();
   private readonly tasks = new Map<string, OpenTask>();
+  private readonly launchedTasks = new Set<string>();
+  private stopTasks = new Set<string>();
+  private wakeups = new Set<string>();
   // Run ids sort in launch order. Keep terminal ids to reject late frames
   // after a task is removed, including stale entries in a replacement snapshot.
   private readonly taskRuns = new Map<string, string>();
@@ -208,6 +213,23 @@ export class NoActivityWatchdog {
     return this.turnOpen;
   }
 
+  /** Query-local task IDs and launch tool IDs that must survive a handoff. */
+  readLiveWork(): readonly string[] | undefined {
+    if (this.stopped || this.terminalError) return undefined;
+    const linkedTools = new Set(Array.from(this.tasks.values(), (task) => task.toolUseId));
+    return [...new Set([
+      ...this.tasks.keys(),
+      ...this.stopTasks,
+      ...this.launchedTasks,
+      ...this.wakeups,
+      ...Array.from(this.tools)
+        .filter(([id, name]) =>
+          !linkedTools.has(id) && (BACKGROUND_CAPABLE_TOOLS.has(name) ||
+            WAKEUP_TOOLS.has(name) || name === 'Monitor' || name === 'Workflow'))
+        .map(([id]) => id),
+    ])];
+  }
+
   beginTurn(): void {
     if (this.stopped || this.turnOpen) return;
     this.turnOpen = true;
@@ -261,6 +283,9 @@ export class NoActivityWatchdog {
     this.endTurn();
     this.hooks.clear();
     this.tasks.clear();
+    this.stopTasks.clear();
+    this.launchedTasks.clear();
+    this.wakeups.clear();
     this.taskRuns.clear();
     this.finishedTasks.clear();
   }
@@ -314,6 +339,17 @@ export class NoActivityWatchdog {
         break;
       case 'PostToolUse':
       case 'PostToolUseFailure':
+        if (input.hook_event_name === 'PostToolUse') {
+          const { tool_name: name, tool_use_id: id } = input;
+          if (WAKEUP_TOOLS.has(name)) this.wakeups.add(id);
+          const options = input.tool_input as { run_in_background?: boolean } | undefined;
+          const launchesTask = name === 'Monitor' ||
+            (BACKGROUND_CAPABLE_TOOLS.has(name) && options?.run_in_background === true);
+          if (launchesTask && !this.finishedTools.has(id) &&
+              !Array.from(this.tasks.values()).some((task) => task.toolUseId === id)) {
+            this.launchedTasks.add(id);
+          }
+        }
         if (!this.turnOpen) return;
         this.closeTool(input.tool_use_id);
         break;
@@ -325,6 +361,15 @@ export class NoActivityWatchdog {
         break;
       case 'Stop':
       case 'StopFailure':
+        if (input.hook_event_name === 'Stop' && input.background_tasks) {
+          this.launchedTasks.clear();
+          this.stopTasks = new Set(input.background_tasks
+            .map((task) => task.id)
+            .filter((id) => !this.finishedTasks.has(id)));
+        }
+        if (input.hook_event_name === 'Stop' && input.session_crons) {
+          this.wakeups = new Set(input.session_crons.map((cron) => cron.id));
+        }
         // The result, rather than a hook, releases the host's input pump.
         this.endTurn();
         return;
@@ -413,9 +458,10 @@ export class NoActivityWatchdog {
       }
       case 'background_tasks_changed': {
         let changed = false;
+        this.stopTasks.clear();
         const retained = new Set(message.tasks.map((task) => task.task_id));
-        for (const id of this.tasks.keys()) {
-          if (!retained.has(id)) changed = this.tasks.delete(id) || changed;
+        for (const [id, task] of this.tasks) {
+          if (task.background && !retained.has(id)) changed = this.tasks.delete(id) || changed;
         }
         for (const task of message.tasks) {
           if (!task.run_id && this.finishedTasks.has(task.task_id)) continue;
@@ -512,6 +558,7 @@ export class NoActivityWatchdog {
     task.background ||= background;
     task.kind = kind ?? task.kind;
     task.toolUseId ??= toolUseId;
+    if (task.toolUseId) this.launchedTasks.delete(task.toolUseId);
     if (progress) task.overdue = overdueWindow(BACKGROUND_TASK_QUIET_TIMEOUT_MS);
     this.tasks.set(id, task);
     if (this.turnOpen && task.background && task.toolUseId) this.closeTool(task.toolUseId);
@@ -525,6 +572,8 @@ export class NoActivityWatchdog {
     const tool = toolUseId ?? task?.toolUseId;
     if (runId) this.taskRuns.set(id, runId);
     this.finishedTasks.add(id);
+    this.stopTasks.delete(id);
+    if (tool) this.launchedTasks.delete(tool);
     this.tasks.delete(id);
     if (this.turnOpen && tool) this.closeTool(tool);
     return task !== undefined || tool !== undefined;
@@ -616,6 +665,7 @@ export class NoActivityWatchdog {
 export interface ActivityHold {
   hold(): void;
   release(): void;
+  readLiveWork?(): readonly string[] | undefined;
   lifecycleHooks?(): Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   endTurn?(): void;
   beginTurn?(): void;

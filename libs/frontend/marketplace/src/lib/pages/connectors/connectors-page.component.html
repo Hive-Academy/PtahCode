@@ -127,30 +127,6 @@
         </div>
       }
 
-      @if (links.smitheryUnavailable()) {
-        <div
-          class="flex flex-wrap items-center gap-3 rounded-xl border border-base-300 bg-base-200 p-3 text-sm text-base-content-muted"
-          data-testid="connectors-smithery-key"
-        >
-          <lucide-angular
-            [img]="KeyIcon"
-            class="h-4 w-4 shrink-0"
-            aria-hidden="true"
-          />
-          <span class="min-w-0 flex-1"
-            >Connectors managed by Smithery need a Smithery API key.</span
-          >
-          <a
-            ptahButton
-            variant="primary"
-            size="sm"
-            [routerLink]="smitheryKeyLink"
-            data-testid="connectors-smithery-key-link"
-            >Add a Smithery key</a
-          >
-        </div>
-      }
-
       @if (wide()) {
         <ptah-featured-connectors
           [items]="featuredItems()"
@@ -295,8 +271,6 @@
                   <ptah-connector-card-status
                     card-status
                     [card]="card"
-                    [smitheryKeyLink]="smitheryKeyLink"
-                    (retry)="retryTimedOut(card)"
                     (dismissError)="tracker.dismissError(card.connector.id)"
                   />
                 }

@@ -345,20 +345,21 @@ export type McpRegistryErrorCode =
   | 'MCP_REMOTE_TRANSPORT_UNSUPPORTED';
 
 /** User-safe messages for registry failures; these contain no server data or secrets. */
-export const MCP_REGISTRY_ERROR_MESSAGES: Record<McpRegistryErrorCode, string> = {
-  MCP_REGISTRY_SHAPE_UNKNOWN:
-    'The registry returned a server format that Ptah does not recognize.',
-  MCP_REGISTRY_UNAVAILABLE:
-    'The MCP registry could not be reached. Try again later.',
-  MCP_NO_INSTALL_SOURCE:
-    'This server does not provide an installable package or remote endpoint.',
-  MCP_PACKAGE_TYPE_UNSUPPORTED:
-    'This server uses a package type that Ptah does not support.',
-  MCP_PACKAGE_TRANSPORT_UNSUPPORTED:
-    'This server uses a package transport that Ptah does not support.',
-  MCP_REMOTE_TRANSPORT_UNSUPPORTED:
-    'This server uses a remote transport that Ptah does not support.',
-};
+export const MCP_REGISTRY_ERROR_MESSAGES: Record<McpRegistryErrorCode, string> =
+  {
+    MCP_REGISTRY_SHAPE_UNKNOWN:
+      'The registry returned a server format that Ptah does not recognize.',
+    MCP_REGISTRY_UNAVAILABLE:
+      'The MCP registry could not be reached. Try again later.',
+    MCP_NO_INSTALL_SOURCE:
+      'This server does not provide an installable package or remote endpoint.',
+    MCP_PACKAGE_TYPE_UNSUPPORTED:
+      'This server uses a package type that Ptah does not support.',
+    MCP_PACKAGE_TRANSPORT_UNSUPPORTED:
+      'This server uses a package transport that Ptah does not support.',
+    MCP_REMOTE_TRANSPORT_UNSUPPORTED:
+      'This server uses a remote transport that Ptah does not support.',
+  };
 
 /** Icon metadata from the registry */
 export interface McpRegistryIcon {
@@ -381,33 +382,13 @@ export interface McpRegistryRepository {
 }
 
 /**
- * A single connection option carried on a registry entry detail.
- * Smithery-specific: carries a per-connection `configSchema` (JSON Schema)
- * describing the config that must be collected before a URL can be built.
- * The official registry has no equivalent and omits this field.
- */
-export interface McpRegistryConnection {
-  /** Transport type: "http" (Streamable HTTP) | "stdio". */
-  type?: string;
-  /** JSON Schema describing required per-server config (Smithery). */
-  configSchema?: Record<string, unknown>;
-  /** Hosted deployment URL template (Smithery), if present. */
-  deploymentUrl?: string;
-  /** Passthrough for any additional connection fields. */
-  [key: string]: unknown;
-}
-
-/**
  * A single MCP server entry from an MCP registry source.
  * Official entries contain the `server` object returned in the `{server,_meta}` envelope by
- * GET /v0.1/servers?version=latest and the versions/latest detail endpoint. Smithery entries
- * keep their source-specific fields on the same shared contract.
+ * GET /v0.1/servers?version=latest and the versions/latest detail endpoint.
  */
 export interface McpRegistryEntry {
   /** Fully qualified server name (e.g., "io.github.user/server-name") */
   name: string;
-  /** Friendly display name (Smithery `displayName`), preferred for card titles. */
-  displayName?: string;
   /** Human-readable description */
   description?: string;
   /** Latest server.json version. */
@@ -422,12 +403,6 @@ export interface McpRegistryEntry {
   remotes?: McpRegistryRemote[];
   /** Server icons */
   icons?: McpRegistryIcon[];
-  /** Popularity signal — number of recorded uses (Smithery `useCount`). */
-  useCount?: number;
-  /** Whether the server is managed/hosted by Smithery (Smithery `bySmithery`). */
-  bySmithery?: boolean;
-  /** Server homepage URL, when published (Smithery `homepage`). */
-  homepage?: string;
   /** Source code repository */
   repository?: McpRegistryRepository;
   /** Server creation timestamp */
@@ -436,16 +411,10 @@ export interface McpRegistryEntry {
   updated_at?: string;
   /** Provenance of this entry (drives the UI source badge). */
   source?: McpRegistrySourceKind;
-  /** Trust signal (Smithery `verified`). */
-  verified?: boolean;
-  /** Security scan signal (Smithery `security.scanPassed`). */
-  scanPassed?: boolean;
-  /** Connection options carried on detail fetch (Smithery configSchema). */
-  connections?: McpRegistryConnection[];
 }
 
 /** Provenance discriminator for an MCP registry entry / query. */
-export type McpRegistrySourceKind = 'official' | 'smithery';
+export type McpRegistrySourceKind = 'official';
 
 /** Paginated list response from the registry */
 export interface McpRegistryListResponse {
@@ -567,9 +536,8 @@ export const MCP_INSTALL_RESULT_COPY: Readonly<
  * Where an installed MCP server was read from.
  *
  * The Installed tab used to show only `harness-config` rows, so it reported 8
- * servers on a machine running about 11 — a Smithery install, an OAuth
- * connection and anything the user added with `claude mcp add` were all
- * invisible. The origin is what lets one list carry four disk/manifest sources
+ * servers on a machine running about 11 — an OAuth connection and anything
+ * the user added with `claude mcp add` were all invisible. The origin is what lets one list carry four disk/manifest sources
  * without the UI having to guess which store a row came from.
  *
  * `claude-connector` is produced by the FRONTEND only: a claude.ai account
@@ -584,7 +552,6 @@ export type McpServerOrigin =
   | 'harness-config'
   | 'ptah-intent'
   | 'claude-user'
-  | 'smithery'
   | 'oauth'
   | 'claude-connector';
 
@@ -599,7 +566,7 @@ export type McpServerOrigin =
  * local removal path at all and `removalBlockedReason` says where to go.
  */
 export type McpRemovalKind =
-  'ptah-managed' | 'direct' | 'smithery' | 'oauth' | 'none';
+  'ptah-managed' | 'direct' | 'oauth' | 'none';
 
 /** An MCP server that is currently installed (read from config files) */
 export interface InstalledMcpServer {
@@ -608,8 +575,8 @@ export interface InstalledMcpServer {
   /**
    * Which harness target config this was read from.
    *
-   * OPTIONAL since the list stopped being harness-only: a Smithery record, an
-   * OAuth connection and a `~/.claude.json` entry belong to no harness target,
+   * OPTIONAL since the list stopped being harness-only: an OAuth connection
+   * and a `~/.claude.json` entry belong to no harness target,
    * and inventing one for them would make the uninstall RPC address a config
    * file that has nothing to do with the row.
    */
@@ -645,7 +612,7 @@ export interface InstalledMcpServer {
   removalFixCommand?: string;
   /**
    * Which scope declared this row (TASK_2026_560, AC-2.1): `global` for a
-   * user-scope source (`~/.claude.json`, `~/.codex`, `~/.ptah`, Smithery,
+   * user-scope source (`~/.claude.json`, `~/.codex`, `~/.ptah`,
    * OAuth), `workspace` for a repository file (`.mcp.json`,
    * `.claude/settings*.json`, `.vscode/mcp.json`, …). Classified by
    * `classifyMcpScope`. Optional: payloads from before the field existed carry
@@ -713,224 +680,6 @@ export interface McpInstallManifest {
       config: McpServerConfig;
     }
   >;
-}
-
-/**
- * A Smithery server installed by Ptah, persisted to
- * `~/.ptah/smithery-installed.json`.
- *
- * SECURITY: this record holds ONLY non-secret metadata. The per-server `config`
- * (which may contain credentials) is NEVER stored here — it lives in the
- * encrypted secret store and is rebuilt into a session-time URL at query time.
- * No secret-bearing connection URL is ever persisted to disk.
- */
-export interface SmitheryInstalledRecord {
-  /** Always 'smithery' — discriminates from official disk installs. */
-  source: 'smithery';
-  /** Fully qualified Smithery server name (e.g., "@owner/server"). */
-  qualifiedName: string;
-  /** Stable key used in the session `mcpServersOverride` map. */
-  serverKey: string;
-  /** Optional saved Smithery profile id (non-secret). */
-  profile?: string;
-  /**
-   * Smithery namespace that owns the connection (Connections API).
-   *
-   * A record that carries BOTH `namespace` and `connectionId` is a
-   * Connections-API record: the session reaches it through the one namespace
-   * endpoint `https://mcp.smithery.run/<namespace>`. A record without them is
-   * a legacy record and keeps the per-server URL until the user reconnects.
-   */
-  namespace?: string;
-  /** Connection id inside {@link SmitheryInstalledRecord.namespace}. */
-  connectionId?: string;
-  /**
-   * Whether an encrypted per-server config blob exists in the secret store for
-   * this record. The config values themselves are NOT in this manifest.
-   */
-  hasEncryptedConfig: boolean;
-  /** ISO timestamp of installation. */
-  installedAt: string;
-}
-
-/**
- * Connection state reported by the Smithery Connections API.
- *
- * The wire carries these as `status.state` on a connection object. `'unknown'`
- * is Ptah's own value for "no connection record was read" (legacy install, API
- * error, or a state Smithery added after this build).
- */
-export type SmitheryConnectionStatus =
-  | 'connected'
-  | 'disconnected'
-  | 'auth_required'
-  | 'input_required'
-  | 'error'
-  | 'unknown';
-
-/**
- * On-disk manifest of Smithery-installed servers
- * (`~/.ptah/smithery-installed.json`). Contains no secrets.
- */
-export interface SmitheryInstalledManifest {
-  /** Schema version for forward compat. */
-  version: 1;
-  /** Map of serverKey → install record. */
-  servers: Record<string, SmitheryInstalledRecord>;
-}
-
-/**
- * Params for mcpDirectory:installSmithery.
- *
- * Records a Smithery install WITHOUT writing a secret-bearing URL to disk. The
- * `config` is routed to the encrypted secret store; only non-secret metadata is
- * persisted to the manifest.
- */
-export interface McpDirectoryInstallSmitheryParams {
-  /** Fully qualified Smithery server name (e.g., "@owner/server"). */
-  qualifiedName: string;
-  /** Stable key for the session override map (defaults to a slug of the name). */
-  serverKey?: string;
-  /** Per-server config collected from the connection configSchema form. */
-  config: Record<string, unknown>;
-  /** Optional saved Smithery profile id. */
-  profile?: string;
-}
-
-/** Result for mcpDirectory:installSmithery. */
-export interface McpDirectoryInstallSmitheryResult {
-  success: boolean;
-  /** The serverKey the record was stored under (echoed for the caller). */
-  serverKey?: string;
-  /**
-   * Connection state right after the install. `'unknown'` means the record was
-   * written but the Connections API could not be reached — `error` says why and
-   * the install is NOT lost.
-   */
-  status?: SmitheryConnectionStatus;
-  /**
-   * Browser URL the user must open to finish the upstream authorization.
-   * Present when `status` is `'auth_required'` or `'input_required'`.
-   *
-   * SECURITY: treat as a one-time credential. Never log it.
-   */
-  setupUrl?: string;
-  /** Smithery namespace the connection was created in. */
-  namespace?: string;
-  /** Connection id inside {@link McpDirectoryInstallSmitheryResult.namespace}. */
-  connectionId?: string;
-  error?: string;
-}
-
-/** Params for mcpDirectory:uninstallSmithery. */
-export interface McpDirectoryUninstallSmitheryParams {
-  /** The serverKey of the record to remove. */
-  serverKey: string;
-}
-
-/** Result for mcpDirectory:uninstallSmithery. */
-export interface McpDirectoryUninstallSmitheryResult {
-  success: boolean;
-  error?: string;
-}
-
-/** Params for mcpDirectory:listSmitheryInstalled (no params needed). */
-export type McpDirectoryListSmitheryInstalledParams = Record<string, never>;
-
-/**
- * Result for mcpDirectory:listSmitheryInstalled.
- *
- * SECURITY: returns non-secret metadata only (never the config or URL).
- */
-export interface McpDirectoryListSmitheryInstalledResult {
-  servers: SmitheryInstalledRecord[];
-}
-
-/** Params for mcpDirectory:smitheryAccount (no params needed). */
-export type McpDirectorySmitheryAccountParams = Record<string, never>;
-
-/**
- * Result for mcpDirectory:smitheryAccount.
- *
- * SECURITY: reports namespace NAMES only. The API key never crosses this
- * boundary.
- */
-export interface McpDirectorySmitheryAccountResult {
-  /** Whether a Smithery API key is stored. */
-  configured: boolean;
-  /** Namespace names the key can reach, in the order the API returned them. */
-  namespaces: string[];
-  /** The namespace Ptah installs into — the first entry, or null. */
-  activeNamespace: string | null;
-  error?: string;
-}
-
-/**
- * One connection in the active Smithery namespace, as shown by the Marketplace
- * surfaces.
- */
-export interface SmitheryConnectionSummary {
-  /** Connection id inside the namespace. */
-  connectionId: string;
-  /** Human-readable name reported by Smithery. */
-  name: string;
-  /** Smithery registry qualified name, when it can be determined. */
-  server?: string;
-  status: SmitheryConnectionStatus;
-  iconUrl?: string;
-  /** ISO timestamp reported by Smithery. */
-  createdAt?: string;
-  /** True when a Ptah install record points at this connection id. */
-  managedByPtah: boolean;
-  /** The Ptah serverKey, when `managedByPtah` is true. */
-  serverKey?: string;
-}
-
-/** Params for mcpDirectory:listSmitheryConnections (no params needed). */
-export type McpDirectoryListSmitheryConnectionsParams = Record<string, never>;
-
-/** Result for mcpDirectory:listSmitheryConnections. */
-export interface McpDirectoryListSmitheryConnectionsResult {
-  connections: SmitheryConnectionSummary[];
-  /** The namespace the list came from, or null when none could be resolved. */
-  namespace: string | null;
-  error?: string;
-}
-
-/** Params for mcpDirectory:smitheryConnectionStatus. */
-export interface McpDirectorySmitheryConnectionStatusParams {
-  /** The serverKey of the Ptah install record to report on. */
-  serverKey: string;
-}
-
-/**
- * Result for mcpDirectory:smitheryConnectionStatus.
- *
- * SECURITY: `setupUrl` is a one-time credential. Never log it.
- */
-export interface McpDirectorySmitheryConnectionStatusResult {
-  status: SmitheryConnectionStatus;
-  setupUrl?: string;
-  error?: string;
-}
-
-/** Params for mcpDirectory:openSmitherySetup. */
-export interface McpDirectoryOpenSmitherySetupParams {
-  /** The serverKey of the Ptah install record to authorize. */
-  serverKey: string;
-}
-
-/**
- * Result for mcpDirectory:openSmitherySetup.
- *
- * The handler re-creates the connection to obtain a FRESH `setupUrl` and opens
- * it through `IUserInteraction.openExternal`. `opened` is false when there is
- * no setup step to run (already connected) or the API call failed.
- */
-export interface McpDirectoryOpenSmitherySetupResult {
-  opened: boolean;
-  setupUrl?: string;
-  error?: string;
 }
 
 /**
@@ -1200,7 +949,7 @@ export const MCP_DIRECTORY_CALL_FAILURE_COPY: Readonly<
   Record<McpDirectoryCallFailureCode, string>
 > = {
   'intent-unreadable':
-    'Ptah could not read its record of installed MCP servers. Check that Ptah can read the .ptah folder in your home folder.',
+    'Ptah could not read its MCP server file (.ptah/mcp-installed.json in your home folder, or the file that PTAH_MCP_INTENT_PATH names). Check that Ptah can read the file. If the file is damaged or from an old Ptah version, move it to another place.',
   'list-failed': 'Could not load the installed MCP servers.',
   'uninstall-failed': 'The MCP server could not be removed.',
 };
@@ -1268,61 +1017,5 @@ export interface McpDirectoryGetPopularResult {
   /** Coded registry failure, when the source could not provide a usable list. */
   errorCode?: McpRegistryErrorCode;
   /** User-safe explanation for {@link errorCode}. */
-  error?: string;
-}
-
-/**
- * Params for mcpDirectory:setSmitheryApiKey.
- *
- * SECURITY: the key travels webview → backend on write only. It is stored in
- * encrypted secret storage and is NEVER returned to the renderer. An empty /
- * whitespace-only value clears the stored key.
- */
-export interface McpDirectorySetSmitheryApiKeyParams {
-  /** The Smithery API key to store, or '' to clear it. */
-  apiKey: string;
-}
-
-/** Result for mcpDirectory:setSmitheryApiKey */
-export interface McpDirectorySetSmitheryApiKeyResult {
-  success: boolean;
-  error?: string;
-}
-
-/** Params for mcpDirectory:getSmitheryKeyStatus (no params needed) */
-export type McpDirectoryGetSmitheryKeyStatusParams = Record<string, never>;
-
-/**
- * Result for mcpDirectory:getSmitheryKeyStatus.
- *
- * SECURITY: boolean presence only — the key value never crosses this boundary.
- */
-export interface McpDirectoryGetSmitheryKeyStatusResult {
-  configured: boolean;
-}
-
-/**
- * Params for mcpDirectory:resolveSmithery.
- *
- * Resolves a Smithery server + config into a session-time `McpHttpConfig`.
- * SECURITY: the API key is read backend-side; it is NOT part of these params.
- */
-export interface McpDirectoryResolveSmitheryParams {
-  /** Fully qualified Smithery server name (e.g., "@owner/server"). */
-  qualifiedName: string;
-  /** Per-server config collected from the connection configSchema form. */
-  config: Record<string, unknown>;
-  /** Optional saved Smithery profile id. */
-  profile?: string;
-}
-
-/**
- * Result for mcpDirectory:resolveSmithery.
- *
- * SECURITY: `config.url` carries the secret-bearing query string. The renderer
- * must treat it as sensitive and never persist it to plaintext config files.
- */
-export interface McpDirectoryResolveSmitheryResult {
-  config?: McpHttpConfig;
   error?: string;
 }

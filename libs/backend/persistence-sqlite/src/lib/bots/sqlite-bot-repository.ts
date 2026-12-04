@@ -22,6 +22,8 @@ import { PERSISTENCE_TOKENS } from '../di/tokens';
 import {
   BotRepositoryError,
   type BotRepository,
+  type BotLivenessReader,
+  type BotDeleteHook,
   type StoredBot,
   type BotRevision,
   type InvalidBotRevision,
@@ -85,7 +87,9 @@ function content(definition: BotDefinition): unknown {
 }
 
 @injectable()
-export class SqliteBotRepository implements BotRepository {
+export class SqliteBotRepository
+  implements BotRepository, BotLivenessReader
+{
   private now: () => number = Date.now;
   /** Set once a rollback itself fails, leaving the shared connection mid-transaction. */
   private unusable = false;
@@ -132,6 +136,15 @@ export class SqliteBotRepository implements BotRepository {
         'SELECT * FROM bots WHERE id = ? AND scope_kind = ? AND workspace_root IS ? AND deleted_at IS NULL',
       )
       .get(id, scope.kind, root(scope));
+    return raw === undefined ? null : this.decode(raw);
+  }
+
+  /** Any scope; archived bots are live, tombstoned ones are not. */
+  findLiveById(id: string): StoredBot | null {
+    this.parse(BotIdSchema, id);
+    const raw = this.db
+      .prepare('SELECT * FROM bots WHERE id = ? AND deleted_at IS NULL')
+      .get(id);
     return raw === undefined ? null : this.decode(raw);
   }
 
@@ -250,6 +263,7 @@ export class SqliteBotRepository implements BotRepository {
     scope: BotScope,
     expectedRevision: number,
     retention: BotRetention,
+    inTransaction: readonly BotDeleteHook[] = [],
   ): BotDeleteResult {
     this.parse(BotIdSchema, id);
     this.parse(BotScopeSchema, scope);
@@ -261,6 +275,9 @@ export class SqliteBotRepository implements BotRepository {
       const row = this.parse(rowSchema, stored.raw);
       if (row.revision !== expectedRevision || row.deleted_at !== null)
         this.fail('conflict');
+      // Owners of bot data (memory, runs) purge on the same connection and
+      // transaction, so a hook throw or a later tombstone failure undoes both.
+      for (const hook of inTransaction) hook(id, retention);
       let revisionsRemoved = 0;
       let imagesRemoved = 0;
       if (retention.history === 'purge') {

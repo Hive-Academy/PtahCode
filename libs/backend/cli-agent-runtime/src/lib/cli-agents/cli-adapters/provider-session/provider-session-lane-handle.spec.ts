@@ -414,21 +414,33 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
   });
 
-  it('continues the first prompt and warns when attachment times out', async () => {
+  it('sends the final-message completion contract when the offered MCP attachment times out', async () => {
+    const waitFor = jest.fn(async () => undefined);
     const h = start({
       options: {
         agentId: 'a-1',
         mcpPort: 51820,
+        mcpToken: 'fixture-token',
+        deliverables: ['/workspace/report.md'],
         attachmentProbe: {
           get: () => undefined,
           getAttempt: () => undefined,
-          waitFor: async () => undefined,
+          waitFor,
         },
       },
     });
 
     await expect(h.handle.done).resolves.toBe(0);
-    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+    expect(sent(h.agent, 'session/new')[0]?.params).toMatchObject({ mcpServers: [MCP_SERVER] });
+    expect(waitFor).toHaveBeenCalledWith('a-1', 51820, 15_000, expect.any(AbortSignal));
+    const prompts = sent(h.agent, 'session/prompt');
+    expect(prompts).toHaveLength(1);
+    const prompt = promptText(prompts[0]);
+    expect(prompt).toContain('## Before you exit');
+    expect(prompt).toContain('/workspace/report.md');
+    expect(prompt).toContain('the absolute path of each file');
+    expect(prompt).toContain('in your final message; Ptah MCP reporting is unavailable.');
+    expect(prompt).not.toContain('The host attaches the Ptah MCP server');
     expect(h.infos()).toContain(
       'Ptah MCP did not connect within 15s; report in your final message.',
     );
@@ -842,7 +854,7 @@ describe('createProviderSessionLaneHandle — resume', () => {
     expect(prompt).toContain('Summarise the repository');
     // The restored session's earlier turns ran in another handle, so this
     // first prompt must still carry the lane policy (4332578879).
-    expect(prompt).toContain('Lane policy id: ptah-lane-policy-v1');
+    expect(prompt).toContain('Lane policy id: ptah-lane-policy-v2');
   });
 
   it('falls back to session/new with an info when resume fails', async () => {

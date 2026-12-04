@@ -168,9 +168,14 @@ describe('LanePermissionView', () => {
     expect(view.notice()).toBe(LANE_ANSWER_REFUSED_TEXT);
   });
 
-  it('does not show a refusal for the card\'s own countdown deny', () => {
-    respondLane.mockReturnValue(false);
-    view.respond({ id: 'perm-1', decision: 'deny', reason: 'Request timeout' });
+  it('records an expired prompt without sending a lane answer', () => {
+    agent.set(lane([permission({ timeoutAt: Date.now() - 1 })]));
+    expect(view.resolvedStatus()).toBeNull();
+    agent.set(lane([]));
+    expect(view.resolvedStatus()).toBe(
+      'Permission · Bash · npm run verify - Expired. No longer answerable here.',
+    );
+    expect(respondLane).not.toHaveBeenCalled();
     expect(view.notice()).toBeNull();
   });
 

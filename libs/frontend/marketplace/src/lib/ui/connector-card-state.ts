@@ -63,16 +63,8 @@ export interface ConnectorCardInput {
   readonly status: ConnectorStatus;
   /** The reason text of an `error` link (`ConnectorLink.detail`). */
   readonly detail?: string | null;
-  /** The connection is not Ptah's; Disconnect is withheld. */
-  readonly managedElsewhere?: boolean;
   /** An action is in flight for this connector. */
   readonly busy: boolean;
-  /** A Smithery setup poll is waiting for the browser step to finish. */
-  readonly polling: boolean;
-  /** Why Smithery has no connections (no key), or null. */
-  readonly smitheryUnavailable?: string | null;
-  /** The last Smithery setup poll ended without a verdict. */
-  readonly timedOut?: boolean;
   /** This connector's last action error, or null. */
   readonly error?: string | null;
 }
@@ -86,11 +78,7 @@ export interface ConnectorCardState {
   readonly pill: ProviderStatus | null;
   /** The reason text of an `error` link. */
   readonly detail: string | null;
-  readonly activity: 'busy' | 'polling' | null;
-  readonly managedElsewhere: boolean;
-  /** A Smithery connector with no Smithery key: the key link replaces Connect. */
-  readonly needsSmitheryKey: boolean;
-  readonly timedOut: boolean;
+  readonly activity: 'busy' | null;
   readonly error: string | null;
   readonly canConnect: boolean;
   readonly canAuthorize: boolean;
@@ -105,9 +93,7 @@ export interface ConnectorCardState {
 
 /**
  * The card rules: Connect when not connected, Authorize when listed but
- * unusable, Disconnect when connected and Ptah's. A Smithery connector with
- * no Smithery key offers the key link instead of a Connect that can only
- * fail; a timed-out setup is dropped once the connector is connected.
+ * unusable, Disconnect when connected.
  */
 export function connectorCardState(
   connector: PtahConnector,
@@ -117,21 +103,13 @@ export function connectorCardState(
   const detailText = input.detail?.trim() ?? '';
   const detail =
     status === 'error' && detailText.length > 0 ? detailText : null;
-  const activity = input.polling ? 'polling' : input.busy ? 'busy' : null;
-  const managedElsewhere =
-    input.managedElsewhere === true && status !== 'not-connected';
-  const needsSmitheryKey =
-    connector.kind === 'smithery' &&
-    status === 'not-connected' &&
-    (input.smitheryUnavailable ?? null) !== null;
-  const timedOut = input.timedOut === true && status !== 'connected';
+  const activity = input.busy ? 'busy' : null;
   const errorText = input.error?.trim() ?? '';
   const error = errorText.length > 0 ? errorText : null;
   const pill = connectorPillStatus(status);
-  const canConnect = status === 'not-connected' && !needsSmitheryKey;
+  const canConnect = status === 'not-connected';
   const canAuthorize = status === 'needs-auth' || status === 'error';
-  const canDisconnect =
-    status !== 'not-connected' && input.managedElsewhere !== true;
+  const canDisconnect = status !== 'not-connected';
   return {
     connector,
     meta: connectorMeta(connector),
@@ -139,22 +117,13 @@ export function connectorCardState(
     pill,
     detail,
     activity,
-    managedElsewhere,
-    needsSmitheryKey,
-    timedOut,
     error,
     canConnect,
     canAuthorize,
     canDisconnect,
     locked: activity !== null,
     hasStatus:
-      pill !== null ||
-      managedElsewhere ||
-      detail !== null ||
-      activity !== null ||
-      timedOut ||
-      needsSmitheryKey ||
-      error !== null,
+      pill !== null || detail !== null || activity !== null || error !== null,
     hasActions: canConnect || canAuthorize || canDisconnect,
   };
 }

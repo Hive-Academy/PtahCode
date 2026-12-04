@@ -30,6 +30,7 @@ import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
 import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { PTAH_LANE_POLICY, renderLaneCompletionContract } from '@ptah-extension/cli-agent-runtime';
 import { PTAH_CORE_SYSTEM_PROMPT } from '@ptah-extension/agent-sdk';
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
 import {
@@ -71,6 +72,8 @@ function agentFacingStrings(): ReadonlyArray<readonly [string, string]> {
     // priority order — the exact assertion the suite was written to stop, in the
     // string with the widest reach.
     ['PTAH_CORE_SYSTEM_PROMPT', PTAH_CORE_SYSTEM_PROMPT],
+    ['PTAH_LANE_POLICY', PTAH_LANE_POLICY],
+    ['standalone lane contract', renderLaneCompletionContract({ includeMessaging: true })],
     ['HELP_DOCS.agent', HELP_DOCS['agent']],
     ['ptah_agent_spawn description', spawn.description],
     ['ptah_agent_status description', buildAgentStatusTool().description],

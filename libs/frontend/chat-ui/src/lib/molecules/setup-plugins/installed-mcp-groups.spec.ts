@@ -135,7 +135,7 @@ describe('groupInstalledServers', () => {
 
   it('drops rows with no target rather than inventing one', () => {
     const groups = groupInstalledServers([
-      server({ origin: 'smithery', removal: 'smithery', configPath: '' }),
+      server({ origin: 'oauth', removal: 'oauth', configPath: '' }),
     ]);
 
     expect(groups[0].targets).toEqual([]);
@@ -156,13 +156,13 @@ describe('groupInstalledServers', () => {
   });
 
   it('labels every origin except the unremarkable harness config', () => {
-    const [harness, smithery] = groupInstalledServers([
+    const [harness, oauth] = groupInstalledServers([
       server(),
-      server({ origin: 'smithery', originLabel: 'Smithery', serverKey: 'exa' }),
+      server({ origin: 'oauth', originLabel: 'OAuth', serverKey: 'exa' }),
     ]);
 
     expect(harness.showOriginLabel).toBe(false);
-    expect(smithery.showOriginLabel).toBe(true);
+    expect(oauth.showOriginLabel).toBe(true);
   });
 
   it('is total on an empty list', () => {
@@ -294,51 +294,6 @@ describe('mcpTargetLabel', () => {
 });
 
 describe('removeInstalledGroup', () => {
-  it('routes a smithery group to mcpDirectory:uninstallSmithery', async () => {
-    const { rpc, calls } = fakeRpc({
-      'mcpDirectory:uninstallSmithery': ok({ success: true }),
-    });
-
-    const failure = await removeInstalledGroup(
-      rpc,
-      group({ removal: 'smithery', serverKey: 'exa' }),
-    );
-
-    expect(failure).toBeNull();
-    expect(calls).toEqual([
-      {
-        method: 'mcpDirectory:uninstallSmithery',
-        params: { serverKey: 'exa' },
-      },
-    ]);
-  });
-
-  it('surfaces a Smithery refusal as a message rather than swallowing it', async () => {
-    const { rpc } = fakeRpc({
-      'mcpDirectory:uninstallSmithery': ok({
-        success: false,
-        error: 'still in use',
-      }),
-    });
-
-    expect(
-      await removeInstalledGroup(rpc, group({ removal: 'smithery' })),
-    ).toBe('still in use');
-  });
-
-  it('falls back to a named message when a refusal carries no reason', async () => {
-    const { rpc } = fakeRpc({
-      'mcpDirectory:uninstallSmithery': ok({ success: false }),
-    });
-
-    expect(
-      await removeInstalledGroup(
-        rpc,
-        group({ removal: 'smithery', serverKey: 'exa' }),
-      ),
-    ).toBe('Smithery refused to remove "exa".');
-  });
-
   it('routes an oauth group to mcpDirectory:disconnectOAuth', async () => {
     const { rpc, calls } = fakeRpc({
       'mcpDirectory:disconnectOAuth': ok({ success: true }),
@@ -351,6 +306,32 @@ describe('removeInstalledGroup', () => {
       ),
     ).toBeNull();
     expect(calls[0].method).toBe('mcpDirectory:disconnectOAuth');
+  });
+
+  it('surfaces an OAuth refusal as a message rather than swallowing it', async () => {
+    const { rpc } = fakeRpc({
+      'mcpDirectory:disconnectOAuth': ok({
+        success: false,
+        error: 'still in use',
+      }),
+    });
+
+    expect(await removeInstalledGroup(rpc, group({ removal: 'oauth' }))).toBe(
+      'still in use',
+    );
+  });
+
+  it('falls back to a named message when a refusal carries no reason', async () => {
+    const { rpc } = fakeRpc({
+      'mcpDirectory:disconnectOAuth': ok({ success: false }),
+    });
+
+    expect(
+      await removeInstalledGroup(
+        rpc,
+        group({ removal: 'oauth', serverKey: 'linear' }),
+      ),
+    ).toBe('Disconnecting "linear" was refused.');
   });
 
   it('reports a transport failure on the oauth path', async () => {

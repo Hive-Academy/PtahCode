@@ -60,7 +60,10 @@ function plural(count: number, one: string, many: string): string {
   template: `
     @if (visibleNotice(); as notice) {
       <section
-        ptahSurface tone="info" [toneBorder]="true" padding="sm"
+        ptahSurface
+        tone="info"
+        [toneBorder]="true"
+        padding="sm"
         class="mt-2 text-xs"
         role="region"
         [attr.aria-labelledby]="headingId"
@@ -73,9 +76,9 @@ function plural(count: number, one: string, many: string): string {
               Installed items no longer load in every workspace
             </h2>
             <p class="mt-1.5">
-              Skills and MCP servers installed earlier were shared with every
-              workspace. Ptah has stopped sharing them. Files kept in a
-              workspace may still be available in that workspace.
+              Items installed earlier were shared with every workspace. Ptah has
+              stopped sharing them. Files kept in a workspace may still be
+              available in that workspace.
             </p>
             <ul class="mt-2 list-disc pl-[18px] space-y-0.5">
               @if (notice.counts.retired > 0) {
@@ -110,7 +113,10 @@ function plural(count: number, one: string, many: string): string {
               want it everywhere.
             </p>
             @if (notice.counts.kept > 0 && notice.keptPaths.length > 0) {
-              <details class="mt-2" data-testid="install-migration-kept-details">
+              <details
+                class="mt-2"
+                data-testid="install-migration-kept-details"
+              >
                 <summary class="cursor-pointer">
                   Show the {{ notice.counts.kept }}
                   {{ plural(notice.counts.kept, 'file', 'files') }} kept in a
@@ -164,7 +170,8 @@ function plural(count: number, one: string, many: string): string {
           <div class="flex flex-none gap-1.5">
             <button
               type="button"
-              ptahButton variant="primary"
+              ptahButton
+              variant="primary"
               [busy]="busy()"
               (click)="dismiss('open-marketplace')"
               data-testid="install-migration-open-marketplace"

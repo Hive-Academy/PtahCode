@@ -29,7 +29,6 @@ const input = (
 ): ConnectorCardInput => ({
   status: 'not-connected',
   busy: false,
-  polling: false,
   ...overrides,
 });
 

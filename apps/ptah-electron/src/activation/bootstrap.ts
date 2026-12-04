@@ -33,7 +33,10 @@ import {
   type IActiveWorkspaceSource,
   type WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
-import { fixPath } from '@ptah-extension/cli-agent-runtime';
+import {
+  fixPath,
+  runLegacySmitheryCleanup,
+} from '@ptah-extension/cli-agent-runtime';
 import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
 import { AUTH_PROVIDERS_TOKENS, CodexAccountUsageService } from '@ptah-extension/auth-providers';
 import {
@@ -504,6 +507,13 @@ async function runBootstrap(
   // hook rethrows, so a rejection surfaces exactly as it did before. The
   // migration logs and swallows its own copy errors, so `restore` reports
   // `done` when the copy-forward finished, not that every source copied.
+  // Smithery support was retired: remove its stored key, its per-server
+  // config slots and its install manifest. Idempotent, never rejects and
+  // makes no network call, so startup does not wait for it.
+  void runLegacySmitheryCleanup(
+    container,
+    container.resolve<Logger>(TOKENS.LOGGER),
+  );
   bootProgress.step('restore', 'active');
   void runSessionStoreMigration(container, {
     userDataPath: platformOptions.userDataPath,

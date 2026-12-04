@@ -1,19 +1,24 @@
 import { Injectable, signal } from '@angular/core';
 import type { QueuedFollowUpRef } from '@ptah-extension/chat-state';
+import type { RpcMethodResult } from '@ptah-extension/shared';
+
+type RetirementStatus = Pick<RpcMethodResult<'session:handoffStatus'>,
+  'retirementDeferred' | 'retirementWorkCount'>;
 
 export type AutoHandoffState = 'pending' | 'delivered' | 'recorded' | 'completed' | 'failed' | 'cancelled';
 
 /** One session's automatic hand-off, as far as it got. */
-export interface AutoHandoffEntry {
+export interface AutoHandoffEntry extends RetirementStatus {
   readonly state: AutoHandoffState;
   /**
-   * The queued follow-up the command became, by identity (not by text);
+   * The deferred advisory's queue identity;
    * `null` before the send and when it was sent straight away.
    */
   readonly queued: QueuedFollowUpRef | null;
   readonly attempts: number;
   readonly clientMessageId: string | null;
   readonly statusError: boolean;
+  readonly manualDeliveryTabId?: string;
 }
 
 /**
@@ -56,17 +61,34 @@ export class SessionAutoHandoffService {
     return true;
   }
 
-  /** Record the queued follow-up a fired session's command became. */
+  /** Record the deferred advisory for an automatic attempt. */
   recordQueued(sessionId: string, queued: QueuedFollowUpRef | null): void {
     const current = this.entry(sessionId);
     if (current?.state !== 'pending') return;
     this.set(sessionId, { ...current, queued, clientMessageId: queued?.clientMessageId ?? current.clientMessageId, attempts: current.attempts + 1 });
   }
 
-  transition(sessionId: string, state: AutoHandoffState, statusError = false): void {
+  transition(sessionId: string, state: AutoHandoffState, statusError = false, retirement?: RetirementStatus): void {
     const current = this.entry(sessionId);
     if (!current || current.state === 'cancelled') return;
-    this.set(sessionId, { ...current, state, statusError });
+    const deferred = retirement ?? (statusError ? current : {});
+    this.set(sessionId, {
+      ...current, state, statusError,
+      retirementDeferred: deferred.retirementDeferred,
+      retirementWorkCount: deferred.retirementWorkCount,
+    });
+  }
+
+  recordManualDelivery(tabId: string, sessionId: string): void {
+    this.set(sessionId, {
+      state: 'delivered', queued: null, attempts: 1, clientMessageId: null,
+      statusError: false, manualDeliveryTabId: tabId,
+    });
+  }
+
+  clearManualDelivery(sessionId: string): void {
+    const entry = this.entry(sessionId);
+    if (entry?.manualDeliveryTabId) this.set(sessionId, { ...entry, manualDeliveryTabId: undefined });
   }
 
   retry(sessionId: string): void {
@@ -79,12 +101,6 @@ export class SessionAutoHandoffService {
     });
   }
 
-  releaseForResend(sessionId: string): void {
-    const current = this.entry(sessionId);
-    if (current?.state !== 'delivered') return;
-    this.set(sessionId, { ...current, state: 'pending', queued: null });
-  }
-
   /** The user cancelled it: it never fires again for the session. */
   cancel(sessionId: string): void {
     const current = this.entry(sessionId);
@@ -95,16 +111,6 @@ export class SessionAutoHandoffService {
       clientMessageId: current?.clientMessageId ?? null,
       statusError: false,
     });
-  }
-
-  /**
-   * Undo a {@link cancel} whose withdraw came too late: a turn already took
-   * the command, so the hand-off did fire.
-   */
-  revertCancel(sessionId: string): void {
-    const current = this.entry(sessionId);
-    if (current?.state !== 'cancelled') return;
-    this.set(sessionId, { ...current, state: 'delivered' });
   }
 
   /**

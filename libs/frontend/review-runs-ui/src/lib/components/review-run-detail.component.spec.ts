@@ -105,9 +105,10 @@ describe('ReviewRunDetailComponent', () => {
     const cards = Array.from(host.querySelectorAll('[data-testid="review-detail-lenses"] li')).map(item => item.textContent?.replace(/\s+/g, ' ').trim() ?? '');
     expect(cards).toHaveLength(2);
     expect(cards[0]).toContain('security-privacy');
-    expect(cards[0]).toContain('Family: codex · Verifier family: gemini');
+    expect(cards[0]).toContain('codex → gemini');
+    expect(cards[0]).toContain('Lane family codex, verifier family gemini');
     expect(cards[1]).toContain('correctness-lifecycle');
-    expect(cards[1]).toContain('Family: claude');
+    expect(cards[1]).toContain('claude');
     expect(cards.join(' ')).not.toContain('diff-complete');
     // The lens records are not repeated in the stage grid.
     expect(host.querySelectorAll('[data-testid="review-detail-stages"] li')).toHaveLength(2);
@@ -271,16 +272,21 @@ describe('ReviewRunDetailComponent', () => {
         ] },
         { name: 'verification', status: 'succeeded', family: 'gemini', scope: null, durationMs: 300, error: null, artifactPath: null, lane: 'gemini', model: 'gemini-2.5-flash', fallback: null },
       ] });
-      expect(stages[0]).toBe('DiscoveryCompleted · 0s');
-      expect(stages[1]).toContain('claude · claude-sonnet-4-5 · family claude');
+      expect(stages[0]).toBe('DiscoveryCompleted0s');
+      expect(stages[1]).toContain('claude · claude-sonnet-4-5');
+      expect(stages[1]).toContain('family claude');
       expect(stages[1]).toContain('Fallback: pinned gemini / gemini-2.5-pro was unavailable (model blocked). Ran on claude.');
-      expect(stages[2]).toContain('gemini · gemini-2.5-flash · family gemini');
+      expect(stages[2]).toContain('gemini · gemini-2.5-flash');
+      expect(stages[2]).toContain('family gemini');
       expect(lenses[0]).toContain('codex · lane default');
-      expect(lenses[0]).not.toContain('family codex');
-      expect(lenses[0]).toContain('Family: codex · Verifier family: gemini');
+      expect(host.querySelector('[data-testid="review-detail-lenses"] [data-testid="review-stage-lane"]')?.textContent).not.toContain('family codex');
+      expect(lenses[0]).toContain('codex → gemini');
       expect(lenses[0]).toContain('Fallback: pool entry copilot skipped (at limit). Ran on codex.');
-      expect(host.querySelectorAll('[data-testid="review-stage-lane"]')).toHaveLength(3);
-      expect(host.querySelectorAll('[data-testid="review-stage-fallback"]')).toHaveLength(2);
+      expect(host.querySelectorAll('[data-testid="review-detail-stages"] [data-testid="review-stage-lane"]')).toHaveLength(2);
+      // The lens appears in both the wide table and the narrow card presentation.
+      expect(host.querySelectorAll('[data-testid="review-detail-lenses"] [data-testid="review-stage-lane"]')).toHaveLength(2);
+      expect(host.querySelectorAll('[data-testid="review-detail-stages"] [data-testid="review-stage-fallback"]')).toHaveLength(1);
+      expect(host.querySelectorAll('[data-testid="review-detail-lenses"] [data-testid="review-stage-fallback"]')).toHaveLength(2);
       expect(host.querySelector('[data-testid="review-stage-lane"] .font-mono')?.textContent).toBe('claude');
     });
 
@@ -290,9 +296,9 @@ describe('ReviewRunDetailComponent', () => {
         { name: 'lenses', status: 'succeeded', family: 'codex', scope: 'security-privacy', durationMs: 2000, error: null, artifactPath: null, lane: null, model: null, fallback: null },
         { name: 'verification', status: 'succeeded', family: 'gemini', scope: null, durationMs: 300, error: null, artifactPath: null, lane: null, model: null, fallback: null },
       ] });
-      expect(stages[0]).toContain('Family: claude');
-      expect(stages[1]).toContain('Family: gemini');
-      expect(lenses[0]).toContain('Family: codex · Verifier family: gemini');
+      expect(stages[0]).toContain('Familyclaude');
+      expect(stages[1]).toContain('Familygemini');
+      expect(lenses[0]).toContain('codex → gemini');
       expect(host.querySelector('[data-testid="review-stage-lane"]')).toBeNull();
       expect(host.querySelector('[data-testid="review-stage-fallback"]')).toBeNull();
     });
@@ -302,7 +308,7 @@ describe('ReviewRunDetailComponent', () => {
         { name: 'context', status: 'succeeded', family: null, scope: null, durationMs: 500, error: null, artifactPath: null },
         { name: 'publication', status: 'succeeded', family: null, scope: null, durationMs: 200, error: null, artifactPath: null, lane: null, model: null, fallback: null },
       ] });
-      expect(stages).toEqual(['ContextCompleted · 1s', 'PublicationCompleted · 0s']);
+      expect(stages).toEqual(['ContextCompleted1s', 'PublicationCompleted0s']);
       expect(host.querySelector('[data-testid="review-stage-family"]')).toBeNull();
     });
   });
@@ -383,8 +389,17 @@ describe('ReviewRunDetailComponent', () => {
       expect(visible(summary?.querySelector('[data-testid="review-tile-tokens"] span.tabular-nums') ?? null)).toBe('12,345');
       expect(summary?.querySelector('[data-testid="review-tile-tokens"] [data-testid="stat-unit"]')?.textContent).toBe('tokens');
       expect(visible(summary?.querySelector('[data-testid="review-tile-cost"] span.tabular-nums') ?? null)).toBe('$1.50');
-      const stages = Array.from(element.querySelectorAll('[data-testid="review-stage-usage"]')).map(visible);
-      expect(stages).toEqual(['2,000 tokens · $0.2500', '10,345 tokens · $1.25 · 2 runs']);
+      const stages = Array.from(element.querySelectorAll('[data-testid="review-detail-stages"] [data-testid="review-stage-usage"]')).map(visible);
+      expect(stages).toEqual(['2K$0.2500']);
+      // Both lens presentations (wide table, narrow cards) mark the usage group and show the runs count.
+      for (const layout of ['table', 'ul']) {
+        const lens = element.querySelector(`[data-testid="review-detail-lenses"] ${layout}`);
+        const usage = lens?.querySelector('[data-testid="review-stage-usage"]') ?? null;
+        expect(usage).not.toBeNull();
+        expect(visible(usage?.querySelector('[data-testid="review-lens-tokens"]') ?? null)).toContain('10.3K');
+        expect(visible(usage?.querySelector('[data-testid="review-lens-runs"]') ?? null)).toBe('2 runs');
+        expect(visible(lens?.querySelector('[data-testid="review-lens-cost"]') ?? null)).toContain('$1.25');
+      }
     });
 
     it('marks a partial cost beside an exact token total, with a title and a screen reader sentence', () => {

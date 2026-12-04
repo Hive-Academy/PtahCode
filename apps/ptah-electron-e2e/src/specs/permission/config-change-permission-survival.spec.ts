@@ -244,8 +244,11 @@ test.describe('Config-change permission survival (TASK_2026_264, pins TASK_2026_
     expect(response.data?.interrupt).toBe(false);
     // P1 relabel: Ptah names itself as the actor and never claims a user
     // decision. The unroutable timeout resolves as a host expiry.
-    expect(response.data?.message).toContain('Ptah host denied');
-    expect(response.data?.message).toContain('permission request expired');
+    expect(response.data?.message).toContain(
+      'Ptah host closed the permission request for Bash',
+    );
+    expect(response.data?.message).toContain('the request timed out');
+    expect(response.data?.message).toContain('The user did not deny it');
     // The canned string a real CLI substitutes for a hard deny
     // (interrupt: true) — this must be a system-abort deny, not that one.
     expect(response.data?.message).not.toContain(

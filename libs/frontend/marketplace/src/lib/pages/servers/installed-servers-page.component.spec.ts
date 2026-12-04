@@ -73,16 +73,6 @@ const NOTION: InstalledMcpServer = {
   removal: 'oauth',
 };
 
-const HUBSPOT_SMITHERY: InstalledMcpServer = {
-  serverKey: 'smithery_hubspot',
-  configPath: '',
-  config: { type: 'http', url: 'https://smithery.example/mcp' },
-  managedByPtah: true,
-  origin: 'smithery',
-  originLabel: 'Smithery',
-  removal: 'smithery',
-};
-
 /** Ptah's own server: no installed row, but it has a switch. */
 const PTAH_CAPABILITY: CapabilityEntry = {
   kind: 'mcp',
@@ -183,8 +173,6 @@ describe('InstalledServersPageComponent', () => {
           ],
         }),
       'mcpDirectory:oauthStatus': () => ok({ state: 'connected' }),
-      'mcpDirectory:listSmitheryConnections': () =>
-        ok({ connections: [], namespace: null }),
       'capabilities:getState': capabilityState([
         PTAH_CAPABILITY,
         FIRECRAWL_CAPABILITY,
@@ -304,7 +292,6 @@ describe('InstalledServersPageComponent', () => {
         'mcpDirectory:listInstalled',
         'mcpDirectory:listOAuthConnected',
         'mcpDirectory:oauthStatus',
-        'mcpDirectory:listSmitheryConnections',
         'capabilities:getState',
       ].sort(),
     );
@@ -352,49 +339,18 @@ describe('InstalledServersPageComponent', () => {
       ?.querySelector('[data-testid="status-pill"]')
       ?.getAttribute('data-status');
 
-  it('decorates Smithery rows with the live connection state', async () => {
-    responders['mcpDirectory:listInstalled'] = () =>
-      ok({ servers: [FIRECRAWL, NOTION, HUBSPOT_SMITHERY] });
-    responders['mcpDirectory:listSmitheryConnections'] = () =>
-      ok({
-        connections: [
-          {
-            connectionId: 'hubspot',
-            name: 'HubSpot',
-            server: 'hubspot',
-            status: 'auth_required',
-            managedByPtah: true,
-            serverKey: 'smithery_hubspot',
-          },
-        ],
-        namespace: 'acme',
-      });
-    await mount();
-
-    expect(pillOf('smithery:smithery_hubspot')).toBe('needs-auth');
-    expect(pillOf('oauth:notion')).toBe('connected');
-  });
-
   it('keeps the list whole, without live states or an error, when the link reads fail', async () => {
     const failed = () => ({
       success: false,
       error: 'link read failed',
       isSuccess: () => false,
     });
-    responders['mcpDirectory:listInstalled'] = () =>
-      ok({ servers: [FIRECRAWL, NOTION, HUBSPOT_SMITHERY] });
     responders['mcpDirectory:listOAuthConnected'] = failed;
-    responders['mcpDirectory:listSmitheryConnections'] = failed;
     await mount();
 
-    expect(rowRefs()).toEqual([
-      'harness-config:firecrawl',
-      'oauth:notion',
-      'smithery:smithery_hubspot',
-    ]);
+    expect(rowRefs()).toEqual(['harness-config:firecrawl', 'oauth:notion']);
     // No decoration source answered: every row falls back to its config.
     expect(pillOf('oauth:notion')).toBe('configured');
-    expect(pillOf('smithery:smithery_hubspot')).toBe('configured');
     expect(root().querySelector('[role="alert"]')).toBeNull();
     expect(root().textContent).not.toContain('link read failed');
   });

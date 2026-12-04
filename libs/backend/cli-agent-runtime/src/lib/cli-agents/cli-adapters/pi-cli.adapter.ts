@@ -870,10 +870,11 @@ export class PiCliAdapter implements CliAdapter {
       buildTaskPrompt(
         {
           ...promptOptions,
+          mcpToken: undefined,
           resumeRestoresContext: !!options.resumeSessionId && !!instructionPath,
           resumeDeliveredPreambles:
             options.resumeSessionId && instructionPath
-              ? fullPromptPreambles(promptOptions)
+              ? fullPromptPreambles({ ...promptOptions, mcpToken: undefined })
               : undefined,
         },
         this.name,
@@ -917,7 +918,7 @@ export class PiCliAdapter implements CliAdapter {
         const turnMessage =
           fileChannel && !turnPath
             ? buildTaskPrompt(
-                { ...options, task: message, files: undefined },
+                { ...options, task: message, files: undefined, mcpToken: undefined },
                 this.name,
               )
             : message;

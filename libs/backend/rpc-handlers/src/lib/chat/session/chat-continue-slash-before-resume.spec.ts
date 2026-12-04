@@ -132,6 +132,7 @@ function makeHarness(
     folders?: string[];
     sessionRuntimeRouter?: StreamlessFollowUpAdmission;
     codexStart?: boolean;
+    readLiveWork?: () => readonly string[] | undefined;
   },
 ): Harness {
   const noop = jest.fn();
@@ -184,6 +185,11 @@ function makeHarness(
         ? { success: true, sessionId: SESSION_ID }
         : null,
     );
+  const handoffRecord = session?.readLiveWork && {
+    tabId: TAB_ID, realSessionId: SESSION_ID, query: {},
+    abortController: new AbortController(), messageQueue: [],
+    activityHold: { readLiveWork: session.readLiveWork },
+  };
 
   const service = new ChatSessionService(
     logger,
@@ -212,6 +218,8 @@ function makeHarness(
       resolveSessionFolder: jest.fn().mockResolvedValue(OPEN_FOLDER),
     } as never,
     {
+      getRunningBySession: jest.fn().mockReturnValue([]),
+      getBackgroundAgents: jest.fn().mockReturnValue([]),
       restoreResumableBySession: jest.fn().mockReturnValue(0),
       hydrateResumeState: jest.fn().mockReturnValue(0),
       isResumeStateHydrated: jest.fn().mockReturnValue(true),
@@ -276,7 +284,7 @@ function makeHarness(
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
-    undefined,
+    { listTrackedAgents: () => [] } as never,
     undefined,
     undefined,
     undefined,
@@ -289,6 +297,12 @@ function makeHarness(
     undefined,
     undefined,
     createFakeDriverLockCoordinator(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { find: () => handoffRecord } as never,
+    { get: () => ({ phase: 'idle', backgroundTasks: [], sessionCrons: [] }) } as never,
   );
 
   return {
@@ -313,6 +327,83 @@ function params(prompt: string): ChatContinueParams {
     workspacePath: OPEN_FOLDER,
   };
 }
+
+describe('chat:continue /session-handoff', () => {
+  it.each([
+    { state: LIVE, work: ['task-a'], detail: 'task-a' },
+    { state: LIVE, work: undefined, detail: 'could not check' },
+    { state: DEAD_RECORD, work: [], detail: 'could not check' },
+  ])('keeps the query when reading $work (streaming: $state.streaming)', async ({ state, work, detail }) => {
+    const h = makeHarness(state, false, { metadata: {}, readLiveWork: () => work });
+    const result = await h.service.continueSession(params(' /session-handoff now'));
+    expect(result).toMatchObject({ success: false, sessionId: SESSION_ID });
+    expect(result.error).toContain(detail);
+    expect(result.error).toContain('Nothing was closed.');
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.endSession).not.toHaveBeenCalled();
+    expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
+  });
+
+  it('routes the command when the live query is quiet', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    expect(await h.service.continueSession(params('/session-handoff'))).toEqual({ success: true, sessionId: SESSION_ID });
+    expect(h.routeFollowUpSlashCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { detachStream: false, lateWork: ['late-task'], detail: 'late-task' },
+    { detachStream: true, lateWork: ['late-task'], detail: 'late-task' },
+    { detachStream: true, lateWork: undefined, detail: 'could not check' },
+  ])('refuses late work status $lateWork (stream detached: $detachStream)', async ({
+    detachStream,
+    lateWork,
+    detail,
+  }) => {
+    const state = { ...LIVE };
+    let work: readonly string[] | undefined = [];
+    const h = makeHarness(state, false, { metadata: {}, readLiveWork: () => work });
+    const logger = createMockLogger() as unknown as Logger;
+    const executeSlashCommand = jest.fn(async (_id: SessionId, _command: string, config: {
+      readQueryReplacementBlocker?: () => string | undefined;
+    }) => {
+      const blocker = config.readQueryReplacementBlocker?.();
+      if (blocker !== undefined) throw new Error(blocker);
+      await h.endSession();
+      return [];
+    });
+    const router = new ChatSlashCommandRouterService(
+      logger,
+      { broadcastMessage: jest.fn() } as never,
+      createMockModelSettings() as unknown as ModelSettings,
+      { executeSlashCommand } as unknown as IAgentAdapter,
+      new SlashCommandInterceptor(logger),
+      {
+        isMcpServerRunning: () => false,
+        resolveEnhancedPromptsContent: async () => {
+          await Promise.resolve();
+          work = lateWork;
+          state.streaming = !detachStream;
+        },
+      } as never,
+      { streamEventsToWebview: h.streamEventsToWebview } as never,
+      {
+        resolveStoredModel: (_path: string, model: string) => model || 'default',
+        resolveProviderProfileForWorkspace: async () => undefined,
+      } as never,
+    );
+    h.routeFollowUpSlashCommand.mockImplementation(router.routeFollowUpSlashCommand.bind(router));
+
+    const result = await h.service.continueSession(params('/session-handoff'));
+
+    expect(executeSlashCommand).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ success: false, sessionId: SESSION_ID });
+    expect(result.error).toContain(detail);
+    expect(result.error).toContain('Nothing was closed.');
+    expect(h.endSession).not.toHaveBeenCalled();
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.streamEventsToWebview).not.toHaveBeenCalled();
+  });
+});
 
 describe('chat:continue — inactive session + slash command', () => {
   it('refuses an unavailable stored ancestor before any slash query', async () => {

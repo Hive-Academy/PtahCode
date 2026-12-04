@@ -111,6 +111,7 @@ import {
 import { LaneOwnerResolver, type LaneOwnerSource } from './limits/lane-owner.resolver';
 import type { DependencyContainer } from 'tsyringe';
 import { SessionMetadataStore, SDK_TOKENS, flushSessionMetadataStores } from '@ptah-extension/agent-sdk';
+import { createFakeAcpAgent, createFakeAcpTransport } from '@ptah-extension/acp-runtime/testing';
 import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import { AgentId } from '@ptah-extension/shared';
 import { persistCliSessionReference } from '../wiring/agent-events';
@@ -128,6 +129,8 @@ import {
 } from './agent-process-manager-helpers';
 import { CliDetectionService } from './cli-detection.service';
 import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
+import { KimiCliAdapter } from './cli-adapters/kimi-cli.adapter';
+import * as providerSessionLane from './cli-adapters/provider-session/provider-session-lane-handle';
 import { AgentMessageRouter } from './agent-message-router.service';
 import { createLaneBudget } from './lane-budget-deadline';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
@@ -630,15 +633,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const PAUSE_NOTICE: AgentActionNotice = {
       actor: 'ptah-budget',
       action: 'paused',
-      reason: 'weighted-budget',
+      reason: 'repeat-call',
       nextStep: 'review-live-agent',
     };
     type ManagerInternals = {
       agents: Map<string, TrackedAgent>;
-      releaseHeldWork(agentId: string, tracked: TrackedAgent): void;
+
       publishLaneNotice(
         agentId: string,
-        source: 'budget',
+        source: 'repeat',
         notice: AgentActionNotice,
       ): boolean;
       budgetTelemetry: {
@@ -651,7 +654,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     };
     const internals = () => manager as unknown as ManagerInternals;
 
-    function restoreBudgetLane(weightedTokens: number): TrackedAgent {
+    function restoreBudgetLane(weightedTokens: number, stopReason?: AgentProcessInfo['stopReason']): TrackedAgent {
       const startedAt = '2026-10-04T08:00:00.000Z';
       manager.restoreAgents(
         [
@@ -662,7 +665,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
             task: 'Implement the parser',
             startedAt,
             completedAt: '2026-10-04T08:05:00.000Z',
-            status: 'completed',
+            status: stopReason ? 'stopped' : 'completed',
+            ...(stopReason ? { stopReason } : {}),
             agentBudget: {
               weightedTokens,
               rawTokens: 0,
@@ -691,11 +695,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     afterEach(() => jest.restoreAllMocks());
 
-    it('resumes an ended lane under its ceiling however long ago it ended', async () => {
+    it('leaves the resume decision to the normal gate for an old lane', async () => {
       useBudgetSettings();
       restoreBudgetLane(100);
-      // Weeks past 2x maxDuration on the wall clock; measured at completedAt
-      // the lane ran 5 of its 10 minutes.
       await manager.spawn({
         task: 'Continue',
         cli: 'codex',
@@ -708,26 +710,23 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('passes the pause notice to the resume gate at 2x the weighted budget', async () => {
+    it.each([undefined, 'budget', 'duration', 'telemetry-unavailable'] as const)(
+      'passes the existing session to the resume gate with historical stop reason %s', async (stopReason) => {
       useBudgetSettings();
-      restoreBudgetLane(2_000);
+      restoreBudgetLane(8_000, stopReason);
       await manager.spawn({
         task: 'Continue',
         cli: 'codex',
         workingDirectory: '/workspace/root',
         resumeSessionId: SESSION_ID,
       });
-      expect(resumeGate.evaluate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          pausedBudgetNotice: expect.objectContaining({
-            action: 'paused',
-            reason: 'weighted-budget',
-          }),
-        }),
-      );
+      const [input] = resumeGate.evaluate.mock.calls[0];
+      expect(input).toMatchObject({ cli: 'codex', cliSessionId: SESSION_ID });
+      for (const field of ['budget', 'budgetSettings', 'pausedBudgetNotice', 'stopReason'])
+        expect(input).not.toHaveProperty(field);
     });
 
-    it('applies lower budget settings to an idle lane and keeps its receipt through the idle release deadline', async () => {
+    it('applies lower budget settings to an idle lane without blocking its next turn', async () => {
       const settings = {
         warnRatio: 0.85,
         stopWeightedTokens: 10_000,
@@ -757,18 +756,12 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       onBudgetSettingsChanged();
 
       const receipt = await manager.sendToAgent(agentId, 'follow up');
-      expect(receipt.mode).toBe('queue-next-turn');
-      expect(receipt.detail).toContain('Ptah budget monitor paused new work');
-      jest.advanceTimersByTime(500);
-      expect(manager.getAgentMessageStatus(agentId, receipt.messageId ?? '')).toEqual({ status: 'pending' });
-      expect(controls.continueMessages).toEqual([]);
-      expect(controls.abortController.signal.aborted).toBe(false);
-
-      resolveSettings.mockReturnValue({ ...settings, stopWeightedTokens: 1500 });
-      onBudgetSettingsChanged();
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      expect(manager.getAgentMessageStatus(agentId, receipt.messageId ?? '')).toEqual({ status: 'delivered' });
+      expect(receipt.mode).toBe('start-turn');
       expect(controls.continueMessages).toEqual(['follow up']);
+      jest.advanceTimersByTime(500);
+      expect(controls.abortController.signal.aborted).toBe(false);
+      expect(tracked.info.actionNotice).toMatchObject({ action: 'asked-handoff', reason: 'weighted-budget' });
+      expect(manager.laneToolGateFor(agentId)()).toBeUndefined();
     });
 
     it.each(['repeat', 'inactivity'] as const)(
@@ -795,6 +788,89 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       },
     );
 
+    it.each([
+      ['below the weighted threshold', 100],
+      ['above the weighted threshold', 900],
+    ])('advises once for current-run duration after resuming a lane %s', async (_priorUsage, weightedTokens) => {
+      jest.setSystemTime(new Date('2026-10-04T11:00:00.000Z'));
+      useBudgetSettings();
+      restoreBudgetLane(weightedTokens);
+      const steer = jest.fn().mockResolvedValue(undefined);
+      Object.assign(sdkControls.handle, { steer });
+
+      const result = await manager.spawn({
+        task: 'Continue', cli: 'codex', workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION_ID, timeout: 0,
+      });
+
+      expect(manager.getStatus(result.agentId)).toMatchObject({
+        status: 'running', cliSessionId: SESSION_ID,
+        agentBudget: { weightedTokens, startedAtMs: Date.parse('2026-10-04T08:00:00.000Z') },
+      });
+      expect(manager.getStatus(result.agentId)).not.toHaveProperty('actionNotice');
+      expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+
+      const durationAskMs = 0.85 * 10 * 60_000;
+      jest.advanceTimersByTime(durationAskMs - 1);
+      expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(manager.getStatus(result.agentId)).toMatchObject({
+        status: 'running',
+        actionNotice: { action: 'asked-handoff', reason: 'duration', measured: durationAskMs },
+      });
+      expect(steer).toHaveBeenCalledWith(expect.stringContaining('Finish your current task or milestone.'));
+
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(steer).toHaveBeenCalledTimes(1);
+      expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
+      expect(manager.getStatus(result.agentId)).toMatchObject({ status: 'running' });
+      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+    });
+
+    it('advises a resumed lane once when it crosses the weighted threshold during the turn', async () => {
+      jest.setSystemTime(new Date('2026-10-04T08:06:00.000Z'));
+      useBudgetSettings();
+      restoreBudgetLane(100);
+      const steer = jest.fn().mockResolvedValue(undefined);
+      const segments: Array<(segment: CliOutputSegment) => void> = [];
+      Object.assign(sdkControls.handle, {
+        steer,
+        onSegment: (callback: (segment: CliOutputSegment) => void) => { segments.push(callback); },
+      });
+      const result = await manager.spawn({
+        task: 'Continue', cli: 'codex', workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION_ID, timeout: 0,
+      });
+      expect(steer).not.toHaveBeenCalled();
+
+      const missing = { status: 'unavailable', reason: 'none', source: 'sdk' } as const;
+      for (const turnId of ['resume-1', 'resume-2']) {
+        for (const emit of segments) emit({
+          type: 'info', content: 'Usage', turnTelemetry: {
+            status: 'reported', usage: {
+              turnId, modelId: 'unpriced-model', scope: 'turn', source: 'sdk',
+              inputTokens: 800, outputTokens: 0, cacheReadTokens: missing,
+              cacheWriteTokens: missing, requestContextTokens: missing, providerCostUsd: missing,
+              cacheSemantics: 'unknown',
+            },
+          },
+        });
+      }
+
+      expect(manager.getStatus(result.agentId)).toMatchObject({
+        status: 'running', agentBudget: { weightedTokens: 1700 },
+        actionNotice: { action: 'asked-handoff', reason: 'weighted-budget' },
+      });
+      expect(steer).toHaveBeenCalledTimes(1);
+      expect(steer).toHaveBeenCalledWith(expect.stringContaining('Finish your current task or milestone.'));
+      expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
+      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+    });
+
     it('rechecks the original owner before a registry launch even after a fresh handoff decision', async () => {
       const tracked = restoreBudgetLane(0);
       tracked.info = { ...tracked.info, status: 'running', cli: 'ptah-cli' };
@@ -805,7 +881,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         task: 'Continue', cli: 'ptah-cli', resumeSessionId: SESSION_ID,
       });
       expect(prepared.resumeSessionId).toBeUndefined();
-      announceLaneNotice(tracked, 'budget', PAUSE_NOTICE);
+      announceLaneNotice(tracked, 'repeat', PAUSE_NOTICE);
       expect(prepared.checkResumeOwner).toThrow(/Ptah .*Resume is refused/);
     });
 
@@ -816,7 +892,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       manager.events.on('agent:action-notice', announced);
       laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed').mockResolvedValueOnce('queued');
 
-      internals().publishLaneNotice('budget-lane', 'budget', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
       await jest.advanceTimersByTimeAsync(4999);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1);
@@ -830,7 +906,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('cancels pending parent retries on dispose', async () => {
       restoreBudgetLane(0);
       laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed');
-      internals().publishLaneNotice('budget-lane', 'budget', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
       await Promise.resolve();
 
       await manager.disposeAll();
@@ -842,48 +918,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const tracked = restoreBudgetLane(0);
       const gate = manager.laneToolGateFor('budget-lane');
       expect(gate()).toBeUndefined();
-      announceLaneNotice(tracked, 'budget', PAUSE_NOTICE);
+      announceLaneNotice(tracked, 'repeat', PAUSE_NOTICE);
       expect(gate()).toEqual(PAUSE_NOTICE);
-      clearLaneAdmission(tracked, 'budget');
+      clearLaneAdmission(tracked, 'repeat');
       expect(gate()).toBeUndefined();
       expect(manager.laneToolGateFor('unknown-lane')()).toBeUndefined();
     });
 
-    it('releases held work once the pause clears, never while paused', async () => {
-      const flushPending = jest
-        .spyOn(AgentMessageRouter.prototype, 'flushPending')
-        .mockResolvedValue(undefined);
-      const tracked = restoreBudgetLane(0);
-      tracked.pendingMessages = [
-        { messageId: 'held-1' } as unknown as TrackedAgent['pendingMessages'][number],
-      ];
-      announceLaneNotice(tracked, 'budget', PAUSE_NOTICE);
-      internals().releaseHeldWork('budget-lane', tracked);
-      expect(flushPending).not.toHaveBeenCalled();
-
-      clearLaneAdmission(tracked, 'budget');
-      internals().releaseHeldWork('budget-lane', tracked);
-      expect(flushPending).toHaveBeenCalledTimes(1);
-      expect(flushPending).toHaveBeenCalledWith('budget-lane', tracked, manager);
-    });
-
-    it('does not release held work on a running lane', () => {
-      const flushPending = jest
-        .spyOn(AgentMessageRouter.prototype, 'flushPending')
-        .mockResolvedValue(undefined);
-      const tracked = restoreBudgetLane(0);
-      tracked.pendingMessages = [
-        { messageId: 'held-1' } as unknown as TrackedAgent['pendingMessages'][number],
-      ];
-      tracked.info = { ...tracked.info, status: 'running' };
-      internals().releaseHeldWork('budget-lane', tracked);
-      expect(flushPending).not.toHaveBeenCalled();
-    });
-
     it('notifies the parent once per notice', () => {
       const tracked = restoreBudgetLane(0);
-      internals().publishLaneNotice('budget-lane', 'budget', PAUSE_NOTICE);
-      internals().publishLaneNotice('budget-lane', 'budget', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledWith(
         tracked.info,
@@ -892,7 +937,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('emits one event and one parent notice per budget phase', () => {
+    it('emits one event and one parent notice per budget advisory dimension', () => {
       const tracked = restoreBudgetLane(0);
       tracked.info = { ...tracked.info, status: 'running' };
       const events: AgentActionNotice[] = [];
@@ -902,30 +947,38 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
       const { budgetTelemetry } = internals();
       const ask = { phase: 'asked-handoff', reason: 'weighted-budget' };
-      const pause = { phase: 'paused', reason: 'weighted-budget' };
+      const durationAsk = { phase: 'asked-handoff', reason: 'duration' };
       budgetTelemetry.dispatch('budget-lane', tracked, { admission: ask });
       budgetTelemetry.dispatch('budget-lane', tracked, { admission: ask });
-      budgetTelemetry.dispatch('budget-lane', tracked, { admission: pause });
-      budgetTelemetry.dispatch('budget-lane', tracked, { admission: pause });
-      expect(events.map((n) => n.action)).toEqual(['asked-handoff', 'paused']);
+      budgetTelemetry.dispatch('budget-lane', tracked, { admission: durationAsk });
+      budgetTelemetry.dispatch('budget-lane', tracked, { admission: durationAsk });
+      expect(events.map((n) => [n.action, n.reason])).toEqual([
+        ['asked-handoff', 'weighted-budget'], ['asked-handoff', 'duration'],
+      ]);
       expect(
         laneCompletion.notifyActionNotice.mock.calls.map(
           ([, notice]: [unknown, AgentActionNotice]) => notice.action,
         ),
-      ).toEqual(['asked-handoff', 'paused']);
+      ).toEqual(['asked-handoff', 'asked-handoff']);
+      expect(laneCompletion.notifyActionNotice).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ agentId: 'budget-lane' }),
+        expect.objectContaining({ reason: 'weighted-budget' }),
+        expect.stringMatching(/^Ptah budget monitor advised budget-lane to hand off at its next milestone because .+\. The execution continues\.$/),
+      );
     });
 
     it('keeps the monitor and trigger in the pause text of a lane without a tool gate', () => {
       restoreBudgetLane(0);
-      internals().publishLaneNotice('budget-lane', 'budget', {
+      internals().publishLaneNotice('budget-lane', 'repeat', {
         ...PAUSE_NOTICE,
-        measured: 2_100,
-        limit: 1_000,
-        unit: 'tokens',
+        measured: 7,
+        limit: 6,
+        unit: 'calls',
       });
       const text = laneCompletion.notifyActionNotice.mock.calls[0][2] as string;
       expect(text).toContain(
-        'Ptah budget monitor paused new work for budget-lane because weighted lifetime usage reached 2100 of 1000 tokens.',
+        'Ptah budget monitor paused new work for budget-lane because the same tool call repeated 7 times in one turn.',
       );
       expect(text).toContain('This CLI has no verified tool gate');
       expect(text).not.toContain('no verified tool gate is available');
@@ -937,7 +990,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         new Error('parent gone'),
       );
       expect(() =>
-        internals().publishLaneNotice('budget-lane', 'budget', PAUSE_NOTICE),
+        internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE),
       ).not.toThrow();
       await Promise.resolve();
       await Promise.resolve();
@@ -1601,6 +1654,75 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
+    it('passes a privileged, phase-scoped Ptah MCP binding to the Kimi ACP peer', async () => {
+      const port = 51821;
+      const workingDirectory = '/workspace/root';
+      const token = 'a'.repeat(43);
+      getMcpPort.mockReturnValue(port);
+      mcpCredentials.issue.mockReturnValue(token);
+      const agent = createFakeAcpAgent({
+        agentCapabilities: { mcpCapabilities: { http: true } },
+      });
+      const transport = createFakeAcpTransport(agent);
+      const createHandle = providerSessionLane.createProviderSessionLaneHandle;
+      let handle: SdkHandle | undefined;
+      const transportOverride = jest.spyOn(providerSessionLane, 'createProviderSessionLaneHandle')
+        .mockImplementation((config) => {
+          handle = createHandle({ ...config, transportFactory: () => transport });
+          return handle;
+        });
+      const detection = createMockCliDetection(new KimiCliAdapter(undefined, logger), {
+        cli: 'kimi',
+        installed: true,
+        path: '/usr/local/bin/kimi',
+        version: '2.8.1',
+        messagingMode: 'queue',
+      });
+      const harness = createManager({
+        logger,
+        cliDetection: detection,
+        workspaceProvider: createMockWorkspaceProvider(),
+        reasoningSettings: { effort: { get: reasoningEffortGet } },
+        harnessPreflight: null,
+        mcpServerStatus: { getPort: getMcpPort },
+        mcpCredentials,
+      });
+
+      try {
+        const { agentId } = await harness.manager.spawn({
+          task: 'Use Ptah tools',
+          cli: 'kimi',
+          workingDirectory,
+          phase: phaseDispatch(['ptah_task_create']),
+        });
+        const request = await agent.next((message) => message.method === 'session/new');
+        expect(mcpCredentials.issue).toHaveBeenCalledWith(
+          {
+            kind: 'agent',
+            agentId,
+            workspaceRoot: workingDirectory,
+            capability: 'privileged',
+            phaseKind: 'implement',
+            disallowedTools: ['ptah_task_create'],
+          },
+          agentId,
+          expect.any(Number),
+        );
+        expect(request.params).toMatchObject({
+          mcpServers: [{
+            type: 'http',
+            name: 'ptah',
+            url: `http://localhost:${port}/agent/${agentId}/workspace/%2Fworkspace%2Froot`,
+            headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+          }],
+        });
+        await expect(handle?.done).resolves.toBe(0);
+      } finally {
+        transportOverride.mockRestore();
+        await transport.exit(0);
+      }
+    });
+
     it('records a no-port warning without failing an MCP-capable lane', async () => {
       getMcpPort.mockReturnValue(null);
       const result = await manager.spawn({
@@ -1876,26 +1998,45 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(signal.mcpAttachmentWarning).toBeUndefined();
     });
 
-    it('warns before a lane exits when credential issuance fails', async () => {
-      getMcpPort.mockReturnValue(51821);
-      mcpCredentials.issue.mockReturnValue(undefined);
-      const result = await manager.spawn({
-        task: 'Use tools',
-        cli: 'codex',
-        workingDirectory: '/workspace/root',
-      });
-      expect(manager.getStatus(result.agentId)).toMatchObject({
-        status: 'running',
-        mcpAttachment: 'not-attached',
-        mcpAttachmentWarning: expect.stringContaining('(no-credential)'),
-      });
-      expect(logger.warn).toHaveBeenCalledWith(
-        '[AgentProcessManager] MCP attachment warning',
-        expect.objectContaining({ cause: 'no-credential' }),
-      );
-      sdkControls.resolve(0);
-      await sdkControls.handle.done;
-    });
+    it.each(['codex', 'kimi', 'pi'] as const)(
+      'classifies a missing credential at spawn for an MCP-capable %s lane',
+      async (cli) => {
+        getMcpPort.mockReturnValue(51821);
+        mcpCredentials.issue.mockReturnValue(undefined);
+        // Simulate Pi gaining MCP support before the token rule is updated.
+        Object.assign(sdkAdapter, { supportsMcp: true });
+        const waitFor = jest.fn(async () => undefined);
+        const harness = createManager({
+          logger,
+          cliDetection,
+          workspaceProvider: createMockWorkspaceProvider(),
+          reasoningSettings: { effort: { get: reasoningEffortGet } },
+          harnessPreflight: null,
+          mcpServerStatus: { getPort: getMcpPort },
+          mcpCredentials,
+          attachmentProbe: { get: () => undefined, waitFor },
+        });
+        const result = await harness.manager.spawn({
+          task: 'Use tools',
+          cli,
+          workingDirectory: '/workspace/root',
+        });
+        expect(harness.manager.getStatus(result.agentId)).toMatchObject({
+          status: 'running',
+          mcpAttachment: 'not-attached',
+          mcpAttachmentWarning: expect.stringContaining('(no-credential)'),
+        });
+        expect(logger.warn).toHaveBeenCalledWith(
+          '[AgentProcessManager] MCP attachment warning',
+          expect.objectContaining({ cause: 'no-credential', configAttempted: false }),
+        );
+        expect(waitFor).not.toHaveBeenCalled();
+        sdkControls.resolve(0);
+        await sdkControls.handle.done;
+        expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachmentWarning)
+          .toContain('(no-credential)');
+      },
+    );
 
     it('valid authenticated handshake prevents warning', async () => {
       getMcpPort.mockReturnValue(51821);
@@ -4035,6 +4176,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
   describe('agent budget lifetime', () => {
     it('rehydrates counters and the original clock when a native ID arrives after tracking', async () => {
+      setupVscodeConfig({ 'agentBudget.maxDurationMin': 10, 'agentBudget.stopWeightedTokens': 1_000 });
       const firstStarted = Date.now() - 10 * 60_000;
       manager.restoreAgents([{
         cliSessionId: 'late-native', cli: 'codex',
@@ -4048,8 +4190,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         },
       }], '/workspace/root');
       let resolved: ((id: string) => void) | undefined;
+      const steer = jest.fn().mockResolvedValue(undefined);
       Object.assign(sdkControls.handle, {
         onSessionResolved: (callback: (id: string) => void) => { resolved = callback; },
+        steer,
       });
       const spawned = await manager.spawn({
         task: 'Next turn', cli: 'codex', workingDirectory: '/workspace/root', timeout: 0,
@@ -4061,21 +4205,45 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         rawTokens: 700, weightedTokens: 900,
         startedAtMs: firstStarted, turnCount: 1,
       });
+      expect(steer).not.toHaveBeenCalled();
+      expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
     });
-    it('pauses at 2x the duration limit without stopping, even with no inactivity watchdog', async () => {
-      setupVscodeConfig({ 'agentBudget.maxDurationMin': 90 });
+    it('keeps the lane live and tools available far beyond both lifetime limits', async () => {
+      setupVscodeConfig({ 'agentBudget.maxDurationMin': 10, 'agentBudget.stopWeightedTokens': 1_000 });
+      let emitSegment: ((segment: CliOutputSegment) => void) | undefined;
+      const steer = jest.fn().mockResolvedValue(undefined);
+      Object.assign(sdkControls.handle, {
+        onSegment: (callback: (segment: CliOutputSegment) => void) => { emitSegment = callback; },
+        steer,
+      });
       const result = await manager.spawn({
         task: 'Long running task', cli: 'codex',
         workingDirectory: '/workspace/root', timeout: 0,
       });
 
-      jest.advanceTimersByTime(2 * 90 * 60_000);
-      await Promise.resolve();
-      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(40 * 60_000);
+      expect(manager.getStatus(result.agentId)).toMatchObject({
+        actionNotice: { action: 'asked-handoff', reason: 'duration' },
+      });
+      const missing = { status: 'unavailable', reason: 'none', source: 'sdk' } as const;
+      emitSegment?.({
+        type: 'info', content: 'Usage', turnTelemetry: {
+          status: 'reported', usage: {
+            turnId: 'turn-1', modelId: 'unpriced-model', scope: 'turn', source: 'sdk',
+            inputTokens: 50_000, outputTokens: 0, cacheReadTokens: missing,
+            cacheWriteTokens: missing, requestContextTokens: missing, providerCostUsd: missing,
+            cacheSemantics: 'unknown',
+          },
+        },
+      });
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
       const info = manager.getStatus(result.agentId) as AgentProcessInfo;
       expect(info.status).toBe('running');
       expect(info.stopReason).toBeUndefined();
-      expect(info.actionNotice).toEqual(expect.objectContaining({ action: 'paused', reason: 'duration' }));
+      expect(info.agentBudget?.weightedTokens).toBeGreaterThan(2 * 1_000);
+      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+      expect(steer).toHaveBeenCalledTimes(2);
+      expect(steer).toHaveBeenCalledWith(expect.stringMatching(/finish your current task or milestone/i));
       expect(sdkControls.handle.abort.signal.aborted).toBe(false);
     });
   });
@@ -5904,16 +6072,16 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       continuableControls.resolve(0);
     });
 
-    it('refuses a completed turn once its budget stop is recorded', async () => {
+    it('continues a completed turn with a historical budget stop reason', async () => {
       const agentId = await spawnContinuable();
       await completeTurn1();
       const tracked = (Reflect.get(manager, 'agents') as Map<string, { info: AgentProcessInfo }>).get(agentId);
       expect(tracked?.info).toHaveProperty('status', 'completed');
       Object.assign(tracked?.info ?? {}, { stopReason: 'budget' });
 
-      await expect(manager.continueConversation(agentId, 'another turn'))
-        .rejects.toMatchObject({ code: 'released' });
-      expect(continuableControls.continueCallCount()).toBe(0);
+      await manager.continueConversation(agentId, 'another turn');
+      expect(continuableControls.continueCallCount()).toBe(1);
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'running', stopReason: undefined });
     });
 
     it('emits agent:spawned with supportsContinuation in the info payload', async () => {

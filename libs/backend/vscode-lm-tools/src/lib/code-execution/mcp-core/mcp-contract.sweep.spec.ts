@@ -2576,7 +2576,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
     const DESCRIPTION_BUDGETS: Readonly<Record<string, number>> = {
       ptah_artifact_publish: 420,
       ptah_surface_update: 4956,
-      ptah_harness_search_mcp_registry: 2450,
+      // TASK_2026_2394, measured 2026-12-03: 2075 chars after the Smithery
+      // source was retired; ceil(2075 * 1.1) + 10.
+      ptah_harness_search_mcp_registry: 2293,
       ptah_harness_search_skills: 2354,
       ptah_harness_propose_config: 2069,
       ptah_surface_get_state: 1912,

@@ -2525,7 +2525,7 @@ export async function runHarness(
         'Always Allow',
         'native plan transitions and user answers/cancel',
         'subagent lifecycle',
-        'remote MCP/OAuth/Smithery',
+        'remote MCP/OAuth',
         'skills/instructions/images/effort/resume role parity',
         'same-home concurrent profile isolation',
         'different-account isolation',

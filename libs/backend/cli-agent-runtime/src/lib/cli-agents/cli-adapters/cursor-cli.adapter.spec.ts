@@ -582,18 +582,21 @@ describe('CursorCliAdapter', () => {
       await Promise.resolve();
       await Promise.resolve();
       const prompt = mockSend.mock.calls[0][0] as string;
-      expect(prompt).toContain('Lane policy id: ptah-lane-policy-v1');
+      expect(prompt).toContain('Lane policy id: ptah-lane-policy-v2');
       expect(prompt).toContain('PROJECT GUIDANCE');
       expect(prompt).toContain(renderRoleBlock(role, 'cursor'));
       currentRun?.end();
       await handle.done;
     });
 
-    it('passes the Ptah MCP server inline when mcpPort is set', async () => {
+    it.each([undefined, 'agent-resumed'])('passes one authenticated Ptah MCP server and each instruction (resume=%s)', async (resumeSessionId) => {
+      expect(adapter.supportsMcp).toBe(true);
       const handle = await adapter.runSdk({
         ...defaultOptions,
+        agentId: 'lane-agent',
         mcpPort: 4321,
         mcpToken: 'lane-token',
+        resumeSessionId,
       });
       handle.onOutput(() => {
         /* drain */
@@ -603,19 +606,24 @@ describe('CursorCliAdapter', () => {
       currentRun?.end();
       await handle.done;
 
-      const createArg = mockCreate.mock.calls[0][0] as {
+      const createArg = (resumeSessionId ? mockResume.mock.calls[0][1] : mockCreate.mock.calls[0][0]) as {
         mcpServers?: Record<
           string,
           { url?: string; headers?: Record<string, string> }
         >;
       };
       // Scoped to the spawn's working directory (TASK_2026_364).
-      expect(createArg.mcpServers?.['ptah']?.url).toBe(
-        'http://localhost:4321/workspace/%2Fproj',
-      );
-      expect(createArg.mcpServers?.['ptah']?.headers).toEqual({
-        Authorization: 'Bearer lane-token',
+      expect(createArg.mcpServers).toEqual({
+        ptah: expect.objectContaining({
+          url: 'http://localhost:4321/agent/lane-agent/workspace/%2Fproj',
+          headers: { Authorization: 'Bearer lane-token' },
+        }),
       });
+      const prompt = mockSend.mock.calls[0][0] as string;
+      expect(prompt.match(/Lane policy id:/g)).toHaveLength(1);
+      expect(prompt.match(/Two-way messaging:/g)).toHaveLength(1);
+      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+      expect(prompt).toContain('The host attaches the Ptah MCP server as `ptah`.');
     });
 
     // A5 (TASK_2026_979): `@cursor/sdk` loads project and user
@@ -797,7 +805,7 @@ describe('CursorCliAdapter', () => {
 
       expect(mockSend.mock.calls[1][0]).toContain('Follow-up');
       expect(mockSend.mock.calls[1][0]).not.toContain(
-        'Lane policy id: ptah-lane-policy-v1',
+        'Lane policy id: ptah-lane-policy-v2',
       );
     });
 
@@ -879,7 +887,7 @@ describe('CursorCliAdapter', () => {
       expect(mockSend).toHaveBeenCalledTimes(2);
       expect(mockSend.mock.calls[1][0]).toContain('Follow-up');
       expect(mockSend.mock.calls[1][0]).not.toContain(
-        'Lane policy id: ptah-lane-policy-v1',
+        'Lane policy id: ptah-lane-policy-v2',
       );
       expect(mockClose).not.toHaveBeenCalled();
     });
@@ -1007,7 +1015,7 @@ describe('CursorCliAdapter', () => {
       expect(mockSend).toHaveBeenCalledTimes(2);
       expect(mockSend.mock.calls[1][0]).toContain('Do this instead');
       expect(mockSend.mock.calls[1][0]).not.toContain(
-        'Lane policy id: ptah-lane-policy-v1',
+        'Lane policy id: ptah-lane-policy-v2',
       );
       expect(handle.getSessionId?.()).toBe('agent-abc');
     });

@@ -67,6 +67,8 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
 }));
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import { MemoryRpcHandlers } from './memory-rpc.handlers';
+import { MemRpcHandlers } from './mem-rpc.handlers';
+import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 
 // ---------------------------------------------------------------------------
 // Mock factories
@@ -2737,5 +2739,138 @@ describe('MemoryRpcHandlers — memory:graph', () => {
     await expect(rpcHandler.call('memory:graph', {})).rejects.toThrow(
       'disk I/O error',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bot-partition isolation (TASK_2026_2391_c203): RPC is the ordinary path. The
+// service's trailing (partition?, principal?, queueScope?) parameters must
+// never be reachable from RPC arguments, and wire shapes stay unchanged.
+// ---------------------------------------------------------------------------
+
+const BOT_SELECTORS = {
+  ownerBotId: 'bot-1',
+  principalBotId: 'bot-1',
+  partition: { kind: 'bot', botId: 'bot-1' },
+  principal: { kind: 'bot', botId: 'bot-1' },
+  queueScope: { kind: 'bot', botId: 'bot-1' },
+} as const;
+
+function buildMemHandlers() {
+  const rpcHandler = makeRpcHandler();
+  const search = {
+    searchIndex: jest.fn().mockResolvedValue({ rows: [], bm25Only: true }),
+    timeline: jest.fn().mockReturnValue({ rows: [], anchorIndex: 0 }),
+    getObservations: jest
+      .fn()
+      .mockReturnValue({ memories: [], observationsBySession: {} }),
+  };
+  const usageRecorder = { recordUse: jest.fn() };
+  const child = container.createChildContainer();
+  child.registerInstance(TOKENS.LOGGER, makeLogger());
+  child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
+  child.registerInstance(MEMORY_TOKENS.MEMORY_SEARCH, search);
+  child.registerInstance(
+    MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER,
+    usageRecorder,
+  );
+  child.register(MemRpcHandlers, { useClass: MemRpcHandlers });
+  child.resolve(MemRpcHandlers).register();
+  return { rpcHandler, search, usageRecorder };
+}
+
+describe('Memory RPC — bot partition is unreachable from RPC arguments', () => {
+  it('memory:search passes exactly (query, topK, workspaceRoot, deadline) and ignores selectors', async () => {
+    const { rpcHandler, search } = buildHandlers(['/workspace/project']);
+    search.searchRich.mockResolvedValue({ hits: [], bm25Only: false });
+
+    const result = await rpcHandler.call('memory:search', {
+      query: 'q',
+      topK: 3,
+      workspaceRoot: '/workspace/project',
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.searchRich).toHaveBeenCalledTimes(1);
+    expect(search.searchRich.mock.calls[0]).toEqual([
+      'q',
+      3,
+      '/workspace/project',
+      expect.any(Number),
+    ]);
+    expect(result).toEqual({ hits: [], bm25Only: false });
+  });
+
+  it('mem:searchIndex forwards only the documented filter keys', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+
+    const result = await rpcHandler.call('mem:searchIndex', {
+      query: 'bug',
+      topK: 5,
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.searchIndex).toHaveBeenCalledTimes(1);
+    const call = search.searchIndex.mock.calls[0];
+    expect(call).toHaveLength(1);
+    expect(Object.keys(call[0]).sort()).toEqual(
+      [
+        'concepts',
+        'dateRange',
+        'files',
+        'query',
+        'topK',
+        'type',
+        'workspaceRoot',
+      ].sort(),
+    );
+    expect(call[0]).toMatchObject({ query: 'bug', topK: 5 });
+    expect(result).toEqual({ rows: [], bm25Only: true });
+  });
+
+  it('mem:timeline forwards only anchorId/before/after/workspaceRoot', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+
+    const result = await rpcHandler.call('mem:timeline', {
+      anchorId: 'mem-1',
+      before: 2,
+      after: 2,
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.timeline).toHaveBeenCalledTimes(1);
+    const call = search.timeline.mock.calls[0];
+    expect(call).toHaveLength(1);
+    expect(Object.keys(call[0]).sort()).toEqual(
+      ['after', 'anchorId', 'before', 'workspaceRoot'].sort(),
+    );
+    expect(result).toEqual({ rows: [], anchorIndex: 0 });
+  });
+
+  it('mem:getObservations forwards only ids/includeQueueRows (no queueScope)', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+
+    const result = await rpcHandler.call('mem:getObservations', {
+      ids: ['mem-1'],
+      includeQueueRows: true,
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.getObservations).toHaveBeenCalledTimes(1);
+    const call = search.getObservations.mock.calls[0];
+    expect(call).toHaveLength(1);
+    expect(Object.keys(call[0]).sort()).toEqual(
+      ['ids', 'includeQueueRows'].sort(),
+    );
+    expect(call[0]).toMatchObject({ ids: ['mem-1'], includeQueueRows: true });
+    expect(result).toEqual({ memories: [], observationsBySession: {} });
+  });
+
+  it('ordinary requests without selectors call the service identically', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+    await rpcHandler.call('mem:getObservations', { ids: ['mem-1'] });
+    await rpcHandler.call('mem:timeline', { anchorId: 'mem-1' });
+    expect(search.getObservations.mock.calls[0]).toHaveLength(1);
+    expect(search.timeline.mock.calls[0]).toHaveLength(1);
   });
 });

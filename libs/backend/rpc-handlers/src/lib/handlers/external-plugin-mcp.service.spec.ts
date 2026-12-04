@@ -92,7 +92,7 @@ interface FakeInstaller extends ExternalMcpInstaller {
    * the scope it is given.
    */
   recorded: Map<string, CapabilityScope[]>;
-  /** Entries `listInstalled` reports — the config files as they stand today. */
+  /** Entries `listInstalledStrict` reports — the config files as they stand today. */
   existing: InstalledMcpServer[];
   /** Per-target failures to report back from `install`, keyed by server key. */
   failures: Map<string, McpInstallResult[]>;
@@ -136,7 +136,7 @@ function createFakeInstaller(): FakeInstaller {
       return Promise.resolve([]);
     },
     intentScopeOf: (serverKey) => fake.recorded.get(serverKey)?.[0],
-    listInstalled: () => Promise.resolve(fake.existing),
+    listInstalledStrict: () => Promise.resolve(fake.existing),
   };
   return fake;
 }

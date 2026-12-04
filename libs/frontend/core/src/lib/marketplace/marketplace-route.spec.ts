@@ -32,11 +32,6 @@ const D2_TABLE: readonly D2Row[] = [
   },
   { oldValue: 'apps', route: { page: 'connectors' }, path: 'connectors' },
   {
-    oldValue: 'apps:smithery',
-    route: { page: 'servers', source: 'smithery' },
-    path: 'servers/smithery',
-  },
-  {
     oldValue: 'apps:mcp-registry',
     route: { page: 'servers', source: 'registry' },
     path: 'servers/registry',
@@ -111,7 +106,6 @@ describe('marketplaceRouteFromSegments — D2 table', () => {
       { page: 'overview' },
       { page: 'connectors' },
       { page: 'servers' },
-      { page: 'servers', source: 'smithery' },
       { page: 'servers', source: 'registry' },
       { page: 'servers', source: 'custom-url' },
       { page: 'skills' },
@@ -143,9 +137,17 @@ describe('marketplaceRouteFromSegments — detail ids are dropped', () => {
   });
 
   it('never mistakes a ref for the source it starts with', () => {
-    // `smithery` is a source; `smithery:foo` is a server ref on the installed
+    // `registry` is a source; `registry:foo` is a server ref on the installed
     // list. The first `:` is what tells them apart.
-    expect(marketplaceRouteFromSegments(['servers', 'smithery:foo'])).toEqual({
+    expect(marketplaceRouteFromSegments(['servers', 'registry:foo'])).toEqual({
+      page: 'servers',
+    });
+  });
+
+  it('reads the retired Smithery source as the installed server list', () => {
+    // A route remembered before the Smithery source was retired lands on the
+    // list (the router redirects `servers/smithery` the same way).
+    expect(marketplaceRouteFromSegments(['servers', 'smithery'])).toEqual({
       page: 'servers',
     });
   });
@@ -156,7 +158,7 @@ describe('marketplaceRouteFromSegments — detail ids are dropped', () => {
     expect(marketplaceRouteFromSegments(['servers', 'community'])).toEqual({
       page: 'servers',
     });
-    expect(marketplaceRouteFromSegments(['skills', 'smithery'])).toEqual({
+    expect(marketplaceRouteFromSegments(['skills', 'registry'])).toEqual({
       page: 'skills',
     });
   });
@@ -190,9 +192,9 @@ describe('marketplaceRouteFromSegments — unknown is null (→ overview)', () =
     [['']],
     [['servers', '']],
     [['', 'servers']],
-    [['servers', 'smithery', 'extra']],
+    [['servers', 'registry', 'extra']],
     [['overview', 'claude-user:sentry', 'extra']],
-    [['apps:smithery']],
+    [['apps:mcp-registry']],
     [['skills:ptah-plugins']],
   ])('returns null for %j', (segments) => {
     expect(marketplaceRouteFromSegments(segments)).toBeNull();

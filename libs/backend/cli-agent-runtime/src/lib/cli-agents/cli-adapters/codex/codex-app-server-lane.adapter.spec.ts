@@ -376,6 +376,40 @@ async function terminal(
 }
 
 describe('CodexAppServerLaneAdapter', () => {
+  it('offers one authenticated Ptah server and each instruction on spawn and restored resume', async () => {
+    const h = harness();
+    expect(h.adapter.supportsMcp).toBe(true);
+    const first = await h.adapter.runSdk(options());
+    const assertDelivery = (openIndex: number) => {
+      expect(h.profile.mcpServers.filter(({ name }) => name === 'ptah')).toEqual([
+        expect.objectContaining({ authReference: 'mcp.ptah.authorization' }),
+      ]);
+      expect(jest.mocked(h.runtime.open).mock.calls[openIndex]?.[5]).toEqual(
+        new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      );
+      const text = h.profile.developerPrompt + '\n' + h.context.inputs[0].text;
+      expect(text.match(/Lane policy id:/g)).toHaveLength(1);
+      expect(text.match(/Two-way messaging:/g)).toHaveLength(1);
+      expect(text.match(/## Before you exit/g)).toHaveLength(1);
+      expect(text).toContain('The host attaches the Ptah MCP server as `ptah`.');
+    };
+    try {
+      assertDelivery(0);
+      await terminal(h.context);
+      expect(await first.done).toBe(0);
+      const resumed = await h.createAdapter().runSdk(options({ resumeSessionId: 'thread-1' }));
+      try {
+        assertDelivery(1);
+        await terminal(h.context);
+        expect(await resumed.done).toBe(0);
+      } finally {
+        resumed.abort.abort();
+      }
+    } finally {
+      first.abort.abort();
+    }
+  });
+
   it('keeps the Ptah token in the per-open secret map, not the profile', async () => {
     const h = harness();
     const handle = await h.adapter.runSdk(options());
@@ -774,7 +808,7 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(h.context.inputs[0].text).toContain('write report');
     expect(h.context.inputs[0].text).not.toContain('## Role: Reviewer');
     expect(h.profile.developerPrompt).toContain('## Role: Reviewer');
-    expect(h.profile.developerPrompt).toContain('ptah-lane-policy-v1');
+    expect(h.profile.developerPrompt).toContain('ptah-lane-policy-v2');
     expect(handle.getRoleDelivery?.()).toBe('developer-instructions');
     await expect(handle.continue?.('refused while active')).rejects.toThrow(
       'Codex lane turn is already active',

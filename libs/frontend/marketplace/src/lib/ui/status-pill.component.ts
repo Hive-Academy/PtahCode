@@ -14,7 +14,6 @@ import {
   Hourglass,
   KeyRound,
   LucideAngularModule,
-  TextCursorInput,
   Unplug,
   type LucideIconData,
 } from 'lucide-angular';
@@ -45,11 +44,6 @@ const STATUS_PRESENTATION: Readonly<
   connected: { label: 'Connected', tone: 'success', icon: CircleCheck },
   failed: { label: 'Failed', tone: 'error', icon: CircleX },
   'needs-auth': { label: 'Needs sign-in', tone: 'warning', icon: KeyRound },
-  'needs-input': {
-    label: 'Needs input',
-    tone: 'warning',
-    icon: TextCursorInput,
-  },
   pending: { label: 'Pending', tone: 'info', icon: Hourglass },
   disabled: { label: 'Disabled', tone: 'neutral', icon: CircleSlash },
   expired: { label: 'Expired', tone: 'warning', icon: Clock },
