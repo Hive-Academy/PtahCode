@@ -874,10 +874,7 @@ export class ProviderConsumerAssignmentsComponent {
     }
     return [...options.values()];
   });
-  protected readonly eligibility = computed(() => {
-    const { status, data } = this.state.backgroundEligibility();
-    return status === 'ready' ? data : null;
-  });
+  protected readonly eligibility = computed(() => this.state.backgroundEligibility().data);
   protected readonly rows = computed<readonly BackgroundConsumerRow[]>(() =>
     buildConsumerRows(
       {
@@ -946,12 +943,19 @@ export class ProviderConsumerAssignmentsComponent {
   protected readonly setupDraftComplete = computed(
     () => !!this.setupDraftPair().model && !this.draftProviderReadiness(),
   );
-  private readinessFor(row: BackgroundConsumerRow, provider = this.currentDraft().provider) {
+  private readinessFor(
+    row: BackgroundConsumerRow,
+    provider = this.currentDraft().provider,
+    restoreSavedPin = false,
+  ) {
+    // Undo targets the previous saved pin. The backend still decides if it can be restored.
+    if (restoreSavedPin && provider) return null;
     return providerReadiness(
       row.id,
-      provider || row.inheritedId,
+      provider,
       this.eligibility(),
       !!provider && provider === row.provider,
+      row.inheritedId,
     );
   }
   protected toggleEdit(id: ProviderConsumerId): void {
@@ -1049,7 +1053,7 @@ export class ProviderConsumerAssignmentsComponent {
     this.assignmentError.set(null);
     const target = pair === 'undo' ? this.state.setupUndoEntry()?.targetPair : pair;
     const row = this.rows().find(({ id }) => id === 'setup');
-    const readiness = target && row ? this.readinessFor(row, target.provider) : null;
+    const readiness = target && row ? this.readinessFor(row, target.provider, pair === 'undo') : null;
     if (readiness) {
       this.assignmentError.set({ id: 'setup', message: readiness.message });
       return;
@@ -1138,7 +1142,7 @@ export class ProviderConsumerAssignmentsComponent {
   ): Promise<boolean> {
     const row = this.rows().find((entry) => entry.id === id);
     if (!row) return false;
-    const readiness = this.readinessFor(row, provider);
+    const readiness = this.readinessFor(row, provider, undo);
     if (readiness) {
       this.assignmentError.set({ id, message: readiness.message });
       return false;

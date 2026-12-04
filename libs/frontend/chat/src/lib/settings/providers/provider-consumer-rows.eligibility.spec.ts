@@ -120,6 +120,46 @@ function pickerEnabled(row: BackgroundConsumerRow, providerId: string): boolean 
   return !row.unsupportedProviders.includes(providerId) && !row.omittedProviders.includes(providerId);
 }
 
+describe.each(roles)('%s when eligibility has no data', (role) => {
+  it.each(['', 'anthropic', 'claude-cli', 'openrouter'])('keeps %j selectable and saveable', (providerId) => {
+    expect(decideConsumerAdmission(role, providerId, null)).toMatchObject({
+      selectable: true, saveable: true,
+    });
+  });
+
+  it.each(['openai-codex', 'kimi-cli'])('requires eligibility for %s', (providerId) => {
+    expect(decideConsumerAdmission(role, providerId, null)).toMatchObject({
+      selectable: false, saveable: false,
+    });
+  });
+});
+
+it.each(['ready', 'loading'] as const)('keeps the native eligibility decision and Claude API route name when %s', (status) => {
+  const data = eligibility('openai-codex', authenticated, availableHost);
+  const route = { driverProviderId: 'anthropic', resolvedAuthModality: 'api-key' };
+  const [, curator] = buildConsumerRows(sources(), route, () => null, {
+    status,
+    error: null,
+    data: {
+      ...data,
+      facts: { ...data.facts, 'claude-cli': authenticated },
+      cells: {
+        ...data.cells,
+        'memory-curator': {
+          ...data.cells['memory-curator'],
+          ...eligibility('claude-cli', authenticated, availableHost).cells['memory-curator'],
+        },
+      },
+      inherited: { ...data.inherited, 'memory-curator': {
+        providerId: 'claude-cli', model: 'workspace-model', modelSource: 'tier',
+      } },
+    },
+  });
+  expect(pickerEnabled(curator, 'openai-codex')).toBe(true);
+  expect(curator.inheritedProvider?.id).toBe('anthropic');
+  expect(curator.inheritedProvider?.name).toContain('API key');
+});
+
 describe.each(roles)('%s admission agreement', role => {
   it.each(cases)(
     '$providerId with $host.runner/$host.availability, $facts.connection/$facts.auth, stale=$facts.stale, saved pin=$isSavedPin',

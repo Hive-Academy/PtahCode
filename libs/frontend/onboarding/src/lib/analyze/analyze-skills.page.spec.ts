@@ -1950,13 +1950,13 @@ describe('AnalyzeSkillsPage', () => {
       'not-installed',
       'kimi-cli',
       'This provider’s command-line app is not installed. Install it and try again.',
-      'Retry',
+        'Open provider settings',
     ],
     [
       'runtime-unavailable',
       'antigravity-cli',
       'This provider could not start. Try again.',
-      'Retry',
+        'Open provider settings',
     ],
     [
       'cooling-down',
@@ -1995,10 +1995,14 @@ describe('AnalyzeSkillsPage', () => {
         element.querySelector('[data-testid="setup-model-blocked"]')
           ?.textContent,
       ).toContain(message);
-      expect(
-        element.querySelector('[data-testid="setup-model-recovery-action"]')
-          ?.textContent?.trim(),
-      ).toBe(action);
+      const recovery = element.querySelector<HTMLButtonElement>('[data-testid="setup-model-recovery-action"]');
+      expect(recovery?.textContent?.trim()).toBe(action);
+      if (action === 'Open provider settings') {
+        recovery?.click();
+        expect(requestSettingsTab).toHaveBeenCalledWith({
+          tab: 'providers', section: 'setup', providerId: provider,
+        });
+      }
       fixture.destroy();
     },
   );

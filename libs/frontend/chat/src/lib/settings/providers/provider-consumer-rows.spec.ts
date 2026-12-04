@@ -180,6 +180,7 @@ describe('provider consumer rows', () => {
     expect(setup.providerNotices['copilot-cli']).toContain('Not verified on a real install.');
     expect(setup.providerNotices['openai-codex']).toEqual([
       expect.stringContaining('automatic mode with no permission gating'),
+      'Setup’s tools-off steps run with no tools.',
     ]);
     expect(decideConsumerAdmission('setup', 'kimi-cli', data).saveable).toBe(true);
   });

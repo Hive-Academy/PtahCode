@@ -63,7 +63,7 @@ import { PhaseListComponent } from './phase-list.component';
 interface SetupCardIssue {
   readonly message: string;
   readonly actionLabel: string;
-  readonly action: 'choose-provider' | 'choose-model' | 'sign-in' | 'retry';
+  readonly action: 'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
   readonly provider: string | null;
   readonly canUseWorkspace: boolean;
 }
@@ -103,6 +103,13 @@ function describeSetupIssue(
     provider: state.provider,
     canUseWorkspace: state.source === 'setup',
   };
+  if (state.cause === 'not-installed' || state.cause === 'runtime-unavailable') {
+    return {
+      ...base,
+      actionLabel: 'Open provider settings',
+      action: 'open-provider',
+    };
+  }
   if (
     state.kind === 'unavailable' &&
     state.cause !== 'deferred-provider' &&
@@ -996,7 +1003,9 @@ export class AnalyzeWorkspacePage implements OnInit, OnDestroy {
       return;
     }
     this.openSetupSettings(
-      issue.action === 'sign-in' && issue.provider ? issue.provider : undefined,
+      issue.action === 'sign-in' || issue.action === 'open-provider'
+        ? issue.provider ?? undefined
+        : undefined,
     );
   }
 

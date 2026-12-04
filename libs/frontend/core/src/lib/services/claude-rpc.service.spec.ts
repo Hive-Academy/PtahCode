@@ -361,6 +361,32 @@ describe('ClaudeRpcService', () => {
       expect(result.errorCode).toBe('AUTH_REQUIRED');
     });
 
+    it.each([
+      ['approved-exception', 'setup-tools-off', { cause: 'approved-exception', blockingCell: 'setup-tools-off' }],
+      ['signed-out', undefined, { cause: 'signed-out' }],
+      ['invalid-cause', 'enhancement', { blockingCell: 'enhancement' }],
+      ['not-installed', 'invalid-cell', { cause: 'not-installed' }],
+      [{ message: 'private detail' }, ['memory-curator'], {}],
+    ])('parses only valid wire refusal details (%p, %p)', async (cause, blockingCell, details) => {
+      const pending = service.call('wizard:set-setup-model', { provider: 'kimi', model: 'candidate' });
+      const sent = lastPostedRpc(postMessage);
+      service.handleResponse({
+        success: false,
+        error: 'Pin refused',
+        errorCode: 'MODEL_NOT_AVAILABLE',
+        correlationId: sent.payload.correlationId,
+        cause,
+        blockingCell,
+      });
+
+      const result = await pending;
+      expect(result).toEqual({
+        success: false, data: undefined, error: 'Pin refused', errorCode: 'MODEL_NOT_AVAILABLE', ...details,
+      });
+      expect(Object.hasOwn(result, 'cause')).toBe(Object.hasOwn(details, 'cause'));
+      expect(Object.hasOwn(result, 'blockingCell')).toBe(Object.hasOwn(details, 'blockingCell'));
+    });
+
     it('drops an unknown RPC error code at the wire boundary', async () => {
       const pending = service.call('session:list', { workspacePath: '/tmp' });
       const sent = lastPostedRpc(postMessage);

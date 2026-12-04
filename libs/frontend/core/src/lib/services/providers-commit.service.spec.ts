@@ -175,6 +175,31 @@ describe('ProvidersCommitService', () => {
       expect(service.setupUndoEntry()).toBeNull();
     });
 
+  it.each(['TIMEOUT', 'INTERNAL_ERROR'] as const)('reports an unconfirmed Setup save on %s', async (code) => {
+    call.mockResolvedValueOnce(new RpcResult(false, undefined, 'private detail', code));
+    const applyReceipt = jest.fn();
+    await expect(service.commitSetupPair(newerPair, original, applyReceipt)).resolves.toBe(false);
+    expect(service.setupCommit()).toEqual({
+      status: 'failed', message: 'Could not confirm the Setup model save.',
+    });
+    expect(applyReceipt).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current Setup pair on a structured save refusal', async () => {
+      call.mockResolvedValueOnce(new RpcResult(
+        false, undefined, 'private detail', 'MODEL_NOT_AVAILABLE', 'approved-exception', 'setup-tools-off',
+      ));
+      const applyReceipt = jest.fn<void, [ProvidersSetupRowState]>();
+
+      await expect(service.commitSetupPair(newerPair, original, applyReceipt)).resolves.toBe(false);
+      expect(applyReceipt).not.toHaveBeenCalled();
+      expect(service.setupCommit()).toEqual({
+        status: 'invalid',
+        message: 'Choose an available provider and model for Setup.',
+        rejection: { code: 'MODEL_NOT_AVAILABLE', cause: 'approved-exception', blockingCell: 'setup-tools-off' },
+      });
+    });
+
     it('reports the latest rejection when an older overlapping Setup save commits first', async () => {
       let resolveOlder!: (result: RpcResult<WizardSetSetupModelResult>) => void;
       let rejectNewer!: (result: RpcResult<unknown>) => void;
@@ -513,8 +538,10 @@ describe('ProvidersCommitService', () => {
   });
 
   describe('operations', () => {
-    it('reports the curator provider rejection code and leaves its model unwritten', async () => {
-      call.mockResolvedValueOnce(new RpcResult(false, undefined, 'private provider detail', 'AUTH_REQUIRED'));
+    it('reports the curator provider refusal and leaves its model unwritten', async () => {
+      call.mockResolvedValueOnce(new RpcResult(
+        false, undefined, 'private provider detail', 'AUTH_REQUIRED', 'signed-out', 'memory-curator',
+      ));
       await service.run(
         service.operations({ memory: { curatorProvider: 'kimi-cli', curatorModel: 'new-model' } }),
         context,
@@ -526,13 +553,18 @@ describe('ProvidersCommitService', () => {
         status: 'failed',
         saved: [],
         unsaved: ['memory.curatorProvider', 'memory.curatorModel'],
-        rejections: [{ code: 'AUTH_REQUIRED', fields: ['memory.curatorProvider'] }],
+        rejections: [{
+          code: 'AUTH_REQUIRED', cause: 'signed-out', blockingCell: 'memory-curator',
+          fields: ['memory.curatorProvider'],
+        }],
       });
       expect(JSON.stringify(service.commit())).not.toContain('private provider detail');
     });
 
-    it('leaves the Enhancement model unwritten when settings:set refuses its provider', async () => {
-      call.mockResolvedValueOnce(success({ success: false, error: 'private provider detail' }));
+    it('reports a failed Enhancement RPC and leaves its model unwritten', async () => {
+      call.mockResolvedValueOnce(new RpcResult(
+        false, undefined, 'private provider detail', 'MODEL_NOT_AVAILABLE', 'approved-exception', 'enhancement',
+      ));
       await service.run(
         service.operations({ enhancement: { provider: 'copilot-cli', model: 'new-model' } }),
         context,
@@ -544,6 +576,10 @@ describe('ProvidersCommitService', () => {
         status: 'failed',
         saved: [],
         unsaved: ['skills.enhancement.provider', 'skills.enhancement.model'],
+        rejections: [{
+          code: 'MODEL_NOT_AVAILABLE', cause: 'approved-exception', blockingCell: 'enhancement',
+          fields: ['skills.enhancement.provider'],
+        }],
       });
       expect(JSON.stringify(service.commit())).not.toContain('private provider detail');
     });

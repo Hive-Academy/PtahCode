@@ -1386,13 +1386,13 @@ describe('AnalyzeWorkspacePage', () => {
         'not-installed',
         'kimi-cli',
         'This provider’s command-line app is not installed. Install it and try again.',
-        'Retry',
+        'Open provider settings',
       ],
       [
         'runtime-unavailable',
         'antigravity-cli',
         'This provider could not start. Try again.',
-        'Retry',
+        'Open provider settings',
       ],
       [
         'cooling-down',
@@ -1431,10 +1431,15 @@ describe('AnalyzeWorkspacePage', () => {
           element.querySelector('[data-testid="setup-model-alert"]')
             ?.textContent,
         ).toContain(message);
-        expect(
-          element.querySelector('[data-testid="setup-model-issue-action"]')
-            ?.textContent?.trim(),
-        ).toBe(action);
+        const recovery = element.querySelector<HTMLButtonElement>('[data-testid="setup-model-issue-action"]');
+        expect(recovery?.textContent?.trim()).toBe(action);
+        if (action === 'Open provider settings') {
+          requestSettingsTab.mockClear();
+          recovery?.click();
+          expect(requestSettingsTab).toHaveBeenCalledWith({
+            tab: 'providers', section: 'setup', providerId: provider,
+          });
+        }
 
         if (cause === 'cooling-down') {
           setupStateResponse = {

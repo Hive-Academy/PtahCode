@@ -17,6 +17,10 @@ import {
   SubagentCommandResult,
   type RpcUserErrorCode,
   parseRpcUserErrorCode,
+  parseBackgroundAdmissionCause,
+  parseBackgroundRoleCell,
+  type BackgroundAdmissionCause,
+  type BackgroundRoleCell,
   CHAT_ADMISSION_RPC_TIMEOUT_MS,
 } from '@ptah-extension/shared';
 
@@ -57,13 +61,21 @@ export interface RpcCallOptions {
  * Wrapper for RPC results (success/error state)
  */
 export class RpcResult<T> {
+  declare readonly cause?: BackgroundAdmissionCause;
+  declare readonly blockingCell?: BackgroundRoleCell;
+
   constructor(
     public readonly success: boolean,
     public readonly data?: T,
     public readonly error?: string,
     /** Error code for programmatic handling — see RpcUserErrorCode for all values. */
     public readonly errorCode?: RpcUserErrorCode,
-  ) {}
+    cause?: BackgroundAdmissionCause,
+    blockingCell?: BackgroundRoleCell,
+  ) {
+    if (cause !== undefined) this.cause = cause;
+    if (blockingCell !== undefined) this.blockingCell = blockingCell;
+  }
 
   /**
    * Check if result is successful
@@ -89,6 +101,8 @@ interface RpcResponse<T = unknown> {
   error?: string | { message: string };
   /** Error code for programmatic handling — see RpcUserErrorCode for all values. */
   errorCode?: unknown;
+  cause?: unknown;
+  blockingCell?: unknown;
   correlationId: string;
 }
 
@@ -198,6 +212,8 @@ export class ClaudeRpcService implements MessageHandler {
             response.data,
             errorStr,
             parseRpcUserErrorCode(response.errorCode),
+            response.success === false ? parseBackgroundAdmissionCause(response.cause) : undefined,
+            response.success === false ? parseBackgroundRoleCell(response.blockingCell) : undefined,
           ),
         );
       }) as (response: RpcResponse<unknown>) => void);

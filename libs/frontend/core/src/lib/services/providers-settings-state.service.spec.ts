@@ -272,6 +272,7 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.backgroundEligibility().status).toBe('unloaded');
     await service.open();
     expect(call).toHaveBeenCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/workspace' }, undefined);
+    expect(call.mock.calls.filter(([method]) => method === 'provider:getBackgroundEligibility')).toHaveLength(1);
     expect(service.backgroundEligibility()).toEqual({ status: 'ready', data: eligibility, error: null });
     expect(service.backgroundEligibility().data).toBe(eligibility);
 
@@ -289,7 +290,7 @@ describe('ProvidersSettingsStateService', () => {
     handlers.set('provider:getBackgroundEligibility', () => pending.promise);
 
     const refresh = service.refreshBackgroundEligibility();
-    expect(service.backgroundEligibility()).toMatchObject({ status: 'loading', data: null });
+    expect(service.backgroundEligibility()).toMatchObject({ status: 'loading', data: eligibility });
     pending.resolve(new RpcResult(false, undefined, 'private provider detail'));
     await refresh;
 
@@ -310,12 +311,43 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.backgroundEligibility()).toEqual({ status: 'unloaded', data: null, error: null });
     const current = { ...eligibility, inherited: { ...eligibility.inherited, setup: null } };
     handlers.set('provider:getBackgroundEligibility', async () => success(current));
-    await service.refreshBackgroundEligibility();
+    const currentRefresh = service.refreshBackgroundEligibility();
+    expect(service.backgroundEligibility().data).toBeNull();
+    expect(call.mock.calls.filter(([method]) => method === 'provider:getBackgroundEligibility')).toHaveLength(1);
+    pending.resolve(success(eligibility));
+    await Promise.all([oldRefresh, currentRefresh]);
     expect(call).toHaveBeenLastCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/other-workspace' }, undefined);
 
-    pending.resolve(success(eligibility));
-    await oldRefresh;
     expect(service.backgroundEligibility().data).toBe(current);
+  });
+
+  it.each([
+    ['refreshRoute', () => service.refreshRoute()],
+    ['refreshConnections', () => service.refreshConnections()],
+    ['checkProviderConnection', () => service.checkProviderConnection('anthropic')],
+    ['external sign-in check', () => service.performExternalAuth('openai-codex', 'cli-check')],
+  ] as const)(
+    'refreshes eligibility after %s',
+    async (_name, refresh) => {
+      await refresh();
+      expect(service.backgroundEligibility().data).toBe(eligibility);
+    },
+  );
+
+  it('coalesces requests during an eligibility read into one follow-up read', async () => {
+    const pending = deferred<RpcResult<unknown>>();
+    const read = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(success(eligibility));
+    handlers.set('provider:getBackgroundEligibility', read);
+
+    const requests = [
+      service.refreshBackgroundEligibility(),
+      service.refreshBackgroundEligibility(),
+      service.refreshBackgroundEligibility(),
+    ];
+    expect(read).toHaveBeenCalledTimes(1);
+    pending.resolve(success(eligibility));
+    await Promise.all(requests);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('loads the Setup row on open and keeps the workspace fallback separate from the committed pair', async () => {

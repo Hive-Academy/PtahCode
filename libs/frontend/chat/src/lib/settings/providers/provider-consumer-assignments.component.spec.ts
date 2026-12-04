@@ -618,6 +618,23 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(selectValue(providerSelect('setup'))).toBe('');
   });
 
+  it('sends a previously saved but currently signed-out Setup pin to the backend on Undo', async () => {
+    const previous = { provider: 'openai-codex', model: 'saved-model' };
+    mockState.publishSetup(previous);
+    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'signed-out', stale: false });
+    await openRow('setup');
+    await choose(providerSelect('setup'), 'anthropic');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    button(fixture, 'setup-save')?.click();
+    await settle();
+    expect(mockState.setupUndoEntry()?.targetPair).toEqual(previous);
+
+    button(fixture, 'setup-undo')?.click();
+    await settle();
+    expect(mockState.undoSetupPair).toHaveBeenCalledTimes(1);
+    expect(mockState.setupModel().data?.committed).toEqual(previous);
+  });
+
   it('blocks reopening Setup until a pending save settles and then applies the deep link', async () => {
     await openRow('setup');
     mockState.setupCommit.set({ status: 'saving', message: null });
@@ -796,6 +813,64 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       { enhancement: { provider: 'anthropic', model: 'inherit' } },
       { scopeKey: 'test-scope', activePath: '/workspace' },
     );
+  });
+
+  it('saves the latest native provider pick during a post-save eligibility refresh', async () => {
+    let finishProviderSave!: () => void;
+    const providerSave = new Promise<void>((resolve) => { finishProviderSave = resolve; });
+    mockState.saveSettings.mockImplementationOnce(async (patch) => {
+      await providerSave;
+      mockState.backgroundEligibility.update((section) => ({ ...section, status: 'loading' }));
+      return mockState.applySettings(patch);
+    });
+    await openRow('enhancement');
+    await choose(providerSelect('enhancement'), 'anthropic');
+    await choose(providerSelect('enhancement'), 'openai-codex');
+    expect(mockState.saveSettings).toHaveBeenCalledTimes(1);
+
+    finishProviderSave();
+    await flushSave();
+    expect(mockState.saveSettings).toHaveBeenCalledTimes(2);
+    expect(mockState.enhancement().data?.provider).toBe('openai-codex');
+    expect(selectValue(providerSelect('enhancement'))).toBe('openai-codex');
+  });
+
+  it('sends a previously saved but currently signed-out pin to the backend on Undo', async () => {
+    mockState.memoryStore.set({
+      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
+    });
+    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'signed-out', stale: false });
+    await openRow('memory-curator');
+    await choose(providerSelect('memory-curator'), 'anthropic');
+    expect(feedback.toast()?.canUndo).toBe(true);
+    await feedback.undo();
+
+    expect(mockState.saveSettings).toHaveBeenLastCalledWith(
+      { memory: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' } },
+      expect.any(Object),
+    );
+    expect(mockState.memory().data?.curatorProvider).toBe('openai-codex');
+  });
+
+  it.each(['loading', 'error'] as const)('saves an inherited Setup model when eligibility is %s without data', async (status) => {
+    mockState.backgroundEligibility.set({ status, data: null, error: null });
+    await openRow('setup');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: '', model: 'claude-3-5-haiku' });
+  });
+
+  it.each([
+    ['memory-curator', { memory: { curatorProvider: 'anthropic', curatorModel: '' } }],
+    ['enhancement', { enhancement: { provider: 'anthropic', model: 'inherit' } }],
+  ] as const)('saves a Claude pin for %s after an eligibility read fails', async (role, patch) => {
+    mockState.backgroundEligibility.set({ status: 'error', data: null, error: 'Could not check availability.' });
+    await openRow(role);
+    expect(options(providerSelect(role)).find(({ value }) => value === 'openai-codex')?.disabled).toBe(true);
+    await choose(providerSelect(role), 'anthropic');
+    expect(mockState.saveSettings).toHaveBeenCalledWith(patch, expect.any(Object));
   });
 
   it('saves only the latest model picked while the provider save is in flight', async () => {
@@ -1070,6 +1145,15 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(options(providerSelect('enhancement')).find(({ value }) => value === 'kimi-cli')).toEqual(expect.objectContaining({
       disabled: true, label: expect.stringContaining('unavailable for this role'),
     }));
+  });
+
+  it('describes the native Setup tools-off behavior in the provider picker', async () => {
+    await openRow('setup');
+    const providers = options(providerSelect('setup'));
+    const codex = providers.find(({ value }) => value === 'openai-codex')?.description;
+    expect(codex).toContain('Setup’s tools-off steps run with no tools.');
+    expect(codex).not.toContain('local history');
+    expect(providers.find(({ value }) => value === 'kimi-cli')?.description).toContain('built-in tools');
   });
 
   it('keeps a saved Codex pin when availability cannot be checked', async () => {

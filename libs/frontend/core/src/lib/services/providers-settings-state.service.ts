@@ -208,6 +208,8 @@ export class ProvidersSettingsStateService {
   private readonly setupModelStore = createSectionStore<SetupModelData>();
   private readonly backgroundEligibilityStore =
     createSectionStore<BackgroundEligibilityResult>();
+  private backgroundEligibilityRefresh: Promise<void> | null = null;
+  private backgroundEligibilityQueued = false;
   private readonly cliStore = createSectionStore<ProvidersCliAgents>();
   private readonly orchestrationStore =
     createSectionStore<ProvidersOrchestration>();
@@ -241,7 +243,7 @@ export class ProvidersSettingsStateService {
       const { status, data } = this.backgroundEligibilitySection();
       return {
         status,
-        data: status === 'ready' ? data : null,
+        data,
         error: status === 'error' ? 'Could not check availability.' : null,
       };
     },
@@ -315,7 +317,8 @@ export class ProvidersSettingsStateService {
 
   async refresh(): Promise<void> {
     await Promise.all([
-      this.refreshRoute(),
+      Promise.all([this.readRoute(true), this.readConnectionSections()])
+        .then(() => this.refreshBackgroundEligibility()),
       this.refreshScopes(),
       this.refreshMainSources(),
       this.refreshModel(),
@@ -323,11 +326,9 @@ export class ProvidersSettingsStateService {
       this.refreshMemory(),
       this.refreshEnhancement(),
       this.refreshSetupModel(),
-      this.refreshBackgroundEligibility(),
       this.refreshCliAgents(),
       this.refreshCliModels(),
       this.refreshOrchestration(),
-      this.refreshConnections(),
       ...(this.tierRequest ? [this.refreshTiers(this.tierRequest)] : []),
     ]);
   }
@@ -353,18 +354,34 @@ export class ProvidersSettingsStateService {
   }
 
   refreshBackgroundEligibility(): Promise<void> {
-    return readSection(
-      this.backgroundEligibilityStore,
-      this.workspace,
-      () => {
-        const workspaceRoot = this.workspace.activeWorkspacePath();
-        return this.require(
-          'provider:getBackgroundEligibility',
-          workspaceRoot ? { workspaceRoot } : {},
+    if (this.backgroundEligibilityRefresh) {
+      this.backgroundEligibilityQueued = true;
+    } else {
+      this.backgroundEligibilityRefresh = this.readBackgroundEligibility();
+    }
+    return this.backgroundEligibilityRefresh;
+  }
+
+  private async readBackgroundEligibility(): Promise<void> {
+    try {
+      do {
+        this.backgroundEligibilityQueued = false;
+        await readSection(
+          this.backgroundEligibilityStore,
+          this.workspace,
+          () => {
+            const workspaceRoot = this.workspace.activeWorkspacePath();
+            return this.require(
+              'provider:getBackgroundEligibility',
+              workspaceRoot ? { workspaceRoot } : {},
+            );
+          },
+          false,
         );
-      },
-      false,
-    );
+      } while (this.backgroundEligibilityQueued);
+    } finally {
+      this.backgroundEligibilityRefresh = null;
+    }
   }
 
   clearSetupDraftFeedback(): void {
@@ -407,7 +424,12 @@ export class ProvidersSettingsStateService {
   }
 
   async refreshRoute(refresh = true): Promise<void> {
-    await this.read(this.routeStore, async () => {
+    await this.readRoute(refresh);
+    await this.refreshBackgroundEligibility();
+  }
+
+  private readRoute(refresh: boolean): Promise<void> {
+    return this.read(this.routeStore, async () => {
       const result = await this.require('auth:getEffectiveRoute', { refresh });
       return {
         route: result.route,
@@ -578,6 +600,11 @@ export class ProvidersSettingsStateService {
   }
 
   async refreshConnections(): Promise<void> {
+    await this.readConnectionSections();
+    await this.refreshBackgroundEligibility();
+  }
+
+  private async readConnectionSections(): Promise<void> {
     // One host read feeds both sections; each keeps its own generation and workspace scope.
     const custom = this.require('provider:listCustomEntries', {}).then(
       (result) => setCustomProviderEntries(result.entries).accepted,

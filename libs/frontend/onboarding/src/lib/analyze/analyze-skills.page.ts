@@ -48,7 +48,7 @@ import {
 import { AnalysisStepStore } from './analysis-step.store';
 
 type SetupRecoveryAction =
-  'choose-provider' | 'choose-model' | 'sign-in' | 'retry';
+    'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
 
 export interface SetupBlockView {
   readonly message: string;
@@ -109,6 +109,13 @@ function buildSetupBlock(
     source: state.source,
     hasPriorResult,
   };
+  if (state.cause === 'not-installed' || state.cause === 'runtime-unavailable') {
+    return {
+      ...base,
+      actionLabel: 'Open provider settings',
+      action: 'open-provider',
+    };
+  }
   if (
     state.kind === 'unavailable' &&
     state.cause !== 'deferred-provider' &&
@@ -955,7 +962,7 @@ export class AnalyzeSkillsPage implements OnInit {
     this.appState.requestSettingsTab({
       tab: 'providers',
       section: 'setup',
-      ...(block.action === 'sign-in' && block.provider
+      ...((block.action === 'sign-in' || block.action === 'open-provider') && block.provider
         ? { providerId: block.provider }
         : {}),
     });

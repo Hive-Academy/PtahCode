@@ -2,6 +2,7 @@ import {
   decideBackgroundAdmission,
   decideRoleAdmission,
   getAnthropicProvider,
+  providerRuntimeFor,
   retiredProviderSuccessor,
   toBackgroundMatrixProviderId,
   type BackgroundAdmissionCause,
@@ -106,14 +107,24 @@ const AVAILABILITY_UNCHECKED: BackgroundRoleAdmissionDecision = {
   disclosures: [],
 };
 
+const SAVE_WITHOUT_ELIGIBILITY: BackgroundRoleAdmissionDecision = {
+  ...AVAILABILITY_UNCHECKED,
+  selectable: true,
+  saveable: true,
+};
+
 export function decideConsumerAdmission(
   role: ProviderConsumerId,
   providerId: string,
   eligibility: BackgroundEligibilityResult | null,
   isSavedPin = false,
 ): BackgroundRoleAdmissionDecision {
-  if (!eligibility) return AVAILABILITY_UNCHECKED;
   const matrixId = toBackgroundMatrixProviderId(providerId);
+  if (!eligibility) {
+    return !providerId || providerRuntimeFor(matrixId) === 'claude-sdk'
+      ? SAVE_WITHOUT_ELIGIBILITY
+      : AVAILABILITY_UNCHECKED;
+  }
   const facts = Object.hasOwn(eligibility.facts, matrixId)
     ? eligibility.facts[matrixId]
     : undefined;
@@ -338,12 +349,13 @@ function makeRow(
   const providerOverride = providerSource?.hasOverride === true,
     modelOverride = modelSource?.hasOverride === true;
   const inherited = eligibility?.inherited[id];
-  const activeProvider = inherited && inherited.providerId !== workspaceProvider?.id
+  const activeProvider = inherited &&
+    toBackgroundMatrixProviderId(inherited.providerId) !== toBackgroundMatrixProviderId(workspaceProvider?.id ?? '')
     ? { id: inherited.providerId, name: formatProviderDisplayName(inherited.providerId) }
     : workspaceProvider;
   const inheritedId = activeProvider?.id ?? '';
   const inheritedDecision = decideConsumerAdmission(id, inheritedId, eligibility);
-  const readiness = providerReadiness(id, provider || inheritedId, eligibility, !!provider);
+  const readiness = providerReadiness(id, provider, eligibility, !!provider, inheritedId);
   const fallbackProvider = id === 'memory-curator' && provider && provider !== inheritedId &&
     readiness?.cause === 'signed-out' && inheritedDecision.dispatchable
       ? activeProvider
@@ -369,6 +381,12 @@ function makeRow(
       reasons.push([candidate, admissionReason(id, candidate, eligibility, decision)]);
     } else {
       const copy = decision.disclosures.map((key) => DISCLOSURE_COPY[key]);
+      const toolsOffDisclosures = id === 'setup' &&
+        eligibility?.cells['setup-tools-off'][toBackgroundMatrixProviderId(candidate)]?.cell.disclosures;
+      if (toolsOffDisclosures && toolsOffDisclosures.includes('native-automatic-mode') &&
+          !toolsOffDisclosures.includes('tools-off-reads-workspace')) {
+        copy.push('Setup’s tools-off steps run with no tools.');
+      }
       if (decision.reasonKey) copy.unshift(ADMISSION_REASONS[decision.reasonKey]);
       if (copy.length) notices.set(candidate, copy);
     }
@@ -406,7 +424,9 @@ function makeRow(
     providerNotices: Object.fromEntries(notices),
     effectiveNotices: notices.get(provider || inheritedId) ?? [],
     inheritedId,
-    inheritedProvider: inheritedDecision.dispatchable ? activeProvider : null,
+    inheritedProvider: inheritedDecision.dispatchable || (!eligibility && inheritedDecision.selectable)
+      ? activeProvider
+      : null,
     readiness,
   };
 }
@@ -434,7 +454,7 @@ export function buildConsumerRows(
   providerIds: readonly string[] = Object.keys(availability.data?.facts ?? {}),
 ): readonly BackgroundConsumerRow[] {
   const { setup, memory, enhancement } = sources;
-  const eligibility = availability.status === 'ready' ? availability.data : null;
+  const eligibility = availability.data;
   const committed = setup.data?.committed;
   const state = setup.data?.state;
   const followsWorkspace =
@@ -622,24 +642,27 @@ export function providerReadiness(
   provider: string,
   eligibility: BackgroundEligibilityResult | null,
   isSavedPin = false,
+  inheritedProvider = '',
 ): ProviderReadiness | null {
-  if (!provider) {
+  // A blank assignment can be saved without facts. Resolve its target when the host has supplied them.
+  const target = provider || (eligibility ? inheritedProvider : '');
+  if (!target && eligibility) {
     return {
-      message: eligibility ? 'Choose a provider to start the main agent.' : 'Could not check availability.',
-      setupProviderId: eligibility ? '' : null,
+      message: 'Choose a provider to start the main agent.',
+      setupProviderId: '',
       providerDisplayName: 'main provider',
     };
   }
 
-  const decision = decideConsumerAdmission(role, provider, eligibility, isSavedPin);
+  const decision = decideConsumerAdmission(role, target, eligibility, isSavedPin);
   if (decision.saveable) return null;
-  const name = formatProviderDisplayName(provider);
-  const retired = eligibility && retiredProviderMessage(role, provider, eligibility);
-  const reason = admissionReason(role, provider, eligibility, decision);
+  const name = formatProviderDisplayName(target);
+  const retired = eligibility && retiredProviderMessage(role, target, eligibility);
+  const reason = admissionReason(role, target, eligibility, decision);
   return {
     message: retired || `${name} is not ready: ${reason}.`,
     setupProviderId: decision.cause === 'not-installed' || decision.cause === 'disconnected' ||
-      decision.cause === 'signed-out' || decision.cause === 'stale-credentials' ? provider : null,
+      decision.cause === 'signed-out' || decision.cause === 'stale-credentials' ? target : null,
     providerDisplayName: name,
     cause: decision.cause,
   };

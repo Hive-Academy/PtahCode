@@ -55,8 +55,17 @@ interface ProvidersCommitOperation extends SaveOperation {
   readonly requiresSavedField?: string;
 }
 
+function backgroundSaveRejection(code: RpcUserErrorCode, result: RpcResult<unknown>): BackgroundSaveRejection {
+  const { cause, blockingCell } = result;
+  return {
+    code,
+    ...(cause !== undefined ? { cause } : {}),
+    ...(blockingCell !== undefined ? { blockingCell } : {}),
+  };
+}
+
 class BackgroundWriteRefused extends Error {
-  constructor(readonly code: RpcUserErrorCode) {
+  constructor(readonly rejection: BackgroundSaveRejection) {
     super('The background provider save was refused.');
   }
 }
@@ -219,11 +228,14 @@ export class ProvidersCommitService {
     }
     if (!result.isSuccess()) {
       const code = result.errorCode;
-      const feedback: ProvidersSetupCommitState =
-        code === 'SETUP_MODEL_INVALID' || code === 'AUTH_REQUIRED' || code === 'MODEL_NOT_AVAILABLE'
-          ? { status: 'invalid', message: 'Choose an available provider and model for Setup.' }
-          : failed;
-      return reportFailure(code ? { ...feedback, rejection: { code } } : feedback);
+      if (code !== 'SETUP_MODEL_INVALID' && code !== 'AUTH_REQUIRED' && code !== 'MODEL_NOT_AVAILABLE') {
+        return reportFailure(failed);
+      }
+      return reportFailure({
+        status: 'invalid',
+        message: 'Choose an available provider and model for Setup.',
+        rejection: backgroundSaveRejection(code, result),
+      });
     }
 
     const receipt = result.data;
@@ -619,7 +631,7 @@ export class ProvidersCommitService {
     try {
       written = await operation.write();
     } catch (error: unknown) {
-      if (error instanceof BackgroundWriteRefused) return { code: error.code };
+      if (error instanceof BackgroundWriteRefused) return error.rejection;
       // degradation-audit: reported - 'unconfirmed' makes the caller revert the
       // control and show a fixed alert (D15). RPC errors may contain credentials,
       // so neither their message nor the object enters UI state.
@@ -651,7 +663,7 @@ export class ProvidersCommitService {
     if (result.isSuccess()) return result.data;
     const code = result.errorCode;
     if (code === 'AUTH_REQUIRED' || code === 'MODEL_NOT_AVAILABLE') {
-      throw new BackgroundWriteRefused(code);
+      throw new BackgroundWriteRefused(backgroundSaveRejection(code, result));
     }
     throw new Error('Could not confirm the background provider save.');
   }
