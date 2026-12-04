@@ -92,7 +92,7 @@ const logger = {
   error: jest.fn(),
 };
 
-function makeInternalQuery(text: string, precedingText?: string) {
+function makeInternalQuery(text: string, precedingText?: string, hitTurnCeiling = false) {
   return {
     execute: jest.fn<Promise<InternalQueryHandle>, [InternalQueryConfig]>().mockImplementation(async () => ({
       stream: (async function* () {
@@ -100,7 +100,11 @@ function makeInternalQuery(text: string, precedingText?: string) {
           yield { type: 'assistant', message: { content: [{ type: 'text', text: precedingText }] } };
         }
         yield { type: 'assistant', message: { content: [{ type: 'text', text }] } };
-        yield { type: 'result', subtype: 'success', is_error: false };
+        yield {
+          type: 'result',
+          subtype: hitTurnCeiling ? 'error_max_turns' : 'success',
+          is_error: hitTurnCeiling,
+        };
       })(),
       abort: jest.fn(),
       close: jest.fn(),
@@ -145,6 +149,7 @@ function makeHarness(opts: {
   judgeDecision: JudgeDecision;
   candidateText: string;
   sdkPrecedingText?: string;
+  sdkHitTurnCeiling?: boolean;
   networkBackoffs?: ProviderNetworkBackoffs;
   lastEnhancedAt?: number | null;
   workspaceRoot?: string;
@@ -210,7 +215,7 @@ function makeHarness(opts: {
     markEnhanced: jest.fn(),
   };
   const judge = { judge: jest.fn().mockResolvedValue(opts.judgeDecision) };
-  const internalQuery = makeInternalQuery(opts.candidateText, opts.sdkPrecedingText);
+  const internalQuery = makeInternalQuery(opts.candidateText, opts.sdkPrecedingText, opts.sdkHitTurnCeiling);
   const resolveTarget = jest.fn().mockResolvedValue(opts.target ?? AMBIENT_SDK_TARGET);
   const assertTargetDispatchable = jest.fn().mockResolvedValue(undefined);
   const nativeRegistry = new BackgroundNativeRunnerRegistry(logger);
@@ -489,16 +494,50 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(JSON.parse(request.prompt.split('\n').at(-1) ?? '')).toMatchObject({ currentBody: CURRENT });
   });
 
-  it('keeps the former SDK concatenation across assistant messages', async () => {
+  it.each([
+    ['', 'haiku', 'tier'],
+    ['explicit-model', 'explicit-model', 'pinned'],
+  ] as const)('uses the SDK lane model for saved Enhancement model "%s"', async (savedModel, model, modelSource) => {
+    const target: BackgroundRunTarget = {
+      ...AMBIENT_SDK_TARGET,
+      providerId: 'openrouter',
+      authSource: 'pinned',
+      model: savedModel || 'opus-mapping',
+      modelSource: savedModel ? 'pinned' : 'tier',
+    };
+    const h = makeHarness({
+      judgeDecision: PASS,
+      candidateText: IMPROVED,
+      target,
+      configSeed: { 'skills.enhancement.provider': target.providerId, 'skills.enhancement.model': savedModel },
+    });
+    await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({ proposed: true });
+    expect(h.assertTargetDispatchable).toHaveBeenCalledWith({ ...target, model, modelSource });
+    expect(h.internalQuery.execute).toHaveBeenCalledWith(expect.objectContaining({ model }));
+  });
+
+  it('keeps the ambient SDK workspace model when Enhancement inherits it', async () => {
+    const h = makeHarness({
+      judgeDecision: PASS,
+      candidateText: IMPROVED,
+      configSeed: { 'provider.claudeCli.selectedModel': 'selected-workspace-model' },
+    });
+    await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({ proposed: true });
+    expect(h.internalQuery.execute).toHaveBeenCalledWith(expect.objectContaining({ model: 'selected-workspace-model' }));
+  });
+
+  it('judges the accumulated SDK text at the Enhancement turn ceiling', async () => {
     const split = IMPROVED.indexOf('Improved body');
     const h = makeHarness({
       judgeDecision: PASS,
       sdkPrecedingText: IMPROVED.slice(0, split),
       candidateText: IMPROVED.slice(split),
+      sdkHitTurnCeiling: true,
     });
     await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({
       proposed: true, proposedBody: IMPROVED,
     });
+    expect(h.judge.judge).toHaveBeenCalledTimes(1);
   });
 
   it('uses a pinned native target with available Ptah MCP and saves through the host writer', async () => {

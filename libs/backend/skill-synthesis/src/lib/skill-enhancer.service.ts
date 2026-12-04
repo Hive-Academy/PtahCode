@@ -32,6 +32,7 @@ import {
   type QueryOrigin,
 } from './internal-query.interface';
 import { skillQueryLane } from './lanes/lane-runner.service';
+import { resolveJudgeModel } from './model-resolver';
 import {
   ACTIVE_PROVIDER_KEY,
   type ProviderNetworkBackoffs,
@@ -76,6 +77,7 @@ import {
   SKILL_FILE_WRITER_TOKEN,
   type SkillFileWriterPort,
 } from './skill-file-writer.port';
+const ENHANCE_DEFAULT_MODEL_TIER = 'haiku';
 const ENHANCE_MAX_TOOL_EVENTS = 48;
 
 const RUN_FAILURE_REASONS = {
@@ -1069,7 +1071,6 @@ export class SkillEnhancerService {
     const prompt = promptLines.join('\n');
 
     const { mcpServerRunning, mcpPort } = resolveMcpSessionWiring(this.mcpServerStatus);
-    let sdkText: string | undefined;
     try {
       const request: BackgroundRunRequest = {
         role: 'enhancement',
@@ -1088,21 +1089,23 @@ export class SkillEnhancerService {
         timeoutMs,
         signal: new AbortController().signal,
         lane,
-        validateText: text => this.cleanCandidate(sdkText || text) ? { ok: true } : { ok: false },
-        onEvent: event => {
-          if (sdkText !== undefined && event.type === 'text-delta') sdkText += event.text;
-        },
+        validateText: text => this.cleanCandidate(text) ? { ok: true } : { ok: false },
       };
       const result = await backgroundRunner.runWithResolution(request, async signal => {
         const target = await targetResolver.resolveTarget(request, signal);
-        // The direct Enhancement query accumulated every SDK assistant block.
-        if (target.runtime === 'claude-sdk') sdkText = '';
-        // A blank SDK pin has always used ambient auth.
-        return !request.providerId && target.runtime === 'claude-sdk' && target.auth !== null
-          ? Object.freeze({ ...target, auth: null })
-          : target;
+        if (target.runtime !== 'claude-sdk') return target;
+        // Use the same model and auth choices as the direct Enhancement query.
+        const model = request.model || (request.providerId
+          ? ENHANCE_DEFAULT_MODEL_TIER
+          : resolveJudgeModel('inherit', this.workspaceProvider));
+        return Object.freeze({
+          ...target,
+          model,
+          modelSource: request.model ? 'pinned' : request.providerId ? 'tier' : 'workspace',
+          auth: request.providerId ? target.auth : null,
+        });
       });
-      const body = this.cleanCandidate(sdkText || result.text);
+      const body = this.cleanCandidate(result.text);
       if (!body) return { skipReason: 'empty-candidate' };
       if (result.runtime === 'claude-sdk') backoff?.recordSuccess();
       return { body, model: result.model };
