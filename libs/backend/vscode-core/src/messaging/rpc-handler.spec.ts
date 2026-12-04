@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
+import { BACKGROUND_PIN_SAVE_REFUSAL } from '@ptah-extension/shared';
 import { TOKENS } from '../di/tokens';
 import { RpcHandler } from './rpc-handler';
 import { RpcUserError } from './rpc-types';
@@ -58,6 +59,55 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
     expect(response.correlationId).toBe('corr-1');
     expect(captureException).not.toHaveBeenCalled();
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['approved-exception', 'setup-tools-off', { cause: 'approved-exception', blockingCell: 'setup-tools-off' }],
+    ['signed-out', undefined, { cause: 'signed-out' }],
+    ['invalid-cause', 'enhancement', { blockingCell: 'enhancement' }],
+    ['not-installed', 'invalid-cell', { cause: 'not-installed' }],
+    [{ message: 'private detail' }, ['memory-curator'], {}],
+  ])('serializes only valid background refusal details (%p, %p)', async (cause, blockingCell, details) => {
+    handler.registerMethod('wizard:set-setup-model', async () => {
+      throw Object.assign(new RpcUserError('Pin refused', 'MODEL_NOT_AVAILABLE'), {
+        [BACKGROUND_PIN_SAVE_REFUSAL]: true,
+        cause,
+        blockingCell,
+        providerData: { detail: 'private detail' },
+      });
+    });
+
+    await expect(handler.handleMessage({
+      method: 'wizard:set-setup-model',
+      params: {},
+      correlationId: 'setup-pin',
+    })).resolves.toStrictEqual({
+      success: false,
+      error: 'Pin refused',
+      errorCode: 'MODEL_NOT_AVAILABLE',
+      correlationId: 'setup-pin',
+      ...details,
+    });
+  });
+
+  it('ignores generic cause and blockingCell on an unmarked user error', async () => {
+    handler.registerMethod('session:list', async () => {
+      throw Object.assign(new RpcUserError('Sign in first', 'AUTH_REQUIRED'), {
+        cause: 'signed-out',
+        blockingCell: 'memory-curator',
+      });
+    });
+
+    await expect(handler.handleMessage({
+      method: 'session:list',
+      params: {},
+      correlationId: 'ordinary-error',
+    })).resolves.toStrictEqual({
+      success: false,
+      error: 'Sign in first',
+      errorCode: 'AUTH_REQUIRED',
+      correlationId: 'ordinary-error',
+    });
   });
 
   it('still reports plain Errors to Sentry', async () => {

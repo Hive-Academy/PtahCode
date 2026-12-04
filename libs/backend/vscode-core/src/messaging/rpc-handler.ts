@@ -23,6 +23,12 @@ import { injectable, inject } from 'tsyringe';
 import { performance } from 'node:perf_hooks';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { ITracer } from '@ptah-extension/platform-core';
+import {
+  BACKGROUND_PIN_SAVE_REFUSAL,
+  parseBackgroundAdmissionCause,
+  parseBackgroundRoleCell,
+  type BackgroundPinSaveRefusal,
+} from '@ptah-extension/shared';
 import { TOKENS } from '../di/tokens';
 import type { Logger } from '../logging/logger';
 import { RepeatedWarningLimiter } from '../logging/repeated-warning-limiter';
@@ -99,6 +105,11 @@ export const ALLOWED_METHOD_PREFIXES = [
   'diagnostics:', // Per-workspace `go vet` consent (go-vet-consent-get, go-vet-consent-set)
   'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
 ] as const;
+
+function isBackgroundPinSaveRefusal(error: RpcUserError): error is RpcUserError & BackgroundPinSaveRefusal {
+  return (error.errorCode === 'AUTH_REQUIRED' || error.errorCode === 'MODEL_NOT_AVAILABLE') &&
+    BACKGROUND_PIN_SAVE_REFUSAL in error && error[BACKGROUND_PIN_SAVE_REFUSAL] === true;
+}
 
 export const RPC_SLOW_WARN_MS_ENV = 'PTAH_RPC_SLOW_WARN_MS';
 
@@ -263,10 +274,15 @@ export class RpcHandler {
               : { correlationId },
           );
         }
+        const refusal = isBackgroundPinSaveRefusal(error) ? error : undefined;
+        const cause = parseBackgroundAdmissionCause(refusal?.cause);
+        const blockingCell = parseBackgroundRoleCell(refusal?.blockingCell);
         return {
           success: false,
           error: error.message,
           errorCode: error.errorCode,
+          ...(cause !== undefined ? { cause } : {}),
+          ...(blockingCell !== undefined ? { blockingCell } : {}),
           correlationId,
         };
       }
