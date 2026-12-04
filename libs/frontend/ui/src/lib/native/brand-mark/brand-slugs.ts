@@ -74,7 +74,12 @@ export const CLI_TARGET_BRANDS: Readonly<
 export const PROVIDER_BRAND_SLUGS: Readonly<Record<string, string>> = {
   anthropic: 'anthropic',
   'claude-cli': 'claude',
+  // Usage-row aliases of `anthropic` (`canonicalUsageProviderId` in shared).
+  claude: 'claude',
+  'claude-code': 'claude',
+  'claude-subscription': 'claude',
   codex: 'codex',
+  'codex-cli': 'codex',
   cursor: 'cursor',
   copilot: 'github-copilot',
   antigravity: 'antigravity-google',
@@ -88,6 +93,8 @@ export const PROVIDER_BRAND_SLUGS: Readonly<Record<string, string>> = {
   ollama: 'ollama',
   'ollama-cloud': 'ollama',
   kimi: 'moonshot',
+  // The Kimi CLI lane's usage rows.
+  'kimi-cli': 'moonshot',
   'z-ai': 'zdotai',
   'lm-studio': 'lm-studio',
   xai: 'xai',

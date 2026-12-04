@@ -289,7 +289,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
     const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
-    const base: UsageContribution = { key: 'a', sessionId: 'native-thread', timestampMs: today, providerId: 'codex', modelId: 'gpt', inputUncachedTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, sourceId: 'codex' };
+    const base: UsageContribution = { key: 'a', sessionId: 'native-thread', timestampMs: today, providerId: 'openai-codex', modelId: 'gpt', inputUncachedTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, sourceId: 'codex' };
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
@@ -315,7 +315,7 @@ describe('UsageAnalyticsService', () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({ first_captured_at_ms: today, last_captured_at_ms: today });
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([
-      { day: yesterday, provider_id: 'anthropic', model_id: 'claude', source: 'live', cost_authority: 'provider-reported', input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: 2_000_000, has_unpriced: 0, session_count: 1 },
+      { day: yesterday, provider_id: 'unknown', model_id: 'claude-sonnet-4', source: 'live', cost_authority: 'provider-reported', input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: 2_000_000, has_unpriced: 0, session_count: 1 },
       { day: current, provider_id: 'openai', model_id: 'codex', source: 'live', cost_authority: 'unpriced', input_tokens: 4, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: null, has_unpriced: 1, session_count: 1 },
     ]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(2);
@@ -332,7 +332,7 @@ describe('UsageAnalyticsService', () => {
     const service = new UsageAnalyticsService({ read: async () => { throw new Error('JSONL should not run'); } }, { price: async () => { throw new Error('not used'); } }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
     expect(summary.facts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ day: yesterday, providerId: 'anthropic', costUsd: 2 }),
+      expect.objectContaining({ day: yesterday, providerId: 'anthropic', modelId: 'claude-sonnet-4', costUsd: 2 }),
       expect.objectContaining({ day: current, providerId: 'openai', costUsd: null }),
     ]));
     expect(summary.sessionCount).toBe(2);

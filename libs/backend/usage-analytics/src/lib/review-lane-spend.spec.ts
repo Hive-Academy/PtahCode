@@ -106,7 +106,7 @@ describe('review lane spend in the usage summary', () => {
 
   // (iii) a Codex disk fact whose cwd is the attempt root.
   const codexDiskFact: UsageContribution = {
-    key: 'rollout:evt-1', sourceId: 'codex', timestampMs: today, providerId: 'codex', modelId: 'gpt-5',
+    key: 'rollout:evt-1', sourceId: 'codex', timestampMs: today, providerId: 'openai-codex', modelId: 'gpt-5',
     inputUncachedTokens: 100, cacheReadTokens: 10, cacheWriteTokens: 0, outputTokens: 40,
     sessionId: 'native-thread-1', workspaceRoot: ATTEMPT_ROOT,
   };
@@ -121,7 +121,7 @@ describe('review lane spend in the usage summary', () => {
     const summary = await service([codexDiskFact]).summarize({ range: 7 }, FOLDER_A);
     expect(tokenTotal(summary)).toBe(150);
     expect(summary.facts).toHaveLength(1);
-    expect(summary.facts[0]).toMatchObject({ providerId: 'codex', sourceId: 'claude-ledger',
+    expect(summary.facts[0]).toMatchObject({ providerId: 'openai-codex', sourceId: 'claude-ledger',
       costSource: 'provider-reported', costUsd: 1.5, inputUncachedTokens: 100, outputTokens: 40, cacheReadTokens: 10 });
   });
 

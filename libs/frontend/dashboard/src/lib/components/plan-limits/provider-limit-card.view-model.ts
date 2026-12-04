@@ -95,6 +95,11 @@ export interface ProviderLimitCardVm {
   /** One line: source and relative observation age, never raw ISO. */
   readonly sourceLine: string;
   readonly aged: boolean;
+  /**
+   * The owner has no current reading (not available, no source, no read
+   * time): its windows are recorded evidence, shown as last known.
+   */
+  readonly lastKnown: boolean;
   /** Popover content; the only place absolute local times appear. */
   readonly details: readonly PtahDescriptionItem[];
   readonly action: PlanTileActionView | null;
@@ -202,6 +207,8 @@ function sourceLine(
   now: number,
   aged: boolean,
 ): string {
+  if (owner.source === undefined && owner.readAt === undefined)
+    return 'No recent reading';
   const source =
     owner.source === undefined
       ? 'Source unknown'
@@ -446,7 +453,21 @@ export function buildProviderLimitCard(
       ? null
       : ringFor(facts, state, tile.label, primary.label);
   const aged = state === 'aged' || owner.status === 'stale';
-  const badge = STATUS_BADGES[state];
+  const lastKnown =
+    owner.status !== 'available' &&
+    owner.source === undefined &&
+    owner.readAt === undefined;
+  const badge = lastKnown ? STATUS_BADGES.unknown : STATUS_BADGES[state];
+  const statusText =
+    lastKnown && state !== 'unknown'
+      ? `Last known: ${STATUS_TEXT[state].toLowerCase()}`
+      : STATUS_TEXT[state];
+  const valueText =
+    ring !== null
+      ? null
+      : facts !== null
+        ? facts.valueText
+        : accountingText(tile.accounting);
   return {
     key: tile.key,
     providerId: tile.providerId,
@@ -454,23 +475,20 @@ export function buildProviderLimitCard(
     ...titleParts(owner),
     selected,
     state,
-    statusText: STATUS_TEXT[state],
+    statusText,
     statusTone: badge.tone,
     statusGlyph: badge.glyph,
     windowLabel: primary?.label ?? null,
     ring,
     primaryValueText:
-      ring !== null
-        ? null
-        : facts !== null
-          ? facts.valueText
-          : accountingText(tile.accounting),
+      lastKnown && valueText === 'Used: unknown' ? null : valueText,
     resetLine,
     notice: cardNotice(owner, tile, now),
     miniRows: rows,
     hiddenRowCount: Math.max(0, secondary.length - rows.length),
     sourceLine: sourceLine(owner, now, aged),
     aged,
+    lastKnown,
     details: detailItems(owner, tile, now, time),
     action: tile.action,
   };

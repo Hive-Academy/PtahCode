@@ -1,6 +1,6 @@
 import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
+import { canonicalUsageProviderId, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
 import { SessionStatsRepository } from '@ptah-extension/persistence-sqlite';
 import type { UsageFact, UsageRepositoryTotals, UsageSummary, UsageSummaryParams, UsageSourceStatus, UsageTopSession } from '@ptah-extension/shared';
 import { ClaudeLedgerSource } from './sources/claude-ledger.source';
@@ -74,7 +74,7 @@ export class UsageAnalyticsService {
           const costSource = row.has_unpriced === 0 && (row.cost_authority === 'provider-reported' || row.cost_authority === 'model-priced')
             ? row.cost_authority : 'unpriced';
           const fact: UsageFact = {
-            day: row.day, providerId: row.provider_id, modelId: row.model_id,
+            day: row.day, providerId: canonicalUsageProviderId(row.provider_id, row.model_id), modelId: row.model_id,
             sourceId: 'claude-ledger', costSource,
             inputUncachedTokens: row.input_tokens, outputTokens: row.output_tokens,
             cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens,
@@ -110,7 +110,7 @@ export class UsageAnalyticsService {
           ledgerTopSessions.push(UsageTopSessionSchema.parse({
             sessionId: row.session_id,
             title: (row.title.trim() || `Session ${row.session_id.slice(0, 8)}`).slice(0, 500),
-            providerId: row.provider_id,
+            providerId: canonicalUsageProviderId(row.provider_id, row.model_id),
             modelId: row.model_id,
             costUsd: row.known_cost_micro_usd === null ? null : row.known_cost_micro_usd / 1_000_000,
             unpriced: row.has_unpriced === 1,

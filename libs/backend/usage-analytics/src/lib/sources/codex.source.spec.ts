@@ -28,7 +28,7 @@ describe('CodexSource', () => {
     const end = Date.parse('2026-10-21T00:00:00Z');
     const result = await source.read('/work', start, end);
     expect(result.contributions).toHaveLength(1);
-    expect(result.contributions[0]).toMatchObject({ inputUncachedTokens: 12, cacheReadTokens: 8, cacheWriteTokens: 2, outputTokens: 3, modelId: 'gpt-5' });
+    expect(result.contributions[0]).toMatchObject({ providerId: 'openai-codex', sourceId: 'codex', inputUncachedTokens: 12, cacheReadTokens: 8, cacheWriteTokens: 2, outputTokens: 3, modelId: 'gpt-5' });
     expect(result.status.malformedRecords).toBe(1);
     expect(result.status.status).toBe('partial');
     expect((await source.read('/work', start, end)).contributions).toHaveLength(1);

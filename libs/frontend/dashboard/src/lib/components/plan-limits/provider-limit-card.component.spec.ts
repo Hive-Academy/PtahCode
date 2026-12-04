@@ -32,6 +32,7 @@ function card(overrides: Partial<ProviderLimitCardVm> = {}): ProviderLimitCardVm
     hiddenRowCount: 1,
     sourceLine: 'Provider API · observed 1m ago',
     aged: false,
+    lastKnown: false,
     details: [{ key: 'source', term: 'Source', value: 'provider API' }],
     action: { kind: 'open-session', label: 'Open chat', providerId: 'claude-cli' },
     ...overrides,

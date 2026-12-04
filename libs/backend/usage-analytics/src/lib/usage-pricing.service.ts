@@ -1,6 +1,6 @@
 import { inject, injectable } from 'tsyringe';
 import { OpenRouterPricingService } from '@ptah-extension/auth-providers';
-import { calculateMessageCost, findModelPricing, hasUnknownCacheCreationTtl, pricesCacheTokens } from '@ptah-extension/shared';
+import { calculateMessageCost, findModelPricing, hasUnknownCacheCreationTtl, modelPricingLookupKeys, normalizePricingModelId, pricesCacheTokens, stripPricingEffortSuffix } from '@ptah-extension/shared';
 import type { CostSource } from '@ptah-extension/shared';
 import type { UsageContribution } from './usage-source.types';
 
@@ -11,13 +11,26 @@ export class UsagePricingService {
   async price(contribution: UsageContribution): Promise<{ costUsd: number | null; cacheSavingsUsd: number | null; costSource: CostSource; priceSource: 'openrouter' | 'bundled' | 'unavailable' }> {
     let pricing = null;
     let priceSource: 'openrouter' | 'bundled' | 'unavailable' = 'unavailable';
+    const modelId = contribution.modelProviderId || contribution.modelId.includes('/')
+      ? contribution.modelId
+      : `${contribution.providerId}/${contribution.modelId}`;
+    const base = stripPricingEffortSuffix(modelId);
+    const effortBase = base && (contribution.providerId === 'antigravity' || normalizePricingModelId(base).startsWith('gemini-'))
+      ? base : undefined;
+    const keys = new Set([...modelPricingLookupKeys(modelId), ...modelPricingLookupKeys(effortBase ?? '')]);
     try {
-      pricing = await this.openRouter.getPricing(contribution.modelProviderId ? contribution.modelId : `${contribution.providerId}/${contribution.modelId}`);
-      if (pricing) priceSource = 'openrouter';
+      for (const key of keys) {
+        pricing = await this.openRouter.getPricing(key);
+        if (pricing) {
+          priceSource = 'openrouter';
+          break;
+        }
+      }
     } catch { /* The bundled card is the offline fallback. */ }
     if (!pricing) {
       const contextTokens = contribution.inputUncachedTokens + contribution.cacheReadTokens + contribution.cacheWriteTokens;
-      pricing = findModelPricing(contribution.modelProviderId ? contribution.modelId : `${contribution.providerId}/${contribution.modelId}`, contextTokens);
+      pricing = findModelPricing(modelId, contextTokens) ??
+        (effortBase ? findModelPricing(effortBase, contextTokens) : null);
       if (pricing) priceSource = 'bundled';
     }
     const savings = pricing?.inputCostPerToken !== undefined && contribution.cacheReadTokens === 0 ? 0
@@ -31,7 +44,7 @@ export class UsagePricingService {
       input: contribution.inputUncachedTokens, output: contribution.outputTokens,
       cacheHit: contribution.cacheReadTokens, cacheCreation: contribution.cacheWriteTokens,
     };
-    if (!pricing || !pricesCacheTokens(pricing, tokens) || hasUnknownCacheCreationTtl(contribution.modelId, tokens, pricing)) {
+    if (!pricing || !pricesCacheTokens(pricing, tokens) || hasUnknownCacheCreationTtl(normalizePricingModelId(effortBase ?? modelId), tokens, pricing)) {
       return { costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' };
     }
     const costUsd = calculateMessageCost(contribution.modelId, tokens, pricing);

@@ -51,6 +51,19 @@ describe('UsagePricingService', () => {
     expect(router.getPricing).toHaveBeenCalledWith('anthropic/missing-model-xyz');
   });
 
+  it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', 'google/gemini-4-hydrogen'],
+    ['kimi-cli', 'kimi-k2.5', 'moonshotai/kimi-k2.5'],
+    ['antigravity', 'Opus 5.5 (medium)', 'anthropic/claude-opus-5-5'],
+  ])('uses the published catalog key for %s model %s', async (providerId, modelId, key) => {
+    router.getPricing.mockImplementation(async (id) =>
+      id === key ? { inputCostPerToken: 0.01, outputCostPerToken: 0.02 } : null,
+    );
+    expect(await service.price({ ...row, providerId, modelId })).toMatchObject({
+      costUsd: 0.14, costSource: 'model-priced', priceSource: 'openrouter',
+    });
+  });
+
   it('prices Claude Haiku 5.5 using the row context size instead of staying unpriced', async () => {
     router.getPricing.mockResolvedValue(null);
     expect(await service.price({

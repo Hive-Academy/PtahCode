@@ -60,9 +60,10 @@ describe('ProviderSessionUsageLedger (issue #1459)', () => {
   });
   afterEach(() => resetPricingMapForTesting());
 
-  it('bills antigravity and grok as a subscription and opencode as unknown', () => {
+  it('bills antigravity, grok, and kimi as subscriptions and opencode as unknown', () => {
     expect(providerSessionBillingMode('antigravity')).toBe('subscription');
     expect(providerSessionBillingMode('grok')).toBe('subscription');
+    expect(providerSessionBillingMode('kimi')).toBe('subscription');
     expect(providerSessionBillingMode('opencode')).toBe('unknown');
   });
 
@@ -255,11 +256,11 @@ describe('Antigravity effort-suffixed model pricing', () => {
   });
 
   it('prices gemini-4-hydrogen-low at the gemini-4-hydrogen rate and names it', () => {
-    registerProviderPricing({ 'google/gemini-4-hydrogen': rate, 'gemini-4-hydrogen': rate });
+    registerProviderPricing({ 'google/gemini-4-hydrogen': rate });
     const price = priceTurn('gemini-4-hydrogen-low', usage, 'subscription', 'antigravity');
     expect(price.totalCost).toBeCloseTo(1000 * 1e-6 + 100 * 4e-6 + 500 * 2e-7, 9);
     expect(price.costBasis).toBe('covered-by-subscription');
-    expect(price.priceProvenance?.modelIdUsed).toBe('gemini-4-hydrogen');
+    expect(price.priceProvenance?.modelIdUsed).toBe('google/gemini-4-hydrogen');
   });
 
   it('keeps an effort variant unpriced outside the antigravity profile', () => {
@@ -287,6 +288,18 @@ describe('Antigravity effort-suffixed model pricing', () => {
     const price = priceTurn('claude-sonnet-5-5-medium', usage, 'subscription', 'antigravity');
     expect(price.totalCost).toBe(expected.totalCost);
     expect(price.priceProvenance?.modelIdUsed).toBe(expected.priceProvenance?.modelIdUsed);
+  });
+
+  it('prices an Opus display id and uses Haiku tiers only with observed context', () => {
+    expect(priceTurn('Opus 5.5 (medium)', usage, 'subscription', 'antigravity')).toMatchObject({
+      costBasis: 'covered-by-subscription',
+      priceProvenance: { modelIdUsed: 'claude-opus-5-5' },
+    });
+    expect(priceTurn('Haiku 5.5', usage, 'subscription', 'antigravity').totalCost).toBeNull();
+    expect(priceTurn('Haiku 5.5', { ...usage, contextTokens: 50_000 }, 'subscription', 'antigravity')).toMatchObject({
+      costBasis: 'covered-by-subscription',
+      priceProvenance: { modelIdUsed: 'claude-haiku-5-5' },
+    });
   });
 
   it('prices through the ledger with the session profile', () => {

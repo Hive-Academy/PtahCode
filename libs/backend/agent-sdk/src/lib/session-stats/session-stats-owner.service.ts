@@ -364,6 +364,7 @@ export interface RunPreparationLoaders {
 }
 
 interface RunState {
+  readonly providerId?: string;
   phaseKind?: PhaseKind;
   executorType?: UsageExecutorType;
   /** Restore candidate captured when the run was prepared. */
@@ -556,12 +557,12 @@ export class SessionStatsOwnerService {
     generation: number,
     runToken: string,
     candidate: SavedCostState | null,
-    dimensions?: { phaseKind?: PhaseKind; executorType?: UsageExecutorType },
+    metadata?: { phaseKind?: PhaseKind; executorType?: UsageExecutorType; providerId?: string },
   ): boolean {
     const state = this.currentState(sessionKey, generation);
     if (!state) return false;
     if (!state.runs.has(runToken)) {
-      state.runs.set(runToken, { ...createRun(candidate), ...dimensions });
+      state.runs.set(runToken, { ...createRun(candidate), ...metadata });
     }
     return true;
   }
@@ -700,7 +701,7 @@ export class SessionStatsOwnerService {
           previous,
           turn,
         );
-        this.notifyReconciliation('turn-settled', sessionId, result.providerId ?? 'unknown');
+        this.notifyReconciliation('turn-settled', sessionId, run.providerId ?? result.providerId ?? 'unknown');
         break;
       case 'ignored-error':
       case 'rejected-invalid':
@@ -755,7 +756,7 @@ export class SessionStatsOwnerService {
         previous,
         run.base ?? null,
         turn.turnCost,
-        accepted.providerId ?? null,
+        run.providerId ?? accepted.providerId ?? null,
         turn.runCostDecreased,
         run.phaseKind,
         run.executorType ?? 'session',
@@ -875,7 +876,7 @@ export class SessionStatsOwnerService {
         const contribution = parseSessionUsageContribution({
           sessionId: sessionKey, producer: 'sdk-owner', runId: runToken,
           turnId: String(run.turns + 1), eventKey: `${runToken}#${run.turns + 1}`,
-          parentSessionId: null, subagentId: null, providerId: null,
+          parentSessionId: null, subagentId: null, providerId: run.providerId ?? null,
           occurredAtMs: Date.now(), revision: state.revision, models,
           totalCostMicroUsd: null, totalCostAuthority: 'unpriced',
           pricingVersion: null, missingReason: 'aborted-before-result',

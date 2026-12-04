@@ -95,6 +95,21 @@ describe('PlanLimitsPanelComponent', () => {
     expect(chips?.querySelectorAll('ul > li [data-testid="provider-limit-chip"]')).toHaveLength(1);
   });
 
+  it('counts current near-limit owners and still shows last-known readings on their cards', () => {
+    const el = render(snapshotOf(
+      owner('anthropic', 'Claude', { windows: [windowFixture()] }),
+      owner('openai-codex', 'Codex', {
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+        windows: [windowFixture()],
+      }),
+    ));
+
+    expect(textOf(cards(el)[1])).toContain('Last known: near limit');
+    expect(textOf(el)).toContain('1 near limit');
+    expect(textOf(el)).not.toContain('2 near limit');
+  });
+
   it('follows the persisted provider selection and loads for it', () => {
     const el = render(
       snapshotOf(

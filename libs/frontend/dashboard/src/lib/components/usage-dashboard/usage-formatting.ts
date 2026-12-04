@@ -1,4 +1,11 @@
 /** Pure dashboard formatting and UTC day labels. */
+import {
+  canonicalUsageProviderId,
+  resolveModelDisplayName,
+  UNKNOWN_USAGE_PROVIDER_ID,
+  usageSentinelModelLabel,
+} from '@ptah-extension/shared';
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Hard stop for day enumeration so a broken window cannot loop forever. */
@@ -224,33 +231,50 @@ export function daySpanLabel(days: readonly string[]): string {
 // Provider display names (ids in facts are machine slugs)
 // ---------------------------------------------------------------------------
 
+/** Names keyed by canonical provider id (see `canonicalUsageProviderId`). */
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  [UNKNOWN_USAGE_PROVIDER_ID]: 'Unattributed',
   anthropic: 'Anthropic',
-  'claude-cli': 'Claude CLI',
-  'openai-codex': 'OpenAI Codex',
-  codex: 'Codex',
+  'openai-codex': 'Codex',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode Go',
   'opencode-zen': 'OpenCode Zen',
   antigravity: 'Antigravity',
+  'antigravity-cli': 'Antigravity',
   'copilot-cli': 'GitHub Copilot',
   copilot: 'Copilot',
   ollama: 'Ollama',
   'ollama-cloud': 'Ollama Cloud',
   openrouter: 'OpenRouter',
   kimi: 'Kimi Code',
+  'kimi-cli': 'Kimi',
   'z-ai': 'Z.ai',
   grok: 'Grok',
 };
 
-/** Readable provider name; unknown ids fall back to a title-cased slug. */
+/**
+ * Readable provider name. Aliases (`claude-cli`, `codex`, ...) read as their
+ * canonical provider; other ids fall back to a title-cased slug.
+ */
 export function providerDisplayName(providerId: string): string {
-  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, providerId)) {
-    return PROVIDER_DISPLAY_NAMES[providerId]!;
+  const id = canonicalUsageProviderId(providerId);
+  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, id)) {
+    return PROVIDER_DISPLAY_NAMES[id]!;
   }
-  return providerId
+  return id
     .split(/[-._]/)
     .filter((part) => part.length > 0)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(' ');
+}
+
+/**
+ * Readable model name. The ledger's synthetic ids (`__unattributed__`,
+ * `__session_residual__`) get a fixed label and never reach the resolver.
+ */
+export function usageModelDisplayName(
+  modelId: string,
+  availableModels?: ReadonlyArray<{ id: string; name: string }>,
+): string {
+  return usageSentinelModelLabel(modelId) ?? resolveModelDisplayName(modelId, availableModels);
 }

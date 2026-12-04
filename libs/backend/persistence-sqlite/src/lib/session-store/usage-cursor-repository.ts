@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type { SessionUsageContribution as CollectedUsage } from '@ptah-extension/platform-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SessionStatsRepository, type SessionUsageContribution as UsageRow, usagePhaseKindSchema, usageExecutorTypeSchema } from './session-stats-repository';
@@ -60,8 +61,8 @@ function toRows(event: CollectedUsage): UsageRow[] {
   const rows: UsageRow[] = models.map((model) => ({
     sessionId: parsed.sessionId, producer: parsed.producer, runId: parsed.runId,
     nativeThreadId: parsed.nativeThreadId ?? null, turnId: parsed.turnId ?? '',
-    eventKey: parsed.eventKey, modelId: model.modelId ?? '__unattributed__',
-    providerId: parsed.providerId ?? 'unknown', occurredAtMs: parsed.occurredAtMs,
+    eventKey: parsed.eventKey, modelId: model.modelId ?? UNATTRIBUTED_MODEL_ID,
+    providerId: canonicalUsageProviderId(parsed.providerId, model.modelId), occurredAtMs: parsed.occurredAtMs,
     revision: parsed.revision, inputTokens: model.inputTokens,
     outputTokens: model.outputTokens, cacheReadTokens: model.cacheReadTokens,
     cacheWriteTokens: model.cacheCreationTokens, knownCostMicroUsd: model.knownCostMicroUsd,
@@ -75,7 +76,8 @@ function toRows(event: CollectedUsage): UsageRow[] {
   const attributed = rows.reduce((sum, row) => sum + (row.knownCostMicroUsd ?? 0), 0);
   if (!Number.isSafeInteger(attributed)) throw new Error('Replay cost overflow');
   if (parsed.models.length > 0 && parsed.totalCostMicroUsd !== null && parsed.totalCostMicroUsd > attributed) {
-    rows.push({ ...rows[0], modelId: '__session_residual__', inputTokens: 0,
+    rows.push({ ...rows[0], modelId: SESSION_RESIDUAL_MODEL_ID,
+      providerId: canonicalUsageProviderId(parsed.providerId, SESSION_RESIDUAL_MODEL_ID), inputTokens: 0,
       outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
       knownCostMicroUsd: parsed.totalCostMicroUsd - attributed,
       costAuthority: parsed.totalCostAuthority });

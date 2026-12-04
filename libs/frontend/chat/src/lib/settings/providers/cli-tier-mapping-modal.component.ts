@@ -20,13 +20,13 @@ import {
 } from '@ptah-extension/core';
 import {
   NativeModalComponent,
-  PROVIDER_MODELS_LOADER,
   ProviderModelSearchFieldComponent,
   ProviderModelsNoticeComponent,
   savedModelListNotice,
   type ProviderModelSearchOption,
 } from '@ptah-extension/ui';
-import type { ProviderModelInfo } from '@ptah-extension/shared';
+import type { PtahCliListModelsResult } from '@ptah-extension/shared';
+import { CliInstanceModelsLoader } from './cli-instance-models-loader.service';
 import {
   SettingsSaveFeedbackService,
   type SettingsSaveResult,
@@ -64,7 +64,7 @@ const MODEL_ID_PATTERN = /^\S+$/;
 
 interface Catalogue {
   readonly status: 'loading' | 'ready' | 'error';
-  readonly models: readonly ProviderModelInfo[];
+  readonly models: PtahCliListModelsResult['models'];
   /** The saved-list disclosure when the host served a saved (`persisted`) list; `null` for a live one. */
   readonly notice: string | null;
 }
@@ -73,7 +73,7 @@ interface Catalogue {
  * A Ptah CLI instance's own tier mapping (#53, D5; plan :759-764, prototype `#modalTierMapping`), on the shared
  * `NativeModalComponent`. Compact like the prototype: one row per tier.
  * - Each row is the compact searchable model field (ids in mono, the current one checked) over the instance provider's
- *   catalogue (`PROVIDER_MODELS_LOADER`, loaded once per open), with "Enter a model ID…" for an unlisted id.
+ *   own catalogue (`ptahCli:listModels {id}` with the instance key, loaded once per open), with "Enter a model ID…" for an unlisted id.
  * - Its default row and its line under the field name what the tier inherits without its own model: the provider-level
  *   `cliAgent` tier (`provider:getModelTiers {scope:'cliAgent'}`), else the provider default — the D5 order
  *   (instance > provider `cliAgent` > defaults, `ptah-cli-registry.ts` `resolveEffectiveTiers`).
@@ -112,7 +112,7 @@ export class CliTierMappingModalComponent {
   };
   private readonly state = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
-  private readonly loader = inject(PROVIDER_MODELS_LOADER);
+  private readonly loader = inject(CliInstanceModelsLoader);
   private readonly injector = inject(Injector);
   private readonly modal = viewChild(NativeModalComponent);
 
@@ -220,12 +220,13 @@ export class CliTierMappingModalComponent {
   }
 
   async loadModels(): Promise<void> {
-    const providerId = this.target()?.providerId;
-    if (!providerId) return;
+    // The instance id, not its provider: only the instance knows which key to list with.
+    const instanceId = this.target()?.id;
+    if (!instanceId) return;
     const request = ++this.catalogueRequest;
     this.catalogue.set({ status: 'loading', models: [], notice: null });
     try {
-      const result = await this.loader.listModels(providerId);
+      const result = await this.loader.listModels(instanceId);
       if (request !== this.catalogueRequest) return;
       this.catalogue.set({
         status: result.error ? 'error' : 'ready',

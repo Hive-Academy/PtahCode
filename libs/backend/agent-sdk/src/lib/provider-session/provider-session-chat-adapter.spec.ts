@@ -1737,6 +1737,30 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     expect(two.revision).toBeGreaterThan(one.revision);
   });
 
+  it('persists measured Kimi subscription usage at its catalog rate', async () => {
+    const model = 'kimi-k2.5';
+    updatePricingMap({ 'moonshotai/kimi-k2.5': { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 } });
+    const sink = fakeSink();
+    const h = setup({ usageSink: sink });
+    jest.mocked(h.ports.prepare).mockResolvedValueOnce({ seed: { ...seed, providerId: 'kimi-cli', profile: 'kimi', model } });
+    const events = collect(await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' }));
+    const live = h.lives[0];
+    await promptedTurn(live, 1);
+    live.emit({
+      type: 'terminal', status: 'completed', disposition: 'reusable',
+      usage: { model, inputTokens: 120, outputTokens: 30 },
+    });
+    await events;
+
+    expect(h.stats).toHaveBeenCalledWith(expect.objectContaining({
+      costBasis: 'covered-by-subscription',
+    }));
+    expect(sink.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'kimi-cli',
+      models: [expect.objectContaining({ modelId: model, knownCostMicroUsd: 180, costAuthority: 'model-priced' })],
+    }));
+  });
+
   it('persists a priced turn in micro-USD as model-priced', async () => {
     updatePricingMap({
       'gemini-pro': {

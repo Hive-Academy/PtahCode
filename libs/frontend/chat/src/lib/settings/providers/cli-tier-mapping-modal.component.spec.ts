@@ -4,22 +4,22 @@ import { By } from '@angular/platform-browser';
 import {
   ProvidersSettingsStateService, type ProvidersCliModels, type ProvidersSettingsCommit, type ProvidersSettingsSection,
 } from '@ptah-extension/core';
-import { PROVIDER_MODELS_LOADER, ProviderModelSearchFieldComponent } from '@ptah-extension/ui';
-import type { ProviderGetModelTiersResult, ProviderListModelsResult } from '@ptah-extension/shared';
+import { ProviderModelSearchFieldComponent } from '@ptah-extension/ui';
+import type { ProviderGetModelTiersResult, PtahCliListModelsResult } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { CliTierMappingModalComponent, type CliTierMappingTarget } from './cli-tier-mapping-modal.component';
+import { CliInstanceModelsLoader } from './cli-instance-models-loader.service';
 import { isDisabledControl } from '../feedback/busy-disabled.testing';
 
 const ready = <T,>(data: T): ProvidersSettingsSection<T> => ({ status: 'ready', data, error: null });
 const idle: ProvidersSettingsCommit = { status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null };
 const CONTEXT = { scopeKey: 'workspace', activePath: '/ws' };
 const GLM: CliTierMappingTarget = { id: 'glm-1', name: 'Glm', providerId: 'ollama-cloud', providerName: 'Ollama Cloud' };
-const CATALOGUE: ProviderListModelsResult = {
+const CATALOGUE: PtahCliListModelsResult = {
   models: [
-    { id: 'glm-5.3', name: 'GLM 5.3', description: '', contextLength: 1, supportsToolUse: true },
-    { id: 'glm-4.7', name: '', description: '', contextLength: 1, supportsToolUse: true },
+    { id: 'glm-5.3', name: 'GLM 5.3', description: '', contextLength: 1 },
+    { id: 'glm-4.7', name: '', description: '', contextLength: 1 },
   ],
-  totalCount: 2,
   source: 'live',
 };
 
@@ -80,7 +80,7 @@ describe('CliTierMappingModalComponent', () => {
       imports: [Host],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
-        { provide: PROVIDER_MODELS_LOADER, useValue: loader },
+        { provide: CliInstanceModelsLoader, useValue: loader },
         SettingsSaveFeedbackService,
       ],
     });
@@ -94,7 +94,9 @@ describe('CliTierMappingModalComponent', () => {
   it('is the titled tier dialog: one compact searchable field per tier over the instance provider\'s catalogue', () => {
     expect(dialog()).not.toBeNull();
     expect(q('cli-tier-mapping-modal')?.textContent).toContain('Glm Tier Model Mapping');
-    expect(loader.listModels).toHaveBeenCalledWith('ollama-cloud');
+    // The instance id (its own key), never the provider id (a global key slot nothing writes).
+    expect(loader.listModels).toHaveBeenCalledWith('glm-1');
+    expect(loader.listModels).not.toHaveBeenCalledWith('ollama-cloud');
     for (const tier of ['sonnet', 'opus', 'haiku']) {
       expect(field(tier)?.compact()).toBe(true);
       expect(field(tier)?.pinnedOption()?.name).toBe('Enter a model ID…');
@@ -184,7 +186,7 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('offers Retry when the catalogue fails, and still accepts a model ID', async () => {
-    loader.listModels.mockResolvedValueOnce({ models: [], totalCount: 0, source: 'unavailable', failureReason: 'network', error: 'unreachable' });
+    loader.listModels.mockResolvedValueOnce({ models: [], source: 'unavailable', failureReason: 'network', error: 'unreachable' });
     fixture.componentInstance.target.set(null);
     fixture.detectChanges();
     fixture.componentInstance.target.set(GLM);

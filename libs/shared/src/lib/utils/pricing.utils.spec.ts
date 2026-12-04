@@ -20,6 +20,7 @@ import {
   getModelPricingDescription,
   getPricingMap,
   normalizeModelKey,
+  normalizePricingModelId,
   pricesCacheTokens,
   registerProviderPricing,
   stripModelVariantTags,
@@ -38,6 +39,53 @@ import { parseSessionStatsLivePayload } from '../types/messages/session-stats-li
 function resetPricingMap(): void {
   resetPricingMapForTesting();
 }
+
+describe('pricing aliases for provider session model ids', () => {
+  beforeEach(() => resetPricingMapForTesting());
+  afterEach(() => resetPricingMapForTesting());
+
+  it('resolves display names to their exact Claude rates', () => {
+    expect(findModelPricing('antigravity/Opus 5.5 (medium)')).toEqual(findModelPricing('claude-opus-5-5'));
+    expect(findExactModelPricing('Sonnet 5.5')?.modelIdUsed).toBe('claude-sonnet-5-5');
+    expect(findModelPricing('Sonnet 5')).toBeNull();
+  });
+
+  it.each([
+    ['Haiku 3.5', 'claude-3-5-haiku'],
+    ['Sonnet 3.5', 'claude-3-5-sonnet'],
+    ['Opus 3', 'claude-3-opus'],
+    ['Opus 5.5', 'claude-opus-5-5'],
+  ])('normalizes Claude display id %s to %s', (display, key) => {
+    expect(normalizePricingModelId(display)).toBe(key);
+  });
+
+  it('prices a Claude id with parenthetical effort from its base rate', () => {
+    expect(findExactModelPricing('claude-sonnet-4-5 (medium)')?.modelIdUsed).toBe('claude-sonnet-4-5');
+  });
+
+  it('keeps Haiku 5.5 conditional after display-name normalization', () => {
+    expect(findModelPricing('Haiku 5.5')).toBeNull();
+    expect(findModelPricing('Haiku 5.5 (high)', 100_000)?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
+    expect(findModelPricing('Haiku 5.5', 100_001)?.inputCostPerToken).toBeCloseTo(0.5e-6, 12);
+  });
+
+  it('looks up prefixed Gemini and Kimi catalog keys, preserving an exact effort rate', () => {
+    const rate = { inputCostPerToken: 1e-6, outputCostPerToken: 4e-6 };
+    const highRate = { ...rate, outputCostPerToken: 6e-6 };
+    updatePricingMap({
+      'google/gemini-4-hydrogen': rate,
+      'google/gemini-4-hydrogen-high': highRate,
+      'moonshotai/kimi-k2.5': rate,
+      'moonshotai/kimi-for-coding': rate,
+    });
+    expect(findModelPricing('gemini-4-hydrogen-high')).toEqual(highRate);
+    expect(findModelPricing('gemini-4-hydrogen-low')).toEqual(rate);
+    expect(findExactModelPricing('kimi-code/kimi-k2.5')?.modelIdUsed).toBe('moonshotai/kimi-k2.5');
+    expect(findModelPricing('kimi-for-coding')).toEqual(rate);
+    expect(findModelPricing('kimi-k2.5 (high)')).toEqual(rate);
+    expect(findModelPricing('gemini-4-neon')).toBeNull();
+  });
+});
 
 describe('pricing.utils', () => {
   it("does not borrow another provider's context capacity for the same model", () => {

@@ -1,8 +1,8 @@
 /** Dashboard view-model shapes and top-level summary builder. */
 import type { UsageRangeDays, UsageRepositoryTotals, UsageSourceStatus, UsageSummary, UsageTopSession } from '@ptah-extension/shared';
-import { resolveModelDisplayName } from '@ptah-extension/shared';
+import { canonicalUsageProviderId } from '@ptah-extension/shared';
 import { providerAccent } from '../provider-account-card/provider-accent';
-import { daySpanLabel, enumerateDays, formatTableUsd, providerDisplayName, repositoryDisplayName } from './usage-formatting';
+import { daySpanLabel, enumerateDays, formatTableUsd, providerDisplayName, repositoryDisplayName, usageModelDisplayName } from './usage-formatting';
 import {
   KEY_SEPARATOR, buildDayRows, finalizeCost, finalizeSavings,
   foldUsageSummary, shareOf,
@@ -210,7 +210,7 @@ export function buildUsageViewModel(
       providerId: acc.providerId,
       modelId: acc.modelId,
       modelDisplayName: acc.modelId
-        ? resolveModelDisplayName(acc.modelId, availableModels)
+        ? usageModelDisplayName(acc.modelId, availableModels)
         : 'Model not recorded',
       costUsd: finalizeCost(acc),
       shareOfCost: shareOf(finalizeCost(acc), totalCostUsd),
@@ -307,8 +307,9 @@ export function buildUsageViewModel(
     }),
     topSessions: (summary.topSessions ?? []).map((session) => ({
       ...session,
+      providerId: canonicalUsageProviderId(session.providerId, session.modelId),
       modelDisplayName: session.modelId
-        ? resolveModelDisplayName(session.modelId, availableModels)
+        ? usageModelDisplayName(session.modelId, availableModels)
         : 'Model not recorded',
     })),
     range: days.length === 7 || days.length === 30 || days.length === 90

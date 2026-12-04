@@ -238,13 +238,13 @@ describe('SessionStatsOwnerService', () => {
     const contributions: Array<{ missingReason?: string | null; models: readonly { inputTokens: number | null }[] }> = [];
     const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
     const { generation } = owner.startNew(SESSION);
-    owner.beginRun(SESSION, generation, 'run-aborted', null);
+    owner.beginRun(SESSION, generation, 'run-aborted', null, { providerId: 'openrouter' });
     owner.publishLive(SESSION, generation, 'run-aborted', [{ model: MODEL, inputTokens: 1, outputTokens: 10, cacheRead: 0, cacheCreation: 0, costUSD: 1 }]);
     owner.publishLive(SESSION, generation, 'run-aborted', [{ model: MODEL, inputTokens: 2, outputTokens: 10, cacheRead: 0, cacheCreation: 0, costUSD: 1 }]);
     expect(contributions).toHaveLength(1);
     owner.markRunIncomplete(SESSION, generation, 'run-aborted');
     expect(contributions.at(-1)).toMatchObject({ missingReason: 'aborted-before-result',
-      source: 'estimated', billable: false, models: [{ inputTokens: 2 }] });
+      source: 'estimated', billable: false, providerId: 'openrouter', models: [{ inputTokens: 2 }] });
   });
 
   it('forwards run dimensions for an SDK phase and defaults ordinary runs to session', () => {
@@ -285,10 +285,8 @@ describe('SessionStatsOwnerService', () => {
     const contributions: unknown[] = [];
     const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
     const { generation } = owner.startNew(SESSION);
-    owner.beginRun(SESSION, generation, 'run-provider', null);
-    owner.replaceRun(SESSION, generation, 'run-provider', {
-      ...run(1, [{ input: 10 }]), providerId: 'openrouter',
-    });
+    owner.beginRun(SESSION, generation, 'run-provider', null, { providerId: 'openrouter' });
+    owner.replaceRun(SESSION, generation, 'run-provider', run(1, [{ input: 10 }]));
     expect(contributions).toMatchObject([{ providerId: 'openrouter', totalCostMicroUsd: 1000000 }]);
 
   });
