@@ -22,7 +22,6 @@ import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
@@ -41,6 +40,12 @@ type EncryptedStore = z.infer<typeof encryptedStoreSchema>;
 interface Snapshot {
   secrets: Record<string, string>;
   salt: Buffer;
+  key?: Buffer;
+}
+
+interface SqliteLock {
+  exec(sql: string): void;
+  close(): void;
 }
 
 const ALGORITHM = 'aes-256-gcm';
@@ -62,6 +67,36 @@ function hasCode(error: unknown, code: string): boolean {
   );
 }
 
+function isSqliteBusy(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if ('errcode' in error && typeof error.errcode === 'number') {
+    return (error.errcode & 0xff) === SQLITE_BUSY;
+  }
+  return (
+    'code' in error &&
+    typeof error.code === 'string' &&
+    (error.code === 'SQLITE_BUSY' || error.code.startsWith('SQLITE_BUSY_'))
+  );
+}
+
+function resolveLockOpener(): (file: string) => SqliteLock {
+  const sqlite = process.getBuiltinModule?.('node:sqlite');
+  if (sqlite) return (file) => new sqlite.DatabaseSync(file, { timeout: 0 });
+
+  // The packaged better-sqlite3 13 binding uses Node-API 10. Loading it
+  // on earlier Node 22 releases can terminate the process.
+  if (Number(process.versions.napi ?? 0) < 10) {
+    throw new Error(
+      'CLI secret writes require node:sqlite or a runtime with Node-API 10 for better-sqlite3',
+    );
+  }
+  const Database = require('better-sqlite3') as new (
+    file: string,
+    options: { timeout: number },
+  ) => SqliteLock;
+  return (file) => new Database(file, { timeout: 0 });
+}
+
 function parseJson(raw: string): unknown {
   try {
     return JSON.parse(raw);
@@ -79,7 +114,7 @@ export class CliSecretStorage implements ISecretStorage {
   public readonly onDidChange: IEvent<SecretChangeEvent>;
   private readonly fireChange: (data: SecretChangeEvent) => void;
 
-  private secrets: Record<string, string> = {};
+  private secrets: Record<string, string> = Object.create(null);
   private readonly filePath: string;
   private readonly machineId: string;
   private writePromise: Promise<void> = Promise.resolve();
@@ -134,25 +169,15 @@ export class CliSecretStorage implements ISecretStorage {
   ): Promise<string[]> {
     const commit = async () => {
       await fsPromises.mkdir(path.dirname(this.filePath), { recursive: true });
-      // Keep this sidecar inode stable across writes. It holds no secret data.
-      // SQLite releases its OS locks when the connection or process exits.
-      const lock = new DatabaseSync(this.filePath + '.lock.sqlite', {
-        timeout: 0,
-      });
+      const lock = await this.acquireLock();
       try {
-        await this.acquireLock(lock);
         const snapshot = this.readSnapshot();
         const changedKeys = operation(snapshot.secrets);
         if (changedKeys.length > 0) await this.persist(snapshot);
         this.secrets = snapshot.secrets;
         return changedKeys;
       } finally {
-        try {
-          lock.close();
-        } catch {
-          // A successful rename is committed even if lock cleanup fails.
-          console.warn('[CliSecretStorage] Could not release secrets file lock');
-        }
+        this.closeLock(lock);
       }
     };
     const write = this.writePromise.then(commit);
@@ -166,29 +191,40 @@ export class CliSecretStorage implements ISecretStorage {
     return changedKeys;
   }
 
-  private async acquireLock(lock: DatabaseSync): Promise<void> {
+  private async acquireLock(): Promise<SqliteLock> {
+    const open = resolveLockOpener();
+    // Both bindings use the same sidecar. Its inode must outlive any holder
+    // or contender. SQLite releases its OS locks when the process exits.
+    const lockPath = this.filePath + '.lock.sqlite';
     const deadline = performance.now() + LOCK_WAIT_MS;
-    for (;;) {
+    let busyError: unknown;
+    do {
+      let lock: SqliteLock | undefined;
       try {
+        lock = open(lockPath);
         lock.exec('BEGIN IMMEDIATE');
-        return;
+        return lock;
       } catch (error) {
-        if (
-          typeof error !== 'object' ||
-          error === null ||
-          !('errcode' in error) ||
-          error.errcode !== SQLITE_BUSY
-        ) {
-          throw error;
-        }
-        if (performance.now() >= deadline) {
-          throw new Error(
-            `Timed out waiting for the CLI secrets lock for ${this.filePath}`,
-            { cause: error },
-          );
-        }
-        await setTimeout(LOCK_RETRY_MS);
+        if (lock) this.closeLock(lock);
+        if (!isSqliteBusy(error)) throw error;
+        busyError = error;
       }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await setTimeout(Math.min(LOCK_RETRY_MS, remaining));
+    } while (performance.now() < deadline);
+    throw new Error(
+      `Timed out waiting for the CLI secrets lock for ${this.filePath}`,
+      { cause: busyError },
+    );
+  }
+
+  private closeLock(lock: SqliteLock): void {
+    try {
+      lock.close();
+    } catch {
+      // A successful rename is committed even if lock cleanup fails.
+      console.warn('[CliSecretStorage] Could not release secrets file lock');
     }
   }
 
@@ -220,9 +256,8 @@ export class CliSecretStorage implements ISecretStorage {
   /**
    * Encrypt the in-memory secrets map to an EncryptedStore.
    */
-  private encrypt(plaintext: string, salt: Buffer): EncryptedStore {
+  private encrypt(plaintext: string, salt: Buffer, key: Buffer): EncryptedStore {
     const iv = crypto.randomBytes(IV_LENGTH);
-    const key = this.deriveKey(salt);
 
     const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
     let encrypted = cipher.update(plaintext, 'utf-8', 'hex');
@@ -241,10 +276,9 @@ export class CliSecretStorage implements ISecretStorage {
    * Decrypt an EncryptedStore back to plaintext.
    * Returns null if decryption fails (wrong key, tampered data, etc.).
    */
-  private decrypt(store: EncryptedStore, salt: Buffer): string | null {
+  private decrypt(store: EncryptedStore, key: Buffer): string | null {
     const iv = Buffer.from(store.iv, 'hex');
     const tag = Buffer.from(store.tag, 'hex');
-    const key = this.deriveKey(salt);
     const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
     decipher.setAuthTag(tag);
     const decrypted = decipher.update(store.data, 'hex', 'utf-8');
@@ -278,7 +312,8 @@ export class CliSecretStorage implements ISecretStorage {
     if (!store.success) return emptySnapshot();
 
     const salt = Buffer.from(store.data.salt, 'hex');
-    const plaintext = this.decrypt(store.data, salt);
+    const key = this.deriveKey(salt);
+    const plaintext = this.decrypt(store.data, key);
     if (plaintext === null) return emptySnapshot();
 
     const parsed = parseJson(plaintext);
@@ -290,27 +325,36 @@ export class CliSecretStorage implements ISecretStorage {
       if (typeof value !== 'string') return emptySnapshot();
       secrets[key] = value;
     }
-    return { secrets, salt };
+    return { secrets, salt, key };
   }
 
   /**
    * Persist secrets to disk as encrypted JSON.
-   * Stage with private permissions and retain the prior file's mode.
+   * Stage with private permissions and preserve an existing regular file's
+   * POSIX permission bits.
    */
-  private async persist({ secrets, salt }: Snapshot): Promise<void> {
+  private async persist({
+    secrets,
+    salt,
+    key = this.deriveKey(salt),
+  }: Snapshot): Promise<void> {
     let previousMode: number | undefined;
-    try {
-      previousMode = (await fsPromises.stat(this.filePath)).mode & 0o777;
-    } catch (error) {
-      if (!hasCode(error, 'ENOENT')) throw error;
+    if (process.platform !== 'win32') {
+      try {
+        const previous = await fsPromises.lstat(this.filePath);
+        if (previous.isFile()) previousMode = previous.mode & 0o777;
+      } catch (error) {
+        if (!hasCode(error, 'ENOENT')) throw error;
+      }
     }
-    const store = this.encrypt(JSON.stringify(secrets), salt);
+    const store = this.encrypt(JSON.stringify(secrets), salt, key);
     const tmpPath = `${this.filePath}.${crypto.randomUUID()}.tmp`;
     const tmp = await fsPromises.open(tmpPath, 'wx', 0o600);
     try {
       try {
         await tmp.writeFile(JSON.stringify(store, null, 2), 'utf-8');
         if (previousMode !== undefined) await tmp.chmod(previousMode);
+        await tmp.sync();
       } finally {
         await tmp.close();
       }

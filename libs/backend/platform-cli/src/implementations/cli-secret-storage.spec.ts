@@ -199,6 +199,54 @@ describe('CliSecretStorage — CLI-specific behaviour', () => {
     }
   }, 15_000);
 
+  it('retries an extended SQLITE_BUSY result while opening the lock', async () => {
+    const getBuiltinModule = process.getBuiltinModule;
+    const { DatabaseSync } = getBuiltinModule('node:sqlite');
+    const open = jest.fn(
+      (file: string, options: { timeout: number }) =>
+        new DatabaseSync(file, options),
+    );
+    open.mockImplementationOnce(() => {
+      throw Object.assign(new Error('database is busy during recovery'), {
+        errcode: 261,
+      });
+    });
+    jest
+      .spyOn(process, 'getBuiltinModule')
+      .mockImplementation((id) =>
+        id === 'node:sqlite' ? { DatabaseSync: open } : getBuiltinModule(id),
+      );
+
+    const writer = new CliSecretStorage(storage);
+    await writer.store('retried', 'value');
+
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(await new CliSecretStorage(storage).get('retried')).toBe('value');
+  });
+
+  it('keeps reads available without SQLite and rejects writes before loading an incompatible addon', async () => {
+    const writer = new CliSecretStorage(storage);
+    await writer.store('existing', 'value');
+    const getBuiltinModule = process.getBuiltinModule;
+    jest
+      .spyOn(process, 'getBuiltinModule')
+      .mockImplementation((id) =>
+        id === 'node:sqlite' ? undefined : getBuiltinModule(id),
+      );
+    const napi = process.versions.napi;
+    Object.defineProperty(process.versions, 'napi', { value: '9' });
+    try {
+      const reopened = new CliSecretStorage(storage);
+      await expect(reopened.get('existing')).resolves.toBe('value');
+      await expect(reopened.store('blocked', 'value')).rejects.toThrow(
+        'Node-API 10',
+      );
+      await expect(reopened.get('blocked')).resolves.toBeUndefined();
+    } finally {
+      Object.defineProperty(process.versions, 'napi', { value: napi });
+    }
+  });
+
   it('deletes a key created after the deleting store was opened', async () => {
     const deleter = new CliSecretStorage(storage);
     const writer = new CliSecretStorage(storage);
@@ -252,6 +300,28 @@ describe('CliSecretStorage — CLI-specific behaviour', () => {
       await fs.chmod(file, 0o640);
       await writer.store('second', 'value');
       expect((await fs.stat(file)).mode & 0o777).toBe(0o640);
+    },
+  );
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'replaces a symlink with a private file without modifying its target',
+    async () => {
+      const writer = new CliSecretStorage(storage);
+      const file = path.join(storage, 'secrets.enc');
+      const target = path.join(storage, 'prior.enc');
+      await writer.store('first', 'value');
+      await fs.rename(file, target);
+      await fs.chmod(target, 0o644);
+      const original = await fs.readFile(target);
+      await fs.symlink(target, file);
+
+      await writer.store('second', 'value');
+
+      const replacement = await fs.lstat(file);
+      expect(replacement.isFile()).toBe(true);
+      expect(replacement.mode & 0o077).toBe(0);
+      expect(await fs.readFile(target)).toEqual(original);
+      expect(await new CliSecretStorage(storage).get('first')).toBe('value');
     },
   );
 });
