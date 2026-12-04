@@ -603,6 +603,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const noteModelUpdate = (
     target: Generation,
     updated: readonly Record<string, unknown>[],
+    source: 'notification' | 'config-reply',
   ): void => {
     const write = target.modelWrite;
     if (!write) return;
@@ -613,7 +614,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       return;
     }
-    if (target.modelUpdatesAmbiguous) return;
+    // A reply to another config write cannot establish the model write's receipt.
+    if (source === 'config-reply' || target.modelUpdatesAmbiguous) return;
     if (write.acceptUpdatesUntil !== undefined && Date.now() > write.acceptUpdatesUntil) return;
     write.model = modelFromConfig(updated, write.configId);
   };
@@ -754,7 +756,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         if (updated) {
           advertisedConfig = updated;
           noteConfigMode(target, updated);
-          if (isLive(target)) noteModelUpdate(target, updated);
+          if (isLive(target)) noteModelUpdate(target, updated, 'notification');
         }
       }
       if (notification.update.sessionUpdate === 'current_mode_update') {
@@ -1224,6 +1226,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       if (updated) {
         advertisedConfig = updated;
         noteConfigMode(target, updated);
+        if (!writesModel && isLive(target)) noteModelUpdate(target, updated, 'config-reply');
       }
       if (write && target.modelWrite === write) {
         const confirmed = updated ? modelFromConfig(updated, configId) : null;

@@ -492,9 +492,16 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
         turnText = [];
         turnTools.clear();
         approvedNames.clear();
-        if (!prompting) request.onProviderSubmit?.({ provider: providerId, model: attribution.model });
-        prompting = true;
-        const exit = await whileActive(signal, () => session.prompt(prompt));
+        const exit = await whileActive(signal, () => {
+          if (requestedModel && session.confirmedModel() !== attribution.model) {
+            owner.recordTerminal({ cause: 'model-unavailable', code: 'model-unconfirmed' });
+            throw owner.classify();
+          }
+          if (!prompting) request.onProviderSubmit?.({ provider: providerId, model: attribution.model });
+          signal.throwIfAborted();
+          prompting = true;
+          return session.prompt(prompt);
+        });
         if (exit !== 0) throw owner.classify();
         const text = turnText.join('');
         if (bearerIn(text)) {

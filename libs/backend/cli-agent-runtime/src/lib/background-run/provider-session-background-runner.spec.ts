@@ -285,6 +285,26 @@ describe('ProviderSessionBackgroundRunner', () => {
     },
   );
 
+  it('rejects a correction when the agent switched models during the initial prompt', async () => {
+    const h = harness({ request: { maxCorrections: 1, maxTurns: 2, outputSchema: {} } });
+    h.agent.handle('session/prompt', async () => {
+      if (h.calls('session/prompt').length === 1) {
+        await h.agent.sessionUpdate(SESSION, {
+          sessionUpdate: 'config_option_update', configOptions: [modelOption(OLD_MODEL)],
+        });
+        await sendText(h.agent, 'invalid JSON');
+      } else {
+        await sendText(h.agent, '{"corrected":true}');
+      }
+      return { result: { stopReason: 'end_turn' } };
+    });
+
+    await expect(h.run()).rejects.toMatchObject({
+      cause: 'model-unavailable', code: 'model-unconfirmed', stage: 'turn',
+    });
+    expect(h.calls('session/prompt')).toHaveLength(1);
+  });
+
   it('does not accept a model echo in an ACK or the pre-write active model', async () => {
     const h = harness({ vendor: { configOptions: [modelOption(MODEL)] } });
     h.agent.handle('session/set_config_option', () => ({ result: { value: MODEL } }));

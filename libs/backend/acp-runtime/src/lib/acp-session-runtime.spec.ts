@@ -568,6 +568,66 @@ describe('background session controls', () => {
     },
   );
 
+  it.each([
+    ['background', true, 'second-model', null],
+    ['ordinary', false, 'second-model', 'configured-high'],
+    ['background without a reported model', true, null, 'configured-high'],
+  ] as const)(
+    'tracks the model reported in a mode reply for a %s session',
+    async (_consumer, requireAdvertisedModel, reportedModel, confirmedModel) => {
+      const h = start({ configOptions: [modelOption('initial-model'), modeOption('plan')] }, (agent) => {
+        agent.handle('session/set_config_option', ({ configId }) => ({
+          result: {
+            configOptions: configId === 'model'
+              ? [modelOption('configured-high'), modeOption('plan')]
+              : [modeOption('auto'), ...(reportedModel === null ? [] : [modelOption(reportedModel)])],
+          },
+        }));
+      }, undefined, {}, undefined, { requireAdvertisedModel });
+      try {
+        await h.session.start();
+        await expect(h.session.setModel('configured-high')).resolves.toBe(true);
+        expect(h.session.confirmedModel()).toBe('configured-high');
+
+        await expect(h.session.setMode('auto')).resolves.toBe(true);
+        expect(h.session.currentModeId).toBe('auto');
+        expect(h.session.confirmedModel()).toBe(confirmedModel);
+      } finally {
+        h.abort.abort();
+        await h.session.stopped;
+      }
+    },
+  );
+
+  it('does not use a mode reply to confirm a pending model write', async () => {
+    let acknowledgeModel!: () => void;
+    const modelAck = new Promise<void>((resolve) => { acknowledgeModel = resolve; });
+    const h = start({ configOptions: [modelOption('initial-model'), modeOption('plan')] }, (agent) => {
+      agent.handle('session/set_config_option', async ({ configId }) => {
+        if (configId === 'model') {
+          await modelAck;
+          return { result: {} };
+        }
+        return { result: { configOptions: [modelOption('initial-model'), modeOption('auto')] } };
+      });
+    }, undefined, {}, undefined, { requireAdvertisedModel: true });
+    try {
+      await h.session.start();
+      const write = h.session.setModel('configured-high');
+      await expect(h.session.setMode('auto')).resolves.toBe(true);
+      acknowledgeModel();
+      await expect(write).resolves.toBe(true);
+      expect(h.session.confirmedModel()).toBeNull();
+
+      await notifyConfig(h.agent, [modelOption('configured-high'), modeOption('auto')]);
+      expect(h.session.confirmedModel()).toBe('configured-high');
+    } finally {
+      acknowledgeModel();
+      h.abort.abort();
+      await h.session.stopped;
+    }
+  });
+
   it('confirms an echo-only ACK only when a later config update reports the model', async () => {
     const h = start({ configOptions: [modelOption('initial-model')] }, (agent) => {
       agent.handle('session/set_config_option', (params) => ({ result: { value: params['value'] } }));
