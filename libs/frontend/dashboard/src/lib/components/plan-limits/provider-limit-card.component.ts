@@ -11,7 +11,6 @@ import {
   PtahBadgeDirective,
   PtahButtonDirective,
   PtahDescriptionListComponent,
-  PtahMeterComponent,
   PtahRingComponent,
   PtahSurfaceDirective,
 } from '@ptah-extension/ui';
@@ -31,7 +30,6 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
     PtahBadgeDirective,
     PtahButtonDirective,
     PtahDescriptionListComponent,
-    PtahMeterComponent,
     PtahRingComponent,
     PtahSurfaceDirective,
   ],
@@ -133,15 +131,21 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
                 <span class="tabular-nums text-base-content-muted">{{ row.valueText }}</span>
               </div>
               @if (row.percent !== null) {
-                <ptah-meter
-                  size="xs"
-                  [value]="row.percent"
-                  [max]="100"
-                  [label]="row.label"
-                  [tone]="row.tone"
-                  [hideLabel]="true"
-                  [showValue]="false"
-                />
+                <div
+                  class="h-2 overflow-hidden rounded-full bg-base-content/20"
+                  role="progressbar"
+                  [attr.aria-label]="row.label"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  [attr.aria-valuenow]="row.percent"
+                  [attr.aria-valuetext]="row.valueText"
+                >
+                  <div
+                    class="h-full rounded-full"
+                    [class]="barFill[row.tone] ?? 'bg-base-content/60'"
+                    [style.width.%]="row.percent"
+                  ></div>
+                </div>
               }
             </div>
           }
@@ -210,6 +214,11 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
   `,
 })
 export class ProviderLimitCardComponent {
+  protected readonly barFill: Partial<Record<ProviderLimitCardVm['miniRows'][number]['tone'], string>> = {
+    accent: 'bg-success',
+    warn: 'bg-warning',
+    err: 'bg-error',
+  };
   readonly card = input.required<ProviderLimitCardVm>();
   /** Emits the provider id; the parent opens chat for that provider. */
   readonly openChat = output<string>();

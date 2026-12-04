@@ -56,10 +56,32 @@ describe('ProviderLimitCardComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('ptah-ring')).not.toBeNull();
     expect(el.querySelectorAll('[data-testid="provider-limit-mini-row"]').length).toBe(2);
-    expect(el.querySelectorAll('ptah-meter').length).toBe(1);
+    expect(el.querySelectorAll('[role="progressbar"]').length).toBe(1);
     expect(el.textContent).toContain('+1 more in Details');
     expect(q(fixture, 'provider-limit-source')?.textContent).toContain('observed 1m ago');
     expect(q(fixture, 'provider-limit-selected')).toBeNull();
+  });
+
+  it.each([
+    ['accent', 20, 'bg-success'],
+    ['warn', 85, 'bg-warning'],
+    ['err', 100, 'bg-error'],
+    ['neutral', 40, 'bg-base-content/60'],
+  ] as const)('renders the %s bar with a rounded track and accessible value', (tone, percent, fill) => {
+    const fixture = render(card({
+      miniRows: [{ key: 'weekly', label: 'Weekly', percent, valueText: `${percent}%`, tone }],
+    }));
+    const bar = (fixture.nativeElement as HTMLElement).querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute('aria-label')).toBe('Weekly');
+    expect(bar?.getAttribute('aria-valuenow')).toBe(String(percent));
+    expect(bar?.getAttribute('aria-valuetext')).toBe(`${percent}%`);
+    expect([...bar?.classList ?? []]).toEqual(expect.arrayContaining([
+      'h-2', 'rounded-full', 'bg-base-content/20',
+    ]));
+    const indicator = bar?.querySelector('div');
+    expect(indicator?.classList.contains('rounded-full')).toBe(true);
+    expect(indicator?.classList.contains(fill)).toBe(true);
+    expect(indicator?.style.width).toBe(`${percent}%`);
   });
 
   it('shows the short title with the full label as its tooltip, and the account line', () => {

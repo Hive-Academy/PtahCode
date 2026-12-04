@@ -110,6 +110,32 @@ describe('PlanLimitsPanelComponent', () => {
     expect(textOf(el)).not.toContain('2 near limit');
   });
 
+  it('keeps reported Grok quota windows visible alongside a session-less Grok owner', () => {
+    const el = render(snapshotOf(
+      owner('grok', 'Grok CLI', {
+        status: 'no-usage-source',
+        unavailableReason: 'no-open-session',
+        windowSetEstablished: false,
+      }),
+      owner('grok', 'Grok account', {
+        source: 'provider-api',
+        readAt: NOW,
+        windows: [
+          windowFixture({ key: 'other:first' }),
+          windowFixture({ key: 'other:second' }),
+        ],
+      }, 'fedcba9876543210'),
+    ));
+    providerId.set('grok');
+    fixture.detectChanges();
+
+    const [grok] = cards(el);
+    expect(grok.dataset['provider']).toBe('grok');
+    expect(textOf(grok)).toContain('Selected for chat');
+    expect(grok.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(1);
+  });
+
   it('follows the persisted provider selection and loads for it', () => {
     const el = render(
       snapshotOf(
