@@ -30,7 +30,7 @@ The HTTP gateway now records a ready catalog only after a successful `tools/list
 
 ## Limits
 
-This worktree is not the running Ptah Dev build. Unit and scoped project checks prove the local code path, but a live first-turn retest requires running this revision in Ptah Dev. No live review, PR, push, or merge has been published.
+The Electron development build and renderer copy succeeded in this worktree, but the active Ptah Dev process still runs the earlier build. Unit and scoped project checks prove the local code path; a live first-turn retest requires restarting Ptah Dev on this revision. No live review, PR, push, or merge has been published.
 
 ## Independent logic review disposition
 
