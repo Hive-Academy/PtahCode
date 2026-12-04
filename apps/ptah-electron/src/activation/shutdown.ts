@@ -15,6 +15,7 @@ import {
 import type { BootRefs } from './boot-coordinator';
 import { disposeBootProgress } from './boot-progress-publisher';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { SDK_TOKENS, type IBackgroundNativeRunnerRegistry } from '@ptah-extension/agent-sdk';
 import { ElectronDIContainer } from '../di/container';
 
 /**
@@ -112,6 +113,9 @@ export const AGENT_REAP_BUDGET_MS = 2000;
 
 /** Bound native session close before SQLite and the final metadata flush. */
 export const CODEX_DISPOSE_BUDGET_MS = 2000;
+const BACKGROUND_RUN_DISPOSE_BUDGET_MS = 2000;
+/** Leave room for the registry's bounded process exit confirmation after escalation. */
+const BACKGROUND_RUN_EMERGENCY_BUDGET_MS = 4000;
 /**
  * Maximum wait for the provider-session agents to close during quit. The
  * pool bounds each close at 5 s, closes them in parallel and aborts opens in
@@ -325,6 +329,9 @@ function disposeBeforePersistence(deps: DisposalDeps): {
 } {
   const { refs } = deps;
 
+  // Attribute every live query before teardown can interrupt or reap any of them.
+  nonFatal('SDK host shutdown attribution', () => refs.sdkAdapter?.recordHostShutdown());
+
   nonFatal('ProviderProxyPool disposeAll', () => {
     void refs.providerProxyPool?.disposeAll();
   });
@@ -484,6 +491,17 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
       'SDK adapter dispose',
       () => refs.sdkAdapter?.dispose() ?? Promise.resolve(),
       deps.chatSessionDisposeBudgetMs ?? CHAT_SESSION_DISPOSE_BUDGET_MS,
+      'continuing shutdown.',
+    );
+  }
+
+  const backgroundRegistryToken = SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY;
+  if (ElectronDIContainer.isRegistered(backgroundRegistryToken)) {
+    await withBudget(
+      'Background model runs shutdown',
+      () => ElectronDIContainer.resolve<IBackgroundNativeRunnerRegistry>(backgroundRegistryToken)
+        .shutdownAll(BACKGROUND_RUN_DISPOSE_BUDGET_MS),
+      BACKGROUND_RUN_DISPOSE_BUDGET_MS + BACKGROUND_RUN_EMERGENCY_BUDGET_MS,
       'continuing shutdown.',
     );
   }
@@ -709,6 +727,7 @@ async function withBudget(
 export function requiresDeferredDisposal(refs: BootRefs): boolean {
   return (
     ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE) ||
+    ElectronDIContainer.isRegistered(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY) ||
     hasElectronCodexBindings() ||
     hasElectronProviderSessionBindings() ||
     refs.laneOutcomesDisposer !== null ||

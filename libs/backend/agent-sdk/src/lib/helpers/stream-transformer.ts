@@ -60,6 +60,7 @@ import {
   isAssistantMessage,
 } from '../types/sdk-types/claude-sdk.types';
 import type { IModelResolver } from '../auth-env.port';
+import { isSubagentMessage } from './session-lifecycle/root-quiet';
 import type { IPricingProvider } from '../pricing.port';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
 import { attributeProviderToolResults } from '../message-transform/user-message.transformer';
@@ -687,7 +688,8 @@ export class StreamTransformer {
             }
             if (sdkMessage === RETIREMENT_TICK) continue;
             // A result emitted during provider teardown cannot settle a turn.
-            if (isResultMessage(sdkMessage) && activityWatchdog?.failure) continue;
+            if (isResultMessage(sdkMessage) &&
+                (activityWatchdog?.failure || isSubagentMessage(sdkMessage))) continue;
             let resultConsumedClientMessageId: string | null = null;
             let skippedLateResult = false;
             let turnEndPending = false;

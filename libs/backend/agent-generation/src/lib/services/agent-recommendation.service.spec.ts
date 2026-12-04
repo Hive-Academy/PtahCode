@@ -32,12 +32,13 @@ const MINIMAL_ANALYSIS = {
 } as unknown as DeepProjectAnalysis;
 
 describe('AgentRecommendationService', () => {
-  it('offers no built-in agent recommendations after template retirement', () => {
+  it('offers no built-in agent recommendations even when analysis describes a project', () => {
     const service = createService();
-    const recommendations = service.calculateRecommendations(MINIMAL_ANALYSIS);
-    const recommendedIds = recommendations.map((r) => r.agentId).sort();
-    expect(recommendedIds).toEqual([]);
-
+    expect(service.calculateRecommendations({
+      ...MINIMAL_ANALYSIS,
+      projectTypeDescription: 'TypeScript monorepo with multiple libraries',
+      architecturePatterns: [{ name: 'Layered', confidence: 90, evidence: [] }],
+    })).toEqual([]);
   });
 
   it('excludes retired verification roles from the catalog', () => {

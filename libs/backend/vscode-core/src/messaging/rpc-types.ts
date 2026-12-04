@@ -55,6 +55,8 @@ export interface RpcResponse<T = unknown> {
    * ```
    */
   errorCode?: RpcUserErrorCode;
+  cause?: BackgroundAdmissionCause;
+  blockingCell?: BackgroundRoleCell;
   /** Correlation ID matching the original request */
   correlationId: string;
 }
@@ -73,7 +75,7 @@ export type RpcMethodHandler<TParams = unknown, TResult = unknown> = (
  */
 export type BaseRpcMethodHandler = (params: unknown) => Promise<unknown>;
 export type { RpcUserErrorCode } from '@ptah-extension/shared';
-import type { RpcUserErrorCode } from '@ptah-extension/shared';
+import type { BackgroundAdmissionCause, BackgroundRoleCell, RpcUserErrorCode } from '@ptah-extension/shared';
 
 /**
  * RpcUserError — a typed, user-recoverable RPC error.

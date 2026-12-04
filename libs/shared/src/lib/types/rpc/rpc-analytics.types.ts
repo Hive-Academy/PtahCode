@@ -52,6 +52,7 @@ export const UsageRepositoryTotalsSchema = z.object({
   cacheReadTokens: count.nullable(), cacheWriteTokens: count.nullable(),
   knownCostMicroUsd: count.nullable(),
   hasUnknownTokens: z.boolean(),
+  valuationPartialReason: z.string().max(500).optional(),
 }).strict();
 export type UsageRepositoryTotals = z.infer<typeof UsageRepositoryTotalsSchema>;
 

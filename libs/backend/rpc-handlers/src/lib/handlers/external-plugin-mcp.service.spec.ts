@@ -40,10 +40,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
+  McpIntentPersistError,
   McpIntentStore,
   type IHarnessCliDetector,
 } from '@ptah-extension/harness-sync';
 import { McpInstallService } from '@ptah-extension/cli-agent-runtime';
+import { MCP_DIRECTORY_CALL_FAILURE_COPY } from '@ptah-extension/shared';
 import type {
   CapabilityScope,
   ExternalPluginMcpServer,
@@ -444,15 +446,15 @@ describe('ExternalPluginMcpService.install', () => {
     ]);
   });
 
-  it('does not report a workspace install as recorded when the intent was not saved', async () => {
+  it('does not report a workspace install as recorded when the intent store was unreadable', async () => {
     const installer = createFakeInstaller();
     installer.failures.set('binlog', [
       {
         target: 'claude',
         configPath: '',
         success: false,
-        code: 'intent-not-saved',
-        error: 'The MCP install request could not be saved.',
+        code: 'intent-unreadable',
+        error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
       },
     ]);
     const { service } = makeService(installer);
@@ -465,7 +467,11 @@ describe('ExternalPluginMcpService.install', () => {
     );
 
     expect(outcome.serverKeys).toEqual([]);
-    expect(outcome.warnings).toHaveLength(1);
+    expect(outcome.warnings).toEqual([
+      expect.stringContaining(
+        MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
+      ),
+    ]);
   });
 
   it('reports a throwing install with fixed copy and logs the raw cause', async () => {
@@ -650,6 +656,31 @@ describe('ExternalPluginMcpService.uninstall', () => {
     expect(outcome.warnings).toEqual([
       'MCP server "binlog" could not be removed. See the Ptah log for details.',
     ]);
+  });
+
+  it('offers recovery when it cannot read the scope to remove', async () => {
+    const installer = createFakeInstaller();
+    const sentinel = 'synthetic-intent-store-detail';
+    installer.intentScopeOf = () => {
+      throw new McpIntentPersistError('read-failed', '/synthetic/intent.json', {
+        cause: new Error(sentinel),
+      });
+    };
+    const { service, logger } = makeService(installer);
+
+    const outcome = await service.uninstall(
+      PLUGIN_ID,
+      [declaredServer()],
+      WORKSPACE_ROOT,
+    );
+
+    expect(installer.uninstalls).toEqual([]);
+    expect(outcome.serverKeys).toEqual([]);
+    expect(outcome.warnings).toEqual([
+      `MCP server "binlog" could not be removed. ${MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']}`,
+    ]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(sentinel);
   });
 
   it('does not report a forget with no workspace as done when the intent was not saved', async () => {

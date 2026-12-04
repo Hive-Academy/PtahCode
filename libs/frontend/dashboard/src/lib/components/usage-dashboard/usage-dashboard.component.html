@@ -182,11 +182,8 @@
                     <span class="text-xl font-semibold tabular-nums">{{ repository.knownCostLabel }}</span>
                     <span ptahBadge tone="neutral" title="Partial cost (known priced rows only)" data-testid="usage-repository-partial">partial<span class="sr-only"> cost (known priced rows only)</span></span>
                   </p>
-                  @if (repository.knownCostShare !== null && vm.totalCostUsd !== null) {
-                    <div class="h-1.5 w-full overflow-hidden rounded-full bg-base-content/10" aria-hidden="true">
-                      <div class="h-full rounded-full bg-primary" [style.width.%]="repository.knownCostShare * 100"></div>
-                    </div>
-                    <p class="text-xs text-base-content-muted" data-testid="usage-repository-share">{{ formatShare(repository.knownCostShare) }} of {{ formatTableUsd(vm.totalCostUsd) }} known cost</p>
+                  @if (repository.valuationPartialReason; as reason) {
+                    <p class="text-xs text-base-content-muted" data-testid="usage-repository-valuation-reason">{{ reason }}</p>
                   }
                 </div>
               </div>

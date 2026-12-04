@@ -1157,7 +1157,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
                 session,
                 input,
                 clientMessageId,
-                admission,
+                { ...admission, queuedFollowUp: true },
               ),
             this.ports.logger,
           );
@@ -1284,6 +1284,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
           const receipt = await session.context.steer(
             {
               text: snapshot.content,
+              clientUserMessageId: snapshot.clientMessageId,
               attachments: [
                 ...(snapshot.files ?? []).map((path) => ({
                   type: 'file' as const,

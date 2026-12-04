@@ -213,37 +213,37 @@ function suffixedAlias(baseAlias: string, suffix: string): string {
 }
 
 /**
- * Unique alias per server key. The smallest key in a base-alias group tries
- * the bare alias first. All keys can try hash suffixes if their name is
- * reserved or contested.
+ * Unique alias per server key. A base alias shared by distinct keys is
+ * reserved across the assignment, and its claimants start with hash suffixes.
  */
 export function assignGatewayAliases(
   candidates: readonly GatewayAliasCandidate[],
 ): ReadonlyMap<string, string> {
-  const keysByAlias = new Map<string, string[]>();
+  const keysByAlias = new Map<string, Set<string>>();
   for (const { key, baseAlias } of candidates) {
     const alias = sanitizeGatewayAlias(baseAlias);
-    const keys = keysByAlias.get(alias) ?? [];
-    if (!keys.includes(key)) keys.push(key);
+    const keys = keysByAlias.get(alias) ?? new Set<string>();
+    keys.add(key);
     keysByAlias.set(alias, keys);
   }
+  const reservedAliases = new Set([RESERVED_GATEWAY_ALIAS]);
   const ladders = new Map<string, string[]>();
   for (const [alias, keys] of keysByAlias) {
-    const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    sorted.forEach((key, index) => {
+    if (keys.size > 1) reservedAliases.add(alias);
+    for (const key of [...keys].sort()) {
       const hash = sha256Hex(key);
       const ladder = [4, 8, 16, 24].map((length) =>
         suffixedAlias(alias, hash.slice(0, length)),
       );
-      if (index === 0) ladder.unshift(alias);
+      if (keys.size === 1) ladder.unshift(alias);
       ladders.set(key, ladder);
-    });
+    }
   }
   // Alias candidates stay finite: a literal base alias is at most 20 chars, and the last rung has 24 hex chars.
   return assignUniqueNames(
     ladders.keys(),
     (key, position) => ladders.get(key)?.[position],
-    new Set([RESERVED_GATEWAY_ALIAS]),
+    reservedAliases,
   );
 }
 

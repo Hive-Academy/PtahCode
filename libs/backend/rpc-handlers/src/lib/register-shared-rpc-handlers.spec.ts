@@ -31,6 +31,14 @@ jest.mock('./handlers', () => ({
 import { ConnectionCheckRecorder } from './utils/connection-check-recorder';
 import { ProviderAccountRpcHandlers } from './handlers/provider-account-rpc.handlers';
 import { TOKENS } from '@ptah-extension/vscode-core';
+import {
+  BackgroundEligibilityFactsBinding,
+  BackgroundEligibilityService,
+  SDK_TOKENS,
+  registerSdkServices,
+  type IBackgroundNativeRunnerRegistry,
+} from '@ptah-extension/agent-sdk';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
 import { RecentWorkspacesService } from './services/recent-workspaces.service';
@@ -38,6 +46,44 @@ import { InstallScopeMigrationService } from './install-scope/install-scope-migr
 import { InstallScopeNoticeRpcHandlers } from './install-scope/install-scope-notice-rpc.handlers';
 
 describe('registerSharedRpcHandlers', () => {
+  it('supplies the SDK eligibility service with the host facts binding even when resolved first', async () => {
+    const container = rootContainer.createChildContainer();
+    const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    container.registerInstance(TOKENS.LOGGER, logger);
+    container.registerInstance(TOKENS.CONFIG_MANAGER, { watch: () => ({ dispose: jest.fn() }) });
+    container.registerInstance(PLATFORM_TOKENS.SECRET_STORAGE, { onDidChange: () => ({ dispose: jest.fn() }) });
+    registerSdkServices(container, container.resolve(TOKENS.LOGGER));
+    const eligibility = container.resolve(BackgroundEligibilityService);
+    container.registerInstance(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER, {
+      resolveInheritedTarget: async () => null,
+    });
+    container.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, {});
+    container.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, { getCredential: async () => undefined });
+    container.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY).register({
+      kind: 'codex-app-server',
+      availability: () => 'available',
+      run: jest.fn(),
+      shutdown: jest.fn(),
+    });
+    await expect(eligibility.decideRole('setup', 'claude-cli')).resolves.toMatchObject({
+      dispatchable: true, saveable: true, disclosures: expect.arrayContaining(['checked-on-open']),
+    });
+    await expect(eligibility.decideRole('setup', 'openai-codex')).resolves.toMatchObject({
+      dispatchable: false, saveable: false, cause: 'disconnected',
+    });
+
+    registerSharedRpcHandlers(container);
+    const binding = container.resolve(BackgroundEligibilityFactsBinding);
+    expect(container.resolve(BackgroundEligibilityFactsBinding)).toBe(binding);
+    const checks = container.resolve(ConnectionCheckRecorder);
+    checks.complete(checks.begin('claude-cli'), {
+      status: 'verified', reason: null, checkedAt: new Date().toISOString(), latencyMs: null,
+    });
+    const verified = await eligibility.decideRole('setup', 'claude-cli');
+    expect(verified).toMatchObject({ dispatchable: true, saveable: true });
+    expect(verified.disclosures).not.toContain('checked-on-open');
+  });
+
   it('registers ConnectionCheckRecorder as a container singleton', () => {
     const container = rootContainer.createChildContainer();
     registerSharedRpcHandlers(container);

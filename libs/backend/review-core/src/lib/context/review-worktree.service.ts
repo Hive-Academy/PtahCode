@@ -25,6 +25,7 @@ import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
 const AttemptIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const GitTimeoutMs = 60_000;
 const WorktreeTimeoutMs = 180_000;
+const HeadProbeTimeoutMs = 10_000;
 export class ReviewGitTimeoutError extends Error {
   readonly code = 'git-timeout';
   constructor() { super('Git operation timed out'); }
@@ -66,16 +67,13 @@ export class ReviewWorktreeService {
     const root = resolve(attemptsRoot, id);
     const paths = { root, src: resolve(root, 'src'), out: resolve(root, 'out'), meta: resolve(root, 'meta') };
     if (!insideRoot(attemptsRoot, root) || !insideRoot(root, paths.src)) throw new Error('Attempt path escapes root');
+    // In a partial clone, probing a missing commit can lazily fetch the entire history.
+    // Fetch the PR head first and treat a hanging probe as a missing head.
+    const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
+    if (fetched.timedOut) throw new ReviewGitTimeoutError();
     const headRef = `${headSha}^{commit}`;
-    let present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
-    if (present.timedOut) throw new ReviewGitTimeoutError();
-    if (present.exitCode !== 0 || present.unavailable) {
-      const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
-      if (fetched.timedOut) throw new ReviewGitTimeoutError();
-      present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
-      if (present.timedOut) throw new ReviewGitTimeoutError();
-      if (present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
-    }
+    const present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, HeadProbeTimeoutMs, signal);
+    if (present.timedOut || present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
     return withWorktreeMutationLease(repoRoot, async () => {
       if (await this.files.exists(root)) {
         if (await this.files.exists(paths.src)) {

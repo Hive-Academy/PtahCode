@@ -53,12 +53,11 @@ import {
   type SettingScopeDisplay,
 } from './setting-scope-row.component';
 import {
+  backgroundSaveRejectionMessage,
   buildConsumerRows,
   consumerPatch,
   formatProviderDisplayName,
-  inheritedConsumerProvider,
   providerReadiness,
-  setupInheritedProvider,
   setupModelIssue,
   type ProviderConsumerId,
   type BackgroundConsumerRow,
@@ -113,7 +112,12 @@ const TIMEOUT_DEFAULT_SEC = 120;
         >
           Small jobs that run outside the chat. A fast model keeps them cheap.
         </p>
-        <span ptahBadge size="xs">{{ rows().length + 1 }} roles</span>
+        @if (state.backgroundEligibility().status === 'error') {
+          <p role="status" class="text-xs text-base-content-muted">Could not check availability.</p>
+          <button type="button" ptahButton variant="link" size="sm" (click)="state.refreshBackgroundEligibility()">
+            Retry checking availability
+          </button>
+        }
       </header>
       <div
         class="consumer-grid grid min-w-0 gap-[var(--ptah-gap-field)]"
@@ -219,7 +223,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                       [providerId]="
                         row.id === 'setup'
                           ? setupDisplayProvider()
-                           : row.fallbackProvider?.id || row.provider || inheritedProvider()?.id || ''
+                           : row.fallbackProvider?.id || row.provider || row.inheritedId
                       "
                       fallback="Bot"
                       size="sm"
@@ -270,13 +274,15 @@ const TIMEOUT_DEFAULT_SEC = 120;
                         [label]="row.name"
                         [provider]="currentDraft().provider"
                         [model]="currentDraft().model"
-                        [inheritedProvider]="row.id === 'setup' ? setupInheritedProvider() : inheritedProvider()"
+                        [inheritedProvider]="row.inheritedProvider"
                         [savedProviderFallback]="fallback?.id ?? ''"
                         [defaultTier]="row.defaultTier"
                         [richSelect]="true"
                         [requiresToolUse]="row.requiresToolUse"
-                        [connectedProviders]="extraProviders()"
+                        [connectedProviders]="rowOptions().get(row.id) ?? []"
                         [excludedProviders]="row.unsupportedProviders"
+                        [excludedProviderReasons]="row.excludedProviderReasons"
+                        [providerNotices]="row.providerNotices"
                         [disabled]="
                           row.id === 'setup'
                             ? setupActionsDisabled()
@@ -285,7 +291,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                         (selectionChange)="onDraftChange(row.id, $event)"
                         [attr.data-testid]="'picker-' + row.id"
                       />
-                      @if (state.connections().status === 'ready' && !extraProviders().length) {
+                      @if (state.connections().status === 'ready' && !rowOptions().get(row.id)?.length) {
                         <p role="status">No providers connected.</p>
                         <button type="button" ptahButton variant="link" size="sm" (click)="connectProvider()">
                           Connect a provider
@@ -297,7 +303,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                       @if (!fallback && draftProviderReadiness(); as readiness) {
                         <div
                           class="flex flex-wrap items-center gap-1.5 rounded border border-base-content/10 p-2"
-                          [attr.role]="readiness.blocking ? 'alert' : 'status'"
+                          role="alert"
                           [attr.data-testid]="'readiness-alert-' + row.id"
                         >
                           <lucide-angular
@@ -309,8 +315,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                             class="min-w-0 flex-1 text-base-content"
                             [attr.data-testid]="'readiness-message-' + row.id"
                           >
-                            {{ readiness.message
-                            }}{{ readiness.blocking ? ' Not saved.' : '' }}
+                            {{ readiness.message }}
                           </span>
                           @if (readiness.setupProviderId !== null) {
                             <button
@@ -328,6 +333,11 @@ const TIMEOUT_DEFAULT_SEC = 120;
                             </button>
                           }
                         </div>
+                      }
+                      @if (assignmentError()?.id === row.id && assignmentError()?.message; as message) {
+                        <p role="alert" class="px-[var(--ptah-space-1)] text-xs text-base-content" data-testid="assignment-rejection">
+                          {{ message }}
+                        </p>
                       }
                       @if (row.id === 'setup') {
                         <p class="px-[var(--ptah-space-1)] text-xs text-base-content-muted">
@@ -365,7 +375,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                             [attr.role]="commit.status === 'saving' ? 'status' : 'alert'"
                             data-testid="setup-commit-feedback"
                           >
-                            {{ commit.status === 'saving' ? 'Saving Setup model…' : commit.message }}
+                            {{ commit.status === 'saving' ? 'Saving Setup model…' : setupCommitMessage() }}
                           </p>
                         }
                       } @else {
@@ -377,6 +387,19 @@ const TIMEOUT_DEFAULT_SEC = 120;
                     </div>
                   }
                 </ptah-native-popover>
+                @if (assignmentError()?.id === row.id && activeEditId() !== row.id) {
+                   <p role="alert" class="text-xs text-base-content">{{ assignmentError()?.message }}</p>
+                 }
+                 @if (row.readiness && (row.id !== 'setup' || !setupIssue() || !eligibility())) {
+                  <p class="text-xs text-base-content-muted" role="status" [attr.data-testid]="'saved-readiness-' + row.id">
+                    {{ row.readiness.message }}
+                  </p>
+                }
+                @if (!row.readiness) {
+                  @for (notice of row.effectiveNotices; track notice) {
+                    <p class="text-xs text-base-content-muted">{{ notice }}</p>
+                  }
+                }
                 @if (row.id === 'setup') {
                   @if (setupIssue(); as issue) {
                     <div class="flex flex-wrap items-center gap-[calc(var(--ptah-space-1)*1.5)] rounded border border-base-content/10 p-[var(--ptah-space-2)] text-xs">
@@ -443,7 +466,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                         [attr.role]="setupCommit.status === 'invalid' || setupCommit.status === 'failed' ? 'alert' : 'status'"
                         data-testid="setup-commit-feedback"
                       >
-                        {{ setupCommit.status === 'saving' ? 'Saving Setup model…' : setupCommit.message }}
+                        {{ setupCommit.status === 'saving' ? 'Saving Setup model…' : setupCommitMessage() }}
                       </span>
                       @if (setupCommit.status === 'saved' && state.setupUndoEntry()) {
                         <button
@@ -727,6 +750,7 @@ export class ProviderConsumerAssignmentsComponent {
     { provider: '', model: '' },
   );
   protected readonly assignmentSaving = signal(false);
+  protected readonly assignmentError = signal<{ id: ProviderConsumerId; message: string } | null>(null);
   protected readonly isEditingTimeout = signal<boolean>(false);
   protected readonly timeoutDraftSec = signal<number>(0);
   private readonly timeoutInputRef =
@@ -838,6 +862,19 @@ export class ProviderConsumerAssignmentsComponent {
   protected readonly isTimeoutSaveDisabled = computed<boolean>(
     () => this.busy() || this.isTimeoutSaveBlocked(),
   );
+  private readonly backgroundProviders = computed(() => {
+    const connections = this.state.connections().data ?? [];
+    const options = new Map(connections.filter(({ configured }) => configured)
+      .map(({ id, name }) => [id, { id, name }]));
+    const facts = this.eligibility()?.facts ?? {};
+    for (const [id, fact] of Object.entries(facts)) {
+      if (fact?.connection === 'connected' && !options.has(id)) {
+        options.set(id, { id, name: formatProviderDisplayName(id) });
+      }
+    }
+    return [...options.values()];
+  });
+  protected readonly eligibility = computed(() => this.state.backgroundEligibility().data);
   protected readonly rows = computed<readonly BackgroundConsumerRow[]>(() =>
     buildConsumerRows(
       {
@@ -847,33 +884,39 @@ export class ProviderConsumerAssignmentsComponent {
       },
       this.effectiveRoute(),
       (key) => this.state.scopeEntry(key),
+      this.state.backgroundEligibility(),
+      this.backgroundProviders().map(({ id }) => id),
     ),
   );
+  protected readonly rowOptions = computed(() => new Map(this.rows().map((row) => {
+    const options = this.backgroundProviders().filter((provider) => !row.omittedProviders.includes(provider.id));
+    if (row.provider && !options.some((provider) => provider.id === row.provider)) {
+      options.push({ id: row.provider, name: formatProviderDisplayName(row.provider) });
+    }
+    return [row.id, options] as const;
+  })));
   private readonly effectiveRoute = computed(() => {
     const { status, data } = this.state.route();
     return status === 'ready' && data?.ready && data.route !== 'unresolved'
       ? data
       : null;
   });
-  protected readonly inheritedProvider = computed(() =>
-    inheritedConsumerProvider(this.effectiveRoute()),
-  );
   protected readonly draftProviderReadiness = computed(() => {
     const row = this.rows().find((r) => r.id === this.activeEditId());
-    if (!this.currentDraft().provider && this.state.route().status === 'loading')
+    if (row?.id !== 'setup' && !this.currentDraft().provider && this.state.route().status === 'loading' && !row?.inheritedId)
       return null;
-    return row && row.id !== 'setup' ? this.readinessFor(row) : null;
+    return row ? this.readinessFor(row) : null;
   });
   private readonly setupState = computed(
     () => this.state.setupModel().data?.state,
   );
   protected readonly setupIssue = computed(() =>
-    setupModelIssue(this.setupState()),
+    setupModelIssue(this.setupState(), this.eligibility()),
   );
-  /** The provider Setup's "Active provider (default)" option loads models for (#1546). */
-  protected readonly setupInheritedProvider = computed(() =>
-    setupInheritedProvider(this.setupState(), this.effectiveRoute()),
-  );
+  protected readonly setupCommitMessage = computed(() => {
+    const commit = this.state.setupCommit();
+    return commit.rejection ? backgroundSaveRejectionMessage(commit.rejection) : commit.message;
+  });
   /**
    * The pair Save commits. A blank provider is sent as-is: it means "follow
    * the active provider" with the chosen model, not a pin of whichever
@@ -898,18 +941,21 @@ export class ProviderConsumerAssignmentsComponent {
   );
   /** A blank provider only needs a model: it follows the active provider instead of pinning one (#1559). */
   protected readonly setupDraftComplete = computed(
-    () => !!this.setupDraftPair().model,
+    () => !!this.setupDraftPair().model && !this.draftProviderReadiness(),
   );
-  private readinessFor(row: BackgroundConsumerRow) {
-    const route = this.state.route().data;
-    const provider = this.currentDraft().provider;
-    const inheritedId = this.inheritedProvider()?.id;
+  private readinessFor(
+    row: BackgroundConsumerRow,
+    provider = this.currentDraft().provider,
+    restoreSavedPin = false,
+  ) {
+    // Undo targets the previous saved pin. The backend still decides if it can be restored.
+    if (restoreSavedPin && provider) return null;
     return providerReadiness(
-      provider || (inheritedId && row.unsupportedProviders.includes(inheritedId) ? inheritedId : ''),
-      route?.providers ?? [],
-      !!inheritedId,
-      row.unsupportedProviders,
-      row.name,
+      row.id,
+      provider,
+      this.eligibility(),
+      !!provider && provider === row.provider,
+      row.inheritedId,
     );
   }
   protected toggleEdit(id: ProviderConsumerId): void {
@@ -924,12 +970,14 @@ export class ProviderConsumerAssignmentsComponent {
     if (this.activeEditId() === 'setup') this.state.clearSetupDraftFeedback();
     this.context = this.state.reviewContext();
     this.editScopeKey = this.workspace.scopeKey();
+    this.assignmentError.set(null);
     this.currentDraft.set({ provider: row.provider, model: row.model });
     this.activeEditId.set(id);
   }
   protected cancelEdit(): void {
     const id = this.activeEditId();
     if (id === 'setup') this.state.clearSetupDraftFeedback();
+    this.assignmentError.set(null);
     this.setupFocusTarget.set(null);
     this.activeEditId.set(null);
     if (!id) return;
@@ -946,6 +994,7 @@ export class ProviderConsumerAssignmentsComponent {
     selection: ProviderModelSelection,
   ): void {
     if (this.activeEditId() !== id) return;
+    this.assignmentError.set(null);
     this.currentDraft.set({
       provider: selection.provider,
       model: selection.model,
@@ -1001,6 +1050,14 @@ export class ProviderConsumerAssignmentsComponent {
   }
   protected async commitSetup(pair: ModelPair | null | 'undo'): Promise<void> {
     if (this.setupActionsDisabled()) return;
+    this.assignmentError.set(null);
+    const target = pair === 'undo' ? this.state.setupUndoEntry()?.targetPair : pair;
+    const row = this.rows().find(({ id }) => id === 'setup');
+    const readiness = target && row ? this.readinessFor(row, target.provider, pair === 'undo') : null;
+    if (readiness) {
+      this.assignmentError.set({ id: 'setup', message: readiness.message });
+      return;
+    }
     const draft = this.currentDraft();
     const accepted =
       pair === 'undo'
@@ -1024,7 +1081,7 @@ export class ProviderConsumerAssignmentsComponent {
         // Each write (and its Undo) starts from the latest refreshed row.
         const row = this.rows().find((r) => r.id === id);
         if (!row) return;
-        if (this.readinessFor(row)?.blocking) {
+        if (this.readinessFor(row)) {
           if (savedAssignment) this.revertDraft(id);
           return;
         }
@@ -1046,7 +1103,7 @@ export class ProviderConsumerAssignmentsComponent {
           scope: SAVE_SCOPE,
           write: () =>
             this.writeAssignment(id, draft.provider, draft.model, context),
-          undo: () => this.writeAssignment(id, row.provider, row.model, context),
+          undo: () => this.writeAssignment(id, row.provider, row.model, context, true),
         });
         if (result === 'saved') savedAssignment = true;
         if (result === 'failed' && this.state.commit().status === 'blocked')
@@ -1081,12 +1138,32 @@ export class ProviderConsumerAssignmentsComponent {
     provider: string,
     model: string,
     context: ProvidersEditContext,
+    undo = false,
   ): Promise<boolean> {
+    const row = this.rows().find((entry) => entry.id === id);
+    if (!row) return false;
+    const readiness = this.readinessFor(row, provider, undo);
+    if (readiness) {
+      this.assignmentError.set({ id, message: readiness.message });
+      return false;
+    }
+    const scopeKey = this.workspace.scopeKey();
     const accepted = await this.state.saveSettings(
       consumerPatch(id, provider, model),
       context,
     );
-    if (accepted && this.state.commit().status === 'saved')
+    const commit = this.state.commit();
+    const field = id === 'memory-curator' ? 'memory.curatorProvider' : 'skills.enhancement.provider';
+    const rejection = commit.rejections?.find(({ fields }) => fields.includes(field));
+    if (rejection) {
+      const draft = this.currentDraft();
+      if (this.workspace.scopeKey() === scopeKey && (undo || (this.activeEditId() === id &&
+          draft.provider === provider && draft.model === model))) {
+        this.assignmentError.set({ id, message: backgroundSaveRejectionMessage(rejection) });
+      }
+      return false;
+    }
+    if (accepted && commit.status === 'saved')
       this.assignmentSaved.emit({ id, provider, model });
     return accepted;
   }

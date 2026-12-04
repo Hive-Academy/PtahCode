@@ -68,12 +68,22 @@ jest.mock('@ptah-extension/settings-core', () => ({
   SETTINGS_TOKENS: { AGENT_MODEL_SETTINGS: Symbol.for('AgentModelSettings') },
 }));
 
+jest.mock('@ptah-extension/agent-sdk', () => ({
+  BackgroundRunError: jest.requireActual<typeof import('@ptah-extension/agent-sdk')>(
+    '../../../../agent-sdk/src/lib/background-run/background-run.errors',
+  ).BackgroundRunError,
+}));
+
 import { existsSync } from 'fs';
+import { runInNewContext } from 'node:vm';
 import * as path from 'path';
 import type { AgentModelSettings } from '@ptah-extension/settings-core';
-import type { AgentModelLayers } from '@ptah-extension/shared';
+import type { AgentModelLayers, GenerationAgentOutcome } from '@ptah-extension/shared';
 import { Result } from '@ptah-extension/shared';
-import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import { BackgroundRunError } from '@ptah-extension/agent-sdk';
+import type { ResolvedSetupSnapshot, SetupLaunch } from '@ptah-extension/agent-sdk';
+import { FileType, type IFileSystemProvider } from '@ptah-extension/platform-core';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import {
   ProjectType,
   Framework,
@@ -182,7 +192,7 @@ interface OrchestratorMocks {
   outputValidation: jest.Mocked<IOutputValidationService>;
 }
 
-function createOrchestrator(agentModelSettings?: AgentModelSettings): {
+function createOrchestrator(agentModelSettings?: AgentModelSettings, fs?: IFileSystemProvider): {
   service: AgentGenerationOrchestratorService;
   mocks: OrchestratorMocks;
 } {
@@ -253,6 +263,7 @@ function createOrchestrator(agentModelSettings?: AgentModelSettings): {
     sentryService,
     outputValidation,
     agentModelSettings,
+    fs,
   );
 
   return {
@@ -1506,6 +1517,235 @@ describe('AgentGenerationOrchestratorService', () => {
         mocks.logger.error.mock.calls,
       ]);
       expect(serialized).not.toContain('setup-secret-never-logged');
+
+      const setupLaunch: SetupLaunch = {
+        kind: 'sdk',
+        snapshot: setupSnapshot,
+        target: Object.freeze({
+          runtime: 'claude-sdk',
+          providerId: setupSnapshot.providerId,
+          model: setupSnapshot.model,
+          scope: 'mainAgent',
+          modelSource: 'pinned',
+          authSource: 'pinned',
+          auth: setupSnapshot.auth,
+        }),
+      };
+      mocks.contentGenerator.generateContent.mockClear();
+      const launchResult = await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        setupLaunch,
+        setupSnapshot: { ...setupSnapshot, model: 'ignored-legacy-snapshot' },
+      });
+      expect(launchResult.isOk()).toBe(true);
+      expect(mocks.contentGenerator.generateContent).toHaveBeenCalledTimes(2);
+      for (const [, , config] of mocks.contentGenerator.generateContent.mock.calls) {
+        expect(config?.setupLaunch).toBe(setupLaunch);
+        expect(config).not.toHaveProperty('setupSnapshot');
+      }
+    });
+
+    const nativeLaunch: SetupLaunch = {
+      kind: 'native',
+      target: Object.freeze({
+        runtime: 'codex-app-server',
+        providerId: 'openai-codex',
+        model: 'native-setup-model',
+        scope: 'mainAgent',
+        authSource: 'pinned',
+        modelSource: 'pinned',
+      }),
+    };
+
+    it('writes the first native agent when lstat reports missing .claude from another realm', async () => {
+      const root = path.resolve('/workspace/test-project');
+      const folder = path.join(root, '.claude');
+      const fs = createMockFileSystemProvider();
+      const { service, mocks } = createOrchestrator(undefined, fs);
+      wireHappyPath(mocks);
+      await fs.createDirectory(root);
+      expect(await fs.exists(folder)).toBe(false);
+      const missing = runInNewContext('Object.assign(new Error(), { code: "ENOENT" })');
+      fs.lstat.mockImplementation(async (candidate) => {
+        if (candidate === folder) throw missing;
+        return fs.stat(candidate);
+      });
+      mocks.contentGenerator.generateContent.mockResolvedValue(Result.ok({
+        content: '# Generated', warnings: [], rejectedSections: 0, tailoredSections: 1, jobId: 'job-content',
+      }));
+
+      const result = await service.generateAgents({
+        workspacePath: root, outputRoot: root, setupLaunch: nativeLaunch,
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(fs.lstat).toHaveBeenCalledWith(folder);
+      expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['untouched', 'created', 'edited'] as const)('guards a native destination that is %s during generation', async (change) => {
+      const root = path.resolve('/workspace/test-project');
+      const destination = path.join(root, '.claude', 'agents', 'backend-developer.md');
+      const fs = createMockFileSystemProvider();
+      const { service, mocks } = createOrchestrator(undefined, fs);
+      wireHappyPath(mocks);
+      await fs.createDirectory(root);
+      if (change === 'edited') await fs.writeFile(destination, 'original contents');
+      mocks.contentGenerator.generateContent.mockImplementation(async () => {
+        if (change !== 'untouched') await fs.writeFile(destination, 'concurrent edit');
+        return Result.ok({
+          content: '# Generated\n\nBody',
+          warnings: [],
+          rejectedSections: 0,
+          tailoredSections: 1,
+          jobId: 'job-content',
+        });
+      });
+      const onAgentOutcome = jest.fn<(outcome: GenerationAgentOutcome) => void>();
+      const result = await service.generateAgents({
+        workspacePath: root,
+        outputRoot: root,
+        setupLaunch: nativeLaunch,
+        setupSnapshot: { providerId: 'anthropic', model: 'ignored-sdk-snapshot', auth: { env: {} } },
+        model: 'ignored-model',
+        onAgentOutcome,
+      });
+      const config = mocks.contentGenerator.generateContent.mock.calls[0]?.[2];
+      expect(config?.setupLaunch).toBe(nativeLaunch);
+      expect(config).not.toHaveProperty('setupSnapshot');
+      expect(config).not.toHaveProperty('model');
+      expect(result.isOk()).toBe(true);
+      if (change === 'untouched') {
+        expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+      } else {
+        expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+        expect(await fs.readFile(destination)).toBe('concurrent edit');
+        expect(onAgentOutcome).toHaveBeenCalledWith(expect.objectContaining({
+          status: 'changed-since-preview',
+          error: 'setup_content_failed reason=output-conflict jobId=job-content',
+        }));
+      }
+    });
+
+    it.each(['non-directory parent', 'symlinked agents folder', 'hard link', 'case mismatch'] as const)(
+      'fails the run for an unverifiable native destination (%s)', async (layout) => {
+        const root = path.resolve('/workspace/test-project');
+        const folder = path.join(root, '.claude', 'agents');
+        const destination = path.join(folder, 'backend-developer.md');
+        const fs = createMockFileSystemProvider();
+        const { service, mocks } = createOrchestrator(undefined, fs);
+        wireHappyPath(mocks);
+        if (layout === 'non-directory parent') {
+          await fs.writeFile(path.join(root, '.claude'), 'not a directory');
+        } else {
+          await fs.writeFile(destination, 'existing agent');
+          fs.lstat.mockImplementation(async (candidate) => {
+            const stat = await fs.stat(candidate);
+            if (layout === 'symlinked agents folder' && candidate === folder) {
+              return { ...stat, type: FileType.SymbolicLink };
+            }
+            if (layout === 'hard link' && candidate === destination) {
+              return { ...stat, nlink: 2 };
+            }
+            return stat;
+          });
+          if (layout === 'case mismatch') {
+            fs.realpath.mockImplementation(async (candidate) =>
+              candidate === destination ? path.join(folder, 'Backend-developer.md') : candidate,
+            );
+          }
+        }
+        mocks.contentGenerator.generateContent.mockResolvedValue(Result.ok({
+          content: '# Generated', warnings: [], rejectedSections: 0, tailoredSections: 1, jobId: 'job-content',
+        }));
+        const onAgentOutcome = jest.fn<(outcome: GenerationAgentOutcome) => void>();
+
+        const result = await service.generateAgents({
+          workspacePath: root, outputRoot: root, setupLaunch: nativeLaunch, onAgentOutcome,
+        });
+
+        expect(result.error).toMatchObject({ cause: 'output-destination-unverifiable' });
+        expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+        expect(onAgentOutcome).toHaveBeenCalledWith(expect.objectContaining({
+          status: 'failed',
+          error: expect.stringContaining('output-destination-unverifiable'),
+        }));
+      },
+    );
+
+    it('passes the same destination layout to the legacy SDK writer', async () => {
+      const root = path.resolve('/workspace/test-project');
+      const fs = createMockFileSystemProvider();
+      const { service, mocks } = createOrchestrator(undefined, fs);
+      wireHappyPath(mocks);
+      await fs.writeFile(path.join(root, '.claude'), 'not a directory');
+      const verify = jest.spyOn(fs, 'lstat');
+
+      const result = await service.generateAgents({
+        workspacePath: root,
+        outputRoot: root,
+        setupLaunch: {
+          kind: 'sdk',
+          snapshot: { providerId: 'anthropic', model: 'sdk-model', auth: { env: {} } },
+          target: { ...nativeLaunch.target, runtime: 'claude-sdk', providerId: 'anthropic', model: 'sdk-model' },
+        },
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it.each(['error result', 'rejection', 'invalid content'] as const)(
+      'classifies native validator %s without writing unvalidated content',
+      async (mode) => {
+        const { service, mocks } = createOrchestrator();
+        wireHappyPath(mocks);
+        mocks.contentGenerator.generateContent.mockResolvedValue(Result.ok({
+          content: '# Generated', warnings: [], rejectedSections: 0, tailoredSections: 1, jobId: 'job-content',
+        }));
+        const privateError = new Error('private validator details');
+        if (mode === 'error result') {
+          mocks.outputValidation.validate.mockResolvedValue(Result.err(privateError));
+        } else if (mode === 'rejection') {
+          mocks.outputValidation.validate.mockRejectedValue(privateError);
+        } else {
+          mocks.outputValidation.validate.mockResolvedValue(Result.ok(createValidationResult({ isValid: false })));
+        }
+
+        const result = await service.generateAgents({
+          workspacePath: '/workspace/test-project', setupLaunch: nativeLaunch,
+        });
+
+        expect(result.error).toMatchObject({
+          cause: mode === 'invalid content' ? 'bad-output' : 'output-validator-failed',
+          jobId: 'job-content',
+        });
+        expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+      },
+    );
+
+    it('returns the safe typed native failure without writing fallback content', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks);
+      const failure = new BackgroundRunError('bad-output', {
+        providerId: nativeLaunch.target.providerId,
+        jobId: 'invalid-job',
+        stage: 'turn',
+      });
+      mocks.contentGenerator.generateContent.mockResolvedValue(Result.err(failure));
+      const onAgentOutcome = jest.fn<(outcome: GenerationAgentOutcome) => void>();
+      const result = await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        setupLaunch: nativeLaunch,
+        onAgentOutcome,
+      });
+      expect(result.error).toBe(failure);
+      expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+      expect(onAgentOutcome).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'failed',
+        error: 'setup_content_failed reason=bad-output provider=openai-codex jobId=invalid-job stage=turn',
+      }));
     });
 
     it('Unset fixture (TD 2.5): threads concrete workspace setupSnapshot and drops conflicting chat-picker and tab-override models', async () => {

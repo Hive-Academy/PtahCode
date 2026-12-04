@@ -78,7 +78,7 @@ interface HarnessOptions {
   /** Tab of the live Claude registration of SESSION_ID, if any. */
   registeredTab?: string;
   streamAttached?: boolean;
-  /** Autopilot at `yolo`, so a stop-intent prompt would interrupt. */
+  /** Enable the autopilot mode previously affected by stop-text detection. */
   autopilot?: boolean;
   sendMessageToSession?: jest.Mock;
   interruptSession?: jest.Mock;
@@ -437,6 +437,18 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       success: true,
       queueState: 'queued',
     });
+    expect(h.interruptCurrentTurn).not.toHaveBeenCalled();
+  });
+
+  it('delivers ordinary stop-like text without interrupting in autopilot', async () => {
+    const h = makeHarness({ busy: true, autopilot: true });
+
+    await expect(h.service.continueSession({
+      tabId: TAB_ID, sessionId: SESSION_ID, prompt: 'stop',
+    })).resolves.toMatchObject({ success: true });
+    expect(h.sendMessageToSession).toHaveBeenCalledWith(
+      SESSION_ID, 'stop', expect.anything(),
+    );
     expect(h.interruptCurrentTurn).not.toHaveBeenCalled();
   });
 

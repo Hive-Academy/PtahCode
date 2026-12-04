@@ -10,7 +10,7 @@
 
 import { injectable, inject } from 'tsyringe';
 import { z } from 'zod';
-import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type { ResolvedSetupSnapshot, SetupLaunch } from '@ptah-extension/agent-sdk';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type {
   DeepProjectAnalysis,
@@ -52,6 +52,9 @@ export interface AnalysisSkillRecommendationInput {
   rpcEntry?: number;
   /** Strict Setup snapshot resolved before registry search. */
   resolved?: ResolvedSetupSnapshot;
+  /** Setup launch frozen before registry search. */
+  setupLaunch?: SetupLaunch;
+  signal?: AbortSignal;
   /** Immutable analysis model pair from the saved analysis manifest, or null. */
   analysisPair?: ModelPair | null;
 }
@@ -635,8 +638,12 @@ export class SkillRecommendationService {
     hardDeadlineAt: number,
     judgeInputItems: readonly SkillJudgeInputItem[],
   ): Promise<SkillJudgeResult> {
-    const pairConfigured = input.resolved
-      ? { provider: input.resolved.providerId, model: input.resolved.model }
+    const { setupLaunch, resolved } = input;
+    const pair = setupLaunch?.kind === 'sdk'
+      ? setupLaunch.snapshot
+      : setupLaunch?.target ?? resolved;
+    const pairConfigured = pair
+      ? { provider: pair.providerId, model: pair.model }
       : undefined;
     const fallback = (
       decisionStatus: 'failed' | 'skipped',
@@ -649,7 +656,10 @@ export class SkillRecommendationService {
         makeStage('normal', normalStatus, normalCategory, pairConfigured),
       ]);
 
-    if (!this.skillJudge || !input.resolved) {
+    const setup = setupLaunch
+      ? { setupLaunch, signal: input.signal }
+      : resolved && { resolved };
+    if (!this.skillJudge || !setup) {
       return fallback('skipped', 'unavailable', 'skipped', 'unavailable');
     }
 
@@ -665,7 +675,7 @@ export class SkillRecommendationService {
         this.skillJudge.judge({
           workspaceRoot: input.workspaceRoot,
           rpcEntry,
-          resolved: input.resolved,
+          ...setup,
           items: judgeInputItems,
         }),
         new Promise<typeof timedOut>((resolve) => {

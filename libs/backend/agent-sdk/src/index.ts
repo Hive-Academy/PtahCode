@@ -42,6 +42,16 @@ export type {
   QueryNetworkVerdict,
   NetworkBackoffOptions,
 } from './lib/internal-query';
+export * from './lib/background-run';
+export type {
+  BackgroundTargetRequest,
+  IBackgroundTargetResolver,
+  SavedSetupPair,
+  SetupLaunch,
+  SetupPin,
+  SetupTargetResolution,
+  WorkspaceTargetResolution,
+} from './lib/auth/background-target-resolver.port';
 export {
   CommitMessageGenerator,
   COMMIT_MESSAGE_TIMEOUT_MS,
@@ -252,6 +262,7 @@ export {
   ProviderSessionChatAdapter,
   type ProviderSessionChatAdapterDependencies,
 } from './lib/provider-session/provider-session-chat-adapter';
+export { providerSessionUsageContribution } from './lib/provider-session/provider-session-usage-capture';
 export type {
   ProviderSessionAcquireRequest,
   ProviderSessionApprovalPrompt,
@@ -323,6 +334,7 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
+export { isRootBusy, whenRootQuiet } from './lib/helpers/session-lifecycle/root-quiet';
 export { SessionTitleService } from './lib/helpers';
 export {
   CallbackRegistryBase,

@@ -17,4 +17,9 @@ describe('sessionModelDisplayName (round 8)', () => {
   it('leaves any other id raw', () => {
     expect(sessionModelDisplayName('gpt-5.5-mini')).toBe('gpt-5.5-mini');
   });
+
+  it('labels the usage ledger sentinel model ids', () => {
+    expect(sessionModelDisplayName('__unattributed__')).toBe('Unattributed model');
+    expect(sessionModelDisplayName('__session_residual__')).toBe('Session overhead');
+  });
 });

@@ -97,6 +97,8 @@ export interface FlatStreamEvent {
 export interface MessageStartEvent extends FlatStreamEvent {
   /** Opaque client id of the prompt bubble acknowledged by this echo. */
   readonly clientMessageId?: string;
+  /** The provider consumed a follow-up at this position in the live stream. */
+  readonly promptBoundary?: 'delivered' | 'steered';
   readonly eventType: 'message_start';
   readonly role: 'user' | 'assistant';
   readonly parentToolUseId?: string; // For sub-agent messages

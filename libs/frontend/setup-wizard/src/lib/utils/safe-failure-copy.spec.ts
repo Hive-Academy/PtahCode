@@ -106,6 +106,57 @@ describe('safeFailureCopy', () => {
     expect(copy).not.toMatch(/private|SECRET/);
   });
 
+  it.each([
+    [
+      'deferred-provider',
+      'This provider is not available for background tasks yet. Choose another provider.',
+    ],
+    [
+      'role-exception',
+      'This provider cannot run this step. Choose another provider.',
+    ],
+    [
+      'not-installed',
+      'This provider’s command-line app is not installed. Install it and try again.',
+    ],
+    ['runtime-unavailable', 'This provider could not start. Try again.'],
+    [
+      'cooling-down',
+      'This provider has reached a usage limit. Try again in 3 seconds.',
+    ],
+  ])(
+    'selects safe copy for a wizard launch refusal with cause %s',
+    (cause, expected) => {
+      const duration = cause === 'cooling-down' ? '; retryAfterMs=2001' : '';
+      const raw = `SETUP_MODEL_INVALID: Setup model cannot run guidance (${cause}; provider=private-provider${duration}). Private provider detail.`;
+      expect(safeFailureCopy(raw, FALLBACK)).toBe(expected);
+    },
+  );
+
+  it('uses the structured transport duration and falls back when it is absent', () => {
+    expect(
+      safeFailureCopy(
+        'SETUP_MODEL_INVALID reason=cooling-down retryAfterMs=1: private detail',
+        FALLBACK,
+      ),
+    ).toBe('This provider has reached a usage limit. Try again in 1 second.');
+    expect(
+      safeFailureCopy(
+        'SETUP_MODEL_INVALID: Workspace model cannot run agent generation (cooling-down).',
+        FALLBACK,
+      ),
+    ).toBe('This provider has reached a usage limit. Try again later.');
+  });
+
+  it('uses only an allowlisted display name for a transport provider', () => {
+    expect(
+      safeFailureCopy(
+        'SETUP_MODEL_INVALID reason=not-signed-in provider=private-account-id',
+        FALLBACK,
+      ),
+    ).toBe('Sign in to the configured provider. Then retry guidance.');
+  });
+
   it('uses the fallback for null and undefined', () => {
     expect(safeFailureCopy(null, FALLBACK)).toBe(FALLBACK);
     expect(safeFailureCopy(undefined, FALLBACK)).toBe(FALLBACK);

@@ -39,11 +39,12 @@ const PRICING_WAIT_MS = 3_000;
 export interface ProviderSessionUsageTurn {
   readonly sessionId: string;
   readonly providerId: string;
+  readonly nativeThreadId?: string;
   readonly workspacePath?: string;
   readonly turnId?: string;
   readonly model?: string;
   readonly usage: ProviderUsage;
-  readonly recorded: ProviderSessionTurnUsage;
+  readonly recorded: Omit<ProviderSessionTurnUsage, 'snapshot'>;
   readonly startedAtMs: number;
   readonly endedAtMs: number;
 }
@@ -68,6 +69,7 @@ export function providerSessionUsageContribution(
     executorType: 'session',
     runId: turn.recorded.runId,
     turnId: turn.turnId ? turn.turnId : null,
+    ...(turn.nativeThreadId ? { nativeThreadId: turn.nativeThreadId } : {}),
     // Unique per turn of this run; a replay of the same turn reuses it.
     eventKey: `${turn.recorded.runId}#${turn.recorded.runTurn}`,
     parentSessionId: null,

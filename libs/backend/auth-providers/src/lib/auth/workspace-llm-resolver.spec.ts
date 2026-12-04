@@ -111,9 +111,15 @@ async function harness(options: {
     {
       buildProfileForPath,
       buildProfileForProvider,
+      getSetupCredentialProbe: () => ({
+        hasAnthropicApiKey: async () => false,
+        isClaudeCliConnected: async () => false,
+      }),
     } as unknown as WorkspaceProviderProfileResolver,
     {
       getCachedModelIds: (id: string) => options.catalogs?.[id] ?? null,
+      getModelTiers: () => ({}),
+      resolveEffectiveTiers: () => ({}),
     } as unknown as ProviderModelsService,
     {
       retryAfterMs: (id: string) => options.cooldowns?.[id] ?? 0,
@@ -128,6 +134,40 @@ const GLOBAL = {
   'provider.thirdParty.openrouter.selectedModel': 'or-model',
   'provider.thirdParty.z-ai.selectedModel': 'global-glm',
 };
+
+describe('WorkspaceLlmResolver background snapshot', () => {
+  it.each(['openai-codex', 'kimi-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
+    const { resolver, buildProfileForPath, buildProfileForProvider } = await harness({
+      global: GLOBAL,
+      activePath: WS_B,
+      workspaceA: {
+        authMethod: 'thirdParty',
+        anthropicProviderId: providerId,
+        [`provider.thirdParty.${providerId}.selectedModel`]: 'workspace-model',
+      },
+    });
+    await expect(resolver.resolveBackgroundForPath('setup', WS_A, 'mainAgent', ''))
+      .resolves.toEqual({ kind: 'native', providerId, model: 'workspace-model', modelSource: 'workspace' });
+    expect(buildProfileForPath).not.toHaveBeenCalled();
+    expect(buildProfileForProvider).not.toHaveBeenCalled();
+  });
+
+  it('builds a single isolated SDK snapshot for the provider and pin it selected', async () => {
+    const { resolver, buildProfileForPath, buildProfileForProvider } = await harness({
+      global: GLOBAL,
+      workspaceA: { authMethod: 'thirdParty', anthropicProviderId: 'z-ai' },
+      activePath: WS_B,
+    });
+    await expect(resolver.resolveBackgroundForPath('enhancement', WS_A, 'mainAgent', 'pinned-model'))
+      .resolves.toMatchObject({
+        kind: 'sdk', model: 'pinned-model', modelSource: 'pinned',
+        snapshot: { providerId: 'z-ai', model: 'pinned-model', auth: { env: expect.any(Object) } },
+      });
+    expect(buildProfileForPath).not.toHaveBeenCalled();
+    expect(buildProfileForProvider).toHaveBeenCalledTimes(1);
+    expect(buildProfileForProvider).toHaveBeenCalledWith('z-ai', WS_A, 'pinned-model');
+  });
+});
 
 describe('WorkspaceLlmResolver', () => {
   it('resolves the workspace override provider with the model saved for it there, whatever workspace is active', async () => {

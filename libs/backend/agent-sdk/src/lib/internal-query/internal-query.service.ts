@@ -135,6 +135,9 @@ export class InternalQueryService {
         outputFormat: config.outputFormat,
         abortController: config.abortController,
         auth: config.auth,
+        ...(config.assertAmbientProviderCurrent ? {
+          assertAmbientProviderCurrent: config.assertAmbientProviderCurrent,
+        } : {}),
         toolAccess: config.toolAccess,
         dispatch: config.dispatch,
         onProviderSubmit: config.onProviderSubmit,

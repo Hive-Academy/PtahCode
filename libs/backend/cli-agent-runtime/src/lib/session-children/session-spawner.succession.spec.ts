@@ -477,17 +477,18 @@ describe('SessionSpawnerService succession', () => {
       expect(h.adapter.interruptSession).not.toHaveBeenCalled();
     });
 
-    it('after a steer whose interrupt fails', async () => {
+    it('after a queued steer whose send fails', async () => {
       const { h, id, sdkSessionId } = await pausedChild();
       h.phases.set(id, 'generating');
-      h.adapter.interruptCurrentTurn.mockResolvedValueOnce(false);
+      h.adapter.sendMessageToSession.mockRejectedValueOnce(new SessionAdmissionRefusedError("busy", id));
       const sends = h.adapter.sendMessageToSession.mock.calls.length;
 
       await expect(h.spawner.send({
         callerSessionId: PARENT, childSessionId: id, message: 'stop', mode: 'steer',
-      })).resolves.toMatchObject({ delivered: false, reason: 'interrupt-failed' });
+      })).resolves.toMatchObject({ delivered: false, reason: 'busy' });
 
-      expect(h.adapter.sendMessageToSession.mock.calls.length).toBe(sends);
+      expect(h.adapter.sendMessageToSession.mock.calls.length).toBe(sends + 1);
+      expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
       expectStillPaused(h, id, sdkSessionId);
     });
 

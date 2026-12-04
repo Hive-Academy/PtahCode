@@ -21,7 +21,7 @@ import { antigravityAcpProfile } from './profiles/antigravity-acp-profile';
 import { grokAcpProfile } from './profiles/grok-acp-profile';
 import type { AcpSpawnOptions } from './acp-process-transport';
 import * as loader from './acp-sdk-loader';
-import { createAcpSession, readAvailableCommands, type AcpPromptErrorObserver, type AcpSession } from './acp-session-runtime';
+import { createAcpSession, readAvailableCommands, type AcpPromptErrorObserver, type AcpSession, type AcpSessionConfig } from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
 
 const SESSION_ID = 'sess-1';
@@ -53,6 +53,7 @@ function start(
   sessionProfile: AcpVendorProfile = profile,
   sessionOptions: Partial<AcpSessionOptions> = {},
   onPromptError?: AcpPromptErrorObserver,
+  runtimeConfig: Partial<AcpSessionConfig> = {},
 ): Harness {
   const agent = createFakeAcpAgent({ sessionId: SESSION_ID, ...agentOptions });
   live.push(agent);
@@ -82,6 +83,7 @@ function start(
     onEvent: (event) => events.push(event),
     ...(onPromptError ? { onPromptError } : {}),
     onSessionResolved: (id) => resolved.push(id),
+    ...runtimeConfig,
   });
   return {
     session,
@@ -467,6 +469,306 @@ describe('createAcpSession', () => {
       expect.objectContaining({ type: 'terminal', status: 'failed', disposition: 'broken' }),
     ]);
     h.abort.abort();
+  });
+});
+
+
+describe('background session controls', () => {
+  const modelOption = (currentValue: string) => ({
+    id: 'model',
+    name: 'Model',
+    type: 'select',
+    category: 'model',
+    currentValue,
+    options: ['configured-high', 'second-model'].map((value) => ({ value, name: value })),
+  });
+  const modeOption = (currentValue: string) => ({
+    id: 'approval-mode',
+    name: 'Mode',
+    type: 'select',
+    category: 'mode',
+    currentValue,
+    options: ['auto', 'plan'].map((value) => ({ value, name: value })),
+  });
+  const modes = {
+    currentModeId: 'plan',
+    availableModes: [{ id: 'plan' }, { id: 'auto' }],
+  };
+
+  const notifyConfig = async (agent: FakeAcpAgent, configOptions: readonly unknown[]) => {
+    await agent.sessionUpdate(SESSION_ID, { sessionUpdate: 'config_option_update', configOptions });
+    // A request round trip lets the SDK consume the preceding notification.
+    await agent.request('session/request_permission', {
+      sessionId: 'other-session',
+      toolCall: { toolCallId: 'other-call' },
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+    });
+  };
+
+  it.each(['configured-high', 'configured'])(
+    'confirms the Antigravity binding model as the vendor returned it (%s)',
+    async (confirmed) => {
+      const h = start({}, (agent) => {
+        agent.handle('session/new', () => ({
+          result: {
+            sessionId: SESSION_ID,
+            models: {
+              currentModelId: 'initial-model',
+              availableModels: [{ modelId: 'configured-high' }, { modelId: 'second-model' }],
+            },
+          },
+        }));
+        agent.handle('session/set_config_option', () => ({
+          result: { configOptions: [modelOption(confirmed)] },
+        }));
+      }, antigravityAcpProfile, { model: 'configured-high', reasoningEffort: 'high' },
+      undefined, { requireAdvertisedModel: true });
+
+      expect(h.session.confirmedModel()).toBeNull();
+      await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+      expect(h.agent.received.filter(({ method }) => method?.startsWith('session/set_')))
+        .toEqual([expect.objectContaining({
+          method: 'session/set_config_option',
+          params: expect.objectContaining({ configId: 'model', value: 'configured-high' }),
+        })]);
+      expect(h.session.getReportedState().model).toBe('initial-model');
+      expect(h.session.confirmedModel()).toBe(confirmed);
+      h.abort.abort();
+      await h.session.stopped;
+      expect(h.session.confirmedModel()).toBeNull();
+    },
+  );
+
+  it.each([
+    ['background', true, null],
+    ['ordinary', false, 'configured-high'],
+  ] as const)(
+    'handles a later model fallback for a %s session',
+    async (_consumer, requireAdvertisedModel, confirmedModel) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+      const h = start({ configOptions: [modelOption('initial-model')] }, (agent) => {
+        agent.handle('session/set_config_option', () => ({
+          result: { configOptions: [modelOption('configured-high')] },
+        }));
+      }, undefined, {}, undefined, { requireAdvertisedModel });
+      try {
+        await h.session.start();
+        await expect(h.session.setModel('configured-high')).resolves.toBe(true);
+        expect(h.session.confirmedModel()).toBe('configured-high');
+
+        clock.mockReturnValue(10_000);
+        await notifyConfig(h.agent, [modelOption('second-model')]);
+        await notifyConfig(h.agent, [modeOption('auto')]);
+        expect(h.session.confirmedModel()).toBe(confirmedModel);
+      } finally {
+        clock.mockRestore();
+        h.abort.abort();
+        await h.session.stopped;
+      }
+    },
+  );
+
+  it.each([
+    ['background', true, 'second-model', null],
+    ['ordinary', false, 'second-model', 'configured-high'],
+    ['background without a reported model', true, null, 'configured-high'],
+  ] as const)(
+    'tracks the model reported in a mode reply for a %s session',
+    async (_consumer, requireAdvertisedModel, reportedModel, confirmedModel) => {
+      const h = start({ configOptions: [modelOption('initial-model'), modeOption('plan')] }, (agent) => {
+        agent.handle('session/set_config_option', ({ configId }) => ({
+          result: {
+            configOptions: configId === 'model'
+              ? [modelOption('configured-high'), modeOption('plan')]
+              : [modeOption('auto'), ...(reportedModel === null ? [] : [modelOption(reportedModel)])],
+          },
+        }));
+      }, undefined, {}, undefined, { requireAdvertisedModel });
+      try {
+        await h.session.start();
+        await expect(h.session.setModel('configured-high')).resolves.toBe(true);
+        expect(h.session.confirmedModel()).toBe('configured-high');
+
+        await expect(h.session.setMode('auto')).resolves.toBe(true);
+        expect(h.session.currentModeId).toBe('auto');
+        expect(h.session.confirmedModel()).toBe(confirmedModel);
+      } finally {
+        h.abort.abort();
+        await h.session.stopped;
+      }
+    },
+  );
+
+  it('does not use a mode reply to confirm a pending model write', async () => {
+    let acknowledgeModel!: () => void;
+    const modelAck = new Promise<void>((resolve) => { acknowledgeModel = resolve; });
+    const h = start({ configOptions: [modelOption('initial-model'), modeOption('plan')] }, (agent) => {
+      agent.handle('session/set_config_option', async ({ configId }) => {
+        if (configId === 'model') {
+          await modelAck;
+          return { result: {} };
+        }
+        return { result: { configOptions: [modelOption('initial-model'), modeOption('auto')] } };
+      });
+    }, undefined, {}, undefined, { requireAdvertisedModel: true });
+    try {
+      await h.session.start();
+      const write = h.session.setModel('configured-high');
+      await expect(h.session.setMode('auto')).resolves.toBe(true);
+      acknowledgeModel();
+      await expect(write).resolves.toBe(true);
+      expect(h.session.confirmedModel()).toBeNull();
+
+      await notifyConfig(h.agent, [modelOption('configured-high'), modeOption('auto')]);
+      expect(h.session.confirmedModel()).toBe('configured-high');
+    } finally {
+      acknowledgeModel();
+      h.abort.abort();
+      await h.session.stopped;
+    }
+  });
+
+  it('confirms an echo-only ACK only when a later config update reports the model', async () => {
+    const h = start({ configOptions: [modelOption('initial-model')] }, (agent) => {
+      agent.handle('session/set_config_option', (params) => ({ result: { value: params['value'] } }));
+    });
+    await h.session.start();
+    expect(h.session.confirmedModel()).toBeNull();
+    await expect(h.session.setModel('configured-high')).resolves.toBe(true);
+    expect(h.session.confirmedModel()).toBeNull();
+
+    await notifyConfig(h.agent, [modeOption('auto')]);
+    expect(h.session.confirmedModel()).toBeNull();
+    await notifyConfig(h.agent, [modelOption('configured')]);
+    expect(h.session.getReportedState().model).toBe('configured');
+    expect(h.session.confirmedModel()).toBe('configured');
+
+    await expect(h.session.setModel('second-model')).resolves.toBe(true);
+    expect(h.session.confirmedModel()).toBeNull();
+    h.abort.abort();
+  });
+
+  it('discards late notifications after the confirmation window and after a superseding write', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+    const h = start({ configOptions: [modelOption('initial-model')] }, (agent) => {
+      agent.handle('session/set_config_option', () => ({ result: {} }));
+    });
+    await h.session.start();
+    await h.session.setModel('configured-high');
+    clock.mockReturnValue(10_000);
+    await notifyConfig(h.agent, [modelOption('configured-high')]);
+    expect(h.session.confirmedModel()).toBeNull();
+
+    await h.session.setModel('second-model');
+    await notifyConfig(h.agent, [modelOption('configured-high')]);
+    expect(h.session.confirmedModel()).toBeNull();
+
+    h.agent.handle('session/set_config_option', () => ({
+      result: { configOptions: [modelOption('second-model')] },
+    }));
+    await h.session.setModel('second-model');
+    expect(h.session.confirmedModel()).toBe('second-model');
+    h.abort.abort();
+  });
+
+  it('rejects an unadvertised Antigravity target before writing it when opted in', async () => {
+    const h = start(
+      { configOptions: [modelOption('initial-model')] },
+      undefined, antigravityAcpProfile, { model: 'missing-model' },
+      undefined, { requireAdvertisedModel: true },
+    );
+    await expect(h.session.start()).resolves.toEqual({ ok: false });
+    expect(h.agent.received.some(({ method }) => method === 'session/set_config_option')).toBe(false);
+    expect(h.session.confirmedModel()).toBeNull();
+  });
+
+  it.each([
+    { modes },
+    { configOptions: [modeOption('plan')] },
+  ])('reads and updates live mode through either advertised control (%j)', async (agentOptions) => {
+    const h = start(agentOptions, (agent) => {
+      agent.handle('session/set_mode', () => ({ result: {} }));
+      agent.handle('session/set_config_option', () => ({
+        result: { configOptions: [modeOption('auto')] },
+      }));
+    }, profile, {}, undefined, { requireConfirmedMode: true });
+    expect(h.session.currentModeId).toBeNull();
+    await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+    expect(h.session.currentModeId).toBe('plan');
+    await expect(h.session.setMode('auto')).resolves.toBe(true);
+    expect(h.session.currentModeId).toBe('auto');
+    await expect(h.session.prompt('initial')).resolves.toBe(0);
+
+    await h.agent.sessionUpdate(SESSION_ID, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.session.currentModeId).toBe('plan');
+    await expect(h.session.prompt('correction')).resolves.toBe(1);
+    expect(h.agent.received.filter(({ method }) => method === 'session/prompt')).toHaveLength(1);
+    await h.session.stopped;
+    expect(h.session.currentModeId).toBeNull();
+  });
+
+  it.each([
+    ['refused', { error: { code: -32602, message: 'mode refused' } }],
+    ['unconfirmed', { result: { modeId: 'auto' } }],
+  ] as const)('fails setup for a %s profile mode only when opted in', async (_label, reply) => {
+    const makeSession = (runtimeConfig: Partial<AcpSessionConfig>) => start(
+      { configOptions: [modeOption('plan')] },
+      (agent) => agent.handle('session/set_config_option', () => reply),
+      { ...profile, modeFor: () => 'auto' },
+      { consumer: 'lane' },
+      undefined,
+      runtimeConfig,
+    );
+    const strict = makeSession({ requireConfirmedMode: true, respawnOnPrompt: false });
+    const ordinary = makeSession({});
+
+    await expect(strict.session.start()).resolves.toEqual({ ok: false, reason: 'mode-unconfirmed' });
+    await strict.session.stopped;
+    expect(strict.transport.killCount).toBe(1);
+    expect(strict.agent.received.some(({ method }) => method === 'session/prompt')).toBe(false);
+
+    await expect(ordinary.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+    expect(ordinary.session.currentModeId).toBe('plan');
+    await expect(ordinary.session.prompt('continue')).resolves.toBe(0);
+    ordinary.abort.abort();
+  });
+
+  it('returns false for an unconfirmed generic mode change and stops the opted-in session', async () => {
+    const h = start({ modes }, (agent) => {
+      agent.handle('session/set_mode', () => ({ result: { currentModeId: 'plan' } }));
+    }, profile, {}, undefined, { requireConfirmedMode: true, respawnOnPrompt: false });
+
+    await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+    await expect(h.session.setMode('auto')).resolves.toBe(false);
+    await h.session.stopped;
+    expect(h.transport.killCount).toBe(1);
+    await expect(h.session.prompt('continue')).resolves.toBe(1);
+    expect(h.session.getProcessGeneration()).toBe(1);
+    expect(h.agent.received.some(({ method }) => method === 'session/prompt')).toBe(false);
+  });
+
+  it('keeps the session settlement pending after root exit until the transport receipt settles', async () => {
+    let finishTree!: () => void;
+    const treeDone = new Promise<void>((resolve) => { finishTree = resolve; });
+    const agent = createFakeAcpAgent();
+    live.push(agent);
+    const transport = createFakeAcpTransport(agent);
+    const h = start({}, undefined, profile, {}, undefined, {
+      transportFactory: () => ({
+        ...transport,
+        stopped: transport.exited.then(() => treeDone),
+      }),
+    });
+    await h.session.start();
+    const settled = jest.fn();
+    const receipt = h.session.stopped.then(settled);
+    await transport.exit(0);
+    await h.session.exited;
+    expect(settled).not.toHaveBeenCalled();
+    finishTree();
+    await receipt;
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 });
 

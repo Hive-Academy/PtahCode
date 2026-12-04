@@ -101,6 +101,7 @@ export interface ProviderIdentityOption {
 interface ProviderOption {
   readonly id: string;
   readonly name: string;
+  readonly notice?: string;
   /** Shown but not selectable: a provider this consumer cannot run on. */
   readonly disabled?: boolean;
 }
@@ -233,7 +234,7 @@ function buildDefaultModelLabel(
                     [selected]="opt.id === selectedProvider()"
                     [disabled]="opt.disabled === true"
                   >
-                    {{ opt.name }}
+                    {{ opt.name }}{{ opt.notice ? ' · ' + opt.notice : '' }}
                   </option>
                 }
               </select>
@@ -495,8 +496,8 @@ export class ProviderModelPickerComponent implements OnDestroy {
   });
 
   /**
-   * Provider ids this consumer cannot run on. They stay listed, labelled
-   * with {@link EXCLUDED_PROVIDER_SUFFIX} and disabled, so a connected
+   * Provider ids this consumer cannot run on. They stay listed with a reason
+   * and are disabled, so a connected
    * provider the role cannot use is explained instead of silently missing.
    * The provider currently pinned by the inputs stays shown as the selected
    * value, also disabled, so the control reports its own configuration but
@@ -505,6 +506,12 @@ export class ProviderModelPickerComponent implements OnDestroy {
    * Default `[]` excludes nothing.
    */
   readonly excludedProviders = input<readonly string[]>([]);
+
+  /** Option label text for excluded providers, keyed by provider id. */
+  readonly excludedProviderReasons = input<Readonly<Record<string, string>>>({});
+
+  /** Option hints for eligible providers, in display order, keyed by provider id. */
+  readonly providerNotices = input<Readonly<Record<string, readonly string[]>>>({});
 
   /**
    * Whole-control disabled state: both selects, the manual-entry disclosure
@@ -554,30 +561,32 @@ export class ProviderModelPickerComponent implements OnDestroy {
       }
       const all = [...registry, ...supplied];
       const excluded = this.excludedProviders();
-      if (excluded.length === 0 && !this.unavailableProvider()) return all;
+      const reasons = this.excludedProviderReasons();
+      const notices = this.providerNotices();
+      const unavailable = this.unavailableProvider();
       const pinned = this.fixedProvider() || this.provider();
-      const options: ProviderOption[] = [];
-      for (const opt of all) {
-        if (!excluded.includes(opt.id)) {
-          options.push(opt);
-        } else {
-          options.push({
-            id: opt.id,
-            name: `${opt.name}${EXCLUDED_PROVIDER_SUFFIX}`,
-            disabled: true,
-          });
-        }
-      }
-      if (pinned && !options.some((option) => option.id === pinned)) {
-        options.push({
+      if ((excluded.length > 0 || unavailable) && pinned && !known.has(pinned)) {
+        all.push({
           id: pinned,
-          name: this.unavailableProvider()
-            ? (getAnthropicProvider(pinned)?.name ?? pinned) + ' (unavailable)'
-            : excluded.includes(pinned) ? pinned + EXCLUDED_PROVIDER_SUFFIX : pinned,
-          ...(excluded.includes(pinned) ? { disabled: true } : {}),
+          name: unavailable ? (getAnthropicProvider(pinned)?.name ?? pinned) : pinned,
         });
       }
-      return options;
+
+      return all.map((opt): ProviderOption => {
+        const missingConnection = unavailable && opt.id === pinned;
+        const defaultSuffix = missingConnection ? ' (unavailable)' : EXCLUDED_PROVIDER_SUFFIX;
+        if (excluded.includes(opt.id)) {
+          const reason = Object.hasOwn(reasons, opt.id) ? reasons[opt.id] : '';
+          return {
+            id: opt.id,
+            name: opt.name + (reason ? ` (${reason})` : defaultSuffix),
+            disabled: true,
+          };
+        }
+        if (missingConnection) return { ...opt, name: opt.name + defaultSuffix };
+        const notice = Object.hasOwn(notices, opt.id) ? notices[opt.id]?.join(' · ') : '';
+        return notice ? { ...opt, notice } : opt;
+      });
     },
   );
 
@@ -646,10 +655,11 @@ export class ProviderModelPickerComponent implements OnDestroy {
   protected readonly richProviderOptions = computed<readonly PtahSelectOption<string>[]>(
     () => [
       { value: '', label: this.inheritProviderLabel() },
-      ...this.providerOptions().map(({ id, name, disabled }) => ({
+      ...this.providerOptions().map(({ id, name, disabled, notice }) => ({
         value: id,
         label: name,
         disabled: disabled === true,
+        ...(notice ? { description: notice } : {}),
       })),
     ],
   );

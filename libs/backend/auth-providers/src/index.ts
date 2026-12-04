@@ -51,6 +51,7 @@ export type {
 export { WorkspaceProviderProfileResolver } from './lib/auth/workspace-provider-profile-resolver';
 export { CodexHomeAuthService } from './lib/providers/codex/codex-home-auth.service';
 export { WorkspaceLlmResolver } from './lib/auth/workspace-llm-resolver';
+export { BackgroundTargetResolver } from './lib/auth/background-target-resolver';
 export {
   ProviderProxyPool,
   type AcquiredProxy,

@@ -19,7 +19,7 @@ import type {
   GenerationStreamPayload,
   ProjectAnalysisResult,
 } from '@ptah-extension/shared';
-import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type { ResolvedSetupSnapshot, SetupLaunch } from '@ptah-extension/agent-sdk';
 import type { AgentWriteGuard } from '../interfaces/agent-file-writer.interface';
 
 /**
@@ -618,14 +618,11 @@ export interface OrchestratorGenerationOptions {
   mcpServerRunning?: boolean;
   mcpPort?: number;
   model?: string;
+  /** Frozen Setup launch, shared by every agent in this run. Keep it in memory only. */
+  setupLaunch?: SetupLaunch;
   /**
-   * Ephemeral per-launch Setup provider/model/auth snapshot resolved once at
-   * the RPC launch boundary. When supplied, every agent in this run dispatches
-   * with this snapshot's exact model and isolated auth, bypassing
-   * `workspaceLlm.resolveForPath` and ignoring `model`.
-   *
-   * Never persist this field or its `auth` payload in checkpoints, logs, or
-   * cached retry options.
+   * Legacy SDK-only launch option. A supplied setupLaunch takes precedence.
+   * Keep the snapshot and its auth in memory only.
    */
   setupSnapshot?: ResolvedSetupSnapshot;
   onStreamEvent?: (event: GenerationStreamPayload) => void;

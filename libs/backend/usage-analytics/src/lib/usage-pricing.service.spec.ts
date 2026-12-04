@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import { OpenRouterPricingService } from '@ptah-extension/auth-providers';
 import { UsagePricingService } from './usage-pricing.service';
 import type { UsageContribution } from './usage-source.types';
 
@@ -22,10 +21,46 @@ describe('UsagePricingService', () => {
     });
   });
 
+  it.each([
+    'kimi-for-coding',
+    'kimi-for-coding-highspeed',
+    'kimi-code/kimi-for-coding',
+    'kimi-code/kimi-for-coding-highspeed',
+  ])('prices the D11 Kimi alias %s from the canonical catalog key', async (modelId) => {
+    const contribution = { ...row, providerId: 'kimi-cli', modelId,
+      inputUncachedTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 };
+    router.getPricing.mockResolvedValue(null);
+    const bundled = await service.price(contribution);
+    expect(router.getPricing).toHaveBeenCalledWith('moonshotai/kimi-k2.7-code');
+    expect(bundled).toMatchObject({ costSource: 'model-priced', priceSource: 'bundled' });
+    expect(bundled.costUsd).toBeCloseTo(4.28, 9);
+    router.getPricing.mockResolvedValue({
+      inputCostPerToken: 0.63e-6, outputCostPerToken: 3.5e-6, cacheReadCostPerToken: 0.15e-6,
+    });
+    const runtime = await service.price(contribution);
+    expect(runtime).toMatchObject({ costSource: 'model-priced', priceSource: 'openrouter' });
+    expect(runtime.costUsd).toBeCloseTo(4.28, 9);
+  });
+
   it('marks unknown models unpriced', async () => {
     router.getPricing.mockResolvedValue(null);
     expect(await service.price(row)).toMatchObject({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced' });
   });
+
+  it.each(['gemini-4-neon', 'claude-opus-5-5-medium', 'gemini-4-hydrogen-high'])(
+    'prices %s from its bundled card when the shared catalog deadline expires',
+    async (modelId) => {
+      router.getPricing.mockReturnValue(new Promise(() => undefined));
+      const deadline = new AbortController();
+      const contribution = { ...row, providerId: 'antigravity', modelId, cacheReadTokens: 100 };
+      const result = await service.price(contribution, deadline);
+      expect(deadline.signal.aborted).toBe(true);
+      expect(result).toMatchObject({ priceSource: 'bundled', costSource: 'model-priced' });
+      expect(result.costUsd).toBeGreaterThan(0);
+      expect(await service.price(contribution, deadline)).toEqual(result);
+      expect(router.getPricing).toHaveBeenCalledTimes(1);
+    },
+  );
   it('marks bundled Claude writes with an unknown TTL split unpriced', async () => {
     router.getPricing.mockResolvedValue(null);
     expect(await service.price({ ...row, modelId: 'claude-sonnet-5-5', cacheWriteTokens: 10 })).toMatchObject({
@@ -49,6 +84,29 @@ describe('UsagePricingService', () => {
     router.getPricing.mockResolvedValue({ inputCostPerToken: 0.01, outputCostPerToken: 0.02 });
     expect(await service.price(row)).toMatchObject({ costUsd: 0.14, costSource: 'model-priced', priceSource: 'openrouter' });
     expect(router.getPricing).toHaveBeenCalledWith('anthropic/missing-model-xyz');
+  });
+
+  it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', 'google/gemini-4-hydrogen'],
+    ['kimi-cli', 'kimi-k2.5', 'moonshotai/kimi-k2.5'],
+    ['antigravity', 'Opus 5.5 (medium)', 'anthropic/claude-opus-5-5'],
+  ])('uses the published catalog key for %s model %s', async (providerId, modelId, key) => {
+    router.getPricing.mockImplementation(async (id) =>
+      id === key ? { inputCostPerToken: 0.01, outputCostPerToken: 0.02 } : null,
+    );
+    expect(await service.price({ ...row, providerId, modelId })).toMatchObject({
+      costUsd: 0.14, costSource: 'model-priced', priceSource: 'openrouter',
+    });
+  });
+
+  it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', 0.00003],
+    ['kimi-cli', 'kimi-k2.6', 0.000013],
+  ])('uses bundled pricing offline for %s model %s', async (providerId, modelId, costUsd) => {
+    router.getPricing.mockRejectedValue(new Error('offline'));
+    expect(await service.price({ ...row, providerId, modelId })).toMatchObject({
+      costUsd, costSource: 'model-priced', priceSource: 'bundled',
+    });
   });
 
   it('prices Claude Haiku 5.5 using the row context size instead of staying unpriced', async () => {

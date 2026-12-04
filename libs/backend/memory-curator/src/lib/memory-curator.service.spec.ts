@@ -8,6 +8,7 @@ import {
   MemoryOwnershipError,
   createAdmittedBotAccess,
   type AdmittedBotAccess,
+  type ExtractedMemoryDraft,
   type ICompactionCallbackRegistry,
   type ITranscriptReader,
 } from '@ptah-extension/memory-contracts';
@@ -1556,7 +1557,9 @@ describe('MemoryCuratorService — PreCompact coalescing (TASK_2026_597 A7)', ()
       { read } as unknown as ITranscriptReader,
       {
         extract,
-        resolve: jest.fn().mockResolvedValue([]),
+        resolve: jest.fn(async (drafts: readonly ExtractedMemoryDraft[]) =>
+          drafts.map((draft) => ({ ...draft, mergeTargetId: null })),
+        ),
       } as unknown as ICuratorLLM,
     );
     svc.start();
@@ -1708,6 +1711,29 @@ describe('MemoryCuratorService — PreCompact coalescing (TASK_2026_597 A7)', ()
     const evt = h.svc.recentEvents(5).find((e) => e.kind === 'curator-error');
     expect(evt?.error).toBe(curatorRunMessage('provider-unsupported'));
     expect(evt?.stats).toMatchObject({ providerId: 'openai-codex' });
+  });
+
+  it('stores drafts returned by the native curator port for the curated workspace', async () => {
+    const h = buildHarness();
+    h.extract.mockResolvedValueOnce({
+      status: 'extracted',
+      drafts: [{
+        kind: 'fact',
+        subject: 'release-branch-policy',
+        content: 'Release branches require integration tests before deployment.',
+        salienceHint: 0.7,
+      }],
+    });
+    const stats = await h.svc.curate({
+      sessionId: 's-codex',
+      workspaceRoot: '/ws/curated',
+      transcript: 'USER: Release branches require integration tests before deployment.',
+    });
+
+    expect(stats).toMatchObject({ outcome: 'ran', extracted: 1, created: 1 });
+    expect(h.extract).toHaveBeenCalledWith(
+      expect.any(String), undefined, expect.objectContaining({ workspaceRoot: '/ws/curated' }),
+    );
   });
 
   it('does not skip a manual compaction inside the interval', async () => {

@@ -174,13 +174,13 @@ export class SubagentMessageDispatcher {
       textLength: text.length,
     });
     this.sessionLifecycle.recordSubagentSteering(session);
-    await this.pushUserMessage(sessionId, query, content);
+    await this.pushUserMessage(sessionId, query, content, 'human');
   }
 
   /**
    * Push one host-authored user turn to the parent session (the subagent
    * budget monitor's handoff). It goes through the same per-session ordering
-   * lock, `origin` and send timeout as {@link sendToSubagent}, so a steer and
+   * lock and send timeout as {@link sendToSubagent}, so a steer and
    * a handoff pushed in the same tick reach the CLI in call order.
    *
    * @throws RpcUserError `SESSION_NOT_FOUND` when the session or its query is
@@ -199,7 +199,7 @@ export class SubagentMessageDispatcher {
       sessionId,
       contentLength: content.length,
     });
-    await this.pushUserMessage(sessionId, session.query, content);
+    await this.pushUserMessage(sessionId, session.query, content, 'coordinator');
   }
 
   /** Stream one user turn to `query` inside the session's ordering lock, bounded by the send timeout. */
@@ -207,13 +207,15 @@ export class SubagentMessageDispatcher {
     sessionId: string,
     query: Pick<Query, 'streamInput'>,
     content: string,
+    origin: 'human' | 'coordinator',
   ): Promise<void> {
     await serialisedPush(sessionId, async () => {
       const msg: SDKUserMessage = {
         type: 'user',
         message: { role: 'user', content },
         parent_tool_use_id: null,
-        origin: { kind: 'human' } as unknown as SDKUserMessage['origin'],
+        origin: { kind: origin },
+        ...(origin === 'coordinator' ? { priority: 'later' as const } : {}),
         shouldQuery: true,
         uuid: randomUUID(),
         session_id: sessionId,

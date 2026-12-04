@@ -61,6 +61,23 @@ describe('projectCodexHistory', () => {
     id, status: 'completed', startedAt: at, completedAt: at + 1,
     itemsView: 'full', items: nativeItems,
   });
+  it('keeps a consumed follow-up between assistant messages when reopening a turn', () => {
+    const history: CodexSessionHistory = {
+      rootThreadId: 'root',
+      threads: [thread('root', null, [parentTurn('turn', 100, [
+        { type: 'userMessage', id: 'initial', content: [{ type: 'text', text: 'Start' }] },
+        { type: 'agentMessage', id: 'before', text: 'Before' },
+        { type: 'userMessage', id: 'follow-up', clientId: 'client-follow-up',
+          content: [{ type: 'text', text: 'Follow up' }] },
+        { type: 'agentMessage', id: 'after', text: 'After' },
+      ])])],
+    };
+    const { events } = projectCodexHistory('session', history);
+    const starts = events.filter((event) => event.eventType === 'message_start');
+    expect(starts.map((event) => event.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(starts[2].clientMessageId).toBe('client-follow-up');
+    expect(starts[3].messageId).toBe(JSON.stringify(['root', 'turn', 'client-follow-up']));
+  });
   const nativeSnapshot = (second: CodexHistoryTurn, childTurns: CodexHistoryTurn[] = []): CodexSessionHistory => ({
     rootThreadId: 'root', threads: [
       thread('root', null, [parentTurn('one', 100, [activity('card', 'started'), activity('done-1', 'completed')]), second]),

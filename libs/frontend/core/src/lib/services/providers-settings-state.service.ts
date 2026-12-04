@@ -21,6 +21,7 @@ import {
   type AuthCancelDraftVerificationParams,
   type AuthCancelDraftVerificationResult,
   type AuthVerifyDraftConnectionParams,
+  type BackgroundEligibilityResult,
   type ConfigGetScopesResult,
   type ConfigClearScopeOverrideResult,
   type ModelPair,
@@ -72,6 +73,7 @@ import type {
   ProvidersDetectedClis,
   ProvidersOrchestration,
   ProvidersSettingsPatch,
+  ProvidersSettingsSection,
   ProvidersSetupRowState,
   SaveOperation,
 } from './providers-settings.types';
@@ -99,7 +101,11 @@ export type {
   ProvidersSetupRowState,
   ProvidersSetupUndoEntry,
 } from './providers-settings.types';
-export type { ProvidersSetupCommitState } from './providers-commit.service';
+export type {
+  BackgroundSaveRejection,
+  ProvidersCommitState,
+  ProvidersSetupCommitState,
+} from './providers-commit.service';
 // Account state is part of the Providers settings surface; this file is its public entry
 // point (re-exported by the package barrel), as for the types above.
 export {
@@ -117,6 +123,11 @@ export {
 
 interface SetupModelData extends ProvidersSetupRowState {
   readonly undoBaseline: ModelPair | null;
+}
+
+export interface ProvidersBackgroundEligibilitySection
+  extends Omit<ProvidersSettingsSection<BackgroundEligibilityResult>, 'error'> {
+  readonly error: 'Could not check availability.' | null;
 }
 
 function setupModelData(
@@ -170,6 +181,26 @@ const ACTIVATABLE_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /** Page-owned lifecycle: call open() on entry. No constructor I/O or polling. */
+const ELIGIBILITY_ROLES = ['setup', 'memory-curator', 'enhancement'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isBackgroundEligibilityResult(value: unknown): value is BackgroundEligibilityResult {
+  if (!isRecord(value)) return false;
+  const { cells, facts, roleCells, inherited } = value;
+  if (!isRecord(cells) || !isRecord(facts) || !isRecord(roleCells) || !isRecord(inherited)) return false;
+  return ELIGIBILITY_ROLES.every((role) => {
+    const roleCellIds = roleCells[role];
+    return (
+      role in inherited &&
+      Array.isArray(roleCellIds) &&
+      roleCellIds.every((cell) => typeof cell === 'string' && isRecord(cells[cell]))
+    );
+  });
+}
+
 @Injectable({ providedIn: 'root' })
 export class ProvidersSettingsStateService {
   private readonly rpc = inject(ClaudeRpcService);
@@ -195,6 +226,10 @@ export class ProvidersSettingsStateService {
   private readonly enhancementStore =
     createSectionStore<ProvidersEnhancementSettings>();
   private readonly setupModelStore = createSectionStore<SetupModelData>();
+  private readonly backgroundEligibilityStore =
+    createSectionStore<BackgroundEligibilityResult>();
+  private backgroundEligibilityRefresh: Promise<void> | null = null;
+  private backgroundEligibilityQueued = false;
   private readonly cliStore = createSectionStore<ProvidersCliAgents>();
   private readonly orchestrationStore =
     createSectionStore<ProvidersOrchestration>();
@@ -220,6 +255,19 @@ export class ProvidersSettingsStateService {
   readonly memory = this.view(this.memoryStore);
   readonly enhancement = this.view(this.enhancementStore);
   readonly setupModel = this.view(this.setupModelStore);
+  private readonly backgroundEligibilitySection = this.view(
+    this.backgroundEligibilityStore,
+  );
+  readonly backgroundEligibility = computed<ProvidersBackgroundEligibilitySection>(
+    () => {
+      const { status, data } = this.backgroundEligibilitySection();
+      return {
+        status,
+        data,
+        error: status === 'error' ? 'Could not check availability.' : null,
+      };
+    },
+  );
   readonly setupCommit = this.commits.setupCommit;
   readonly setupUndoEntry = this.commits.setupUndoEntry;
   readonly cliAgents = this.view(this.cliStore);
@@ -289,7 +337,8 @@ export class ProvidersSettingsStateService {
 
   async refresh(): Promise<void> {
     await Promise.all([
-      this.refreshRoute(),
+      Promise.all([this.readRoute(true), this.readConnectionSections()])
+        .then(() => this.startBackgroundEligibilityRefresh()),
       this.refreshScopes(),
       this.refreshMainSources(),
       this.refreshModel(),
@@ -300,7 +349,6 @@ export class ProvidersSettingsStateService {
       this.refreshCliAgents(),
       this.refreshCliModels(),
       this.refreshOrchestration(),
-      this.refreshConnections(),
       ...(this.tierRequest ? [this.refreshTiers(this.tierRequest)] : []),
     ]);
   }
@@ -325,20 +373,68 @@ export class ProvidersSettingsStateService {
     }
   }
 
+  /**
+   * Eligibility is advisory row data. A save, a connection check or a refresh never waits for it,
+   * so a slow or unanswered eligibility read cannot hold a control busy. The read never rejects.
+   */
+  private startBackgroundEligibilityRefresh(): void {
+    void this.refreshBackgroundEligibility();
+  }
+
+  refreshBackgroundEligibility(): Promise<void> {
+    if (this.backgroundEligibilityRefresh) {
+      this.backgroundEligibilityQueued = true;
+    } else {
+      this.backgroundEligibilityRefresh = this.readBackgroundEligibility();
+    }
+    return this.backgroundEligibilityRefresh;
+  }
+
+  private async readBackgroundEligibility(): Promise<void> {
+    try {
+      do {
+        this.backgroundEligibilityQueued = false;
+        await readSection(
+          this.backgroundEligibilityStore,
+          this.workspace,
+          async () => {
+            const workspaceRoot = this.workspace.activeWorkspacePath();
+            const result = await this.require(
+              'provider:getBackgroundEligibility',
+              workspaceRoot ? { workspaceRoot } : {},
+            );
+            // The rows index this answer by role. A host that answers with another shape must
+            // put the section in its error state, not break the page while it renders.
+            if (!isBackgroundEligibilityResult(result)) throw new Error('invalid eligibility');
+            return result;
+          },
+          false,
+        );
+      } while (this.backgroundEligibilityQueued);
+    } finally {
+      this.backgroundEligibilityRefresh = null;
+    }
+  }
+
   clearSetupDraftFeedback(): void {
     this.commits.clearSetupDraftFeedback();
   }
 
-  commitSetupPair(pair: ModelPair | null): Promise<boolean> {
-    return this.commits.commitSetupPair(
+  async commitSetupPair(pair: ModelPair | null): Promise<boolean> {
+    const saved = await this.commits.commitSetupPair(
       pair,
       this.setupModel().data?.undoBaseline ?? null,
       this.setupReceiptHandler(),
     );
+    this.startBackgroundEligibilityRefresh();
+    return saved;
   }
 
-  undoSetupPair(): Promise<boolean> {
-    return this.commits.undoSetupPair(this.setupReceiptHandler());
+  async undoSetupPair(): Promise<boolean> {
+    if (!this.setupUndoEntry()) return false;
+    const saved = await this.commits.undoSetupPair(this.setupReceiptHandler());
+    this.startBackgroundEligibilityRefresh();
+    return saved;
   }
 
   private setupReceiptHandler(): (receipt: WizardSetSetupModelResult) => void {
@@ -360,7 +456,12 @@ export class ProvidersSettingsStateService {
   }
 
   async refreshRoute(refresh = true): Promise<void> {
-    await this.read(this.routeStore, async () => {
+    await this.readRoute(refresh);
+    this.startBackgroundEligibilityRefresh();
+  }
+
+  private readRoute(refresh: boolean): Promise<void> {
+    return this.read(this.routeStore, async () => {
       const result = await this.require('auth:getEffectiveRoute', { refresh });
       return {
         route: result.route,
@@ -531,6 +632,11 @@ export class ProvidersSettingsStateService {
   }
 
   async refreshConnections(): Promise<void> {
+    await this.readConnectionSections();
+    this.startBackgroundEligibilityRefresh();
+  }
+
+  private async readConnectionSections(): Promise<void> {
     // One host read feeds both sections; each keeps its own generation and workspace scope.
     const custom = this.require('provider:listCustomEntries', {}).then(
       (result) => setCustomProviderEntries(result.entries).accepted,

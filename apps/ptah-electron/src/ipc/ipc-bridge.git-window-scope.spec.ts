@@ -342,6 +342,26 @@ describe('IpcBridge — detached Git window scope and pushes', () => {
     );
   });
 
+  it('forwards the structured background pin refusal to the Electron renderer', async () => {
+    const refusal = {
+      success: false,
+      error: 'Pin refused',
+      errorCode: 'MODEL_NOT_AVAILABLE',
+      cause: 'approved-exception',
+      blockingCell: 'enhancement',
+    };
+    handleMessage.mockResolvedValueOnce(refusal);
+
+    await rpc(main, 'settings:set', { key: 'skills.enhancement.provider', value: 'kimi-code' });
+
+    expect(main.sent).toStrictEqual([{
+      type: MESSAGE_TYPES.RPC_RESPONSE,
+      correlationId: 'c-settings:set',
+      data: undefined,
+      ...refusal,
+    }]);
+  });
+
   it('keeps the main window free to use another registered repository', async () => {
     await rpc(main, 'git:discard', { workspaceRoot: REPO_B, paths: ['a.ts'] });
     expect(handleMessage).toHaveBeenCalledWith(

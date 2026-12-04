@@ -7,22 +7,26 @@ import { z } from 'zod';
 import { CODEX_PTAH_TOOL_TIMEOUT_SEC } from './codex-ptah-mcp';
 import type {
   CodexExecutionProfile,
+  CodexMcpServer,
   CodexMcpSecrets,
 } from './codex-runtime.types';
 
-const disabledServer = z.strictObject({ enabled: z.literal(false) });
-const ptahServer = z.strictObject({
+export const codexDisabledMcpServerSchema = z.strictObject({ enabled: z.literal(false) });
+export const codexPtahMcpServerSchema = z.strictObject({
   url: z.url(),
   tool_timeout_sec: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   default_tools_approval_mode: z.literal('approve'),
   http_headers: z.strictObject({ Authorization: z.string().min(1) }).optional(),
 });
-const serverName = z
+export const codexThreadMcpServerNameSchema = z
   .string()
   .min(1)
   .refine((name) => name.trim().length > 0 && !name.includes('\0'));
 const laneServers = z
-  .record(serverName, z.union([disabledServer, ptahServer]))
+  .record(
+    codexThreadMcpServerNameSchema,
+    z.union([codexDisabledMcpServerSchema, codexPtahMcpServerSchema]),
+  )
   .refine((servers) =>
     Object.entries(servers).every(([name, server]) =>
       name === 'ptah' ? 'url' in server : 'enabled' in server,
@@ -72,6 +76,46 @@ function freeze<T>(value: T): T {
   return value;
 }
 
+export function buildCodexDisabledMcpServerEntries(
+  names: readonly string[],
+): [string, z.output<typeof codexDisabledMcpServerSchema>][] {
+  return [...new Set(names)].sort().map((name) => [name, { enabled: false }]);
+}
+
+export function buildCodexPtahMcpServerEntry(
+  ptah: CodexMcpServer,
+  secrets: CodexMcpSecrets,
+  consumer: 'lane' | 'background',
+  timeoutSeconds?: number,
+): ['ptah', z.output<typeof codexPtahMcpServerSchema>] {
+  if (
+    ptah.transport !== 'http' ||
+    ptah.urlReference !== undefined ||
+    Object.keys(ptah.headerReferences).length > 0
+  ) {
+    const label = consumer === 'lane' ? 'Lane' : 'Background';
+    throw new Error(`${label} Ptah MCP server requires a plain HTTP URL`);
+  }
+  const token = ptah.authReference === undefined
+    ? undefined
+    : secrets.get(ptah.authReference);
+  if (ptah.authReference !== undefined && !token)
+    throw new Error(`Codex ${consumer} Ptah MCP credential is unavailable`);
+
+  return [
+    'ptah',
+    {
+      url: ptah.url,
+      tool_timeout_sec:
+        timeoutSeconds ?? ptah.toolTimeoutSec ?? CODEX_PTAH_TOOL_TIMEOUT_SEC,
+      default_tools_approval_mode: 'approve',
+      ...(token === undefined
+        ? {}
+        : { http_headers: { Authorization: `Bearer ${token}` } }),
+    },
+  ];
+}
+
 /** This builder is pure; only a validated lane profile may reach the runtime. */
 export function buildCodexLaneThreadConfig(
   profile: CodexExecutionProfile,
@@ -91,62 +135,19 @@ export function buildCodexLaneThreadConfig(
     throw new Error('Lane MCP config accepts only one Ptah server');
   }
   const ptah = ptahServers[0];
-  if (ptah !== undefined && ptah.transport !== 'http') {
-    throw new Error('Lane Ptah MCP server requires a plain HTTP URL');
-  }
-  if (
-    ptah?.transport === 'http' &&
-    (ptah.urlReference !== undefined ||
-      Object.keys(ptah.headerReferences).length > 0)
-  ) {
-    throw new Error('Lane Ptah MCP server requires a plain HTTP URL');
-  }
   if (ptah === undefined && lane.ptahToolTimeoutSeconds !== undefined) {
     throw new Error('Ptah tool timeout requires a Ptah MCP server');
   }
-  const laneToken =
-    ptah?.transport === 'http' && ptah.authReference !== undefined
-      ? secrets.get(ptah.authReference)
-      : undefined;
-  if (
-    ptah?.transport === 'http' &&
-    ptah.authReference !== undefined &&
-    !laneToken
-  ) {
-    throw new Error('Codex lane Ptah MCP credential is unavailable');
-  }
   const entries: [
     string,
-    (
-      | { enabled: false }
-      | {
-          url: string;
-          tool_timeout_sec: number;
-          default_tools_approval_mode: 'approve';
-          http_headers?: { Authorization: string };
-        }
-    ),
-  ][] = [
-    ...[...new Set(lane.disabledUserMcpServers ?? [])]
-      .filter((name) => name !== 'ptah')
-      .sort()
-      .map((name): [string, { enabled: false }] => [name, { enabled: false }]),
-  ];
-  if (ptah?.transport === 'http') {
-    entries.push([
-      'ptah',
-      {
-        url: ptah.url,
-        tool_timeout_sec:
-          lane.ptahToolTimeoutSeconds ??
-          ptah.toolTimeoutSec ??
-          CODEX_PTAH_TOOL_TIMEOUT_SEC,
-        default_tools_approval_mode: 'approve',
-        ...(laneToken === undefined
-          ? {}
-          : { http_headers: { Authorization: `Bearer ${laneToken}` } }),
-      },
-    ]);
+    z.output<typeof codexDisabledMcpServerSchema | typeof codexPtahMcpServerSchema>,
+  ][] = buildCodexDisabledMcpServerEntries(
+    (lane.disabledUserMcpServers ?? []).filter((name) => name !== 'ptah'),
+  );
+  if (ptah !== undefined) {
+    entries.push(
+      buildCodexPtahMcpServerEntry(ptah, secrets, 'lane', lane.ptahToolTimeoutSeconds),
+    );
   }
   const config = {
     agents: { enabled: false },

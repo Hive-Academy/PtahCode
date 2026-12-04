@@ -9,7 +9,7 @@ import {
   AUTH_PROVIDERS_TOKENS,
   prewarmAntigravityCliUsage,
 } from '@ptah-extension/auth-providers';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { BackgroundNativeRunnerRegistry, SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
   ProviderSessionPool,
@@ -39,7 +39,7 @@ jest.mock('@ptah-extension/acp-runtime', () => ({
   createAcpProviderSessionRuntime: jest.fn(() => ({ open: jest.fn() })),
 }));
 
-jest.mock('which', () => jest.fn());
+jest.mock('which', () => Object.assign(jest.fn(), { sync: jest.fn() }));
 
 jest.mock('@ptah-extension/auth-providers', () => ({
   ...jest.requireActual<typeof import('@ptah-extension/auth-providers')>(
@@ -52,8 +52,10 @@ const SESSION = SessionId.from('11111111-1111-4111-8111-111111111111');
 
 interface Harness {
   readonly scope: DependencyContainer;
+  readonly backgroundRegistry: BackgroundNativeRunnerRegistry;
   readonly getDetection: jest.Mock;
   readonly adapter: { detect: jest.Mock; listModels: jest.Mock };
+  readonly kimiAdapter: { detect: jest.Mock };
 }
 
 function harness(): Harness {
@@ -66,6 +68,8 @@ function harness(): Harness {
     detect: jest.fn(async () => ({ installed: true })),
   };
   scope.registerInstance(TOKENS.LOGGER, createMockLogger());
+  const backgroundRegistry = new BackgroundNativeRunnerRegistry(createMockLogger());
+  scope.registerInstance(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY, backgroundRegistry);
   scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, { spawn: jest.fn() });
   const getDetection = jest.fn(async () => ({ installed: true, path: '/bin/copilot' }));
   scope.registerInstance(TOKENS.CLI_DETECTION_SERVICE, {
@@ -93,7 +97,7 @@ function harness(): Harness {
   scope.registerInstance(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, {
     resolve: jest.fn(),
   });
-  return { scope, adapter, getDetection };
+  return { scope, adapter, kimiAdapter, getDetection, backgroundRegistry };
 }
 
 function input() {
@@ -123,11 +127,22 @@ describe('Electron provider-session composition', () => {
     for (const token of ELECTRON_PROVIDER_SESSION_BOUND_TOKENS)
       expect(h.scope.isRegistered(token)).toBe(false);
     expect(hasElectronProviderSessionBindings()).toBe(false);
+    expect(h.backgroundRegistry.get('provider-session')).toBeUndefined();
 
     binding.register();
     for (const token of ELECTRON_PROVIDER_SESSION_BOUND_TOKENS)
       expect(h.scope.isRegistered(token)).toBe(true);
     expect(hasElectronProviderSessionBindings()).toBe(true);
+    const runner = h.backgroundRegistry.get('provider-session');
+    expect(runner).toBeDefined();
+    const findOnPath: (binary: string, options: { nothrow: true }) => string | null = which.sync;
+    for (const id of ['antigravity-cli', 'copilot-cli', 'kimi-cli']) {
+      jest.mocked(findOnPath).mockReturnValueOnce('/bin/provider');
+      expect(runner?.availability(id)).toBe('available');
+    }
+    expect(runner?.availability('kimi-code')).toBe('not-admitted');
+    jest.mocked(findOnPath).mockReturnValueOnce(null);
+    expect(runner?.availability('copilot-cli')).toBe('not-installed');
     expect(() => binding.register()).toThrow('already registered');
     // Labelled like Codex (`codex-app-server`), never as the Ptah CLI.
     expect(
@@ -137,6 +152,7 @@ describe('Electron provider-session composition', () => {
 
     await binding.dispose();
     expect(hasElectronProviderSessionBindings()).toBe(false);
+    expect(h.backgroundRegistry.get('provider-session')).toBeUndefined();
     await h.scope.dispose();
   });
 
@@ -161,28 +177,46 @@ describe('Electron provider-session composition', () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
     binding.register();
-    const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
-      CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
-    );
-    const rows = await probe.probe();
-    expect(rows.antigravity).toEqual(
-      expect.objectContaining({
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+        CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+      );
+      const rows = await probe.probe();
+      expect(rows.antigravity).toEqual(
+        expect.objectContaining({
+          installed: true,
+          authenticated: false,
+          authenticationCheckedOnOpen: true,
+          version: '1.2.3',
+          signInHint: expect.any(String),
+        }),
+      );
+      expect(rows.copilot).toMatchObject({
         installed: true,
         authenticated: false,
         authenticationCheckedOnOpen: true,
-        version: '1.2.3',
-        signInHint: expect.any(String),
-      }),
-    );
-    expect(rows.copilot).toMatchObject({
-      installed: true,
-      authenticated: false,
-      authenticationCheckedOnOpen: true,
-      signInHint: 'Launch `copilot` in a terminal and run `/login`.',
-    });
-    expect(rows.antigravity?.signInHint.length).toBeGreaterThan(0);
-    await binding.dispose();
-    await h.scope.dispose();
+        signInHint: 'Launch `copilot` in a terminal and run `/login`.',
+      });
+      expect(probe.readEligibility?.('antigravity')).toEqual({
+        installed: true,
+        authenticated: false,
+        authenticationCheckedOnOpen: true,
+      });
+      expect(rows.kimi?.authenticated).toBe(true);
+      expect(probe.readEligibility?.('kimi')).toEqual({
+        installed: true,
+        authenticated: true,
+      });
+      const ensureTokensFresh = jest.fn(async () => true);
+      Object.assign(h.kimiAdapter, { ensureTokensFresh });
+      await probe.probe();
+      expect(probe.readEligibility?.('kimi')).toMatchObject({ freshnessConfirmed: true });
+      expect(ensureTokensFresh).toHaveBeenCalledTimes(1);
+      expect(rows.antigravity?.signInHint.length).toBeGreaterThan(0);
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
   });
 
   it('refreshes Copilot sign-in on demand after terminal login and logout', async () => {

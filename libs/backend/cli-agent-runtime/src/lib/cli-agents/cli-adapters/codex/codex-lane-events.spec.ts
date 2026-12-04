@@ -371,7 +371,7 @@ describe('CodexLaneEvents', () => {
     });
   });
 
-  it('reports one completed turn with its model and full input total', () => {
+  it.each(['before', 'after'])('attributes turn usage received %s the terminal', (timing) => {
     const map = mapper();
     const counters = {
       uncachedInputTokens: 6,
@@ -381,7 +381,7 @@ describe('CodexLaneEvents', () => {
       reasoningOutputTokens: 0,
       totalTokens: 15,
     };
-    map({
+    const usage: Payload = {
       type: 'usage',
       usage: {
         inputTokens: 12,
@@ -404,9 +404,17 @@ describe('CodexLaneEvents', () => {
         lastExceedsTotal: false,
         diagnostics: [],
       },
-    });
-    const completed = map({ type: 'terminal', status: 'completed' });
+    };
+    const terminal: Payload = { type: 'terminal', status: 'completed' };
+    const [first, last] = timing === 'before' ? [usage, terminal] : [terminal, usage];
+    map(first);
+    const completed = map(last);
     expect(completed.segments).toHaveLength(1);
+    expect(completed.segments[0]?.usage).toMatchObject({
+      model: 'gpt-5',
+      inputTokens: 12,
+      outputTokens: 3,
+    });
     expect(completed.segments[0]?.turnTelemetry).toMatchObject({
       status: 'reported',
       usage: {
@@ -427,6 +435,7 @@ describe('CodexLaneEvents', () => {
       usage: { inputTokens: 12, outputTokens: 3 },
     });
     expect(trailing.terminal).toBe('completed');
+    expect(trailing.segments[0]?.usage).toEqual({ inputTokens: 12, outputTokens: 3 });
     expect(trailing.segments[0]?.turnTelemetry).toMatchObject({
       status: 'reported',
       usage: { turnId: 'turn', inputTokens: 12, outputTokens: 3 },

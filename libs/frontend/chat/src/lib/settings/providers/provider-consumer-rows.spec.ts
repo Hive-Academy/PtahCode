@@ -1,15 +1,21 @@
-import type { ProvidersSettingsSection } from '@ptah-extension/core';
+import {
+  BACKGROUND_ROLE_CELLS,
+  BACKGROUND_ROLE_MATRIX,
+  TEST_BACKGROUND_ADMISSION_AGREEMENT,
+  type BackgroundEligibilityResult,
+  type BackgroundRoleMatrix,
+  type NormalizedProviderFacts,
+} from '@ptah-extension/shared';
+import type { ProvidersBackgroundEligibilitySection, ProvidersSettingsSection } from '@ptah-extension/core';
 import {
   BACKGROUND_ROLE_IDS,
-  BACKGROUND_UNSUPPORTED_PROVIDER_IDS,
-  CURATOR_UNSUPPORTED_PROVIDER_IDS,
   ENHANCEMENT_HELPER_COPY,
   PROVIDER_CONSUMER_IDS,
   buildConsumerRows,
   consumerPatch,
+  decideConsumerAdmission,
   formatResolvedSummary,
   providerReadiness,
-  setupInheritedProvider,
   setupModelIssue,
   toBackendEnhancementModel,
   toPickerModel,
@@ -17,24 +23,58 @@ import {
 } from './provider-consumer-rows';
 
 const ready = <T>(data: T): ProvidersSettingsSection<T> => ({ status: 'ready', data, error: null });
-const route = { driverProviderId: 'anthropic', resolvedAuthModality: 'api-key' };
-const workspacePair = { provider: 'anthropic', model: 'claude-sonnet' };
+const route = { driverProviderId: 'openrouter', resolvedAuthModality: 'api-key' };
+const workspacePair = { provider: 'openrouter', model: 'claude-sonnet' };
 const sources = (): ConsumerSources => ({
   setup: ready({ state: { kind: 'unset', effective: workspacePair }, committed: null, commitSeq: 0 }),
   memory: ready({ curatorProvider: '', curatorModel: '' }),
   enhancement: ready({ provider: 'z-ai', model: 'inherit', timeoutMs: 120000 }),
 });
 
+
+function eligibility(
+  matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
+  overrides: Record<string, Partial<NormalizedProviderFacts>> = {},
+): BackgroundEligibilityResult {
+  const providers = new Set(Object.values(matrix).flatMap(Object.keys));
+  const facts = Object.fromEntries([...providers].map((id) => [id, {
+    connection: 'connected',
+    auth: 'authenticated',
+    stale: false,
+    ...overrides[id],
+  } satisfies NormalizedProviderFacts]));
+  const withHost = (cell: keyof BackgroundEligibilityResult['cells']) =>
+    Object.fromEntries(Object.entries(matrix[cell]).flatMap(([id, entry]) => entry ? [[id, {
+      cell: entry,
+      host: { runner: 'present', availability: 'available' } as const,
+    }]] : []));
+  return {
+    cells: {
+      'setup-tools': withHost('setup-tools'),
+      'setup-tools-off': withHost('setup-tools-off'),
+      'memory-curator': withHost('memory-curator'),
+      enhancement: withHost('enhancement'),
+    },
+    roleCells: BACKGROUND_ROLE_CELLS,
+    facts,
+    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+  };
+}
+
+const available: ProvidersBackgroundEligibilitySection = {
+  status: 'ready', data: eligibility(), error: null,
+};
+
 describe('provider consumer rows', () => {
   it('shows Setup first, followed by Memory curator, Enhancement and the separate Decision model', () => {
     expect(PROVIDER_CONSUMER_IDS).toEqual(['setup', 'memory-curator', 'enhancement']);
     expect(BACKGROUND_ROLE_IDS).toEqual(['setup', 'memory-curator', 'enhancement', 'decision']);
-    const [setup, memory, enhancement] = buildConsumerRows(sources(), route, () => null);
+    const [setup, memory, enhancement] = buildConsumerRows(sources(), route, () => null, available);
     expect(setup).toMatchObject({
       name: 'Setup',
       retryKey: 'setup',
       helperCopy: 'Runs project analysis, skill review, agent generation and guidance during setup.',
-      cellLabel: 'Workspace model: anthropic / claude-sonnet',
+      cellLabel: 'Workspace model: OpenRouter / claude-sonnet',
       tierLabel: 'Following workspace',
       provider: '',
       model: '',
@@ -56,7 +96,7 @@ describe('provider consumer rows', () => {
     const row = buildConsumerRows(sources(), route, (key) => {
       keys.push(key);
       return { scope: key.endsWith('.model') ? 'workspace' : 'global', hasOverride: key.endsWith('.model') };
-    })[2];
+    }, available)[2];
     expect(keys).toEqual([
       'memory.curatorProvider', 'memory.curatorModel',
       'skills.enhancement.provider', 'skills.enhancement.model',
@@ -70,10 +110,10 @@ describe('provider consumer rows', () => {
       ...sources(),
       enhancement: { status: 'unloaded', data: null, error: null },
     };
-    expect(buildConsumerRows(unloaded, route, () => null)[2]).toEqual(
+    expect(buildConsumerRows(unloaded, route, () => null, available)[2]).toEqual(
       expect.objectContaining({ loaded: false, sectionStatus: 'unloaded' }),
     );
-    expect(buildConsumerRows(sources(), route, () => null)[2].loaded).toBe(true);
+    expect(buildConsumerRows(sources(), route, () => null, available)[2].loaded).toBe(true);
   });
 
   it('round trips the inherit model sentinel in enhancement assignments', () => {
@@ -90,7 +130,7 @@ describe('provider consumer rows', () => {
 
   it('describes inherited and direct routes', () => {
     expect(formatResolvedSummary(null, '', '', 'haiku')).toContain('Active provider');
-    const [, inherited, direct] = buildConsumerRows(sources(), route, () => null);
+    const [, inherited, direct] = buildConsumerRows(sources(), route, () => null, available);
     expect(inherited.followsMain).toBe(true);
     expect(direct.followsMain).toBe(false);
     expect(direct.cellLabel).toContain('Z.AI (GLM)');
@@ -114,106 +154,138 @@ describe('provider consumer rows', () => {
       { ...sources(), memory: ready({ curatorProvider: '', curatorModel: 'claude-opus-4-6' }) },
       subscriptionRoute,
       () => null,
+      available,
     );
     expect(curator.provider).toBe('');
     expect(curator.cellLabel).toBe('Follows main agent → Claude (Subscription) → claude-opus-4-6');
   });
 
-  it('keeps provider readiness checks', () => {
-    expect(providerReadiness('anthropic', [{ id: 'anthropic', status: 'connected' }], true)).toBeNull();
-    expect(providerReadiness('', [], false)).toEqual(expect.objectContaining({ blocking: true }));
+  it('derives role-specific disabled reasons and disclosures from the RPC cells', () => {
+    const data = eligibility(TEST_BACKGROUND_ADMISSION_AGREEMENT.mixedRoleMatrix, {
+      'kimi-cli': { auth: 'checked-on-open' },
+    });
+    const [setup, curator, enhancement] = buildConsumerRows(sources(), route, () => null, {
+      ...available, data,
+    });
+    expect(setup.unsupportedProviders).not.toContain('kimi-cli');
+    expect(curator.unsupportedProviders).not.toContain('kimi-cli');
+    expect(enhancement.excludedProviderReasons['kimi-cli']).toBe('this provider is unavailable for this role');
+    expect(enhancement.excludedProviderReasons['grok-cli']).toBe('planned for a later phase');
+    expect(enhancement.excludedProviderReasons['opencode-cli']).toBe('planned for a later phase');
+    expect(setup.providerNotices['kimi-cli']).toEqual(expect.arrayContaining([
+      expect.stringContaining('Ptah refuses every edit, command and mode change it asks for'),
+      expect.stringContaining('keeps its own local history'),
+      'Sign-in is checked when the job starts.',
+    ]));
+    expect(setup.providerNotices['copilot-cli']).toContain('Not verified on a real install.');
+    expect(setup.providerNotices['openai-codex']).toEqual([
+      expect.stringContaining('automatic mode with no permission gating'),
+      'Setup’s tools-off steps run with no tools.',
+    ]);
+    expect(decideConsumerAdmission('setup', 'kimi-cli', data).saveable).toBe(true);
   });
 
-  it('lists Codex as unsupported for Setup and Memory curator, and provider sessions for every role', () => {
-    const sessions = ['antigravity-cli', 'copilot-cli', 'grok-cli', 'kimi-cli', 'opencode-cli'];
-    expect(CURATOR_UNSUPPORTED_PROVIDER_IDS).toEqual(['openai-codex', ...sessions]);
-    const [setup, curator, enhancement] = buildConsumerRows(sources(), route, () => null);
-    expect(setup.unsupportedProviders).toBe(CURATOR_UNSUPPORTED_PROVIDER_IDS);
-    expect(curator.unsupportedProviders).toEqual(['openai-codex', ...sessions]);
-    expect(enhancement.unsupportedProviders).toEqual(sessions);
+  it('shows the tools-off disclosure for native ACP Enhancement', () => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX);
+    const [, , enhancement] = buildConsumerRows(sources(), route, () => null, { ...available, data });
+    for (const provider of ['kimi-cli', 'antigravity-cli']) {
+      expect(enhancement.providerNotices[provider]).toEqual([
+        expect.stringContaining('keeps its own local history'),
+        expect.stringContaining('Ptah refuses every edit, command and mode change it asks for'),
+      ]);
+    }
+    expect(enhancement.providerNotices['openai-codex']).toBeUndefined();
   });
 
-  it('describes missing parts and offers clearing only for invalid Setup overrides', () => {
-    const issue = { kind: 'invalid', cause: 'provider-missing', provider: null, model: 'custom-model' } as const;
-    expect(setupModelIssue({ ...issue, source: 'setup' })).toMatchObject({
-      action: 'provider',
-      canUseWorkspace: true,
-      message: 'Setup has no provider selected.',
+  it('uses both Setup cells when one blocks the role', () => {
+    const data = eligibility(TEST_BACKGROUND_ADMISSION_AGREEMENT.mixedSetupMatrix);
+    expect(decideConsumerAdmission('setup', 'kimi-cli', data)).toMatchObject({
+      selectable: false, saveable: false, blockingCell: 'setup-tools-off',
     });
-    expect(setupModelIssue({ ...issue, source: 'workspace' })).toMatchObject({
-      action: 'provider',
-      canUseWorkspace: false,
-      message: 'The workspace model has no provider selected.',
-    });
-    expect(setupModelIssue({ ...issue, cause: 'provider-unsupported', provider: 'openai-codex', source: 'workspace' })).toMatchObject({
-      action: 'provider',
-      provider: 'openai-codex',
-      message: expect.stringMatching(/Setup cannot run\. Choose Claude or another Anthropic-compatible provider\.$/),
-    });
-    // #1586: a retired id names its replacement; other unknown ids keep the generic wording.
-    expect(setupModelIssue({ ...issue, cause: 'provider-unknown', provider: 'kimi-code', source: 'setup' })?.message).toBe(
-      'Setup uses kimi-code, a retired provider id. Its replacement, Kimi Code, runs only as a chat provider, ' +
-        'which Setup cannot use. Choose another provider.',
-    );
-    expect(setupModelIssue({ ...issue, cause: 'provider-unknown', provider: 'retired-vendor', source: 'setup' })?.message).toBe(
-      'Setup uses retired-vendor, a provider that is no longer offered.',
-    );
-    const [row] = buildConsumerRows({
-      ...sources(),
-      setup: ready({ state: { ...issue, source: 'setup' }, committed: { provider: '', model: 'custom-model' }, commitSeq: 0 }),
-    }, route, () => null);
-    expect(row.cellLabel).toBe('(no provider) / custom-model');
+    expect(decideConsumerAdmission('memory-curator', 'kimi-cli', data).selectable).toBe(true);
   });
 
-  it('has nothing usable to inherit for a workspace provider Setup cannot run or no longer offers (#1544)', () => {
-    const codexRoute = { driverProviderId: 'openai-codex', resolvedAuthModality: 'api-key' };
-    expect(
-      setupInheritedProvider(
-        { kind: 'invalid', source: 'workspace', cause: 'provider-unsupported', provider: 'openai-codex', model: null },
-        codexRoute,
-      ),
-    ).toBeNull();
-    expect(
-      setupInheritedProvider(
-        { kind: 'invalid', source: 'workspace', cause: 'provider-unknown', provider: 'retired-vendor', model: null },
-        route,
-      ),
-    ).toBeNull();
-    // A workspace provider that is merely missing a model is still usable to inherit.
-    expect(
-      setupInheritedProvider(
-        { kind: 'invalid', source: 'workspace', cause: 'model-missing', provider: 'anthropic', model: null },
-        route,
-      ),
-    ).toEqual({ id: 'anthropic', name: 'anthropic' });
+  it('keeps a stale pin visible and gives signed-out options their reason', () => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX, {
+      'openai-codex': { stale: true },
+      'kimi-cli': { auth: 'signed-out' },
+    });
+    const [setup, curator] = buildConsumerRows({
+      ...sources(), memory: ready({ curatorProvider: 'openai-codex', curatorModel: 'saved' }),
+    }, route, () => null, { ...available, data });
+    expect(setup.omittedProviders).toContain('openai-codex');
+    expect(setup.excludedProviderReasons['kimi-cli']).toContain('signed out');
+    expect(curator.omittedProviders).not.toContain('openai-codex');
+    expect(curator).toMatchObject({
+      provider: 'openai-codex', model: 'saved', readiness: { cause: 'stale-credentials' },
+    });
+    expect(decideConsumerAdmission('memory-curator', 'openai-codex', data, true)).toMatchObject({
+      selectable: true, saveable: false,
+    });
   });
 
-  it('blocks an unsupported provider even when it is connected, with no setup action', () => {
-    const connected = [{ id: 'openai-codex', status: 'connected' }];
-    expect(
-      providerReadiness('openai-codex', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS, 'Memory curator'),
-    ).toEqual({
-      message: 'Memory curator cannot run on OpenAI Codex. Choose another provider.',
-      setupProviderId: null,
-      providerDisplayName: 'OpenAI Codex',
-      blocking: true,
+  it('suggests the Kimi replacement only when eligible for the role', () => {
+    const data = eligibility(TEST_BACKGROUND_ADMISSION_AGREEMENT.mixedRoleMatrix);
+    expect(providerReadiness('setup', 'kimi-code', data, true)?.message).toContain('Choose Kimi Code');
+    expect(providerReadiness('enhancement', 'kimi-code', data, true)?.message).not.toContain('Kimi Code');
+    expect(setupModelIssue({
+      kind: 'invalid', cause: 'provider-unknown', provider: 'kimi-code', model: 'saved', source: 'setup',
+    }, data)?.message).toContain('Choose Kimi Code');
+  });
+
+  it('describes typed Setup issues, including remaining cooldown', () => {
+    const issue = { kind: 'invalid', cause: 'provider-missing', provider: null, model: 'saved' } as const;
+    expect(setupModelIssue({ ...issue, source: 'setup' }, available.data)).toMatchObject({
+      action: 'provider', canUseWorkspace: true, message: 'Setup has no provider selected.',
     });
-    // #1586: each row names itself, so the Enhancement row does not talk about memory curation.
-    expect(
-      providerReadiness('kimi-cli', [{ id: 'kimi-cli', status: 'connected' }], true, BACKGROUND_UNSUPPORTED_PROVIDER_IDS, 'Enhancement')
-        ?.message,
-    ).toBe('Enhancement cannot run on Kimi Code. Choose another provider.');
-    // Without the list (other roles) a connected Codex stays ready.
-    expect(providerReadiness('openai-codex', connected, true)).toBeNull();
-    // #1586: a retired id names its replacement and offers no setup for the retired id.
-    expect(
-      providerReadiness('kimi-code', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS, 'Memory curator'),
-    ).toEqual(expect.objectContaining({
-      message: 'kimi-code is a retired provider id. Memory curator cannot run on its replacement, Kimi Code. Choose another provider.',
-      setupProviderId: null,
-      blocking: true,
-    }));
-    // Following the main agent is not affected by the list.
-    expect(providerReadiness('', [], true, CURATOR_UNSUPPORTED_PROVIDER_IDS)).toBeNull();
+    expect(setupModelIssue({
+      kind: 'unavailable', cause: 'cooling-down', retryAfterMs: 2300,
+      source: 'workspace', provider: 'openai-codex', model: null,
+    }, available.data)).toMatchObject({
+      action: 'retry', canUseWorkspace: false, message: expect.stringContaining('Retry in 3 s'),
+    });
+  });
+
+  it('uses the RPC inherited native pair and shows its cause if ineligible', () => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX, { 'openai-codex': { auth: 'signed-out' } });
+    const inherited = { providerId: 'openai-codex', model: 'codex-model', modelSource: 'tier' } as const;
+    const [, curator] = buildConsumerRows(sources(), route, () => null, {
+      ...available, data: { ...data, inherited: { ...data.inherited, 'memory-curator': inherited } },
+    });
+    expect(curator.resolvedSummary).toContain('OpenAI Codex');
+    expect(curator.resolvedSummary).toContain('codex-model');
+    expect(curator.inheritedProvider).toBeNull();
+    expect(curator.readiness?.cause).toBe('signed-out');
+  });
+
+  it('uses the shared Claude admission key for saved and inherited direct Anthropic targets', () => {
+    const data = eligibility();
+    const target = { providerId: 'anthropic', model: 'claude-sonnet', modelSource: 'workspace' } as const;
+    const [, curator, enhancement] = buildConsumerRows({
+      ...sources(), memory: ready({ curatorProvider: 'anthropic', curatorModel: 'saved' }),
+      enhancement: ready({ provider: '', model: 'inherit', timeoutMs: 120000 }),
+    }, route, () => null, {
+      ...available, data: { ...data, inherited: { ...data.inherited, enhancement: target } },
+    });
+    for (const role of PROVIDER_CONSUMER_IDS) {
+      expect(decideConsumerAdmission(role, 'anthropic', data, true)).toEqual(
+        decideConsumerAdmission(role, 'claude-cli', data, true),
+      );
+    }
+    expect(curator).toMatchObject({ provider: 'anthropic', model: 'saved', readiness: null });
+    expect(enhancement).toMatchObject({ inheritedProvider: { id: 'anthropic' }, readiness: null });
+    expect(enhancement.resolvedSummary).toContain('anthropic');
+    expect(enhancement.resolvedSummary).toContain('claude-sonnet');
+  });
+
+  it('fails closed on an eligibility RPC error while preserving a saved pin', () => {
+    const [, curator] = buildConsumerRows({
+      ...sources(), memory: ready({ curatorProvider: 'openai-codex', curatorModel: 'saved' }),
+    }, route, () => null, {
+      status: 'error', data: null, error: 'Could not check availability.',
+    }, ['kimi-cli', 'openai-codex']);
+    expect(curator.provider).toBe('openai-codex');
+    expect(curator.excludedProviderReasons['kimi-cli']).toBe('could not check availability');
+    expect(curator.readiness?.message).toContain('could not check availability');
   });
 });

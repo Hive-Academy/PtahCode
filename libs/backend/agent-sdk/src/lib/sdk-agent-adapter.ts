@@ -56,6 +56,8 @@ import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { AuthRequiredError, SdkError } from './errors';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
+import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
+import type { SessionRecord } from './helpers/session-lifecycle/session-registry.service';
 import {
   SessionMetadataStore,
   isSessionPluginConfigAncestorRoots,
@@ -184,14 +186,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
   /**
    * The tail of the reset chain, or `null` when no reset is running.
    *
-   * Resets are SERIALISED rather than de-duplicated (TASK_2026_308 F3-3).
-   * `doReset` promises every caller a genuinely fresh pass — one that starts
-   * after that caller asked for it — so handing a second caller the reset
-   * already in flight would break the same contract by a different route.
-   * Each `reset()` therefore queues behind the previous one and then runs its
-   * own dispose + initialize pair.
+   * Each reset queues a refresh behind the previous pass (TASK_2026_308 F3-3).
    */
   private resetChain: Promise<void> | null = null;
+  private sharedProxyRefresh: Promise<void> | null = null;
 
   /**
    * Workspace-scoped auth changes in flight ({@link applyWorkspaceAuthChange}).
@@ -358,10 +356,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
         : null;
       if (changedProvider !== null && !this.usesProvider(changedProvider)) {
         void this.queueAdapterPass(() =>
-          this.endSessionsUsingProvider(changedProvider),
-        ).catch((error: unknown) => {
+          this.markSessionsUsingProviderStale(changedProvider),
+        ).catch((error: unknown) => { // degradation-audit: reported - log the scoped refresh failure
           this.logger.error(
-            '[SdkAgentAdapter] Ending sessions after a provider key change failed',
+            '[SdkAgentAdapter] Refresh after a provider key change failed',
             error instanceof Error ? error : new Error(String(error)),
           );
         });
@@ -401,13 +399,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   /**
-   * End the live sessions of every workspace whose own auth resolves to
+   * Refresh the live sessions of every workspace whose own auth resolves to
    * `providerId` (a workspace can use a provider other than the active one).
    * A session is grouped by the workspace its provider was resolved for, so a
    * child session running in a worktree goes with its parent workspace.
    * Their running queries hold the old key; a new session reads the new one.
    */
-  private async endSessionsUsingProvider(providerId: string): Promise<void> {
+  private async markSessionsUsingProviderStale(providerId: string): Promise<void> {
     const roots = this.sessionLifecycle
       .getLiveWorkspaceRoots()
       .filter((root) => this.workspaceUsesProvider(root, providerId));
@@ -419,11 +417,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
       return;
     }
     this.logger.info(
-      '[SdkAgentAdapter] Key change for a workspace provider — ending only its sessions',
+      '[SdkAgentAdapter] Key change for a workspace provider',
       { providerId, workspaces: roots.length },
     );
     for (const root of roots) {
-      await this.endSessionsForWorkspace(root);
+      this.markSessionsStale(
+        this.sessionLifecycle.getSessionIdsForWorkspace(root),
+        'provider-key-change',
+      );
     }
   }
 
@@ -441,7 +442,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   /**
-   * Coalesced dispose + re-initialize after a config change, queued on the
+   * Coalesced re-initialization after a config change, queued on the
    * same chain as {@link reset} so the two never interleave. Changes that
    * arrive while a pass is queued but not started join it (it starts after
    * them); a change during a running pass queues exactly one more.
@@ -453,13 +454,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.logger.info(
         '[SdkAgentAdapter] Config change detected, re-initializing...',
       );
-      this.flushAllPendingUserActivity();
-      await this.sessionLifecycle.disposeAllSessions('config-reinit');
-      this.cliDetector.clearCache();
-      this.modelService.clearCache();
-      this.cliInstallation = null;
-      await this.initialize();
-    }).catch((error: unknown) => {
+      await this.refreshConfig();
+    }).catch((error: unknown) => { // degradation-audit: reported - log the refresh failure in the config listener
       this.logger.error(
         '[SdkAgentAdapter] Re-initialization after config change failed',
         error instanceof Error ? error : new Error(String(error)),
@@ -714,7 +710,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
    *
    * The guard de-duplicates CONCURRENT callers only; it never memoizes a
    * result, so every sequential call runs a real pass. `reset()` additionally
-   * drains any in-flight pass before disposing, so it can never be answered by
+   * drains any in-flight pass before refreshing, so it can never be answered by
    * the guard.
    */
   private async doInitialize(context?: AuthOperationContext): Promise<boolean> {
@@ -781,6 +777,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
       }
 
       if (!authResult.configured) {
+        // A config refresh no longer disposes the adapter first, so clear
+        // the flag here: no session may start under unconfigured auth.
+        this.initialized = false;
         this.runtimeState.setHealth({
           status: 'error' as ProviderStatus,
           lastCheck: Date.now(),
@@ -862,6 +861,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   dispose(cause: SessionEndCause = 'host-shutdown'): Promise<void> {
     this.logger.info('[SdkAgentAdapter] Disposing adapter...');
+    this.sharedProxyRefresh = null;
     this.events.emitDisposed({ timestamp: Date.now() });
     this.flushAllPendingUserActivity();
     this.phaseBySession.clear();
@@ -953,49 +953,105 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   /**
-   * Tear the adapter down and bring it back up.
-   *
-   * SERIALISED, not de-duplicated (TASK_2026_308 F3-3). `doReset` waits out any
-   * in-flight init so a reset can never be ANSWERED by the `initialize` guard,
-   * but that is only half the contract when resets themselves overlap: two
-   * concurrent resets used to await the SAME settled pass, both call
-   * `dispose()`, and the second's `initialize()` was then answered by the guard
-   * still holding the FIRST reset's fresh pass — the exact outcome the contract
-   * forbids, reached from the other side. Joining the in-flight reset would not
-   * fix it either: a caller that arrives after the running reset has already
-   * disposed would be answered with a pass that predates its own call.
-   *
-   * So each call queues behind the previous one and runs its own dispose +
-   * initialize pair. Every caller gets a pass that started after it asked, and
-   * the double `dispose()` is gone because the two are now ordered rather than
-   * concurrent.
+   * Refresh detection and auth for new queries. Each reset gets its own
+   * serialized initialization pass, including when another pass is in flight.
    */
   async reset(): Promise<void> {
-    await this.queueAdapterPass(() => this.doReset());
+    await this.queueAdapterPass(() => this.refreshConfig());
   }
 
-  private async doReset(): Promise<void> {
-    this.logger.info('[SdkAgentAdapter] Resetting adapter...');
-    // A reset must produce a genuinely fresh pass, so it must never be
-    // ANSWERED by the in-flight guard. Let a running pass settle first (its
-    // result is discarded), then dispose and initialize from a clean slate.
+  private async refreshConfig(): Promise<void> {
+    this.markSessionsStale(this.sessionLifecycle.getLiveSessionIds(), 'config-reinit');
+    this.modelService.clearCache();
+    this.cliInstallation = null;
+    await this.refreshInitialization();
+  }
+
+  private async initializeFresh(): Promise<void> {
+    // An in-flight pass may have read the previous configuration.
     const running = this.initInFlight;
     if (running !== null) {
-      // degradation-audit: optional-capability - the reset only waits out the
-      // in-flight init and discards its result either way; a failed pass is
-      // owned by its own caller and dispose + initialize follow regardless.
+      // degradation-audit: optional-capability - a fresh initialization follows either outcome
       await running.catch(() => false);
     }
-    this.dispose('config-reinit');
+    this.cliDetector.clearCache();
     await this.initialize();
   }
 
+  private async refreshInitialization(): Promise<void> {
+    if (this.sharedProxyRefresh) return;
+    // AuthManager can stop the legacy translation proxy when configuring a
+    // strategy. Isolated workspace profiles use separate pooled endpoints.
+    const sharedUrl = this.authManager.getAuthEnv().ANTHROPIC_BASE_URL;
+    const hasLocalProxy = sharedUrl &&
+      /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(sharedUrl);
+    const owners = hasLocalProxy
+      ? this.sessionLifecycle.getLiveSessionIds()
+        .map((id) => this.sessionLifecycle.find(id))
+        .filter((record): record is SessionRecord =>
+          record !== undefined && record.accountingAuthEnv?.ANTHROPIC_BASE_URL === sharedUrl)
+      : [];
+    if (owners.length === 0) {
+      await this.initializeFresh();
+      return;
+    }
+
+    // A stale owner must retire before the proxy restarts. An owner the
+    // change did not mark (another workspace) only needs a quiet root: the
+    // restart must not cut its running turn, but it need not close.
+    const gone = new Set<SessionRecord>();
+    const removals = new Map<SessionRecord, () => void>();
+    const removed = new Map(owners.map((record) => [
+      record, new Promise<void>((resolve) => removals.set(record, resolve)),
+    ]));
+    const unsubscribe = this.sessionLifecycle.onRecordRemoved((record) => {
+      gone.add(record);
+      removals.get(record)?.();
+    });
+    const settleOwner = async (record: SessionRecord): Promise<void> => {
+      const removal = removed.get(record) ?? Promise.resolve();
+      while (!gone.has(record) && !record.staleConfig) {
+        if (record.ending || record.retired || record.abortController.signal.aborted) break;
+        if (!isRootBusy(record)) return;
+        await Promise.race([removal, whenRootQuiet(record, record.token)]);
+      }
+      await removal;
+    };
+    const ownersSettled = async (): Promise<void> => {
+      try {
+        do {
+          await Promise.all(owners.map(settleOwner));
+        } while (owners.some((record) =>
+          !gone.has(record) && !record.staleConfig && isRootBusy(record)));
+      } finally {
+        unsubscribe();
+      }
+    };
+    for (const record of owners) {
+      this.logger.info('[SessionLifecycle] Automatic action', {
+        origin: 'shared-proxy-refresh', sessionId: record.tabId, outcome: 'queued-for-quiet',
+      });
+    }
+    const refresh = ownersSettled().then(() => this.queueAdapterPass(async () => {
+      if (this.sharedProxyRefresh === refresh) await this.initializeFresh();
+    })).catch((error: unknown) => { // degradation-audit: reported - report deferred shared auth refresh failure
+      this.logger.error('[SdkAgentAdapter] Deferred auth refresh failed',
+        error instanceof Error ? error : new Error(String(error)));
+    }).finally(() => {
+      if (this.sharedProxyRefresh === refresh) this.sharedProxyRefresh = null;
+    });
+    this.sharedProxyRefresh = refresh;
+  }
+
+  private assertSharedAuthReady(profile?: ProviderProfile, selection?: ProviderAccountSelection): void {
+    if (this.sharedProxyRefresh && !profile && selection?.kind !== 'named') {
+      throw new SdkError('Shared authentication is refreshing. Retry after sessions using the previous connection finish.');
+    }
+  }
+
   /**
-   * Apply an auth change saved for ONE workspace (`auth:saveSettings` with
-   * `applyTo: 'workspace'`). Unlike {@link reset}, which disposes the whole
-   * adapter and so ends every session in the process, this ends only the
-   * sessions of `workspacePath` and re-configures auth for the active
-   * workspace — the same per-workspace path a workspace switch takes.
+   * Apply an auth change saved for one workspace. Only that workspace's
+   * queries retire at a turn boundary.
    *
    * `write` performs the settings and secret writes. It runs inside the
    * window in which the `configChanged` handler stands down, so a secret
@@ -1008,51 +1064,63 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.workspaceAuthChanges += 1;
     try {
       await write();
-      await this.endSessionsForWorkspace(workspacePath);
-      // Like `doReset`, never let an in-flight pass (started before the write)
-      // answer this one.
-      const running = this.initInFlight;
-      if (running !== null) {
-        // degradation-audit: optional-capability - the result of a pass that
-        // predates the write is discarded; a fresh pass follows regardless.
-        await running.catch(() => false);
-      }
-      this.cliDetector.clearCache();
+      this.markSessionsStale(
+        this.sessionLifecycle.getSessionIdsForWorkspace(workspacePath),
+        'workspace-auth-change',
+      );
       this.modelService.invalidateForAuthChange();
-      await this.initialize();
+      await this.queueAdapterPass(() => this.refreshInitialization());
     } finally {
       this.workspaceAuthChanges -= 1;
     }
   }
 
-  /**
-   * End every live session of one workspace with the same accounting the
-   * single-session `endSession` does (pending activity, stats owners, budget),
-   * captured before the teardown awaits while the records still exist.
-   */
-  private async endSessionsForWorkspace(workspacePath: string): Promise<void> {
-    const ids = this.sessionLifecycle.getSessionIdsForWorkspace(workspacePath);
-    const leases: OwnerLease[] = [];
-    const budgetKeys: string[] = [];
+  private markSessionsStale(ids: readonly string[], origin: string): void {
     for (const id of ids) {
-      this.flushPendingUserActivityFor(id as SessionId);
-      leases.push(...this.captureStatsLeases(id as SessionId));
-      budgetKeys.push(...this.sessionKeys(id as SessionId));
+      const record = this.sessionLifecycle.find(id);
+      if (!record || record.staleConfig || record.ending) continue;
+      record.staleConfig = true;
+      void this.retireStaleConfig(record, id as SessionId, origin).catch((error: unknown) => { // degradation-audit: reported - log retirement failure without rejecting the config refresh
+        this.logger.warn('[SessionLifecycle] Automatic retirement failed', {
+          origin, sessionId: id,
+          errorName: error instanceof Error ? error.name : 'Unknown',
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
-    await this.sessionLifecycle.disposeSessionsForWorkspace(
-      workspacePath,
-      'config-reinit',
-    );
-    const liveIds = new Set(
-      this.sessionLifecycle
-        .getLiveSessionIds()
-        .flatMap((id) => this.sessionKeys(id as SessionId)),
-    );
-    for (const id of budgetKeys) {
-      if (!liveIds.has(id)) this.statsOwner.requestFinalization(id);
+  }
+
+  private async retireStaleConfig(
+    record: SessionRecord,
+    sessionId: SessionId,
+    origin: string,
+  ): Promise<void> {
+    const { token } = record;
+    if (isRootBusy(record)) {
+      this.logger.info('[SessionLifecycle] Automatic action', {
+        origin, sessionId, outcome: 'queued-for-quiet',
+      });
     }
-    this.releaseStatsOwners(leases);
-    this.releaseBudget(budgetKeys);
+    // Waits without a deadline on purpose: a forced retirement would interrupt
+    // a running tool call.
+    do {
+      await whenRootQuiet(record, token);
+      if (this.sessionLifecycle.getSessionToken(sessionId) !== token ||
+          record.retired || record.ending || record.abortController.signal.aborted) {
+        this.logger.info('[SessionLifecycle] Automatic action', {
+          origin, sessionId, outcome: 'superseded',
+        });
+        return;
+      }
+    } while (isRootBusy(record));
+    const retired = await this.endSessionIfTokenMatches(sessionId, token, 'config-reinit');
+    if (!retired) {
+      // Let the next config change mark this record again.
+      record.staleConfig = false;
+    }
+    this.logger.info('[SessionLifecycle] Automatic action', {
+      origin, sessionId, outcome: retired ? 'retired' : 'not-retired',
+    });
   }
 
   async startChatSession(
@@ -1099,6 +1167,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       providerProfile,
     } = config;
     const trackingId = tabId as SessionId;
+    this.assertSharedAuthReady(providerProfile, config.accountSelection);
     const currentCliJsPath = this.runtimeState.getCliJsPath();
     const effectiveCliJsPath = providerProfile?.cliJsPath ?? currentCliJsPath;
     const effectiveAuthEnv = providerProfile?.authEnv;
@@ -1177,12 +1246,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // restore. It is keyed by the tab id until the SDK reports the canonical
     // id (see createSessionIdCallback).
     const statsLease = this.statsOwner.startNew(trackingId as string);
+    const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
     this.statsOwner.beginRun(
       trackingId as string,
       statsLease.generation,
       sessionToken,
       null,
-      { phaseKind: config.phase?.kind, executorType: 'session' },
+      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId },
     );
 
     const resolvedProjectPath = config?.projectPath || os.homedir();
@@ -1197,7 +1267,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionToken,
       statsLease.generation,
       config?.tabId,
-      providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
+      usageProviderId,
       config.pluginConfigAncestorRoots,
       config.phase,
     );
@@ -1222,7 +1292,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-        onTurnEnd: this.releaseTurnOnResult(trackingId),
+        onTurnEnd: this.releaseTurnOnResult(trackingId, sessionToken),
         turnIdentity: {
           takeAtResult: (result) =>
             this.sessionLifecycle.takeResultClientMessageId(trackingId, result),
@@ -1521,7 +1591,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-        onTurnEnd: this.releaseTurnOnResult(sessionId),
+        onTurnEnd: this.releaseTurnOnResult(sessionId, existingSession.token),
         turnIdentity: {
           takeAtResult: (result) =>
             this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
@@ -1657,6 +1727,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       config?.projectPath,
     );
+    this.assertSharedAuthReady(providerProfile, config?.accountSelection);
 
     const {
       sdkQuery,
@@ -1689,12 +1760,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
     });
     if (config?.phase)
       this.phaseBySession.set(sessionId as string, config.phase);
+    const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
     this.statsOwner.beginRun(
       sessionId as string,
       statsRun.generation,
       sessionToken,
       statsRun.candidate,
-      { phaseKind: phase?.kind, executorType: 'session' },
+      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId },
     );
 
     const resumeCallback = async (
@@ -1723,9 +1795,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       );
 
       await this.metadataStore.touch(realSessionId);
-      const launchedProviderId = blankToUndefined(
-        providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
-      );
+      const launchedProviderId = blankToUndefined(usageProviderId);
       if (launchedProviderId) {
         try {
           await this.metadataStore.updateProvider(
@@ -1769,7 +1839,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-        onTurnEnd: this.releaseTurnOnResult(sessionId),
+        onTurnEnd: this.releaseTurnOnResult(sessionId, sessionToken),
         turnIdentity: {
           takeAtResult: (result) =>
             this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
@@ -1802,6 +1872,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   isSessionActive(sessionId: SessionId): boolean {
     return this.sessionLifecycle.find(sessionId as string) !== undefined;
+  }
+
+  recordHostShutdown(): void {
+    this.sessionLifecycle.recordHostShutdown();
   }
 
   getLiveSessionUsageIds(): string[] {
@@ -2136,6 +2210,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // Same per-session provider pinning as start/resume: the relaunch runs on
     // the profile's isolated auth env, model and cli.js when one is supplied.
     const { providerProfile, accountSelection } = config;
+    this.assertSharedAuthReady(providerProfile, accountSelection);
     const pluginConfigAncestorRoots =
       await this.resolveStoredPluginConfigAncestorRoots(
         sessionId,
@@ -2300,6 +2375,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         preparedRun.generation,
         sessionToken,
         preparedRun.candidate,
+        { providerId: launchedProviderId },
       );
     }
 
@@ -2320,7 +2396,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         this.callbacks.getResultStats(),
       ),
       onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-      onTurnEnd: this.releaseTurnOnResult(sessionId),
+      onTurnEnd: this.releaseTurnOnResult(sessionId, sessionToken),
       turnIdentity: {
         takeAtResult: (result) =>
           this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
@@ -2671,9 +2747,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * follow-up that arrived mid-turn — and was therefore HELD rather than handed
    * to the SDK, where it would have been dropped — is sent now (TASK_2026_294).
    */
-  private releaseTurnOnResult(sessionId: SessionId): () => void {
+  private releaseTurnOnResult(sessionId: SessionId, token: string): () => void {
     return () => {
-      this.sessionLifecycle.onTurnTerminal(sessionId);
+      this.sessionLifecycle.onTurnTerminal(sessionId, false, token);
     };
   }
 }

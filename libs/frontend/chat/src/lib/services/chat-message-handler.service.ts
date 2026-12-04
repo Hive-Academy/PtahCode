@@ -633,6 +633,17 @@ export class ChatMessageHandler implements MessageHandler {
   ): void {
     const deliver = (excludeTabIds?: ReadonlySet<string>): void => {
       const boundSessionId = sessionId ?? event.sessionId;
+      if (
+        event.eventType === 'message_start' &&
+        event.role === 'user' &&
+        event.promptBoundary &&
+        boundSessionId &&
+        event.clientMessageId
+      ) {
+        this.followUps.handleConsumedPrompt(
+          boundSessionId, event.clientMessageId, event.promptBoundary, event.timestamp,
+        );
+      }
       if (excludeTabIds?.size && boundSessionId) {
         for (const tab of this.tabManager.tabs()) {
           if (

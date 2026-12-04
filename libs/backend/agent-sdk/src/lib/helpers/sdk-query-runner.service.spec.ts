@@ -236,6 +236,31 @@ function makeRunner(
 }
 
 describe('SdkQueryRunner', () => {
+  it('refuses a stale pinned ambient route before invoking the SDK', async () => {
+    const h = makeRunner();
+    const failure = new Error('Active provider changed.');
+    let providerChanged = false;
+    h.moduleLoader.getQueryFunction.mockImplementationOnce(async () => {
+      providerChanged = true;
+      return h.queryFn as unknown as QueryFunction;
+    });
+    const onProviderSubmit = jest.fn();
+    const result = h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work/project',
+      model: 'claude-sonnet-4-20250514',
+      prompt: 'hi',
+      mcpServerRunning: true,
+      assertAmbientProviderCurrent: () => {
+        if (providerChanged) throw failure;
+      },
+      onProviderSubmit,
+    });
+    await expect(result).rejects.toBe(failure);
+    expect(onProviderSubmit).not.toHaveBeenCalled();
+    expect(h.queryFn).not.toHaveBeenCalled();
+  });
+
   it('issues and revokes an internal-query credential after close', async () => {
     const h = makeRunner();
     const result = await h.runner.runOneShot({

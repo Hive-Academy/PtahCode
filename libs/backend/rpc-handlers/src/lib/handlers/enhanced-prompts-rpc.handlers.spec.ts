@@ -129,15 +129,17 @@ import {
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
 import type {
-  IWorkspaceLlmResolver,
+  BackgroundRunTarget,
+  IBackgroundTargetResolver,
+  SetupPin,
+  SetupTargetResolution,
   PluginLoaderService,
   ResolvedSetupSnapshot,
 } from '@ptah-extension/agent-sdk';
 import type {
   AnalysisStorageService,
-  EnhancedPromptsService,
 } from '@ptah-extension/agent-generation';
-import { ENHANCED_PROMPTS_RUN_CEILING_MS } from '@ptah-extension/agent-generation';
+import { EnhancedPromptsService, ENHANCED_PROMPTS_RUN_CEILING_MS } from '@ptah-extension/agent-generation';
 import type {
   EnhancedPromptsGetStatusResponse,
   EnhancedPromptsRegenerateResponse,
@@ -231,27 +233,45 @@ function createMockPluginLoader(): MockPluginLoader {
   };
 }
 
+import type { EnhancedPromptsSdkConfig } from '@ptah-extension/agent-generation';
+
+const EMPTY_PIN = { provider: null, model: null, provenance: 'unset' } as const;
+
 const DEFAULT_SETUP_ROUTE: ResolvedSetupSnapshot = {
   providerId: 'openrouter',
   model: 'anthropic/setup-default',
   auth: { env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth' } },
 };
 
-type MockWorkspaceLlmResolver = jest.Mocked<
-  Pick<IWorkspaceLlmResolver, 'resolveForPath' | 'resolveSetup'>
+function sdkResolution(
+  snapshot: ResolvedSetupSnapshot,
+  provenance: 'set' | 'unset' = 'set',
+): SetupTargetResolution {
+  return {
+    kind: 'ready-sdk',
+    snapshot,
+    target: Object.freeze({
+      providerId: snapshot.providerId,
+      model: snapshot.model,
+      auth: snapshot.auth,
+      runtime: 'claude-sdk',
+      scope: 'mainAgent',
+      authSource: 'pinned',
+      modelSource: 'pinned',
+    }),
+    saved: provenance === 'set'
+      ? { provider: snapshot.providerId, model: snapshot.model, provenance }
+      : EMPTY_PIN,
+  };
+}
+
+type MockTargetResolver = jest.Mocked<
+  Pick<IBackgroundTargetResolver, 'resolveSetupTarget'>
 >;
 
-function createMockWorkspaceLlmResolver(): MockWorkspaceLlmResolver {
+function createMockTargetResolver(): MockTargetResolver {
   return {
-    resolveForPath: jest.fn().mockResolvedValue({
-      providerId: 'anthropic',
-      model: 'chat-picker-model',
-      auth: { env: { ANTHROPIC_API_KEY: 'picker-auth' } },
-    }),
-    resolveSetup: jest.fn().mockResolvedValue({
-      kind: 'set',
-      snapshot: DEFAULT_SETUP_ROUTE,
-    }),
+    resolveSetupTarget: jest.fn().mockResolvedValue(sdkResolution(DEFAULT_SETUP_ROUTE)),
   };
 }
 
@@ -288,7 +308,7 @@ interface Harness {
   enhancedPrompts: MockEnhancedPromptsService;
   analysisStorage: MockAnalysisStorage;
   pluginLoader: MockPluginLoader;
-  workspaceLlm: MockWorkspaceLlmResolver;
+  targetResolver: MockTargetResolver;
   workspace: MockWorkspaceProvider;
   saveDialog: MockSaveDialog;
   container: MockContainer;
@@ -296,14 +316,14 @@ interface Harness {
 }
 
 function makeHarness(
-  opts: { workspaceRoot?: string; broadcaster?: WebviewBroadcaster } = {},
+  opts: { workspaceRoot?: string; broadcaster?: WebviewBroadcaster; setupPin?: SetupPin } = {},
 ): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
   const enhancedPrompts = createMockEnhancedPromptsService();
   const analysisStorage = createMockAnalysisStorage();
   const pluginLoader = createMockPluginLoader();
-  const workspaceLlm = createMockWorkspaceLlmResolver();
+  const targetResolver = createMockTargetResolver();
   const workspace = createMockWorkspaceProvider({
     folders: [opts.workspaceRoot ?? WORKSPACE],
   });
@@ -317,7 +337,8 @@ function makeHarness(
     enhancedPrompts as unknown as EnhancedPromptsService,
     analysisStorage as unknown as AnalysisStorageService,
     pluginLoader as unknown as PluginLoaderService,
-    workspaceLlm as unknown as IWorkspaceLlmResolver,
+    targetResolver as unknown as IBackgroundTargetResolver,
+    { readSetupPair: () => opts.setupPin ?? EMPTY_PIN },
     workspace as unknown as IWorkspaceProvider,
     saveDialog as unknown as ISaveDialogProvider,
     sentry as unknown as SentryService,
@@ -332,7 +353,7 @@ function makeHarness(
     enhancedPrompts,
     analysisStorage,
     pluginLoader,
-    workspaceLlm,
+    targetResolver,
     workspace,
     saveDialog,
     container,
@@ -774,14 +795,11 @@ describe('EnhancedPromptsRpcHandlers', () => {
         kind: 'workspace-discovery',
         reason: 'stale',
       });
-      h.workspaceLlm.resolveSetup.mockResolvedValue({
-        kind: 'set',
-        snapshot: {
+      h.targetResolver.resolveSetupTarget.mockResolvedValue(sdkResolution({
           providerId: 'openrouter',
           model: 'supported-fallback',
           auth: { env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth' } },
-        },
-      });
+        }));
       h.enhancedPrompts.runWizard.mockImplementation(
         () => new Promise(() => undefined),
       );
@@ -802,8 +820,8 @@ describe('EnhancedPromptsRpcHandlers', () => {
         reason: 'stale',
       });
       expect(result.accepted?.effectiveModel).toBe('supported-fallback');
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(1);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledWith(WORKSPACE, EMPTY_PIN, expect.any(AbortSignal));
       expect(h.enhancedPrompts.runWizard).toHaveBeenCalledWith(
         WORKSPACE,
         undefined,
@@ -892,7 +910,7 @@ describe('EnhancedPromptsRpcHandlers', () => {
       expect(result).not.toHaveProperty('generatedPrompt');
     });
 
-    it('forwards a service-level failure result', async () => {
+    it('returns a safe failure for an untyped service error', async () => {
       const h = makeHarness();
       h.enhancedPrompts.runWizard.mockResolvedValue({
         success: false,
@@ -908,7 +926,7 @@ describe('EnhancedPromptsRpcHandlers', () => {
 
       expect(h.enhancedPrompts.runWizard).toHaveBeenCalled();
       expect(result.success).toBe(false);
-      expect(result.error).toBe('some internal error');
+      expect(result.error).toBe('Failed to generate enhanced prompt');
     });
 
     it('rejects a workspacePath that is not an open folder before the service is reached', async () => {
@@ -1115,8 +1133,8 @@ describe('EnhancedPromptsRpcHandlers', () => {
           model: 'tab-model',
         },
       );
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(1);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledWith(WORKSPACE, EMPTY_PIN, expect.any(AbortSignal));
       expect(response.accepted?.runId).toBeTruthy();
     });
     it('rejects missing workspacePath', async () => {
@@ -1378,7 +1396,7 @@ describe('EnhancedPromptsRpcHandlers', () => {
         const h = ready();
         h.enhancedPrompts.regenerate.mockRejectedValue(new Error('failed'));
 
-        expect(await begin(h)).toMatchObject({ success: false, error: 'failed' });
+        expect(await begin(h)).toMatchObject({ success: false, error: 'Failed to regenerate enhanced prompt' });
         expect((await read(h)).regenerationStartedAt).toBeNull();
       });
 
@@ -1460,16 +1478,107 @@ describe('EnhancedPromptsRpcHandlers', () => {
           : h.enhancedPrompts.regenerate.mock.calls[0];
       expect(serviceCall).toBeDefined();
       const configIndex = method === 'enhancedPrompts:runWizard' ? 4 : 3;
-      expect(serviceCall?.[configIndex]).toMatchObject({ route: snapshot });
+      expect(serviceCall?.[configIndex]).toMatchObject({ setupLaunch: { kind: 'sdk', snapshot } });
+      const sdkConfig = serviceCall?.[configIndex] as EnhancedPromptsSdkConfig | undefined;
+      expect(sdkConfig?.setupLaunch?.kind === 'sdk' && sdkConfig.setupLaunch.snapshot).toBe(snapshot);
       expect(serviceCall?.[configIndex]).not.toHaveProperty('model');
       if (bound) {
         const boundIndex = method === 'enhancedPrompts:runWizard' ? 6 : 4;
-        expect(serviceCall?.[boundIndex]).toMatchObject({ route: snapshot });
+        expect(serviceCall?.[boundIndex]).toMatchObject({ setupLaunch: { kind: 'sdk', snapshot } });
       }
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
-      expect(h.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(1);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledWith(WORKSPACE, EMPTY_PIN, expect.any(AbortSignal));
     }
+
+    it.each(['sdk', 'native'] as const)('dispatches the %s Setup pin through real guidance execution', async (kind) => {
+      const sdk = sdkResolution(DEFAULT_SETUP_ROUTE);
+      const nativeTarget: BackgroundRunTarget = Object.freeze({
+        runtime: 'codex-app-server', providerId: 'openai-codex', model: 'native-guidance',
+        modelSource: 'pinned', authSource: 'pinned', scope: 'mainAgent',
+      });
+      const resolution: SetupTargetResolution = kind === 'sdk' ? sdk : {
+        kind: 'ready-native',
+        target: nativeTarget,
+        saved: { provider: nativeTarget.providerId, model: nativeTarget.model, provenance: 'set' },
+      };
+      const { provider, model } = resolution.saved;
+      const h = makeHarness({ setupPin: { provider, model } });
+      h.targetResolver.resolveSetupTarget.mockResolvedValue(resolution);
+      const json = {
+        projectContext: 'Context', frameworkGuidelines: 'Framework',
+        codingStandards: 'Standards', architectureNotes: 'Architecture',
+      };
+      const output = { ...json, generatedAt: 1, totalTokens: 12 };
+      const runResolved = jest.fn().mockResolvedValue({ json, text: JSON.stringify(json), jobId: 'guidance-job' });
+      const execute = jest.fn(async () => ({
+        stream: (async function* () {
+          yield { type: 'result', subtype: 'success', structured_output: json };
+        })(),
+        close: jest.fn(),
+      }));
+      const resolveForPath = jest.fn();
+      const service = new EnhancedPromptsService(
+        ...([
+          h.logger,
+          {
+            buildPrompts: async () => ({ userPrompt: 'guide', systemPrompt: 'design', outputSchema: { type: 'object' } }),
+            parseAndValidateOutput: async () => output,
+            generateFallbackGuidance: async () => output,
+          },
+          { onInvalidation: jest.fn(), computeDependencyHash: async () => null },
+          { globalState: { get: () => undefined, update: async () => undefined } },
+          {
+            getProjectInfo: async () => ({ type: 'node', dependencies: [], devDependencies: [], fileStatistics: {} }),
+            getCurrentWorkspaceInfo: async () => ({ frameworks: [] }),
+          },
+          { execute },
+          { resolveForPath },
+          { writeEnhancedPromptTrace: async () => undefined },
+          null,
+          { runResolved },
+          { assertTargetDispatchable: async () => undefined },
+        ] as unknown as ConstructorParameters<typeof EnhancedPromptsService>),
+      );
+      h.enhancedPrompts.runWizard.mockImplementation(service.runWizard.bind(service));
+      h.handlers.register();
+
+      const response = await h.rpcHandler.handleMessage({
+        method: 'enhancedPrompts:runWizard', params: params(false, 'ignored-model'),
+        correlationId: 'guidance-dispatch',
+      });
+      expect(response).toMatchObject({ success: true, data: { success: true } });
+      if (kind === 'sdk') {
+        const [config] = execute.mock.calls[0] as unknown as [{ model: string; auth: unknown }];
+        expect(config.model).toBe(DEFAULT_SETUP_ROUTE.model);
+        expect(config.auth).toBe(DEFAULT_SETUP_ROUTE.auth);
+        expect(runResolved).not.toHaveBeenCalled();
+      } else {
+        expect(runResolved).toHaveBeenCalledTimes(1);
+        expect(runResolved.mock.calls[0][1]).toBe(nativeTarget);
+        expect(execute).not.toHaveBeenCalled();
+      }
+      expect(resolveForPath).not.toHaveBeenCalled();
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports the remaining cooldown without starting guidance', async () => {
+      const h = makeHarness();
+      h.targetResolver.resolveSetupTarget.mockResolvedValue({
+        kind: 'state', saved: EMPTY_PIN,
+        state: {
+          kind: 'unavailable', source: 'setup', provider: 'openai-codex', model: 'guidance-model',
+          cause: 'cooling-down', retryAfterMs: 4_125,
+        },
+      });
+      h.handlers.register();
+      const response = await h.rpcHandler.handleMessage({
+        method: 'enhancedPrompts:runWizard', params: { workspacePath: WORKSPACE },
+        correlationId: 'guidance-cooldown',
+      });
+      expect(response).toMatchObject({ success: false, errorCode: 'SETUP_MODEL_INVALID' });
+      expect(response.error).toContain('retryAfterMs=4125');
+      expect(h.enhancedPrompts.runWizard).not.toHaveBeenCalled();
+    });
 
     it.each(operations)(
       'Set row: $method bound=$bound dispatches the exact Setup snapshot',
@@ -1477,92 +1586,56 @@ describe('EnhancedPromptsRpcHandlers', () => {
         const h = makeHarness();
         primeSuccessfulService(h);
         h.handlers.register();
-        const pickerModel = 'chat-picker-conflict';
-        const tabOverrideModel = 'chat-tab-override-conflict';
-        h.workspaceLlm.resolveForPath.mockResolvedValue({
-          providerId: 'anthropic',
-          model: pickerModel,
-          auth: { env: { ANTHROPIC_API_KEY: 'picker-auth' } },
+        const response = await h.rpcHandler.handleMessage({
+          method,
+          params: params(bound, 'chat-tab-override-conflict'),
+          correlationId: 'pinned-setup',
         });
 
-        const response = await call<{
-          accepted?: { effectiveProvider: string; effectiveModel: string };
-        }>(h, method, params(bound, tabOverrideModel));
-
+        expect(response.success).toBe(true);
         expectSnapshotPassed(h, method, bound, DEFAULT_SETUP_ROUTE);
-        if (bound) {
-          expect(response.accepted).toMatchObject({
-            effectiveProvider: DEFAULT_SETUP_ROUTE.providerId,
-            effectiveModel: DEFAULT_SETUP_ROUTE.model,
-          });
-        }
-        await flushSetupResolution();
       },
     );
 
     it.each(operations)(
-      'Unset row: $method bound=$bound ignores conflicting picker and tab models',
+      'Unset row: $method bound=$bound dispatches the inherited snapshot',
       async ({ method, bound }) => {
         const h = makeHarness();
         primeSuccessfulService(h);
+        const workspaceRoute = { ...DEFAULT_SETUP_ROUTE, model: 'inherited-workspace-model' };
+        h.targetResolver.resolveSetupTarget.mockResolvedValue(sdkResolution(workspaceRoute, 'unset'));
         h.handlers.register();
-        const workspaceRoute: ResolvedSetupSnapshot = {
-          providerId: 'anthropic',
-          model: 'workspace-selected-model',
-          auth: { env: { ANTHROPIC_API_KEY: 'workspace-auth' } },
-        };
-        const pickerModel = 'picker-model-conflict';
-        const tabOverrideModel = 'tab-model-conflict';
-        expect(pickerModel).not.toBe(workspaceRoute.model);
-        expect(tabOverrideModel).not.toBe(workspaceRoute.model);
-        expect(tabOverrideModel).not.toBe(pickerModel);
-        h.workspaceLlm.resolveForPath.mockResolvedValue({
-          providerId: workspaceRoute.providerId,
-          model: pickerModel,
-          auth: { env: { ANTHROPIC_API_KEY: 'picker-auth' } },
-        });
-        h.workspaceLlm.resolveSetup.mockResolvedValue({
-          kind: 'unset',
-          snapshot: workspaceRoute,
+
+        const response = await h.rpcHandler.handleMessage({
+          method,
+          params: params(bound, 'legacy-client-model'),
+          correlationId: 'inherited-setup',
         });
 
-        const response = await call<{
-          accepted?: { effectiveProvider: string; effectiveModel: string };
-        }>(h, method, params(bound, tabOverrideModel));
-
+        expect(response.success).toBe(true);
         expectSnapshotPassed(h, method, bound, workspaceRoute);
-        if (bound) {
-          expect(response.accepted).toMatchObject({
-            effectiveProvider: workspaceRoute.providerId,
-            effectiveModel: workspaceRoute.model,
-          });
-        }
-        await flushSetupResolution();
       },
     );
 
-    it('resolves a rootless Setup snapshot without workspace fallback', async () => {
+    it('resolves the inherited Setup launch with no workspace path', async () => {
       const h = makeHarness();
-
-      const route = await h.handlers['resolveSetupRoute'](undefined);
-
-      expect(route).toBe(DEFAULT_SETUP_ROUTE);
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
-      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(undefined);
-      expect(h.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      const launch = await h.handlers['resolveSetupLaunch'](undefined);
+      expect(launch.kind === 'sdk' && launch.snapshot).toBe(DEFAULT_SETUP_ROUTE);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(1);
+      expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledWith(undefined, EMPTY_PIN, expect.any(AbortSignal));
     });
 
     it.each(operations)(
       'surfaces a Setup failure as SETUP_MODEL_INVALID for $method bound=$bound',
       async ({ method, bound }) => {
         const h = makeHarness();
-        h.workspaceLlm.resolveSetup.mockResolvedValue({
+        h.targetResolver.resolveSetupTarget.mockResolvedValue({ kind: 'state', saved: EMPTY_PIN, state: {
           kind: 'invalid',
           source: 'setup',
           provider: 'openrouter',
           model: 'stale-model',
           cause: 'not-signed-in',
-        });
+        } });
         h.handlers.register();
 
         const response = await h.rpcHandler.handleMessage({
@@ -1590,7 +1663,7 @@ describe('EnhancedPromptsRpcHandlers', () => {
 
     it('does not expose a raw resolver error in the RPC response', async () => {
       const h = makeHarness();
-      h.workspaceLlm.resolveSetup.mockRejectedValue(
+      h.targetResolver.resolveSetupTarget.mockRejectedValue(
         new Error('raw-provider-error-with-secret'),
       );
       h.handlers.register();

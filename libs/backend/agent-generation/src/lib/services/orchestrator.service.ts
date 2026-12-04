@@ -18,6 +18,8 @@ import * as path from 'path';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { Result } from '@ptah-extension/shared';
+import { BackgroundRunError } from '@ptah-extension/agent-sdk';
+import { FileType, PLATFORM_TOKENS, type IFileSystemProvider } from '@ptah-extension/platform-core';
 import type {
   AgentModelLayers,
   GenerationAgentOutcome,
@@ -57,6 +59,7 @@ import {
 } from '../types/core.types';
 import { AGENT_GENERATION_TOKENS } from '../di/tokens';
 import { resolveClaudeAgentModel } from './agent-model-resolution';
+import { sha256Hex } from './analysis-fingerprint';
 
 /**
  * The options contract lives with the other public types in `core.types.ts`;
@@ -76,7 +79,15 @@ interface ResolvedAgentContent {
   content: string;
   rejectedSections: number;
   tailoredSections: number;
+  jobId?: string;
 }
+
+interface AgentDestinationState {
+  root: string;
+  hash: string | null;
+}
+
+const MAX_AGENT_DESTINATION_BYTES = 1024 * 1024;
 
 /** The write guard for an agent the run has no decision for. */
 const CREATE_ONLY: AgentWriteGuard = { mode: 'create-only' };
@@ -145,11 +156,26 @@ function guardFor(
   return CREATE_ONLY;
 }
 
-/** Non-secret launch pair suffix for run-level errors when Setup snapshot is pinned. */
+class SetupAgentGenerationError extends Error {
+  constructor(
+    override readonly cause: 'output-destination-unverifiable' | 'output-validator-failed',
+    readonly providerId: string,
+    readonly jobId?: string,
+  ) {
+    super(cause === 'output-destination-unverifiable'
+      ? 'The Setup agent output destination could not be verified.'
+      : 'The Setup agent output validator failed.');
+    this.name = 'SetupAgentGenerationError';
+  }
+}
+
+/** Public pair for run-level diagnostics. */
 function formatLaunchPairSuffix(
-  snapshot: OrchestratorGenerationOptions['setupSnapshot'],
+  options: OrchestratorGenerationOptions,
 ): string {
-  return snapshot ? ` (${snapshot.providerId}/${snapshot.model})` : '';
+  const launch = options.setupLaunch;
+  const pair = launch?.kind === 'native' ? launch.target : launch?.snapshot ?? options.setupSnapshot;
+  return pair ? ` (${pair.providerId}/${pair.model})` : '';
 }
 
 /** Render an `AbortSignal.reason` (string, Error, DOMException, ...) as text. */
@@ -345,6 +371,8 @@ export class AgentGenerationOrchestratorService {
     // stripped-down runtime) still generates, with every template's own model.
     @inject(SETTINGS_TOKENS.AGENT_MODEL_SETTINGS, { isOptional: true })
     private readonly agentModelSettings?: AgentModelSettings,
+    @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, { isOptional: true })
+    private readonly fs?: IFileSystemProvider,
   ) {
     this.logger.debug('AgentGenerationOrchestratorService initialized');
   }
@@ -530,7 +558,7 @@ export class AgentGenerationOrchestratorService {
         agentsProcessed: 0,
       });
 
-      const { outcomes, renderedAgents } = await this.produceAgents(
+      const { outcomes, renderedAgents, nativeFailure, destinationFailure } = await this.produceAgents(
         selections,
         projectContext,
         outputDirectory,
@@ -557,10 +585,13 @@ export class AgentGenerationOrchestratorService {
       // a run that kept every file completed.
       const settled = successful + leftAlone;
 
-      const pairSuffix = formatLaunchPairSuffix(options.setupSnapshot);
+      const pairSuffix = formatLaunchPairSuffix(options);
+      if (!aborted && writtenCount === 0 && destinationFailure) {
+        return Result.err(destinationFailure);
+      }
       if (!aborted && renderedAgents.length === 0 && leftAlone === 0) {
         return Result.err(
-          new Error(`No agents were successfully rendered${pairSuffix}`),
+          nativeFailure ?? new Error(`No agents were successfully rendered${pairSuffix}`),
         );
       }
       if (!aborted && settled === 0) {
@@ -641,7 +672,7 @@ export class AgentGenerationOrchestratorService {
         'Agent generation failed with unexpected error',
         error as Error,
       );
-      const pairSuffix = formatLaunchPairSuffix(options.setupSnapshot);
+      const pairSuffix = formatLaunchPairSuffix(options);
       return Result.err(
         new Error(
           `Agent generation failed${pairSuffix}: ${(error as Error).message}`,
@@ -853,9 +884,13 @@ export class AgentGenerationOrchestratorService {
   ): Promise<{
     outcomes: GenerationAgentOutcome[];
     renderedAgents: GeneratedAgent[];
+    nativeFailure?: BackgroundRunError | SetupAgentGenerationError;
+    destinationFailure?: SetupAgentGenerationError;
   }> {
     const outcomes: GenerationAgentOutcome[] = [];
     const renderedAgents: GeneratedAgent[] = [];
+    let nativeFailure: BackgroundRunError | SetupAgentGenerationError | undefined;
+    let destinationFailure: SetupAgentGenerationError | undefined;
     const signal = options.abortSignal;
     const total = selections.length;
     const sdkConfig: ContentGenerationSdkConfig = {
@@ -863,14 +898,28 @@ export class AgentGenerationOrchestratorService {
       mcpPort: options.mcpPort,
       onStreamEvent: options.onStreamEvent,
       enhancedPromptContent: options.enhancedPromptContent,
-      ...(options.setupSnapshot
-        ? { setupSnapshot: options.setupSnapshot }
-        : { model: options.model }),
+      ...(options.setupLaunch
+        ? { setupLaunch: options.setupLaunch }
+        : options.setupSnapshot
+          ? { setupSnapshot: options.setupSnapshot }
+          : { model: options.model }),
       pluginPaths: options.pluginPaths,
       abortSignal: signal,
     };
     // Read once per run, so every agent in it sees the same settings snapshot.
     const agentModelLayers = this.readAgentModelLayers(options.workspacePath);
+    const outputRoot = options.outputRoot ?? context.rootPath;
+    const mayUseNative = options.setupLaunch?.kind === 'native' ||
+      (!options.setupLaunch && !options.setupSnapshot && !options.model);
+    const destinations = new Map<string, AgentDestinationState | null>();
+    if (mayUseNative) {
+      for (const { template: { id } } of selections) {
+        if (signal?.aborted) break;
+        if (guardFor(options.fileGuards, id).mode !== 'keep') {
+          destinations.set(id, await this.readAgentDestination(outputRoot, path.join(outputDirectory, `${id}.md`)));
+        }
+      }
+    }
 
     const record = async (outcome: GenerationAgentOutcome): Promise<void> => {
       outcomes.push(outcome);
@@ -956,6 +1005,23 @@ export class AgentGenerationOrchestratorService {
           warnings,
         );
       } catch (error: unknown) {
+        const runtimeFailure = error instanceof BackgroundRunError ? error : undefined;
+        if ((error instanceof BackgroundRunError || error instanceof SetupAgentGenerationError) &&
+            (!signal?.aborted || runtimeFailure?.code === 'settlement-timeout')) {
+          nativeFailure ??= error;
+          const message = [
+            'setup_content_failed',
+            `reason=${error.cause}`,
+            `provider=${error.providerId}`,
+            ...(error.jobId ? [`jobId=${error.jobId}`] : []),
+            ...(runtimeFailure?.stage ? [`stage=${runtimeFailure.stage}`] : []),
+            ...(runtimeFailure?.code ? [`code=${runtimeFailure.code}`] : []),
+            ...(runtimeFailure?.retryAfterMs !== undefined ? [`retryAfterMs=${runtimeFailure.retryAfterMs}`] : []),
+          ].join(' ');
+          warnings.push(message);
+          await record({ ...notGenerated(agentId, filePath), error: message });
+          continue;
+        }
         if (signal?.aborted) {
           await record(notGenerated(agentId, filePath));
           continue;
@@ -986,6 +1052,37 @@ export class AgentGenerationOrchestratorService {
         agentsProcessed: i + 1,
         totalAgents: total,
       });
+      if (options.setupLaunch?.kind === 'native' || resolved.jobId) {
+        const before = destinations.get(agentId);
+        const current = await this.readAgentDestination(outputRoot, filePath);
+        if (signal?.aborted) {
+          await record(notGenerated(agentId, filePath));
+          continue;
+        }
+        const unverifiable = !before || !current;
+        if (unverifiable || before.root !== current.root || before.hash !== current.hash) {
+          if (unverifiable) {
+            destinationFailure ??= new SetupAgentGenerationError(
+              'output-destination-unverifiable',
+              options.setupLaunch?.target.providerId ?? '',
+              resolved.jobId,
+            );
+          }
+          const reason = unverifiable ? 'output-destination-unverifiable' : 'output-conflict';
+          const message = `setup_content_failed reason=${reason}` +
+            (resolved.jobId ? ` jobId=${resolved.jobId}` : '');
+          warnings.push(message);
+          await record({
+            agentId,
+            filePath,
+            status: unverifiable ? 'failed' : 'changed-since-preview',
+            rejectedSections: 0,
+            tailoredSections: 0,
+            error: message,
+          });
+          continue;
+        }
+      }
       const writeResult = await this.fileWriter.writeAgent(rendered, guard);
       if (writeResult.isErr()) {
         const message = writeResult.error!.message;
@@ -1021,7 +1118,48 @@ export class AgentGenerationOrchestratorService {
       });
     }
 
-    return { outcomes, renderedAgents };
+    return { outcomes, renderedAgents, nativeFailure, destinationFailure };
+  }
+
+  /** Capture the bytes or absence at a contained, ordinary destination. */
+  private async readAgentDestination(outputRoot: string, filePath: string): Promise<AgentDestinationState | null> {
+    if (!this.fs) return null;
+    const root = path.resolve(outputRoot);
+    const parts = path.relative(root, filePath).split(path.sep);
+    if (parts.length !== 3 || parts[0] !== '.claude' || parts[1] !== 'agents') return null;
+    try {
+      const realRoot = await this.fs.realpath(root);
+      let current = realRoot;
+      const destination = path.join(realRoot, ...parts);
+      for (const part of parts) {
+        current = path.join(current, part);
+        let entry;
+        try {
+          entry = await this.fs.lstat(current);
+        } catch (error) {
+          // degradation-audit: reported - a missing entry returns a null hash (no file yet);
+          // any other failure returns null, which the caller treats as an unverifiable
+          // destination and reports as a generation failure.
+          if (typeof error === 'object' && error !== null && 'code' in error &&
+              (error.code === 'ENOENT' || error.code === 'FileNotFound')) {
+            return { root: realRoot, hash: null };
+          }
+          return null;
+        }
+        if (current === destination) {
+          if (entry.type !== FileType.File || (entry.nlink ?? 1) > 1) return null;
+        } else if (entry.type !== FileType.Directory) {
+          return null;
+        }
+        if (current !== await this.fs.realpath(current)) return null;
+      }
+      const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(current, MAX_AGENT_DESTINATION_BYTES);
+      return truncated ? null : { root: realRoot, hash: sha256Hex(bytes) };
+    } catch {
+      // degradation-audit: reported - null means the destination could not be verified;
+      // the caller refuses the write and reports a generation failure.
+      return null;
+    }
   }
 
   /**
@@ -1094,6 +1232,7 @@ export class AgentGenerationOrchestratorService {
     });
 
     if (contentResult.isErr()) {
+      if (contentResult.error instanceof BackgroundRunError) throw contentResult.error;
       this.logger.warn(
         `Content generation failed for ${template.id}; writing authored template fallback`,
         { error: contentResult.error!.message },
@@ -1109,6 +1248,7 @@ export class AgentGenerationOrchestratorService {
       warnings: sectionWarnings,
       rejectedSections,
       tailoredSections,
+      jobId,
     } = contentResult.value!;
     for (const warning of sectionWarnings) {
       warnings?.push(warning);
@@ -1117,12 +1257,27 @@ export class AgentGenerationOrchestratorService {
       content: this.buildAgentFileContent(rawContent, template, model),
       rejectedSections,
       tailoredSections,
+      ...(jobId ? { jobId } : {}),
     };
 
-    const validationResult = await this.outputValidation.validate(
-      candidate.content,
-      context,
-    );
+    const providerId = sdkConfig.setupLaunch?.target.providerId ?? '';
+    let validationResult;
+    try {
+      validationResult = await this.outputValidation.validate(candidate.content, context);
+    } catch (error: unknown) {
+      if (jobId) throw new SetupAgentGenerationError('output-validator-failed', providerId, jobId);
+      throw error;
+    }
+    if (jobId && validationResult.isErr()) {
+      throw new SetupAgentGenerationError('output-validator-failed', providerId, jobId);
+    }
+    if (jobId && !validationResult.value?.isValid) {
+      throw new BackgroundRunError('bad-output', {
+        providerId,
+        jobId,
+        stage: 'turn',
+      });
+    }
     if (validationResult.isErr()) {
       // A broken validator must not cost us the agent — ship the content.
       this.logger.warn(

@@ -613,6 +613,24 @@ describe('StreamingHandlerService', () => {
       timestamp: 50,
     } as ExecutionChatMessage;
 
+    it('uses the provider consumption time when the prompt bubble appeared first', () => {
+      tabsSignal.set([makeTab({ messages: [prompt] })]);
+      service.processStreamEvent(msgStart(), TAB_ID);
+      service.recordUserPromptBoundary(TAB_ID, prompt);
+      service.processStreamEvent(msgStart({
+        id: 'native-boundary',
+        role: 'user',
+        source: 'complete',
+        timestamp: 80,
+        messageId: prompt.id,
+        clientMessageId: prompt.id,
+        promptBoundary: 'steered',
+      }), TAB_ID);
+
+      expect(tabsSignal()[0].messages).toEqual([{ ...prompt, timestamp: 80 }]);
+      expect(currentState().currentMessageId).toBe(MESSAGE_ID);
+    });
+
     it('adds a user root to the live tree of an active tab', () => {
       service.processStreamEvent(msgStart(), TAB_ID);
       batchedUpdate.scheduleUpdate.mockClear();

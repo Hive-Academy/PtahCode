@@ -17,6 +17,8 @@ import {
   type ExecutionChatMessage,
   type ExecutionNode,
 } from '@ptah-extension/shared';
+import { transcriptOrderKey } from '../components/organisms/transcript/transcript-change-set-anchors';
+import { mergeTranscriptMessages } from '../components/organisms/transcript/transcript-message-order';
 import { filterCompactionNoise } from '../components/organisms/transcript/transcript-filter.utils';
 
 /**
@@ -76,6 +78,7 @@ interface TabRecords {
   /** Last message built per streaming tree id, reused while its inputs hold. */
   readonly streamingMemo: Map<string, StreamingMessageMemo>;
   /** Inputs and result of the last merge, reused when every input is identical. */
+  mergedRootRevision?: number;
   mergedFinalized: readonly ExecutionChatMessage[] | null;
   mergedStreaming: readonly ExecutionChatMessage[];
   merged: readonly ExecutionChatMessage[];
@@ -173,13 +176,16 @@ export class StreamPresentationStore {
     }
     const finalized = records.finalized;
     const streaming = this.streamingMessages(tab, records);
+    const revision = tab.streamingState?.structuralRevision;
     const reuseMerge =
+      records.mergedRootRevision === revision &&
       records.mergedFinalized === finalized &&
       sameRefs(records.mergedStreaming, streaming);
     if (!reuseMerge) {
+      records.mergedRootRevision = revision;
       records.mergedFinalized = finalized;
       records.mergedStreaming = streaming;
-      records.merged = mergeByTime(finalized, streaming);
+      records.merged = mergeTranscriptMessages(finalized, streaming, tab.streamingState);
       records.mergedIds = records.merged.map((message) => message.id);
     }
     const messages = records.merged;
@@ -211,7 +217,7 @@ export class StreamPresentationStore {
 
     const slots = ids.map((id) => records.slots.get(id) as StreamPresentationSlot);
     const orderKeys = new Map<string, number>();
-    for (const message of messages) orderKeys.set(message.id, orderKey(message));
+    for (const message of messages) orderKeys.set(message.id, transcriptOrderKey(message));
     const next: StreamPresentationStructure = {
       slots,
       messages,
@@ -288,36 +294,6 @@ export class StreamPresentationStore {
     }
     return messages;
   }
-}
-
-function mergeByTime(
-  finalized: readonly ExecutionChatMessage[],
-  streaming: readonly ExecutionChatMessage[],
-): readonly ExecutionChatMessage[] {
-  const merged: ExecutionChatMessage[] = new Array(
-    finalized.length + streaming.length,
-  );
-  let finalizedIndex = 0;
-  let streamingIndex = 0;
-  let index = 0;
-  while (finalizedIndex < finalized.length && streamingIndex < streaming.length) {
-    const finalizedMessage = finalized[finalizedIndex];
-    const streamingMessage = streaming[streamingIndex];
-    if (orderKey(finalizedMessage) <= orderKey(streamingMessage)) {
-      merged[index++] = finalizedMessage;
-      finalizedIndex++;
-    } else {
-      merged[index++] = streamingMessage;
-      streamingIndex++;
-    }
-  }
-  while (finalizedIndex < finalized.length) merged[index++] = finalized[finalizedIndex++];
-  while (streamingIndex < streaming.length) merged[index++] = streaming[streamingIndex++];
-  return merged;
-}
-
-function orderKey(message: ExecutionChatMessage): number {
-  return message.streamingState?.startTime ?? message.timestamp;
 }
 
 function sameRefs<T>(a: readonly T[], b: readonly T[]): boolean {

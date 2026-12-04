@@ -30,6 +30,7 @@
 import { expect, type Page } from '@playwright/test';
 import type {
   AgentGetRoutingEvidenceResult,
+  BackgroundEligibilityResult,
   ModelPair,
   SetupPairState,
   WizardGetSetupModelResult,
@@ -801,6 +802,35 @@ function statefulSettingsFixtures(
         },
       };
     },
+    // The Providers page needs a ready eligibility response after each route
+    // read. This fixture makes Claude selectable for all background roles.
+    'provider:getBackgroundEligibility': (): BackgroundEligibilityResult => {
+      const claude = {
+        cell: {
+          status: 'supported',
+          evidence: ['existing SDK path'],
+          observation: 'inferred',
+        },
+        host: { runner: 'present', availability: 'available' },
+      } as const;
+      return {
+        cells: {
+          'setup-tools': { 'claude-cli': claude },
+          'setup-tools-off': { 'claude-cli': claude },
+          'memory-curator': { 'claude-cli': claude },
+          enhancement: { 'claude-cli': claude },
+        },
+        facts: {
+          'claude-cli': { connection: 'connected', auth: 'authenticated', stale: false },
+        },
+        roleCells: {
+          setup: ['setup-tools', 'setup-tools-off'],
+          'memory-curator': ['memory-curator'],
+          enhancement: ['enhancement'],
+        },
+        inherited: { setup: null, 'memory-curator': null, enhancement: null },
+      };
+    },
     'auth:getAuthStatus': () => ({ ...state.authStatus }),
     'auth:getApiKeyStatus': () => ({
       providers: API_KEY_STATUS_FIXTURE.providers.map((row) =>
@@ -974,6 +1004,14 @@ function statefulSettingsFixtures(
       };
       state.ptahCliAgents.push(agent);
       return { success: true, agent };
+    },
+    'ptahCli:listModels': (params: unknown) => {
+      record(state, 'ptahCli:listModels', params);
+      const { id } = params as { id: string };
+      if (!state.ptahCliAgents.some((agent) => agent.id === id)) {
+        return { models: [], source: 'unavailable', error: 'Unknown CLI instance' };
+      }
+      return { models: PROVIDER_MODELS_FIXTURE.models, source: 'live' };
     },
     'ptahCli:update': (params: unknown) => {
       record(state, 'ptahCli:update', params);

@@ -63,7 +63,9 @@ export class AgentRecommendationService {
   }
 
   /**
-   * Return all agents as recommended, with analysis-derived context.
+   * Return the local agent catalog with analysis-derived context.
+   * Skill recommendations that use the Setup model are handled separately
+   * by SkillRecommendationService.
    *
    * @param analysis - Deep project analysis result
    * @returns All agents with relevanceScore 100 and recommended: true

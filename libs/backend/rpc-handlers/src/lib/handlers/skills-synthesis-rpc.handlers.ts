@@ -405,6 +405,7 @@ export class SkillsSynthesisRpcHandlers {
         return {
           proposed: result.proposed,
           skipReason: result.skipReason ?? null,
+          ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
           currentBody: result.currentBody,
           proposedBody: result.proposedBody,
           judgeScore: result.judgeScore,

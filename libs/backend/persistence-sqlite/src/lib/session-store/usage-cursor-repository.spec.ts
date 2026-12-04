@@ -58,6 +58,17 @@ const replay: SessionUsageContribution = {
 };
 
 describe('SqliteUsageCursorRepository', () => {
+  it.each(['claude-cli', 'unknown'])('canonicalizes replay provider %s using the model id', async (providerId) => {
+    const { raw, cursors } = openStore();
+    try {
+      await cursors.commit(cursor, [{
+        ...replay, providerId, models: [{ ...replay.models[0], modelId: 'claude-sonnet-4' }],
+      }]);
+      expect(raw.prepare('SELECT provider_id FROM session_usage_turns').get())
+        .toMatchObject({ provider_id: 'anthropic' });
+    } finally { raw.close(); }
+  });
+
   it('reserves the discovery cursor from normal source reads and commits', async () => {
     const { raw, cursors } = openStore();
     try {

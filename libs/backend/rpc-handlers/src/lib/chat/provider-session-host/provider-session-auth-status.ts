@@ -32,28 +32,50 @@ export type ProviderSessionAuthStatusRows = Partial<
   Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
 >;
 
+export type ProviderSessionEligibilityStatus = Pick<
+  ProviderSessionAuthStatus,
+  'installed' | 'authenticated' | 'authenticationCheckedOnOpen'
+> & { readonly freshnessConfirmed?: boolean };
+
 export interface ProviderSessionAuthStatusProbe {
   /** A host may actively refresh the profile for an explicit check. */
   probe(options?: {
     readonly refreshProfile: ProviderSessionProfileId;
   }): Promise<ProviderSessionAuthStatusRows>;
+  /** Returns the last observation without running detection or checking sign-in. */
+  readEligibility?(profile: ProviderSessionProfileId): ProviderSessionEligibilityStatus | undefined;
 }
 
 export function createProviderSessionAuthStatusProbe(deps: {
   readonly profiles: readonly ProviderSessionAuthProfile[];
   readonly logger: Pick<Logger, 'warn'>;
 }): ProviderSessionAuthStatusProbe {
+  const eligibility = new Map<ProviderSessionProfileId, ProviderSessionEligibilityStatus>();
+  let probeRevision = 0;
   const probeOne = async ({
     profile,
     lane,
     signInHint,
-  }: ProviderSessionAuthProfile): Promise<ProviderSessionAuthStatus> => {
+  }: ProviderSessionAuthProfile, revision: number): Promise<ProviderSessionAuthStatus> => {
     try {
       const detection = await lane.detect();
-      if (!detection.installed)
+      if (!detection.installed) {
+        if (revision === probeRevision) {
+          eligibility.set(profile, { installed: false, authenticated: false });
+        }
         return { installed: false, authenticated: false, signInHint };
+      }
       const checksOnOpen = profile === 'antigravity' || profile === 'grok';
-      const authenticated = checksOnOpen ? false : await lane.ensureTokensFresh?.() ?? true;
+      const freshness = checksOnOpen ? undefined : await lane.ensureTokensFresh?.();
+      const authenticated = checksOnOpen ? false : freshness ?? true;
+      if (revision === probeRevision) {
+        eligibility.set(profile, {
+          installed: true,
+          authenticated,
+          ...(checksOnOpen && { authenticationCheckedOnOpen: true }),
+          ...(profile === 'kimi' && freshness === true && { freshnessConfirmed: true }),
+        });
+      }
       return {
         installed: true,
         authenticated,
@@ -62,6 +84,7 @@ export function createProviderSessionAuthStatusProbe(deps: {
         signInHint,
       };
     } catch (error: unknown) {
+      if (revision === probeRevision) eligibility.delete(profile);
       // The row still answers (not installed, not signed in); the cause is logged.
       deps.logger.warn('Provider-session auth status check failed (non-fatal)', {
         profile,
@@ -72,12 +95,14 @@ export function createProviderSessionAuthStatusProbe(deps: {
   };
   return {
     async probe() {
+      const revision = ++probeRevision;
       const rows = await Promise.all(
         deps.profiles.map(
-          async (entry) => [entry.profile, await probeOne(entry)] as const,
+          async (entry) => [entry.profile, await probeOne(entry, revision)] as const,
         ),
       );
       return Object.fromEntries(rows);
     },
+    readEligibility: (profile) => eligibility.get(profile),
   };
 }

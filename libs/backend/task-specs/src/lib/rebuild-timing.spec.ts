@@ -7,6 +7,7 @@ describe('logRebuildTiming', () => {
     const logger = { info, debug, warn: jest.fn() };
     logRebuildTiming(logger, {
       mode: 'folders', trigger: 'writer', rootId: 'a1b2c3d4', activeRoots: 2, scanMs: 201.6,
+      fingerprintMs: 16.7,
       rootRebuilds: 3, triggerRebuilds: 8,
       enumerateMs: 20.4, readMs: 100.2, parseValidateMs: 80.2,
       sqliteReplaceMs: 100.3, listenerMs: 0, waitedMs: 0,
@@ -14,6 +15,7 @@ describe('logRebuildTiming', () => {
     });
     expect(info).toHaveBeenCalledWith('[task-specs] index rebuild timing', {
       mode: 'folders', trigger: 'writer', rootId: 'a1b2c3d4', activeRoots: 2, scanMs: 202,
+      fingerprintMs: 17,
       rootRebuilds: 3, triggerRebuilds: 8,
       enumerateMs: 20, readMs: 100, parseValidateMs: 80,
       sqliteReplaceMs: 100, listenerMs: 0, waitedMs: 0,
@@ -27,6 +29,7 @@ describe('logRebuildTiming', () => {
     const logger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn() };
     logRebuildTiming(logger, {
       mode: 'folders', trigger: 'watcher', rootId: 'a1b2c3d4', activeRoots: 2, scanMs: 100,
+      fingerprintMs: 50,
       rootRebuilds: 3, triggerRebuilds: 8,
       enumerateMs: 10, readMs: 900, parseValidateMs: 20,
       sqliteReplaceMs: 500, listenerMs: 100, waitedMs: 470,
@@ -34,6 +37,7 @@ describe('logRebuildTiming', () => {
     });
     expect(logger.warn).toHaveBeenCalledWith('[task-specs] index rebuild timing', {
       mode: 'folders', trigger: 'watcher', rootId: 'a1b2c3d4', activeRoots: 2, scanMs: 100,
+      fingerprintMs: 50,
       rootRebuilds: 3, triggerRebuilds: 8,
       enumerateMs: 10, readMs: 900, parseValidateMs: 20,
       sqliteReplaceMs: 500, listenerMs: 100, waitedMs: 470,
@@ -46,6 +50,7 @@ describe('logRebuildTiming', () => {
     const logger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn() };
     logRebuildTiming(logger, {
       mode: 'folders', trigger: 'writer', rootId: 'a1b2c3d4', activeRoots: 2, scanMs: 30,
+      fingerprintMs: 3,
       rootRebuilds: 3, triggerRebuilds: 8,
       enumerateMs: 10, readMs: 20, parseValidateMs: 5,
       sqliteReplaceMs: 10, listenerMs: 0, waitedMs: 3000,

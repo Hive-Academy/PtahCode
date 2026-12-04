@@ -3560,6 +3560,29 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         );
       });
 
+      it.each(['gpt-5', undefined])('records the Codex turn model %s from usage evidence', async (model) => {
+        await manager.spawn({
+          task: 'Review',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+        });
+        emit({
+          type: 'info',
+          content: 'Codex turn usage.',
+          usageScope: 'turn',
+          usage: { inputTokens: 7, outputTokens: 2, model },
+        });
+        sdkControls.resolve(0);
+        await Promise.resolve();
+
+        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+          producer: 'cli-lane',
+          models: [expect.objectContaining({
+            modelId: model ?? null, inputTokens: 7, outputTokens: 2,
+          })],
+        }));
+      });
+
       it('records Copilot usage when the lane fails', async () => {
         const { agentId } = await manager.spawn({
           task: 'Review', cli: 'copilot', workingDirectory: '/workspace/root',
@@ -6672,6 +6695,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       // the process must not look, to a reader, like the agent never ran.
       expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
       expect(manager.readOutput(agentId).stdout).toContain('work in progress');
+    });
+
+    it('defers idle release and TTL expiry while the SDK root is busy', async () => {
+      let busy = true;
+      const agentId = await spawnContinuable();
+      controls.handle.isRootBusy = () => busy;
+      const abortSpy = jest.spyOn(controls.abortController, 'abort');
+      await completeTurn1();
+
+      jest.advanceTimersByTime(COMPLETED_AGENT_TTL);
+      expect(abortSpy).not.toHaveBeenCalled();
+      expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
+
+      busy = false;
+      jest.advanceTimersByTime(SDK_IDLE_RELEASE_MS);
+      await settleRelease();
+      expect(abortSpy).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(COMPLETED_AGENT_TTL);
+      expect(() => manager.getStatus(agentId)).toThrow(/not found/i);
     });
 
     it('rejects a continuation with `released` and names the resume path', async () => {

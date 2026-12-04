@@ -48,8 +48,30 @@ Click a connection to open its details. The tabs are **Overview & Used By**, **C
 
 - **Main agent** — the section at the top of the Providers tab sets the provider, model, and reasoning effort of the main chat agent.
 - **CLI agents** — the CLI agents matrix lists installed agent CLIs and your [Ptah CLI](/providers/ptah-cli/) instances. Click a model or effort cell to change it.
-- **Background Model Roles** — set the models for the memory curator, skill enhancement, and decisions.
+- **Background Model Roles** — set the models for Setup, Memory curator, Enhancement, and decisions.
 - **Web search** — see [Web search](/providers/web-search/).
+
+### Background Model Roles
+
+In the desktop app, Setup, Memory curator, and Enhancement can use OpenAI Codex, Kimi, Antigravity, and GitHub Copilot alongside Claude and the existing providers, including API-key providers. Grok and the OpenCode CLI are unavailable for background roles. The OpenCode Zen and Go API-key connections are still supported for these three roles.
+
+Provider support for the Decision model, skill-synthesis lanes, scheduled jobs, harness actions, and commit messages is unchanged.
+
+| Background role or step | Claude and existing providers | OpenAI Codex | Kimi and Antigravity | GitHub Copilot | Grok and OpenCode CLI |
+| --- | --- | --- | --- | --- | --- |
+| Setup steps that use tools | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
+| Setup steps that run without tools on Claude | No tools | No tools | Read-only CLI tools | Read-only CLI tools (unverified) | Unavailable |
+| Memory curator | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
+| Enhancement | No tools | No tools | Read-only CLI tools | Read-only CLI tools (unverified) | Unavailable |
+
+Codex, Kimi, Antigravity, and Copilot background jobs that use tools run unattended in automatic mode, and Ptah approves the permission requests it receives. Steps that run without tools, including Enhancement, run in a mode that asks first, and Ptah refuses every request. If Ptah cannot confirm the mode in a CLI session, the job stops before Ptah sends a prompt. GitHub Copilot is enabled without a verification run and may fail at runtime. Claude keeps its existing behavior and default tools.
+
+- **OpenAI Codex** — Steps that need tools can read and write files inside the workspace sandbox. The sandbox is limited to the workspace and has no network access. Web search, apps, plugins, agents, and skills are disabled. Steps that need no tools run without tools, including tools from configured servers. All Codex background jobs use ephemeral threads and stay out of Codex history.
+- **Kimi, Antigravity, and GitHub Copilot** — These CLIs cannot switch off their built-in tools. A step that runs without tools on Claude still runs from the workspace, where the CLI can read project files. Ptah refuses its edits, commands, and mode changes. Kimi runs these steps in its default mode, and Antigravity and Copilot in plan mode. Plan mode can still write the CLI's own plan files outside the workspace. These CLIs may keep the prompt in their local history. Ptah cannot remove it.
+
+When Ptah attaches a tool server to a background job, it attaches only its own. Servers configured in the CLI may also be available when the job can use them. Setup steps that run without tools on Claude receive no server from Ptah.
+
+Background runs never appear in Ptah's history. Ptah still saves the Setup, Memory curator, and Enhancement results. If a job fails, Ptah skips saving its result. File changes the CLI already made stay on disk.
 
 ## Model tiers
 

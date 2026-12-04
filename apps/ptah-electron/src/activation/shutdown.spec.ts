@@ -667,6 +667,7 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     let finish!: () => void;
     const refs = minimalRefs(order);
     refs.sdkAdapter = {
+      recordHostShutdown: jest.fn(),
       dispose: () => new Promise<void>((resolve) => {
         order.push('sdk dispose');
         finish = resolve;
@@ -691,6 +692,7 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
     let finish!: () => void;
     const refs = minimalRefs(order);
     refs.sdkAdapter = {
+      recordHostShutdown: jest.fn(),
       getLiveSessionUsageIds: () => ['session-a'],
       dispose: async () => { order.push('sdk dispose'); },
     };
@@ -714,10 +716,14 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
       'usage flush', 'sqliteConnection', 'diagnostics']);
   });
 
-  it('closes SQLite only after the session dispose has settled', async () => {
+  it('records shutdown before interrupting or reaping sessions and settles disposal before SQLite closes', async () => {
     const order: string[] = [];
     let finish!: () => void;
     const refs = minimalRefs(order);
+    refs.sdkAdapter = {
+      recordHostShutdown: () => { order.push('host shutdown'); },
+      dispose: async () => undefined,
+    };
     refs.chatSessions = {
       disposeAllSessionsForShutdown: () =>
         new Promise<void>((resolve) => {
@@ -737,12 +743,13 @@ describe('will-quit — main-chat sessions release leases before SQLite close', 
 
     handleWillQuit(deps);
     await flushMicrotasks();
-    expect(order).toEqual(['chat sessions']);
+    expect(order).toEqual(['host shutdown', 'chat sessions']);
     expect(deps.quit).not.toHaveBeenCalled();
 
     finish();
     await flushMicrotasks();
     expect(order).toEqual([
+      'host shutdown',
       'chat sessions',
       'lease released',
       'agent reap',

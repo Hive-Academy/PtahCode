@@ -1,4 +1,4 @@
-import type { SessionStatsEntry } from '@ptah-extension/shared';
+import { isUsageSentinelModelId, usageSentinelModelLabel, type SessionStatsEntry } from '@ptah-extension/shared';
 import type { SessionStatsRepository, SessionModelUsageRow } from '@ptah-extension/persistence-sqlite';
 
 const MICRO_USD = 1_000_000;
@@ -33,7 +33,7 @@ export async function readSessionStatsRangeFromLedger(
     checkedSum(totals.input, totals.output),
     checkedSum(totals.cacheRead, totals.cacheCreation),
   );
-  const ranked = [...models].filter((row) => row.model_id !== '__session_residual__').sort(compareModels);
+  const ranked = models.filter((row) => !isUsageSentinelModelId(row.model_id)).sort(compareModels);
   const model = ranked[0]?.model_id ?? null;
   return {
     sessionId,
@@ -44,7 +44,7 @@ export async function readSessionStatsRangeFromLedger(
     tokenCount,
     messageCount,
     modelUsageList: models.map((row) => ({
-      model: row.model_id === '__session_residual__' || row.model_id === '__unattributed__' ? 'Unattributed' : row.model_id,
+      model: usageSentinelModelLabel(row.model_id) ?? row.model_id,
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
       cacheRead: row.cache_read_tokens,
