@@ -197,7 +197,8 @@ function projectTurn(
   const identity = { contextId: 'history', processGeneration: 0, threadId: thread.id, turnId: turn.id };
   const translator = new CodexEventTranslator(identity.contextId, identity.processGeneration);
   let timestamp = turnStart;
-  let assistantStarted = false;
+  let assistantMessageId: string | undefined;
+  let sawUserMessage = false;
   const completeContent: FlatStreamEventUnion[] = [];
   const skip = (itemId: string, reason: string) => {
     if (!skipped.some((entry) => entry.threadId === thread.id && entry.turnId === turn.id && entry.itemId === itemId && entry.reason === reason))
@@ -270,7 +271,11 @@ function projectTurn(
           cycleOrdinal: card.cycleOrdinal,
           cycleId: `${card.agentThreadId}:${card.cycleOrdinal}` }
         : presented);
-      if (mapped.some((entry) => entry.eventType === 'message_start')) assistantStarted = true;
+      for (const entry of mapped) {
+        if (entry.eventType === 'message_start' && entry.role === 'assistant') {
+          assistantMessageId = entry.messageId;
+        }
+      }
       push(mapped.map((entry, index) => ({
         ...entry,
         id: entry.eventType === 'message_start'
@@ -286,6 +291,14 @@ function projectTurn(
   turn.items.forEach((item, index) => {
     timestamp = itemTime(turn, index, timestamp);
     if (item.type === 'userMessage' && 'content' in item) {
+      if (sawUserMessage && parentToolUseId === undefined && item.clientId != null) {
+        const boundary = translator.translate({
+          method: 'item/started',
+          params: { threadId: thread.id, turnId: turn.id, item, startedAtMs: timestamp },
+        })[0];
+        if (boundary?.type === 'steeredUserMessage') projection.map(boundary);
+      }
+      sawUserMessage = true;
       // Older-page cursors accept only URL-safe message ids; keep this stable
       // across full thread reads without changing assistant live-stream ids.
       const userId = createHash('sha256')
@@ -321,19 +334,19 @@ function projectTurn(
     emit('item/started', item);
     emit('item/completed', item);
   });
-  if (turn.status === 'failed' && !assistantStarted) {
+  if (turn.status === 'failed' && assistantMessageId === undefined) {
     push([{
       id: `${messageId}:start`, eventType: 'message_start', source: 'history',
       timestamp, sessionId, messageId, role: 'assistant',
       ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
     }]);
-    assistantStarted = true;
+    assistantMessageId = messageId;
   }
-  if (assistantStarted) {
+  if (assistantMessageId !== undefined) {
     timestamp = Math.max(timestamp, millis(turn.completedAt, timestamp));
     if (turn.status === 'failed') push([{
       id: JSON.stringify([thread.id, turn.id, 'failure-text']),
-      eventType: 'text_delta', source: 'complete', timestamp, sessionId, messageId,
+      eventType: 'text_delta', source: 'complete', timestamp, sessionId, messageId: assistantMessageId,
        delta: CODEX_FAILURE_NOTICE, blockIndex: turn.items.length,
       ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
     }]);

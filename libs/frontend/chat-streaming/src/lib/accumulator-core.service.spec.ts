@@ -773,6 +773,24 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
 
   // ---- Inbound peer label survives the write path (TASK_2026_402) --------
 
+  it('replaces the optimistic prompt position without replacing the current assistant', () => {
+    core.process(state, msgStart(), makeCtx());
+    const prompt = msgStart({
+      id: 'follow-up', messageId: 'follow-up', role: 'user', source: 'complete',
+    });
+    core.recordUserPromptBoundary(state, prompt);
+    core.process(state, msgStart({ id: 'second-start', messageId: 'second' }), makeCtx());
+
+    const consumed = { ...prompt, id: 'native-consumption', promptBoundary: 'steered' } as const;
+    core.process(state, consumed, makeCtx());
+    core.process(state, consumed, makeCtx());
+
+    expect(state.messageEventIds).toEqual([MESSAGE_ID, 'second', 'follow-up']);
+    expect(state.events.get(prompt.id)).toBeUndefined();
+    expect(state.events.get(consumed.id)).toBe(consumed);
+    expect(state.currentMessageId).toBe('second');
+  });
+
   describe('inbound peer label on message_start', () => {
     it('keeps the label on the stored event', () => {
       core.process(

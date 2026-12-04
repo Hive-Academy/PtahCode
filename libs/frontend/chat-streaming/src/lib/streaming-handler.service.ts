@@ -165,12 +165,26 @@ export class StreamingHandlerService {
 
   private acknowledgeUserEcho(tabId: string, start: MessageStartEvent): void {
     if (start.clientMessageId) {
+      this.queuedPrompts.remove(tabId, start.clientMessageId);
+      if (start.promptBoundary) {
+        // Queue receipts can arrive at either side of the stream boundary.
+        // Use the consumption time for transcript features that order by time.
+        const messages = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages;
+        const prompt = messages?.find((message) =>
+          message.id === start.clientMessageId && message.role === 'user',
+        );
+        if (messages && prompt && prompt.timestamp !== start.timestamp) {
+          this.tabManager.setMessages(tabId, messages.map((message) =>
+            message === prompt ? { ...message, timestamp: start.timestamp } : message,
+          ));
+        }
+        return;
+      }
       this.tabManager.acknowledgeUserPrompt(
         tabId,
         start.clientMessageId,
         start.messageId,
       );
-      this.queuedPrompts.remove(tabId, start.clientMessageId);
       return;
     }
     const messages =

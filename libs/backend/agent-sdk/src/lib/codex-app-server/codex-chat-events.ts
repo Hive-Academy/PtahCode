@@ -108,7 +108,10 @@ export class CodexChatEvents {
     this.pending = Promise.all([this.pending, work]).then(() => undefined);
   }
 
-  private started = false;
+  private startedMessageId?: string;
+  private segmentId?: string;
+  private readonly consumedPrompts = new Set<string>();
+  private readonly itemMessageIds = new Map<string, string>();
   private sequence = -1;
   private terminal = false;
   private errorEmitted = false;
@@ -248,6 +251,7 @@ export class CodexChatEvents {
     )
       return [];
     this.sequence = event.sequence;
+    const turnMessageId = JSON.stringify([event.threadId, event.turnId]);
     const base = {
       id: JSON.stringify([
         event.contextId,
@@ -256,11 +260,25 @@ export class CodexChatEvents {
         event.turnId,
         event.sequence,
       ]),
-      messageId: JSON.stringify([event.threadId, event.turnId]),
+      messageId: this.messageIdFor(event, turnMessageId),
       sessionId: this.sessionId,
       timestamp: this.now(),
       source: 'stream' as const,
     };
+    if (event.type === 'steeredUserMessage') {
+      if (event.parentToolUseId || this.consumedPrompts.has(event.clientMessageId)) return [];
+      this.consumedPrompts.add(event.clientMessageId);
+      this.segmentId = JSON.stringify([event.threadId, event.turnId, event.clientMessageId]);
+      return [{
+        ...base,
+        source: 'complete',
+        eventType: 'message_start',
+        messageId: event.clientMessageId,
+        clientMessageId: event.clientMessageId,
+        role: 'user',
+        promptBoundary: 'steered',
+      }];
+    }
     const projected = this.project(event, base);
     // Neither a card-only question nor a diagnostic opens assistant content.
     if (
@@ -269,8 +287,10 @@ export class CodexChatEvents {
       (event.type === 'terminal' &&
         (event.status !== 'completed' || event.error !== undefined))
     ) return projected;
-    if (this.started) return projected;
-    this.started = true;
+    const currentMessageId = this.segmentId ?? turnMessageId;
+    if (base.messageId !== currentMessageId || this.startedMessageId === currentMessageId)
+      return projected;
+    this.startedMessageId = currentMessageId;
     return [
       {
         ...base,
@@ -282,8 +302,35 @@ export class CodexChatEvents {
     ];
   }
 
+  private messageIdFor(event: CodexRuntimeEvent, turnMessageId: string): string {
+    const currentMessageId = this.segmentId ?? turnMessageId;
+    if (event.type === 'terminal') return this.startedMessageId ?? currentMessageId;
+    let key: string;
+    switch (event.type) {
+      case 'textDelta':
+      case 'textFinal':
+      case 'userInputAsync':
+      case 'reasoning':
+        key = 'item:' + event.itemId;
+        break;
+      case 'toolStarted':
+      case 'toolCompleted':
+        key = 'tool:' + event.toolId;
+        break;
+      case 'subagentActivity':
+        key = 'tool:' + event.cardToolCallId;
+        break;
+      default:
+        return currentMessageId;
+    }
+    const previous = this.itemMessageIds.get(key);
+    if (previous !== undefined) return previous;
+    this.itemMessageIds.set(key, currentMessageId);
+    return currentMessageId;
+  }
+
   private project(
-    event: CodexRuntimeEvent,
+    event: Exclude<CodexRuntimeEvent, { type: 'steeredUserMessage' }>,
     base: {
       id: string;
       messageId: string;
@@ -352,6 +399,17 @@ export class CodexChatEvents {
           // deltas for this block (accumulator-core.service.ts:359-367 sets,
           // never appends). An empty reasoning item opens no thinking block.
           if (event.text === '') return [];
+          // Keep a continuation's first complete block behind its message
+          // start in the same stream, including when the renderer resyncs.
+          if (base.messageId !== JSON.stringify([event.threadId, event.turnId])) {
+            return [{
+              ...base,
+              source: 'complete',
+              eventType: 'thinking_delta',
+              delta: event.text,
+              blockIndex,
+            }];
+          }
           this.track(
             this.callbacks.content({
               itemId: event.itemId,

@@ -9,10 +9,11 @@ import { signal, type WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import type { StreamingState, TabState } from '@ptah-extension/chat-types';
+import { createEmptyStreamingState, type StreamingState, type TabState } from '@ptah-extension/chat-types';
 import type {
   ExecutionChatMessage,
   ExecutionNode,
+  MessageStartEvent,
 } from '@ptah-extension/shared';
 import { filterCompactionNoise } from '../components/organisms/transcript/transcript-filter.utils';
 import { StreamPresentationStore } from './stream-presentation-store.service';
@@ -52,7 +53,7 @@ function makeMessage(id: string, timestamp: number): ExecutionChatMessage {
 function makeState(
   pendingStats: StreamingState['pendingStats'] = null,
 ): StreamingState {
-  return { pendingStats } as unknown as StreamingState;
+  return { ...createEmptyStreamingState(), pendingStats };
 }
 
 function makeTab(
@@ -88,6 +89,35 @@ describe('StreamPresentationStore — memoization', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('places a late Codex follow-up receipt between the assistant bubbles while streaming', () => {
+    const messages = [makeMessage('first-prompt', 1), makeMessage('follow-up', 100)];
+    const before = makeTree('before', 10);
+    const after = makeTree('after', 30);
+    const state = makeState();
+    buildTree.mockReturnValue([before, after]);
+
+    const addStart = (id: string, extras: Partial<MessageStartEvent> = {}) => {
+      state.messageEventIds.push(id);
+      state.eventsByMessage.set(id, [{
+        id, messageId: id, eventType: 'message_start', role: 'assistant',
+        timestamp: 10, source: 'stream', ...extras,
+      }]);
+    };
+    addStart('before');
+    addStart('after');
+    store.sync(makeTab('a', messages, state));
+    expect(store.structureFor('a')().slots.map(({ id }) => id))
+      .toEqual(['first-prompt', 'before', 'after', 'follow-up']);
+
+    state.messageEventIds.pop();
+    addStart('follow-up', { role: 'user', promptBoundary: 'steered', timestamp: 20, source: 'complete' });
+    state.messageEventIds.push('after');
+    state.structuralRevision = 1;
+    store.sync(makeTab('a', messages, state));
+    expect(store.structureFor('a')().slots.map(({ id }) => id))
+      .toEqual(['first-prompt', 'before', 'follow-up', 'after']);
+  });
 
   it('derives the finalized list once while only streamingState changes', () => {
     const messages = [makeMessage('m1', 1)];

@@ -110,45 +110,11 @@ import type { LaneSlot } from '../../molecules/lane-event/lane-event-row.types';
 import { LaneEventRowComponent } from '../../molecules/lane-event/lane-event-row.component';
 
 import { PtahButtonDirective } from '@ptah-extension/ui';
+import { mergeTranscriptMessages } from './transcript-message-order';
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 const EMPTY_MESSAGES: readonly ExecutionChatMessage[] = [];
 const EMPTY_TREES: readonly ExecutionNode[] = [];
 const EMPTY_ORDER_KEYS: ReadonlyMap<string, number> = new Map<string, number>();
-
-/**
- * Merge finalized and streaming messages in TIME order rather than in
- * lifecycle order (TASK_2026_382 D1).
- *
- * Concatenating `[...finalized, ...streaming]` put every finalized message
- * above every live tree — so a user message sent while a stream was still on
- * screen rendered ABOVE the bubble it was answering. Ordering by time is
- * correct whichever dispatch window is open.
- *
- * Both inputs are already ascending in their own key, so this is a linear
- * two-way merge, not a sort: cheaper, and STABLE by construction — equal keys
- * keep finalized-before-streaming, and neither list is reordered internally
- * even if a producer ever hands over an unsorted one.
- */
-function mergeByTime(
-  finalized: readonly ExecutionChatMessage[],
-  streaming: readonly ExecutionChatMessage[],
-): readonly ExecutionChatMessage[] {
-  const merged: ExecutionChatMessage[] = new Array(
-    finalized.length + streaming.length,
-  );
-  let f = 0;
-  let s = 0;
-  let out = 0;
-  while (f < finalized.length && s < streaming.length) {
-    merged[out++] =
-      transcriptOrderKey(finalized[f]) <= transcriptOrderKey(streaming[s])
-        ? finalized[f++]
-        : streaming[s++];
-  }
-  while (f < finalized.length) merged[out++] = finalized[f++];
-  while (s < streaming.length) merged[out++] = streaming[s++];
-  return merged;
-}
 
 /**
  * Frozen view snapshot consumed by the template. When the transcript is hidden
@@ -556,17 +522,22 @@ export class ChatTranscriptComponent {
   private _allMessagesStreamingRef: readonly ExecutionChatMessage[] | null =
     null;
 
+  private _allMessagesRootRevision: number | undefined;
+
   readonly allMessages = computed((): readonly ExecutionChatMessage[] => {
     const finalized = this.finalizedFiltered();
     const streaming = this.streamingMessages();
+    const state = this._streamingState();
+    const revision = state?.structuralRevision;
     if (
+      revision === this._allMessagesRootRevision &&
       finalized === this._allMessagesFinalizedRef &&
       streaming === this._allMessagesStreamingRef
     ) {
       return this._allMessagesCache;
     }
-    const next =
-      streaming.length === 0 ? finalized : mergeByTime(finalized, streaming);
+    const next = mergeTranscriptMessages(finalized, streaming, state);
+    this._allMessagesRootRevision = revision;
     this._allMessagesFinalizedRef = finalized;
     this._allMessagesStreamingRef = streaming;
     this._allMessagesCache = next;

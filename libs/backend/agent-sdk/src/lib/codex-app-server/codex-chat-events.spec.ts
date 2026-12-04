@@ -28,6 +28,50 @@ function setup() {
   };
 }
 describe('CodexChatEvents', () => {
+  it('starts another assistant bubble at each consumed steer and settles the turn once', async () => {
+    const { callbacks, projection } = setup();
+    const sequence: Omit<CodexRuntimeEvent, keyof typeof identity>[] = [];
+    void sequence;
+    const before = projection.map({
+      ...identity, sequence: 1, type: 'textDelta', itemId: 'first', delta: 'Before',
+    });
+    const boundary = projection.map({
+      ...identity, sequence: 2, type: 'steeredUserMessage', clientMessageId: 'steer-1',
+    });
+    const after = projection.map({
+      ...identity, sequence: 3, type: 'reasoning', phase: 'final', itemId: 'second', text: 'After',
+    });
+    const late = projection.map({
+      ...identity, sequence: 4, type: 'textFinal', itemId: 'first', text: 'Before!',
+    });
+    const secondBoundary = projection.map({
+      ...identity, sequence: 5, type: 'steeredUserMessage', clientMessageId: 'steer-2',
+    });
+    const final = projection.map({
+      ...identity, sequence: 6, type: 'textFinal', itemId: 'last', text: 'Final',
+    });
+    const terminal = projection.map({
+      ...identity, sequence: 7, type: 'terminal', status: 'completed',
+    });
+    await projection.settled();
+
+    const firstId = before[0].messageId;
+    const secondId = after[0].messageId;
+    const finalId = final[0].messageId;
+    expect(new Set([firstId, secondId, finalId]).size).toBe(3);
+    const events = [...before, ...boundary, ...after, ...late, ...secondBoundary, ...final, ...terminal];
+    expect(events.map(({ eventType, messageId }) => [eventType, messageId])).toEqual([
+      ['message_start', firstId], ['text_delta', firstId],
+      ['message_start', 'steer-1'], ['message_start', secondId], ['thinking_delta', secondId],
+      ['text_delta', firstId], ['message_start', 'steer-2'],
+      ['message_start', finalId], ['text_delta', finalId], ['message_complete', finalId],
+    ]);
+    expect(boundary).toEqual([
+      expect.objectContaining({ role: 'user', promptBoundary: 'steered', clientMessageId: 'steer-1' }),
+    ]);
+    expect(callbacks.result).toHaveBeenCalledTimes(1);
+  });
+
   it('projects a later-turn native terminal without a local card record', () => {
     const { callbacks } = setup();
     const projection = new CodexChatEvents('session', { ...identity, turnId: 'later' }, callbacks);

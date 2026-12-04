@@ -1366,6 +1366,9 @@ class RuntimeContext implements CodexContext {
           threadId: this.identity.threadId,
           expectedTurnId: activeTurnId,
           input: wireInput,
+          ...(input.clientUserMessageId === undefined
+            ? {}
+            : { clientUserMessageId: input.clientUserMessageId }),
         });
         if (result.turnId !== activeTurnId)
           throw new Error('Codex steer identity mismatch');

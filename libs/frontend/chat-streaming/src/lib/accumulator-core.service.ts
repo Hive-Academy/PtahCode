@@ -256,6 +256,14 @@ export class StreamingAccumulatorCore {
 
     switch (event.eventType) {
       case 'message_start': {
+        if (event.role === 'user' && event.promptBoundary) {
+          // Replace the optimistic boundary with the position reported by the
+          // provider. Keep the current assistant message active.
+          this.removeUserPromptBoundary(state, event.messageId);
+          this.recordUserPromptBoundary(state, event);
+          ctx.onStateChanged?.(state);
+          return this.mutated(event.eventType);
+        }
         const dedupResult = deduplication.handleDuplicateMessageStart(
           state,
           event,
@@ -680,10 +688,9 @@ export class StreamingAccumulatorCore {
    * among the root messages, so `ExecutionTreeBuilderService.buildTree` stops
    * merging assistant messages at it.
    *
-   * Deliberately NOT routed through `process`: a boundary is not an SDK event.
-   * It must not move `currentMessageId` (finalization reads the in-flight
-   * message's `message_complete` through it) and must not enter the dedup
-   * sets, which only track messages the backend actually sent.
+   * Boundaries can come from the sender or the provider. Keep them out of
+   * message-start deduplication and leave `currentMessageId` on the assistant
+   * message that owns turn completion.
    */
   recordUserPromptBoundary(
     state: StreamingState,
