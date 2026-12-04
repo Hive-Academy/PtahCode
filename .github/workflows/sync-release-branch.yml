@@ -145,13 +145,21 @@ jobs:
           MERGE_BASE="$(git merge-base "origin/$BRANCH" origin/main)"
 
           print_release_only_patch() {
+            local patch_file="$RUNNER_TEMP/release-only.patch"
+            local patch_lines
+            git diff "$MERGE_BASE" "origin/$BRANCH" > "$patch_file"
+            patch_lines="$(wc -l < "$patch_file")"
             {
               echo
               echo "Release-only changes since the merge base (\`git diff $MERGE_BASE origin/$BRANCH\`):"
               echo '```'
               git diff --stat "$MERGE_BASE" "origin/$BRANCH"
               echo
-              git diff "$MERGE_BASE" "origin/$BRANCH" | head -n 400
+              head -n 400 "$patch_file"
+              if [ "$patch_lines" -gt 400 ]; then
+                echo
+                echo "(patch truncated: $patch_lines lines total)"
+              fi
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           }
@@ -184,7 +192,7 @@ jobs:
           fi
 
           if [ "$MERGE_EXIT" -eq 1 ]; then
-            CONFLICTS="$(printf '%s\n' "$MERGE_OUTPUT" | grep -E $'^[0-7]{6} [0-9a-f]{40} [1-3]\t' | cut -f2- | sort -u)"
+            CONFLICTS="$(printf '%s\n' "$MERGE_OUTPUT" | grep -E $'^[0-7]{6} [0-9a-f]{40} [1-3]\t' | cut -f2- | sort -u || true)"
             {
               echo "### :x: \`$BRANCH\` cannot be synced to main without dropping content"
               echo
