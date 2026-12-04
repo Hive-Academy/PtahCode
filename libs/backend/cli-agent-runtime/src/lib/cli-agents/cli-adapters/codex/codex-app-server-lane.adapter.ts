@@ -43,6 +43,7 @@ import {
 } from '../cli-adapter.interface';
 import { bestMessagingCapability } from '../cli-adapter.interface';
 import { translateLaneSpawnPolicy } from '../../lane-spawn-policy';
+import { MCP_ATTACHMENT_TIMEOUT_MS } from '../../mcp-attachment-probe.port';
 import {
   buildTaskPrompt,
   createBufferedEmitter,
@@ -869,6 +870,31 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       }
     }
     if (!context) throw new Error('Codex lane context did not open');
+    // Codex opens the thread before its MCP catalog is necessarily available.
+    // Starting the task at that point makes a compliant lane see no Ptah tools
+    // and use native search for the entire first turn. A successful tools/list
+    // response is the earliest point at which the catalog can be used.
+    if (
+      profile.mcpServers.some(({ name }) => name === 'ptah') &&
+      options.agentId &&
+      options.mcpPort &&
+      options.attachmentProbe?.waitForCatalog
+    ) {
+      const catalog = await options.attachmentProbe.waitForCatalog(
+        options.agentId,
+        options.mcpPort,
+        MCP_ATTACHMENT_TIMEOUT_MS,
+        abort.signal,
+      );
+      if (!catalog && !abort.signal.aborted) {
+        emit({
+          type: 'info',
+          content: 'Ptah MCP tool catalog was not ready before the first Codex turn.',
+        });
+      }
+    }
+    if (abort.signal.aborted || closed)
+      throw new Error('Codex lane aborted before its first turn');
     let opened: CodexContext = context;
     let catalogSnapshot:
       { context: CodexContext; models: CliModelInfo[] } | undefined;

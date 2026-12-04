@@ -48,6 +48,10 @@ const jsonRpcEnvelopeSchema = z
   })
   .passthrough();
 
+const repositoryToolCatalogSchema = z.object({
+  tools: z.array(z.object({ name: z.string() }).passthrough()),
+}).passthrough();
+
 /**
  * A JSON-RPC response the client sends back to a server request: an id plus
  * exactly one of `result` or `error`, and no `method`.
@@ -621,12 +625,31 @@ async function handleHttpRequest(
         mcpRequest._callerAgentId &&
         /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
         mcpRequest.method === 'initialize' &&
-        !('error' in mcpResponse) &&
+        !mcpResponse.error &&
         req.socket.localPort
       ) {
         mcpAttachmentObserver.record({
           agentId: mcpRequest._callerAgentId,
           method: mcpRequest.method,
+          port: req.socket.localPort,
+          time: Date.now(),
+        });
+      }
+      const catalog = mcpRequest.method === 'tools/list'
+        ? repositoryToolCatalogSchema.safeParse(mcpResponse.result)
+        : undefined;
+      if (
+        mcpRequest._callerAgentId &&
+        /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
+        mcpRequest.method === 'tools/list' &&
+        !mcpResponse.error &&
+        catalog?.success &&
+        catalog.data.tools.some(({ name }) => name === 'ptah_grep') &&
+        req.socket.localPort
+      ) {
+        mcpAttachmentObserver.recordCatalog({
+          agentId: mcpRequest._callerAgentId,
+          method: 'tools/list',
           port: req.socket.localPort,
           time: Date.now(),
         });

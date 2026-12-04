@@ -376,6 +376,51 @@ async function terminal(
 }
 
 describe('CodexAppServerLaneAdapter', () => {
+  it('waits for the Ptah catalog before starting its first turn', async () => {
+    const h = harness();
+    let releaseCatalog!: () => void;
+    let reachedCatalogWait!: () => void;
+    const catalogReady = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+    const waiting = new Promise<void>((resolve) => { reachedCatalogWait = resolve; });
+    const probe = {
+      get: jest.fn(() => undefined),
+      waitFor: jest.fn(async () => undefined),
+      waitForCatalog: jest.fn(async () => {
+        reachedCatalogWait();
+        await catalogReady;
+        return { agentId: 'lane-1', port: 51820, method: 'tools/list' as const, time: Date.now() };
+      }),
+    };
+    const started = h.adapter.runSdk(options({ attachmentProbe: probe }));
+    await waiting;
+    expect(h.context.inputs).toHaveLength(0);
+    releaseCatalog();
+    const handle = await started;
+    expect(probe.waitForCatalog).toHaveBeenCalledWith('lane-1', 51820, expect.any(Number), expect.any(AbortSignal));
+    expect(h.context.inputs).toHaveLength(1);
+    await terminal(h.context);
+    expect(await handle.done).toBe(0);
+  });
+
+  it('warns and continues when the Ptah catalog does not become ready', async () => {
+    const h = harness();
+    const probe = {
+      get: jest.fn(() => undefined),
+      waitFor: jest.fn(async () => undefined),
+      waitForCatalog: jest.fn(async () => undefined),
+    };
+    const handle = await h.adapter.runSdk(options({ attachmentProbe: probe }));
+    const segments: CliOutputSegment[] = [];
+    handle.onSegment?.((segment) => segments.push(segment));
+    expect(h.context.inputs).toHaveLength(1);
+    expect(segments).toContainEqual(expect.objectContaining({
+      type: 'info',
+      content: 'Ptah MCP tool catalog was not ready before the first Codex turn.',
+    }));
+    await terminal(h.context);
+    expect(await handle.done).toBe(0);
+  });
+
   it('offers one authenticated Ptah server and each instruction on spawn and restored resume', async () => {
     const h = harness();
     expect(h.adapter.supportsMcp).toBe(true);

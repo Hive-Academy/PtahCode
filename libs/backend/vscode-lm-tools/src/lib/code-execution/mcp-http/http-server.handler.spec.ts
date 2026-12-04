@@ -380,10 +380,11 @@ describe('HTTP request handling', () => {
   });
 
   it('does not report attachment for a populated tools/list response', async () => {
+    const catalog = mcpAttachmentObserver.waitForCatalog('lane-a', port, 1000);
     onMCPRequest.mockResolvedValueOnce({
       jsonrpc: '2.0',
       id: 5,
-      result: { tools: [{ name: 'ptah_example' }] },
+      result: { tools: [{ name: 'ptah_grep' }] },
     });
     await fetchPath(
       port,
@@ -392,6 +393,9 @@ describe('HTTP request handling', () => {
       JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }),
     );
     expect(mcpAttachmentObserver.get('lane-a', port)).toBeUndefined();
+    expect(await catalog).toMatchObject({
+      agentId: 'lane-a', port, method: 'tools/list',
+    });
     await fetchPath(
       port,
       'POST',
