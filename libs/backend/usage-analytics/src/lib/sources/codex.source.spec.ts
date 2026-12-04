@@ -44,7 +44,7 @@ describe('CodexSource', () => {
     }
     const file = path.join(folder, rolloutName('wanted'));
     await fs.writeFile(file, modelHead('wanted'));
-    await fs.truncate(file, 128 * 1024 * 1024);
+    await fs.truncate(file, 256 * 1024 + 4096);
     const source = new CodexSource(home);
     const ids = new Set(['wanted']);
     const signal = AbortSignal.timeout(5_000);
@@ -78,6 +78,31 @@ describe('CodexSource', () => {
     streamMock.mockClear();
     expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['accepted', 'gpt-5'], ['unreadable', 'gpt-5']]));
     expect(streamMock.mock.calls.map(([file]) => file)).toEqual([path.join(folder, rolloutName('unreadable'))]);
+  });
+
+  it('returns a readable sibling model and retries a failed copy of the same ID', async () => {
+    const folder = await rolloutFolder();
+    const newerFolder = path.join(path.dirname(folder), '21');
+    await fs.mkdir(newerFolder);
+    const failedFile = path.join(newerFolder, rolloutName('wanted'));
+    await fs.writeFile(path.join(folder, rolloutName('wanted')), modelHead('wanted'));
+    await fs.writeFile(failedFile, modelHead('wanted'));
+    const streamMock = jest.mocked(createReadStream);
+    const { createReadStream: realOpen } = jest.requireActual<typeof import('node:fs')>('node:fs');
+    streamMock.mockImplementation((file, options) => file === failedFile
+      ? new Readable({ read() { this.destroy(new Error('unreadable rollout')); } }) as ReturnType<typeof createReadStream>
+      : realOpen(file, options));
+    const source = new CodexSource(home);
+    const ids = new Set(['wanted']);
+    const signal = new AbortController().signal;
+    try {
+      expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['wanted', 'gpt-5']]));
+      streamMock.mockClear();
+      expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['wanted', 'gpt-5']]));
+      expect(streamMock.mock.calls.map(([file]) => file)).toContain(failedFile);
+    } finally {
+      streamMock.mockImplementation(realOpen);
+    }
   });
 
   it('caps head bytes and retries an ID whose rollout has no model evidence', async () => {

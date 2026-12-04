@@ -36,6 +36,7 @@ export class CodexSource implements UsageSource {
     }
     if (signal.aborted || !missing.size) return models;
 
+    const unreadableIds = new Set<string>();
     const root = path.join(this.home, 'sessions');
     for await (const folder of rolloutFolders(root, signal)) {
       const names = await readRolloutDirectory(folder);
@@ -50,13 +51,14 @@ export class CodexSource implements UsageSource {
         } catch {
           if (signal.aborted) return models;
           // A rollout can disappear or be unreadable while Codex is writing it.
+          unreadableIds.add(threadId);
         }
       }
     }
     if (!signal.aborted) {
       for (const id of missing) {
         const model = models.get(id);
-        if (!model) continue;
+        if (!model || unreadableIds.has(id)) continue;
         if (this.ledgerModels.size >= MAX_CACHED_LEDGER_MODELS) {
           const oldest = this.ledgerModels.keys().next().value;
           if (oldest !== undefined) this.ledgerModels.delete(oldest);
