@@ -92,6 +92,7 @@ import {
   McpInstallService,
 } from '@ptah-extension/cli-agent-runtime';
 import {
+  McpIntentPersistError,
   McpIntentStore,
   isMcpIntentServable,
 } from '@ptah-extension/harness-sync';
@@ -786,13 +787,15 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
   };
 
   let sentry: MockSentryService;
+  let logger: MockLogger;
 
   /** Build the handler for `root` (no folder when undefined) and register it. */
   const buildFor = (root: string | undefined): void => {
     rpc = createMockRpcHandler();
     sentry = createMockSentryService();
+    logger = createMockLogger();
     new McpDirectoryRpcHandlers(
-      createMockLogger() as unknown as Logger,
+      logger as unknown as Logger,
       rpc as never,
       createMockWorkspaceProvider({
         folders: root === undefined ? [] : [root],
@@ -988,7 +991,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
     expect((logged?.[1] as unknown as Error).message).toContain(SECRET);
   });
 
-  it('fails every target with fixed copy when the intent store cannot be read', async () => {
+  it('offers recovery for every target when the intent store cannot be read', async () => {
     const { a } = workspaces();
     buildFor(a);
     // A directory at the store path: the read fails with EISDIR, not ENOENT.
@@ -1004,8 +1007,8 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
         expect.objectContaining({
           target: 'claude',
           success: false,
-          code: 'intent-not-saved',
-          error: MCP_INSTALL_RESULT_COPY['intent-not-saved'],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
         }),
       ]);
     } finally {
@@ -1135,6 +1138,97 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
         fs.rmSync(intentPath, { force: true });
       }
     });
+
+    it('offers recovery for install, make global and approval against an old-format file', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      const oldFile = JSON.stringify({ version: 1, servers: {} });
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, oldFile);
+      const recovery = MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'];
+
+      const installed = await call(
+        'mcpDirectory:install',
+        installParams('alpha', ['claude']),
+      );
+      expect(installed.data).toEqual({
+        scope: 'workspace',
+        results: [
+          {
+            target: 'claude',
+            success: false,
+            configPath: '',
+            code: 'intent-unreadable',
+            error: recovery,
+          },
+        ],
+      });
+
+      const promoted = await call('mcpDirectory:makeGlobal', {
+        serverKey: 'alpha',
+        homeTargets: [],
+      });
+      expect(promoted.data).toEqual({
+        success: false,
+        results: [],
+        error: recovery,
+      });
+
+      const approved = await call('mcpDirectory:setStdioApproval', {
+        serverKey: 'alpha',
+        scope: 'workspace',
+        decision: 'approved',
+        fingerprint: mcpApprovalFingerprint(stdio),
+      });
+      expect(approved.data).toEqual({ success: false, error: recovery });
+      expect(fs.readFileSync(intentPath, 'utf8')).toBe(oldFile);
+    });
+
+    it.each([
+      ['read-failed', MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']],
+      ['write-failed', 'Could not change where alpha is installed.'],
+    ] as const)(
+      'redacts make-global diagnostics on %s',
+      async (code, error) => {
+        const { a } = workspaces();
+        buildFor(a);
+        const sentinel = 'synthetic-intent-store-detail';
+        jest
+          .spyOn(McpInstallService.prototype, 'makeGlobal')
+          .mockRejectedValueOnce(
+            new McpIntentPersistError(code, intentPath, {
+              cause: new Error(sentinel),
+            }),
+          );
+
+        const res = await call('mcpDirectory:makeGlobal', {
+          serverKey: 'alpha',
+          homeTargets: [],
+        });
+
+        expect(res.data).toEqual({
+          success: false,
+          results: [],
+          error,
+        });
+        expect(sentry.captureException).toHaveBeenCalledTimes(1);
+        expect(logger.error).toHaveBeenCalledTimes(1);
+        const [reported] = sentry.captureException.mock.calls[0] as [Error];
+        const [, logged] = logger.error.mock.calls[0];
+        for (const diagnostic of [reported, logged]) {
+          expect(diagnostic).toMatchObject({
+            name: 'McpIntentPersistError',
+            message: expect.stringContaining(code),
+          });
+          expect(diagnostic).not.toHaveProperty(
+            'message',
+            expect.stringContaining(sentinel),
+          );
+          expect(diagnostic).not.toHaveProperty('cause');
+          expect(diagnostic).not.toHaveProperty('path');
+        }
+      },
+    );
 
     it('keeps the intent file content out of the Sentry report', async () => {
       const { a } = workspaces();

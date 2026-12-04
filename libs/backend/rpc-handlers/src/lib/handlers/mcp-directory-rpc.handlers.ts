@@ -486,14 +486,15 @@ export class McpDirectoryRpcHandlers {
           ? { results, scope: input.scope }
           : { results, scope: input.scope, capabilityWarning };
       } catch (error) {
-        // degradation-audit: reported - the cause goes to Sentry and the log;
+        // degradation-audit: reported - safe diagnostics go to Sentry and the log;
         // the UI gets fixed copy, never the exception text (paths, config
         // values or provider text could be in it).
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
+        const safeError = withoutStoreCause(err);
+        this.sentryService.captureException(safeError, {
           errorSource: 'McpDirectoryRpcHandlers.registerInstall',
         });
-        this.logger.error('RPC: mcpDirectory:install failed', err);
+        this.logger.error('RPC: mcpDirectory:install failed', safeError);
         return {
           results: input.targets.map((target) => ({
             target,
@@ -510,8 +511,8 @@ export class McpDirectoryRpcHandlers {
 
   /**
    * `mcpDirectory:makeGlobal`: promote this workspace's install of a server to
-   * global, adding only the home-folder targets the user ticked. Every failure
-   * returns the same fixed copy; the cause stays in the log.
+   * global, adding only the home-folder targets the user ticked. Failures
+   * return fixed copy.
    */
   private registerMakeGlobal(): void {
     this.rpcHandler.registerMethod<
@@ -550,19 +551,22 @@ export class McpDirectoryRpcHandlers {
         }
         return { success: true, results };
       } catch (error: unknown) {
-        // degradation-audit: reported - the cause is logged (and sent to Sentry
-        // unless it is the store's expected refusal); the user gets fixed copy.
+        // degradation-audit: reported - diagnostics go to the log and to Sentry
+        // unless this is an expected scope refusal; the user gets fixed copy.
         const err = error instanceof Error ? error : new Error(String(error));
+        const safeError = withoutStoreCause(err);
         if (err.name !== 'McpIntentScopeError') {
-          this.sentryService.captureException(err, {
+          this.sentryService.captureException(safeError, {
             errorSource: 'McpDirectoryRpcHandlers.registerMakeGlobal',
           });
         }
-        this.logger.error('RPC: mcpDirectory:makeGlobal failed', err);
+        this.logger.error('RPC: mcpDirectory:makeGlobal failed', safeError);
         return {
           success: false,
           results: [],
-          error: mcpMakeGlobalFailureCopy(input.serverKey),
+          error: isIntentReadFailure(error)
+            ? MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']
+            : mcpMakeGlobalFailureCopy(input.serverKey),
         };
       }
     });
@@ -575,8 +579,7 @@ export class McpDirectoryRpcHandlers {
    * The renderer sends the fingerprint AND the `requestedAt` its prompt
    * showed, so a run that the agent changed in between is refused instead of
    * approved. The timestamp also catches a swapped environment value, which no
-   * fingerprint can show. A refusal carries fixed copy; the cause stays in the
-   * log.
+   * fingerprint can show. A refusal carries fixed copy.
    */
   private registerSetStdioApproval(): void {
     this.rpcHandler.registerMethod<
@@ -610,20 +613,23 @@ export class McpDirectoryRpcHandlers {
         });
         return { success: true, approval };
       } catch (error: unknown) {
-        // degradation-audit: reported - the cause is logged (and sent to
-        // Sentry unless it is the store's expected refusal); the user gets
-        // fixed copy and the decision is NOT recorded.
+        // degradation-audit: reported - diagnostics go to the log and to Sentry
+        // unless this is an expected scope refusal; the user gets fixed copy.
         const err = error instanceof Error ? error : new Error(String(error));
+        const safeError = withoutStoreCause(err);
         const scopeError =
           err.name === 'McpIntentScopeError'
             ? (err as { code?: string }).code
             : undefined;
         if (scopeError === undefined) {
-          this.sentryService.captureException(withoutStoreCause(err), {
+          this.sentryService.captureException(safeError, {
             errorSource: 'McpDirectoryRpcHandlers.registerSetStdioApproval',
           });
         }
-        this.logger.error('RPC: mcpDirectory:setStdioApproval failed', err);
+        this.logger.error(
+          'RPC: mcpDirectory:setStdioApproval failed',
+          safeError,
+        );
         return scopeError === 'command-changed'
           ? {
               success: false,
@@ -632,7 +638,9 @@ export class McpDirectoryRpcHandlers {
             }
           : {
               success: false,
-              error: mcpApprovalFailureCopy(input.serverKey),
+              error: isIntentReadFailure(error)
+                ? MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']
+                : mcpApprovalFailureCopy(input.serverKey),
             };
       }
     });
@@ -660,15 +668,16 @@ export class McpDirectoryRpcHandlers {
 
         return { results };
       } catch (error) {
-        // degradation-audit: reported - the cause goes to Sentry and the log;
+        // degradation-audit: reported - safe diagnostics go to Sentry and the log;
         // the UI gets a coded failure with fixed copy, never an empty success
         // that reads as "nothing to remove" (an unreadable intent store
         // throws McpIntentPersistError here).
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(withoutStoreCause(err), {
+        const safeError = withoutStoreCause(err);
+        this.sentryService.captureException(safeError, {
           errorSource: 'McpDirectoryRpcHandlers.registerUninstall',
         });
-        this.logger.error('RPC: mcpDirectory:uninstall failed', err);
+        this.logger.error('RPC: mcpDirectory:uninstall failed', safeError);
         const code = callFailureCode(error, 'uninstall-failed');
         return {
           results: [],
@@ -695,14 +704,15 @@ export class McpDirectoryRpcHandlers {
 
         return { servers: this.withInstallScope(rows, workspaceRoot) };
       } catch (error) {
-        // degradation-audit: reported - the cause goes to Sentry and the log;
+        // degradation-audit: reported - safe diagnostics go to Sentry and the log;
         // the UI gets a coded failure with fixed copy instead of an empty
         // list that reads as "no servers installed".
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(withoutStoreCause(err), {
+        const safeError = withoutStoreCause(err);
+        this.sentryService.captureException(safeError, {
           errorSource: 'McpDirectoryRpcHandlers.registerListInstalled',
         });
-        this.logger.error('RPC: mcpDirectory:listInstalled failed', err);
+        this.logger.error('RPC: mcpDirectory:listInstalled failed', safeError);
         const code = callFailureCode(error, 'list-failed');
         return {
           servers: [],
@@ -1031,19 +1041,20 @@ function callFailureCode(
   error: unknown,
   fallback: McpDirectoryCallFailureCode,
 ): McpDirectoryCallFailureCode {
-  return error instanceof McpIntentPersistError
-    ? 'intent-unreadable'
-    : fallback;
+  return isIntentReadFailure(error) ? 'intent-unreadable' : fallback;
+}
+
+function isIntentReadFailure(error: unknown): boolean {
+  return error instanceof McpIntentPersistError && error.code === 'read-failed';
 }
 
 /**
- * The same failure with no `cause`, for an external error report (#1506).
+ * The same failure with no `cause`, for logging and telemetry (#1506).
  *
  * SECURITY: an {@link McpIntentPersistError} carries the filesystem or
  * `JSON.parse` failure as its `cause`, and a parse failure quotes a snippet of
  * the intent file. That snippet can hold an MCP server's environment VALUE, so
- * Sentry gets the coded failure alone, with no path and no cause. The local log
- * still gets the whole error, cause included.
+ * Diagnostics get the coded failure alone, with no path and no cause.
  */
 function withoutStoreCause(error: Error): Error {
   if (!(error instanceof McpIntentPersistError)) return error;

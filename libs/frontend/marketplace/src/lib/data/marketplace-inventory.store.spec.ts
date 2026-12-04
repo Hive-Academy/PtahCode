@@ -64,6 +64,7 @@ import {
   type ExternalPluginListing,
   type InstalledMcpServer,
   type InstalledSkill,
+  type McpDirectoryMakeGlobalResult,
   type PluginInfo,
 } from '@ptah-extension/shared';
 import { LibraryChangeFeed } from '../services/library-change-feed';
@@ -1731,7 +1732,27 @@ describe('MarketplaceInventoryStore', () => {
       });
     });
 
-    it('answers a refused or thrown conversion with the fixed copy and no reload', async () => {
+    it('surfaces MCP intent recovery copy from a failed Make global payload', async () => {
+      await loadServers([workspaceServer('acme')]);
+      const listsBefore = callsOf('mcpDirectory:listInstalled').length;
+      const recoveryCopy = MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'];
+      responders.set('mcpDirectory:makeGlobal', () =>
+        ok<McpDirectoryMakeGlobalResult>({
+          success: false,
+          results: [],
+          error: recoveryCopy,
+        }),
+      );
+
+      const outcome = await store.makeServerGlobal(groupFor('acme'), []);
+      await settle();
+
+      expect(outcome).toEqual({ status: 'failed', message: recoveryCopy });
+      expect(callsOf('mcpDirectory:listInstalled')).toHaveLength(listsBefore);
+      expect(store.convertingIds().size).toBe(0);
+    });
+
+    it('answers other payload and transport failures with the fixed copy and no reload', async () => {
       await loadServers([workspaceServer('acme')]);
       const listsBefore = callsOf('mcpDirectory:listInstalled').length;
 
@@ -1740,13 +1761,21 @@ describe('MarketplaceInventoryStore', () => {
       );
       const refused = await store.makeServerGlobal(groupFor('acme'), []);
 
+      responders.set('mcpDirectory:makeGlobal', () =>
+        fail(MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']),
+      );
+      const transportFailure = await store.makeServerGlobal(
+        groupFor('acme'),
+        [],
+      );
+
       responders.set('mcpDirectory:makeGlobal', () => {
         throw new Error('socket closed /home/me');
       });
       const thrown = await store.makeServerGlobal(groupFor('acme'), []);
       await settle();
 
-      for (const outcome of [refused, thrown]) {
+      for (const outcome of [refused, transportFailure, thrown]) {
         expect(outcome).toEqual({
           status: 'failed',
           message: 'Could not change where acme is installed.',

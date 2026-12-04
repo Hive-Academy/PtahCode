@@ -4,10 +4,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  McpIntentPersistError,
   McpIntentStore,
   type HarnessReconcilerService,
 } from '@ptah-extension/harness-sync';
 import {
+  MCP_DIRECTORY_CALL_FAILURE_COPY,
   MCP_INSTALL_RESULT_COPY,
   mcpApprovalFingerprint,
   type McpInstallProvenance,
@@ -1201,35 +1203,81 @@ describe('McpInstallService', () => {
       return new McpIntentStore(dir);
     };
 
-    it('fails every target when the intent cannot be saved, and logs the cause', async () => {
-      const warnings: unknown[] = [];
-      const svc = new McpInstallService(countingReconciler(), brokenStore(), {
-        provenance: 'user',
-        homeDir: tmp,
-        warn: (_message, detail) => warnings.push(detail),
+    it.each(['read-failed', 'write-failed'] as const)(
+      'fails every target with safe copy and diagnostics on %s',
+      async (code) => {
+        const sentinel = 'synthetic-intent-store-detail';
+        jest.spyOn(intents, 'record').mockImplementationOnce(() => {
+          throw new McpIntentPersistError(code, path.join(tmp, 'intent.json'), {
+            cause: new Error(sentinel),
+          });
+        });
+        const warnings: unknown[] = [];
+        const svc = new McpInstallService(countingReconciler(), intents, {
+          provenance: 'user',
+          homeDir: tmp,
+          warn: (_message, detail) => warnings.push(detail),
+        });
+
+        const results = await svc.install(
+          'r/k',
+          'k',
+          stdio,
+          ['claude', 'codex'],
+          tmp,
+          'global',
+        );
+
+        expect(reconcileCalls).toBe(0);
+        const resultCode =
+          code === 'read-failed' ? 'intent-unreadable' : 'intent-not-saved';
+        expect(results).toEqual([
+          {
+            target: 'claude',
+            configPath: '',
+            success: false,
+            code: resultCode,
+            error:
+              code === 'read-failed'
+                ? MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']
+                : MCP_INSTALL_RESULT_COPY['intent-not-saved'],
+          },
+          expect.objectContaining({
+            target: 'codex',
+            code: resultCode,
+          }),
+        ]);
+        expect(warnings).toEqual([
+          expect.objectContaining({ code, serverKey: 'k' }),
+        ]);
+        expect(JSON.stringify(warnings)).not.toContain(sentinel);
+        expect(JSON.stringify(results)).not.toContain(sentinel);
+      },
+    );
+
+    it('offers recovery when the store becomes unreadable during removal', async () => {
+      const svc = service();
+      await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+      jest.spyOn(intents, 'forget').mockImplementationOnce(() => {
+        throw new McpIntentPersistError(
+          'read-failed',
+          path.join(tmp, 'intent.json'),
+          {
+            cause: new Error('synthetic-intent-store-detail'),
+          },
+        );
       });
 
-      const results = await svc.install(
-        'r/k',
-        'k',
-        stdio,
-        ['claude', 'codex'],
-        tmp,
-        'global',
-      );
-
-      expect(reconcileCalls).toBe(0);
-      expect(results).toEqual([
+      await expect(svc.uninstall('k', ['claude'], tmp)).resolves.toEqual([
         {
           target: 'claude',
           configPath: '',
           success: false,
-          code: 'intent-not-saved',
-          error: MCP_INSTALL_RESULT_COPY['intent-not-saved'],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
         },
-        expect.objectContaining({ target: 'codex', code: 'intent-not-saved' }),
       ]);
-      expect(warnings).toHaveLength(1);
+      expect(intents.targetsIn('k', 'workspace', tmp)).toEqual(['claude']);
     });
 
     it('makeGlobal rejects with the persistence error', async () => {
