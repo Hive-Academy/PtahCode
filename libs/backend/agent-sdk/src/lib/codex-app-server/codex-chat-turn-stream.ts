@@ -480,6 +480,7 @@ export async function* streamCodexChatTurn(
         messageId: clientMessageId,
         role: 'user',
         clientMessageId,
+        ...(deps.admission?.queuedFollowUp ? { promptBoundary: 'delivered' as const } : {}),
       };
     }
     if (session.pendingInterrupt) {
@@ -554,7 +555,11 @@ export async function* streamCodexChatTurn(
           }
           continue;
         }
-        if (mapped.eventType === 'message_start' && !mapped.parentToolUseId) {
+        if (
+          mapped.eventType === 'message_start' &&
+          mapped.role === 'assistant' &&
+          !mapped.parentToolUseId
+        ) {
           const generating = deps.turnState.markGenerating(session.id);
           if (generating) yield toTurnStateEvent(session.id, generating);
         }

@@ -543,7 +543,9 @@ export class CodexEventTranslator {
   private item(item: Item, completed: boolean, streamed = false): Payload[] {
     switch (item.type) {
       case 'userMessage':
-        return [];
+        return !completed && item.clientId
+          ? [{ type: 'steeredUserMessage', clientMessageId: item.clientId }]
+          : [];
       case 'agentMessage': {
         if (!completed) return [];
         const parsedQuestions = asyncQuestions.safeParse(item.questions);

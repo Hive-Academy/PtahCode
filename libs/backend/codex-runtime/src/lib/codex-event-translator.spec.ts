@@ -149,6 +149,28 @@ describe('CodexEventTranslator', () => {
     translator = new CodexEventTranslator('context', 4);
   });
 
+  it('preserves the native start of a correlated user message in the turn sequence', () => {
+    const input = {
+      type: 'userMessage',
+      id: 'user-item',
+      content: [{ type: 'text', text: 'A follow-up' }],
+    };
+    expect(translator.translate(itemFrame(input))).toEqual([]);
+    const followUp = { ...input, clientId: 'follow-up-1' };
+    expect(translator.translate(itemFrame(followUp))).toEqual([{
+      ...ids,
+      contextId: 'context',
+      processGeneration: 4,
+      sequence: 1,
+      type: 'steeredUserMessage',
+      clientMessageId: 'follow-up-1',
+    }]);
+    expect(translator.translate(itemFrame(followUp, true))).toEqual([]);
+    expect(translator.translate(terminal())).toMatchObject([
+      { type: 'terminal', sequence: 2 },
+    ]);
+  });
+
   it('maps a completed async question to user input and ignores sleep', () => {
     const item = {
       type: 'agentMessage', id: 'question', text: 'Choose one',

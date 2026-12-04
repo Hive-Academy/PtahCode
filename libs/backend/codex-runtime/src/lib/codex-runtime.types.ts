@@ -126,6 +126,8 @@ export interface CodexThreadIdentity {
 }
 export interface CodexTurnInput {
   readonly text: string;
+  /** Correlates a live steer with the native user item emitted when Codex consumes it. */
+  readonly clientUserMessageId?: string;
   readonly attachments?: readonly CodexAttachment[];
   readonly skill?: CodexSkillInput;
   readonly outputSchema?: CodexJsonValue;
@@ -264,6 +266,10 @@ interface CodexEventIdentity {
 }
 export type CodexRuntimeEvent = CodexEventIdentity &
   (
+    | {
+        readonly type: 'steeredUserMessage';
+        readonly clientMessageId: string;
+      }
     | {
         readonly type: 'textDelta';
         readonly itemId: string;

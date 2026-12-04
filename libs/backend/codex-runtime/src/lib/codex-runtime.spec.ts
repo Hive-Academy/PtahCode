@@ -1648,7 +1648,7 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     const [started, steered] = await Promise.all([
       context.startTurn({ text: 'first' }),
-      context.steer({ text: 'follow-up' }),
+      context.steer({ text: 'follow-up', clientUserMessageId: 'follow-up-1' }),
     ]);
     expect(steered).toEqual(started);
     expect(
@@ -1659,6 +1659,7 @@ describe('CodexRuntime', () => {
       threadId: 'thread-1',
       expectedTurnId: 'turn-1',
       input: [{ type: 'text', text: 'follow-up' }],
+      clientUserMessageId: 'follow-up-1',
     });
     await expect(context.startTurn({ text: 'overlap' })).rejects.toThrow(
       'already active',

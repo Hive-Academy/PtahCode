@@ -3,6 +3,7 @@ import { CodexChatAdapterError } from './codex-chat-adapter-error';
 
 /** The turn/start receipt is the boundary between admission and stream delivery. */
 export interface CodexChatAdmission {
+  readonly queuedFollowUp?: true;
   accepted(): void;
   ended(): void;
   rejected(error: unknown): void;

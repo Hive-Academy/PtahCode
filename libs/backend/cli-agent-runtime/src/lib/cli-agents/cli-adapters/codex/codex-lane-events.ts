@@ -270,7 +270,8 @@ export class CodexLaneEvents {
         this.sawError = true;
         return { segments: [] };
       case 'subagentActivity':
-        // Native Codex subagent cards render in the chat UI, not in lane output.
+      case 'steeredUserMessage':
+        // These events supply structure to the chat transcript.
         return { segments: [] };
       case 'terminal': {
         this.terminal = true;
