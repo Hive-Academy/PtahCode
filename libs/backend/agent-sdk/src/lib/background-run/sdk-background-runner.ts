@@ -72,7 +72,7 @@ export class SdkBackgroundRunner {
           prompt,
           ...(request.role !== 'enhancement' || request.systemPrompt !== undefined
             ? { systemPromptAppend: request.systemPrompt } : {}),
-          mcpServerRunning: request.mcp?.running ?? false,
+          mcpServerRunning: request.ptahMcp !== 'off' && (request.mcp?.running ?? false),
           ...(request.mcp?.port !== undefined ? { mcpPort: request.mcp.port } : {}),
           maxTurns: request.maxTurns,
           abortController,
@@ -82,6 +82,9 @@ export class SdkBackgroundRunner {
           ...(request.role === 'memory-curator' || request.dispatch !== undefined ? { dispatch: request.dispatch } : {}),
           ...(request.outputSchema ? { outputFormat: { type: 'json_schema', schema: request.outputSchema } } : {}),
           ...(request.toolPolicy === 'none' ? { toolAccess: 'none' } : {}),
+          ...(target.assertAmbientProviderCurrent ? {
+            assertAmbientProviderCurrent: target.assertAmbientProviderCurrent,
+          } : {}),
           onProviderSubmit: (pair) => {
             if (owner.signal.aborted) return;
             submitted = pair;

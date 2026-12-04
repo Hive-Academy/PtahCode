@@ -87,10 +87,6 @@ export class BackgroundModelRouter implements IBackgroundModelRunner {
     try {
       const target = Object.freeze(await whileActive(owner, () => resolve(owner.signal)));
       owner.setTarget(target);
-      const sdkEnhancement = target.runtime === 'claude-sdk' && request.role === 'enhancement';
-      if (sdkEnhancement || (target.runtime === 'claude-sdk' && request.role === 'memory-curator')) {
-        owner.disarmDeadline();
-      }
       await whileActive(owner, () => this.targetResolver.assertTargetDispatchable(target));
 
       const cell: BackgroundRoleCell = request.role === 'setup'
@@ -113,8 +109,13 @@ export class BackgroundModelRouter implements IBackgroundModelRunner {
 
       const runner = target.runtime === 'claude-sdk' ? this.sdk : this.registry.get(target.runtime);
       if (!runner) throw owner.classify({ cause: 'unsupported-on-host' });
-      if (sdkEnhancement) owner.restartDeadline();
-      const output = await whileActive(owner, () => runner.run(request, target, owner));
+      const output = await whileActive(owner, () => {
+        if (target.runtime === 'claude-sdk') {
+          if (request.role === 'enhancement') owner.restartDeadline();
+          if (request.role === 'memory-curator') owner.disarmDeadline();
+        }
+        return runner.run(request, target, owner);
+      });
       result = { ...output, jobId: owner.jobId, target: toBackgroundRunResultTarget(target) };
     } catch (error) {
       const failure = failureEvent(error);

@@ -10,6 +10,7 @@ import type { BackgroundRunOwner } from '../background-run/background-run-owner'
 import {
   toBackgroundRunResultTarget,
   type BackgroundRunRequest,
+  type BackgroundRunResult,
   type BackgroundRunTarget,
 } from '../background-run/background-run.types';
 import { SdkInternalQueryCuratorLlm } from './sdk-internal-query.curator-llm';
@@ -66,7 +67,7 @@ function harness({
   const openJob = jest.spyOn(registry, 'openJob');
   const nativeRun = jest.fn(async (
     request: BackgroundRunRequest, target: BackgroundRunTarget, owner: BackgroundRunOwner,
-  ) => ({
+  ): Promise<BackgroundRunResult> => ({
     text: JSON.stringify({
       memories: [request.prompt.includes('Existing:') ? { ...DRAFT, mergeTargetId: 'prior' } : DRAFT],
     }),
@@ -147,6 +148,61 @@ describe('curator native background routing', () => {
         }),
       );
     }
+  });
+
+  it('validates parsed native extraction and resolution with literal braces in content', async () => {
+    const h = harness();
+    const draft = { ...DRAFT, content: 'The delimiter is }' };
+    const resolved = { ...draft, mergeTargetId: 'prior' };
+    const reply = h.nativeRun.getMockImplementation();
+    if (!reply) throw new Error('Expected a native runner fixture');
+    h.nativeRun
+      .mockImplementationOnce(async (...args) => ({
+        ...await reply(...args),
+        text: JSON.stringify({ memories: [draft] }),
+        json: { memories: [draft] },
+      }))
+      .mockImplementationOnce(async (...args) => ({
+        ...await reply(...args),
+        text: '',
+        json: { memories: [resolved] },
+      }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({ status: 'extracted', drafts: [draft] });
+    await expect(h.adapter.resolve(
+      [draft], [{ id: 'prior', subject: draft.subject, content: draft.content }],
+    )).resolves.toMatchObject([resolved]);
+  });
+
+  const invalid = { ...DRAFT, kind: 'unknown' };
+  it.each([
+    { memories: [invalid], expected: { status: 'no-output', usedTools: false, toolNames: [] } },
+    { memories: [], expected: { status: 'extracted', drafts: [] } },
+    { memories: [invalid, DRAFT], expected: { status: 'extracted', drafts: [DRAFT] } },
+  ])('validates a native extraction array with $memories.length items', async ({ memories, expected }) => {
+    const h = harness();
+    const reply = h.nativeRun.getMockImplementation();
+    if (!reply) throw new Error('Expected a native runner fixture');
+    h.nativeRun.mockImplementationOnce(async (...args) => ({
+      ...await reply(...args),
+      text: JSON.stringify({ memories }),
+      json: { memories },
+    }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject(expected);
+  });
+
+  it('does not fall back to another provider after a pinned ambient provider changes', async () => {
+    const h = harness({ pin: 'anthropic' });
+    h.resolver.resolveTarget.mockResolvedValueOnce({
+      ...h.primary, runtime: 'claude-sdk', auth: null,
+    });
+    h.sdk.run.mockRejectedValueOnce(new BackgroundRunError('auth', {
+      code: 'active-provider-changed', providerId: 'anthropic',
+    }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reasonKey: 'auth', providerId: 'anthropic',
+    });
+    expect(h.sdk.run).toHaveBeenCalledTimes(1);
+    expect(h.resolver.resolveFallbackTarget).not.toHaveBeenCalled();
   });
 
   it('reports unsupported-on-host for an empty runtime registry', async () => {

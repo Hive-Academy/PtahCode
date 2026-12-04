@@ -93,6 +93,8 @@ export interface InternalQueryConfig {
   lane?: string;
 
   auth?: OneShotAuthOverride;
+  /** Recheck ambient auth after the query slot and SDK startup are ready. */
+  assertAmbientProviderCurrent?: () => void;
 
   /**
    * Provider already chosen by the caller, plus which product component

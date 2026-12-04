@@ -61,9 +61,13 @@ export interface BackgroundRunTarget {
   readonly scope: ProviderTierScope;
   /** SDK dispatch only. */
   readonly auth?: Readonly<OneShotAuthOverride> | null;
+  /** Recheck a pinned ambient SDK provider immediately before query submission. */
+  readonly assertAmbientProviderCurrent?: () => void;
 }
 
-export type BackgroundRunResultTarget = Omit<BackgroundRunTarget, 'auth'> & { readonly auth?: never };
+export type BackgroundRunResultTarget = Omit<BackgroundRunTarget, 'auth' | 'assertAmbientProviderCurrent'> & {
+  readonly auth?: never;
+};
 
 export function toBackgroundRunResultTarget(target: BackgroundRunTarget): BackgroundRunResultTarget {
   return Object.freeze({

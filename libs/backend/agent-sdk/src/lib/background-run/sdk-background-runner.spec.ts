@@ -5,6 +5,7 @@ import { InternalQueryService } from '../internal-query/internal-query.service';
 import type { InternalQueryConfig } from '../internal-query/internal-query.types';
 import type { SDKMessage } from '../types/sdk-types/claude-sdk.types';
 import { BackgroundRunOwner } from './background-run-owner';
+import { BackgroundRunError } from './background-run.errors';
 import type { BackgroundRunRequest, BackgroundRunTarget } from './background-run.types';
 import { SdkBackgroundRunner } from './sdk-background-runner';
 
@@ -33,8 +34,9 @@ function request(overrides: Partial<BackgroundRunRequest> = {}): BackgroundRunRe
     timeoutMs: 10_000,
     signal: new AbortController().signal,
     ...overrides,
-    toolPolicy: overrides.toolPolicy ?? 'default',
-    ptahMcp: 'off',
+    ...(overrides.toolPolicy === 'none'
+      ? { toolPolicy: 'none', ptahMcp: 'off' }
+      : { toolPolicy: 'default', ptahMcp: overrides.ptahMcp ?? 'optional' }),
   };
 }
 
@@ -61,6 +63,7 @@ function harness(messages: unknown[] = [assistant('draft'), assistant('final ans
     }
   })();
   const runOneShot = jest.fn(async (input: OneShotRunInput) => {
+    input.assertAmbientProviderCurrent?.();
     input.onProviderSubmit?.(pair);
     return { stream: nextStream(), close, abort: jest.fn() };
   });
@@ -122,6 +125,38 @@ describe('SdkBackgroundRunner', () => {
       execute.mock.calls;
     expect(attached).toStrictEqual({ ...expected, mcpServerRunning: true, mcpPort: 51820, auth: target.auth });
     expect(ambient).toStrictEqual({ ...expected, mcpServerRunning: false, auth: undefined });
+  });
+
+  it('honors an explicit Ptah MCP opt-out even when the server is running', async () => {
+    const { run, runOneShot } = harness();
+    await run(request({ ptahMcp: 'off' }));
+    expect(runOneShot).toHaveBeenCalledWith(expect.objectContaining({
+      mcpServerRunning: false, mcpPort: 51820,
+    }));
+  });
+
+  it('rechecks a pinned ambient provider after acquiring the query slot', async () => {
+    const { run, service, runOneShot } = harness();
+    const slot = await service.execute({
+      cwd: '/workspace', model: target.model, prompt: 'Hold the slot.', mcpServerRunning: false,
+    });
+    const onProviderSubmit = jest.fn();
+    const assertAmbientProviderCurrent = jest.fn();
+    const running = run(request({ onProviderSubmit, providerId: target.providerId }), {
+      ...target, auth: null, authSource: 'pinned', assertAmbientProviderCurrent,
+    });
+    const rejected = expect(running).rejects.toMatchObject({
+      cause: 'auth', code: 'active-provider-changed', providerId: target.providerId,
+    });
+    expect(runOneShot).toHaveBeenCalledTimes(1);
+    expect(assertAmbientProviderCurrent).not.toHaveBeenCalled();
+    assertAmbientProviderCurrent.mockImplementation(() => {
+      throw new BackgroundRunError('auth', { code: 'active-provider-changed', providerId: target.providerId });
+    });
+    slot.close();
+    await rejected;
+    expect(assertAmbientProviderCurrent).toHaveBeenCalledTimes(1);
+    expect(onProviderSubmit).not.toHaveBeenCalled();
   });
 
   it('keeps accumulated Enhancement text when a tool call hits the turn ceiling', async () => {

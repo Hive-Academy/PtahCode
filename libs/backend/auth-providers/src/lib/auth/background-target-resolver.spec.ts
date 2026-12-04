@@ -45,7 +45,7 @@ function harness(active = 'z-ai') {
   const resolveEffectiveTiers = jest.fn((): { opus?: string; sonnet?: string } => ({}));
   const getCachedModelIds = jest.fn((): string[] | null => null);
   const models = {
-    resolveActiveProviderId: () => active,
+    resolveActiveProviderId: () => activeProvider.resolveActiveAuth().providerId,
     getModelTiers,
     resolveEffectiveTiers,
     getCachedModelIds,
@@ -96,6 +96,20 @@ function harness(active = 'z-ai') {
 }
 
 describe('BackgroundTargetResolver', () => {
+  it('rejects a pinned ambient SDK target if the foreground provider has changed', async () => {
+    const { resolver, settings } = harness('z-ai');
+    const target = await resolver.resolveTarget({ ...request, providerId: 'z-ai' });
+    expect(target.auth).toBeNull();
+    const assertCurrent = target.assertAmbientProviderCurrent;
+    expect(assertCurrent).toEqual(expect.any(Function));
+    expect(assertCurrent).not.toThrow();
+
+    await settings.write('anthropicProviderId', 'ollama-cloud', 'app');
+    expect(assertCurrent).toThrow(expect.objectContaining({
+      name: 'BackgroundRunError', cause: 'auth', code: 'active-provider-changed', providerId: 'z-ai',
+    }));
+  });
+
   it.each([
     ['openai-codex', 'codex-app-server'], ['kimi-cli', 'provider-session'],
     ['antigravity-cli', 'provider-session'], ['copilot-cli', 'provider-session'],

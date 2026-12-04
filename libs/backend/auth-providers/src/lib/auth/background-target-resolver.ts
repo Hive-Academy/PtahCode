@@ -52,7 +52,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     @inject(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER)
     private readonly workspace: WorkspaceLlmResolver,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
-    private readonly providerModels: Pick<ProviderModelsService, 'getCachedModelIds'>,
+    private readonly providerModels: Pick<ProviderModelsService, 'getCachedModelIds' | 'resolveActiveProviderId'>,
     @inject(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY, { isOptional: true })
     private readonly nativeRunners?: Pick<IBackgroundNativeRunnerRegistry, 'get'>,
   ) {}
@@ -97,6 +97,16 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
       throw new BackgroundRunError('auth', { providerId });
     }
     checkBackgroundSignal(signal);
+    if (auth === null && authSource === 'pinned') {
+      return Object.freeze({
+        runtime, providerId, scope, authSource, ...selection, auth,
+        assertAmbientProviderCurrent: () => {
+          if (this.providerModels.resolveActiveProviderId() !== providerId) {
+            throw new BackgroundRunError('auth', { providerId, code: 'active-provider-changed' });
+          }
+        },
+      });
+    }
     return Object.freeze({
       runtime, providerId, scope, authSource, ...selection, auth: auth === null ? null : freezeAuth(auth),
     });

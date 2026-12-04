@@ -37,6 +37,7 @@ export type BackgroundRunErrorCode =
   | 'model-catalogue-unavailable'
   | 'signed-out'
   | 'stale-credentials'
+  | 'active-provider-changed'
   | 'disconnected'
   | 'settlement-timeout'
   | 'queue-slot-timeout'

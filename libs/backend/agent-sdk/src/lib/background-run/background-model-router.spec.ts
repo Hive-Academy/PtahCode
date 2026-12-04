@@ -150,6 +150,28 @@ describe('BackgroundModelRouter', () => {
     });
   });
 
+  it.each([
+    ['memory-curator', 'dispatchability'],
+    ['enhancement', 'eligibility'],
+  ] as const)('times out SDK %s while checking %s', async (role, check) => {
+    jest.useFakeTimers();
+    try {
+      const { router, sdk, resolver, eligibility } = harness(target('claude-sdk', 'anthropic'));
+      const pendingCheck = () => new Promise<never>(() => undefined);
+      const checkCall = check === 'dispatchability'
+        ? resolver.assertTargetDispatchable.mockImplementationOnce(pendingCheck)
+        : jest.spyOn(eligibility, 'decideCell').mockImplementationOnce(pendingCheck);
+      const result = expect(router.run(request({ role, timeoutMs: 20 })))
+        .rejects.toMatchObject({ cause: 'timeout' });
+      await jest.advanceTimersByTimeAsync(20);
+      await result;
+      expect(checkCall).toHaveBeenCalledTimes(1);
+      expect(sdk.run).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('lets an SDK curator run finish after the old 120-second deadline', async () => {
     jest.useFakeTimers();
     try {

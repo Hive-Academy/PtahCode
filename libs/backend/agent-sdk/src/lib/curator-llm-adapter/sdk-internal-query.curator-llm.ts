@@ -44,7 +44,7 @@ import type { ModelDispatchRoute } from './model-dispatch-provenance';
 const CURATOR_MODEL_SECTION = 'ptah';
 const CURATOR_MODEL_KEY = 'memory.curatorModel';
 const CURATOR_PROVIDER_KEY = 'memory.curatorProvider';
-// Bounds target resolution and native runs. The SDK query has its own queue timeout and turn ceiling.
+// Bounds admission and native runs. The SDK query has its own queue timeout and turn ceiling.
 const CURATOR_BACKGROUND_TIMEOUT_MS = 120_000;
 const CURATOR_MAX_TOOL_EVENTS = 48;
 
@@ -69,7 +69,8 @@ type Stalled = Extract<CuratorExtraction, { status: 'stalled' }> & {
 type NoOutput = Extract<CuratorExtraction, { status: 'no-output' }>;
 type CuratorQueryOutcome = Stalled | NoOutput | {
   readonly status: 'answered';
-  readonly text: string;
+  readonly json: unknown;
+  readonly runtime: BackgroundRunResult['runtime'];
   readonly toolCalls: BackgroundRunResult['toolCalls'];
 };
 
@@ -101,7 +102,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     const outcome = await this.runQuery('extract', buildExtractUserPrompt(transcript), signal, options);
     if (outcome.status !== 'answered') return outcome;
 
-    const drafts = this.parseDrafts(outcome.text);
+    const drafts = this.parseDrafts(outcome.json, outcome.runtime);
     return drafts === null
       ? this.noOutput(outcome.toolCalls)
       : { status: 'extracted', drafts };
@@ -118,7 +119,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
 
     const outcome = await this.runQuery('resolve', buildResolveUserPrompt(drafts, related), signal, options);
     return outcome.status === 'answered'
-      ? this.parseResolved(outcome.text, drafts)
+      ? this.parseResolved(outcome.json, drafts)
       : drafts.map((draft) => ({ ...draft, mergeTargetId: null }));
   }
 
@@ -177,7 +178,8 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       try {
         result = await this.dispatch(request, false);
       } catch (error) {
-        if (!providerId || !isBackgroundRunError(error) || error.cause !== 'auth') throw error;
+        if (!providerId || !isBackgroundRunError(error) || error.cause !== 'auth' ||
+            error.code === 'active-provider-changed') throw error;
         originalPin = providerId;
         try {
           result = await this.dispatch({ ...request, providerId: '', model: '' }, true);
@@ -214,8 +216,10 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       modelConfirmation: result.modelConfirmation,
     });
 
-    return text.length
-      ? { status: 'answered', text, toolCalls }
+    const { runtime } = result;
+    const json = runtime === 'claude-sdk' ? undefined : result.json;
+    return json !== undefined || text.length
+      ? { status: 'answered', json: json === undefined ? this.extractJsonObject(text) : json, runtime, toolCalls }
       : this.noOutput(toolCalls);
   }
 
@@ -319,8 +323,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     return { status: 'no-output', usedTools: toolCalls.length > 0, toolNames };
   }
 
-  private parseDrafts(text: string): readonly ExtractedMemoryDraft[] | null {
-    const json = this.extractJsonObject(text);
+  private parseDrafts(json: unknown, runtime: BackgroundRunResult['runtime']): readonly ExtractedMemoryDraft[] | null {
     if (!json || typeof json !== 'object' || !('memories' in json)) return null;
     const env = ExtractedResponseSchema.safeParse(json);
     if (!env.success) return null;
@@ -329,14 +332,13 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       const parsed = ExtractedDraftSchema.safeParse(item);
       if (parsed.success && parsed.data) out.push(parsed.data);
     }
-    return out;
+    return runtime !== 'claude-sdk' && env.data.memories.length > 0 && out.length === 0 ? null : out;
   }
 
   private parseResolved(
-    text: string,
+    json: unknown,
     fallback: readonly ExtractedMemoryDraft[],
   ): readonly ResolvedMemoryDraft[] {
-    const json = this.extractJsonObject(text);
     if (!json) return fallback.map((d) => ({ ...d, mergeTargetId: null }));
     const env = ResolvedResponseSchema.safeParse(json);
     if (!env.success)
