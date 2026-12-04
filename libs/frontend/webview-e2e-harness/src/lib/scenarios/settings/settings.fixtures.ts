@@ -30,6 +30,7 @@
 import { expect, type Page } from '@playwright/test';
 import type {
   AgentGetRoutingEvidenceResult,
+  BackgroundEligibilityResult,
   ModelPair,
   SetupPairState,
   WizardGetSetupModelResult,
@@ -799,6 +800,35 @@ function statefulSettingsFixtures(
           accounts: [],
           selections: { main: omitted('main'), lane: omitted('lane') },
         },
+      };
+    },
+    // The Providers page needs a ready eligibility response after each route
+    // read. This fixture makes Claude selectable for all background roles.
+    'provider:getBackgroundEligibility': (): BackgroundEligibilityResult => {
+      const claude = {
+        cell: {
+          status: 'supported',
+          evidence: ['existing SDK path'],
+          observation: 'inferred',
+        },
+        host: { runner: 'present', availability: 'available' },
+      } as const;
+      return {
+        cells: {
+          'setup-tools': { 'claude-cli': claude },
+          'setup-tools-off': { 'claude-cli': claude },
+          'memory-curator': { 'claude-cli': claude },
+          enhancement: { 'claude-cli': claude },
+        },
+        facts: {
+          'claude-cli': { connection: 'connected', auth: 'authenticated', stale: false },
+        },
+        roleCells: {
+          setup: ['setup-tools', 'setup-tools-off'],
+          'memory-curator': ['memory-curator'],
+          enhancement: ['enhancement'],
+        },
+        inherited: { setup: null, 'memory-curator': null, enhancement: null },
       };
     },
     'auth:getAuthStatus': () => ({ ...state.authStatus }),

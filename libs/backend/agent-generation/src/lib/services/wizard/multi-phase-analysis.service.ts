@@ -19,9 +19,10 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import { join, relative, resolve } from 'path';
+import { isAbsolute, join, relative, resolve, sep } from 'path';
 import { AnalysisClaudeMdLinker } from '../analysis-claude-md-linker';
 import {
+  FileType,
   PLATFORM_TOKENS,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
@@ -47,15 +48,19 @@ import type {
   MessageCompleteEvent,
 } from '@ptah-extension/shared';
 import {
+  BackgroundRunError,
   SDK_TOKENS,
   SdkStreamProcessor,
   isSystemInit,
 } from '@ptah-extension/agent-sdk';
 import type {
+  BackgroundRunResult,
+  IBackgroundModelRunner,
   InternalQueryService,
   IWorkspaceLlmResolver,
   OneShotAuthOverride,
   ResolvedSetupSnapshot,
+  SetupLaunch,
   SDKMessage,
   StreamEventEmitter,
   StreamEvent,
@@ -82,6 +87,12 @@ import {
   buildPhase2Prompts,
   buildPhase3Prompts,
   buildPhase4Prompts,
+  PHASE_1_REQUIRED_SECTIONS,
+  PHASE_2_REQUIRED_SECTIONS,
+  PHASE_3_REQUIRED_SECTIONS,
+  PHASE_4_REQUIRED_SECTIONS,
+  type PhasePrompts,
+  type PhasePromptOutput,
 } from './multi-phase-prompts';
 import {
   discoverPluginSkills,
@@ -105,15 +116,159 @@ const LLM_PHASE_COUNT = 4; // Phases 1-4 are LLM-based
  * Prompt builder functions indexed by phase position (0-3).
  */
 const PROMPT_BUILDERS = [
-  (slugDir: string, _pluginSkillsContext?: string) =>
-    buildPhase1Prompts(slugDir),
-  (slugDir: string, _pluginSkillsContext?: string) =>
-    buildPhase2Prompts(slugDir),
-  (slugDir: string, _pluginSkillsContext?: string) =>
-    buildPhase3Prompts(slugDir),
-  (slugDir: string, pluginSkillsContext?: string) =>
-    buildPhase4Prompts(slugDir, pluginSkillsContext),
+  buildPhase1Prompts,
+  buildPhase2Prompts,
+  buildPhase3Prompts,
+  (slugDir: string, output: PhasePromptOutput, pluginSkillsContext?: string) =>
+    buildPhase4Prompts(slugDir, pluginSkillsContext, output),
 ] as const;
+
+const REQUIRED_SECTIONS = [
+  PHASE_1_REQUIRED_SECTIONS,
+  PHASE_2_REQUIRED_SECTIONS,
+  PHASE_3_REQUIRED_SECTIONS,
+  PHASE_4_REQUIRED_SECTIONS,
+] as const;
+
+const MAX_NATIVE_PHASE_BYTES = 1024 * 1024;
+
+export type MultiPhaseAnalysisLaunchOptions = MultiPhaseAnalysisOptions & {
+  readonly setupLaunch?: SetupLaunch;
+};
+
+type PhaseLaunch = Extract<SetupLaunch, { kind: 'native' }>
+  | { readonly kind: 'sdk'; readonly snapshot: ResolvedSetupSnapshot };
+
+type PhaseCompletion =
+  | { kind: 'sdk-session'; sessionId: string | null }
+  | { kind: 'background-job'; jobId: string };
+
+class SetupPhaseOutputConflictError extends Error {
+  override readonly cause = 'output-conflict';
+  constructor() {
+    super('The Setup phase destination changed or is unsafe to write.');
+    this.name = 'SetupPhaseOutputConflictError';
+  }
+}
+
+/** A native job whose exit was not confirmed may still be running, so no checkpoint write is safe. */
+class SetupSettlementUnconfirmedError extends Error {
+  constructor(failure: string) {
+    super(failure);
+    this.name = 'SetupSettlementUnconfirmedError';
+  }
+}
+
+const FENCE_MARKER = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+function unwrapOuterMarkdownFence(text: string): string {
+  const lines = text.trim().split(/(?<=\n)|(?<=\r)(?!\n)/);
+  const opening = FENCE_MARKER.exec(lines[0].trimEnd());
+  if (!opening || !/^(?:markdown|md)?$/i.test(opening[2].trim())) return text;
+
+  let innerMarker: string | undefined;
+  for (let index = 1; index < lines.length; index++) {
+    const fence = FENCE_MARKER.exec(lines[index].trimEnd());
+    if (!fence) continue;
+    const [, marker, info] = fence;
+    const bare = !info.trim();
+    if (innerMarker) {
+      if (bare && marker.startsWith(innerMarker)) innerMarker = undefined;
+    } else if (bare && marker.startsWith(opening[1])) {
+      return index === lines.length - 1 ? lines.slice(1, index).join('') : text;
+    } else {
+      // An info string also lets a same-length fence open an inner block.
+      innerMarker = marker;
+    }
+  }
+  return text;
+}
+
+export function canonicalizePhaseHeading(heading: string): string {
+  return heading.normalize('NFKC').trim()
+    .replace(/[ \t]*[:.]$/, '')
+    .replace(/^(`+)([^`]+)\1$/, '$2')
+    .replace(/^(\*\*|__|\*|_)(?![*_])(.+?)(?<![*_])\1$/, '$2')
+    .replace(/^(`+)([^`]+)\1$/, '$2')
+    .trim()
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
+    .replace(/\s*([<+])\s*/g, '$1')
+    .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
+    // A trailing qualifier such as "(1-4 hours each)" is often reworded or left out.
+    .replace(/\s*\([^()]*\)[ \t]*[:.]?$/, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[:.]$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+type PhaseTextValidationFailure = {
+  ok: false;
+  check: 'empty' | 'done-only' | 'too-large' | 'missing-sections';
+  missing?: number[];
+};
+
+function validatePhaseText(
+  text: string,
+  requiredSections: readonly string[],
+): { ok: true } | PhaseTextValidationFailure {
+  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES) return { ok: false, check: 'too-large' };
+  const document = unwrapOuterMarkdownFence(text);
+  const trimmed = document.trim();
+  if (!trimmed) return { ok: false, check: 'empty' };
+  if (/^done[.]?$/i.test(trimmed)) return { ok: false, check: 'done-only' };
+
+  const headings = new Set<string>();
+  let fence: string | undefined;
+  for (const line of document.split(/\r\n|\n|\r/)) {
+    const marker = FENCE_MARKER.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+      continue;
+    }
+    if (fence) continue;
+    const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
+    if (heading) headings.add(canonicalizePhaseHeading(heading[1].replace(/[ \t]+#+[ \t]*$/, '')));
+  }
+  const missing = requiredSections.flatMap((section, index) =>
+    headings.has(canonicalizePhaseHeading(section)) ? [] : [index + 1],
+  );
+  return missing.length ? { ok: false, check: 'missing-sections', missing } : { ok: true };
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+function formatNativePhaseFailure(
+  error: unknown,
+  providerId: string,
+  jobId?: string,
+  validationFailure?: PhaseTextValidationFailure,
+): string {
+  const failure = error instanceof BackgroundRunError ? error : undefined;
+  const cause = error instanceof SetupPhaseOutputConflictError
+    ? error.cause
+    : (failure?.cause ?? 'unreachable');
+  const id = failure?.jobId ?? jobId;
+  const validation = failure?.cause === 'bad-output' ? validationFailure : undefined;
+  return [
+    'setup_phase_failed',
+    'reason=' + cause,
+    'provider=' + providerId,
+    ...(id ? ['jobId=' + id] : []),
+    ...(failure?.stage ? ['stage=' + failure.stage] : []),
+    ...(failure?.code ? ['code=' + failure.code] : []),
+    ...(failure?.retryAfterMs !== undefined ? ['retryAfterMs=' + failure.retryAfterMs] : []),
+    ...(validation ? ['check=' + validation.check] : []),
+    ...(validation?.missing ? ['missing=' + validation.missing.join(',')] : []),
+  ].join(' ');
+}
 
 /**
  * What one phase execution produced, independent of any file on disk.
@@ -204,6 +359,8 @@ export class MultiPhaseAnalysisService {
     private readonly fs: IFileSystemProvider,
     @inject(AGENT_GENERATION_TOKENS.ANALYSIS_CLAUDE_MD_LINKER)
     private readonly claudeMdLinker: AnalysisClaudeMdLinker,
+    @inject(SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER)
+    private readonly backgroundRunner: IBackgroundModelRunner,
   ) {}
 
   /**
@@ -255,14 +412,14 @@ export class MultiPhaseAnalysisService {
    */
   async analyzeWorkspace(
     workspacePath: string,
-    options?: MultiPhaseAnalysisOptions,
+    options?: MultiPhaseAnalysisLaunchOptions,
   ): Promise<Result<MultiPhaseManifest, Error>> {
     const mcpServerRunning = options?.mcpServerRunning ?? false;
     const mcpPort = options?.mcpPort;
     const pluginPaths = options?.pluginPaths;
     const resume = options?.resume === true;
 
-    if (!mcpServerRunning) {
+    if (!mcpServerRunning && options?.setupLaunch?.kind !== 'native') {
       return Result.err(
         new Error(
           `Multi-phase analysis requires the MCP server. mcpRunning=${mcpServerRunning}`,
@@ -284,13 +441,13 @@ export class MultiPhaseAnalysisService {
       return joinableBeforeSetup.promise;
     }
 
-    // Use the launch-scoped Setup snapshot when provided by the handler;
-    // otherwise resolve Setup strictly once for this launch (never reading
-    // client `options.model`, chat picker, or tab override, and never falling
-    // back to process-wide auth).
-    let snapshot: ResolvedSetupSnapshot;
-    if (options?.setupSnapshot) {
-      snapshot = options.setupSnapshot;
+    // The handler supplies the launch-scoped Setup selection. Legacy SDK
+    // callers can still pass a snapshot or use the strict SDK resolver.
+    let launch: PhaseLaunch;
+    if (options?.setupLaunch) {
+      launch = options.setupLaunch;
+    } else if (options?.setupSnapshot) {
+      launch = { kind: 'sdk', snapshot: options.setupSnapshot };
     } else {
       const resolution = await this.workspaceLlm.resolveSetup(workspacePath);
       if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
@@ -308,7 +465,7 @@ export class MultiPhaseAnalysisService {
         );
         return Result.err(new Error(message));
       }
-      snapshot = resolution.snapshot;
+      launch = { kind: 'sdk', snapshot: resolution.snapshot };
     }
 
     // Re-check after awaiting Setup resolution in case a concurrent call for
@@ -326,11 +483,11 @@ export class MultiPhaseAnalysisService {
       return joinableAfterSetup.promise;
     }
 
+    const selected = launch.kind === 'native' ? launch.target : launch.snapshot;
     const analysisPair: ModelPair = {
-      provider: snapshot.providerId,
-      model: snapshot.model,
+      provider: selected.providerId,
+      model: selected.model,
     };
-    const { auth } = snapshot;
 
     this.logger.info(`${SERVICE_TAG} Starting multi-phase analysis`, {
       workspace: workspacePath,
@@ -368,7 +525,7 @@ export class MultiPhaseAnalysisService {
     const runPromise = this.executeAnalysisRun(
       workspacePath,
       analysisPair,
-      auth,
+      launch,
       mcpServerRunning,
       mcpPort,
       pluginPaths,
@@ -418,7 +575,7 @@ export class MultiPhaseAnalysisService {
   private async executeAnalysisRun(
     workspacePath: string,
     analysisPair: ModelPair,
-    auth: OneShotAuthOverride,
+    launch: PhaseLaunch,
     mcpServerRunning: boolean,
     mcpPort: number | undefined,
     pluginPaths: string[] | undefined,
@@ -427,6 +584,7 @@ export class MultiPhaseAnalysisService {
   ): Promise<Result<MultiPhaseManifest, Error>> {
     const masterAbortController = runRecord.abortController;
     let checkpoint: AnalysisRunCheckpoint | null = null;
+    let nativeRoot = workspacePath;
     try {
       const priorSettling = this.settlingByWorkspace.get(
         runRecord.normalizedWorkspacePath,
@@ -438,6 +596,16 @@ export class MultiPhaseAnalysisService {
         return Result.err(new Error('Analysis cancelled before start'));
       }
       const folderName = workspacePath.split(/[\\/]/).pop() || 'project';
+      if (launch.kind === 'native') {
+        nativeRoot = await this.fs.realpath(workspacePath);
+        for (const variant of ['primary', 'legacy-fallback'] as const) {
+          const { slugDir } = this.storageService.getRunDir(workspacePath, folderName, variant);
+          await this.validateNativeCheckpointPath(workspacePath, nativeRoot, slugDir);
+        }
+      }
+      // A native job runs in automatic mode and can replace the checkpoint folder with a
+      // link before the next manifest write, so every native write re-checks the path.
+      const checkedRoot = nativeRoot;
       checkpoint = await AnalysisRunCheckpoint.open(
         this.storageService,
         this.fs,
@@ -446,6 +614,9 @@ export class MultiPhaseAnalysisService {
         folderName,
         analysisPair,
         resume,
+        launch.kind === 'native'
+          ? (directory) => this.validateNativeCheckpointPath(workspacePath, checkedRoot, directory)
+          : undefined,
       );
       const { slugDir, manifest } = checkpoint;
       runRecord.runId = manifest.runId;
@@ -470,6 +641,7 @@ export class MultiPhaseAnalysisService {
         }
         const prompts = PROMPT_BUILDERS[i](
           relative(workspacePath, slugDir).replace(/\\/g, '/'),
+          launch.kind === 'native' ? 'answer' : 'write-file',
           pluginSkillsContext,
         );
         const promptSha256 = sha256Hex(
@@ -506,62 +678,97 @@ export class MultiPhaseAnalysisService {
           phaseConfig.label,
         );
 
-        // Snapshot the phase file BEFORE the agent runs. On resume the file a
-        // previous FAILED or PAUSED run left behind is still on disk — nothing
-        // deletes it — so a bare existence check after the run would let that
-        // stale stub satisfy the file requirement and mark the phase
-        // `completed`.
-        const [priorFileContent, priorFileMtime] = await Promise.all([
-          this.storageService.readPhaseFile(slugDir, phaseConfig.file),
-          this.storageService.readPhaseFileMtime(slugDir, phaseConfig.file),
-        ]);
-        // Then REMOVE it, so that afterwards the file EXISTING is itself the
-        // proof this run wrote it. Comparing the file to its own snapshot
-        // cannot deliver that proof: a rewrite with identical bytes is
-        // invisible to a content compare, and mtime granularity is not
-        // guaranteed to be finer than the gap between this snapshot and the
-        // agent's write, so a strict `>` reads a real write as no write. The
-        // asymmetric cost of that mistake is what forces an exact answer —
-        // `recordPhaseOutcome` OVERWRITES the file with the captured assistant
-        // text when it believes nothing was written, and for these prompts
-        // that text is often a bare "Done.".
-        //
-        // The content lives in `priorFileContent` for the whole phase and is
-        // written back by `restorePriorPhaseFileIfMissing` on every exit that
-        // did not produce a replacement — abort, pause, and both failure
-        // paths. The residue is a crash window: the file is absent on disk for
-        // the duration of the phase, so losing the process outright loses that
-        // stale text. It is stale, lossy partial output whose only use is
-        // diagnosis, and the phase re-runs from scratch after a crash anyway.
-        //
-        // A provider that refuses the delete reports `false` and the run keeps
-        // the content/mtime fallback — worse, but exactly as good as before.
-        const staleFileRemoved =
-          priorFileContent !== null &&
-          (await this.storageService.tryRemovePhaseFile(
-            slugDir,
-            phaseConfig.file,
-          ));
-
-        const phaseStart = Date.now();
-        let outcome: PhaseExecutionOutcome;
-        try {
-          outcome = await this.executePhase(
-            i,
-            slugDir,
-            workspacePath,
-            // The launch snapshot's pair. A resumed manifest always records
-            // the same pair: `AnalysisRunCheckpoint.open` starts fresh when
-            // either provider or model differs.
-            analysisPair,
-            auth,
-            mcpServerRunning,
-            mcpPort,
-            masterAbortController,
-            prompts,
+        if (launch.kind === 'native') {
+          const phaseFinished = await this.runNativePhase(
+            checkpoint, i, phaseId, phaseConfig.file, workspacePath,
+            nativeRoot, launch.target, masterAbortController.signal, prompts,
           );
-        } catch (error: unknown) {
-          if (masterAbortController.signal.aborted) {
+          if (!phaseFinished) {
+            await checkpoint.pause(phaseId);
+            paused = true;
+            break;
+          }
+        } else {
+          // Snapshot the phase file BEFORE the agent runs. On resume the file a
+          // previous FAILED or PAUSED run left behind is still on disk — nothing
+          // deletes it — so a bare existence check after the run would let that
+          // stale stub satisfy the file requirement and mark the phase
+          // `completed`.
+          const [priorFileContent, priorFileMtime] = await Promise.all([
+            this.storageService.readPhaseFile(slugDir, phaseConfig.file),
+            this.storageService.readPhaseFileMtime(slugDir, phaseConfig.file),
+          ]);
+          // Then REMOVE it, so that afterwards the file EXISTING is itself the
+          // proof this run wrote it. Comparing the file to its own snapshot
+          // cannot deliver that proof: a rewrite with identical bytes is
+          // invisible to a content compare, and mtime granularity is not
+          // guaranteed to be finer than the gap between this snapshot and the
+          // agent's write, so a strict `>` reads a real write as no write. The
+          // asymmetric cost of that mistake is what forces an exact answer —
+          // `recordPhaseOutcome` OVERWRITES the file with the captured assistant
+          // text when it believes nothing was written, and for these prompts
+          // that text is often a bare "Done.".
+          //
+          // The content lives in `priorFileContent` for the whole phase and is
+          // written back by `restorePriorPhaseFileIfMissing` on every exit that
+          // did not produce a replacement — abort, pause, and both failure
+          // paths. The residue is a crash window: the file is absent on disk for
+          // the duration of the phase, so losing the process outright loses that
+          // stale text. It is stale, lossy partial output whose only use is
+          // diagnosis, and the phase re-runs from scratch after a crash anyway.
+          //
+          // A provider that refuses the delete reports `false` and the run keeps
+          // the content/mtime fallback — worse, but exactly as good as before.
+          const staleFileRemoved =
+            priorFileContent !== null &&
+            (await this.storageService.tryRemovePhaseFile(
+              slugDir,
+              phaseConfig.file,
+            ));
+
+          const phaseStart = Date.now();
+          let outcome: PhaseExecutionOutcome;
+          try {
+            outcome = await this.executePhase(
+              i,
+              slugDir,
+              workspacePath,
+              // The launch snapshot's pair. A resumed manifest always records
+              // the same pair: `AnalysisRunCheckpoint.open` starts fresh when
+              // either provider or model differs.
+              analysisPair,
+              launch.snapshot.auth,
+              mcpServerRunning,
+              mcpPort,
+              masterAbortController,
+              prompts,
+            );
+          } catch (error: unknown) {
+            if (masterAbortController.signal.aborted) {
+              await this.restorePriorPhaseFileIfMissing(
+                slugDir,
+                phaseConfig.file,
+                priorFileContent,
+                staleFileRemoved,
+              );
+              await checkpoint.pause(phaseId);
+              paused = true;
+              break;
+            }
+            const rawMessage =
+              error instanceof Error ? error.message : String(error);
+            outcome = {
+              resultReceived: false,
+              timedOut: false,
+              assistantText: null,
+              sessionId: null,
+              error: `${rawMessage} (${analysisPair.provider}/${analysisPair.model})`,
+            };
+          }
+          if (!outcome.resultReceived && masterAbortController.signal.aborted) {
+            this.logger.info(
+              `${SERVICE_TAG} Phase ${phaseId} paused by user; partial file kept`,
+            );
             await this.restorePriorPhaseFileIfMissing(
               slugDir,
               phaseConfig.file,
@@ -572,41 +779,19 @@ export class MultiPhaseAnalysisService {
             paused = true;
             break;
           }
-          const rawMessage =
-            error instanceof Error ? error.message : String(error);
-          outcome = {
-            resultReceived: false,
-            timedOut: false,
-            assistantText: null,
-            sessionId: null,
-            error: `${rawMessage} (${analysisPair.provider}/${analysisPair.model})`,
-          };
-        }
-        if (!outcome.resultReceived && masterAbortController.signal.aborted) {
-          this.logger.info(
-            `${SERVICE_TAG} Phase ${phaseId} paused by user; partial file kept`,
-          );
-          await this.restorePriorPhaseFileIfMissing(
-            slugDir,
+
+          await this.recordPhaseOutcome(
+            checkpoint,
+            phaseId,
             phaseConfig.file,
+            outcome,
+            Date.now() - phaseStart,
             priorFileContent,
+            priorFileMtime,
             staleFileRemoved,
           );
-          await checkpoint.pause(phaseId);
-          paused = true;
-          break;
-        }
 
-        await this.recordPhaseOutcome(
-          checkpoint,
-          phaseId,
-          phaseConfig.file,
-          outcome,
-          Date.now() - phaseStart,
-          priorFileContent,
-          priorFileMtime,
-          staleFileRemoved,
-        );
+        }
 
         const statuses = checkpoint.statuses();
         this.broadcastPhaseProgress(
@@ -635,6 +820,10 @@ export class MultiPhaseAnalysisService {
       if (!paused) {
         await checkpoint.finish();
         if (manifest.lifecycle === 'completed') {
+          if (launch.kind === 'native') {
+            // The sharing files live in the analysis folder a native job could have replaced.
+            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+          }
           await this.storageService.ensureSharingFiles(workspacePath);
           const linked = await this.claudeMdLinker.link(workspacePath);
           if (linked.error) this.logger.warn(`${SERVICE_TAG} ${linked.error}`);
@@ -664,15 +853,21 @@ export class MultiPhaseAnalysisService {
 
       return Result.ok(manifest);
     } catch (error: unknown) {
-      const errorObj =
-        error instanceof Error ? error : new Error(String(error));
-      if (checkpoint && checkpoint.manifest.lifecycle === 'running') {
+      const errorObj = launch.kind === 'native' && !(error instanceof SetupPhaseOutputConflictError) &&
+        !(error instanceof SetupSettlementUnconfirmedError)
+        ? new Error(formatNativePhaseFailure(error, analysisPair.provider))
+        : error instanceof Error ? error : new Error(String(error));
+      if (checkpoint && checkpoint.manifest.lifecycle === 'running' &&
+          !(error instanceof SetupSettlementUnconfirmedError)) {
         try {
+          if (launch.kind === 'native') {
+            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+          }
           await checkpoint.pause(null);
         } catch (pauseError) {
           this.logger.warn(
             `${SERVICE_TAG} Could not pause failed analysis run`,
-            pauseError,
+            ...(launch.kind === 'sdk' ? [pauseError] : []),
           );
         }
       }
@@ -703,6 +898,150 @@ export class MultiPhaseAnalysisService {
         `${SERVICE_TAG} cancelAnalysis called but no active analysis`,
       );
     }
+  }
+
+  private async validateNativeCheckpointPath(
+    workspacePath: string,
+    nativeRoot: string,
+    slugDir: string,
+  ): Promise<void> {
+    const relativeDir = relative(workspacePath, slugDir);
+    if (!relativeDir || isAbsolute(relativeDir) || relativeDir.split(sep)[0] === '..') {
+      throw new SetupPhaseOutputConflictError();
+    }
+    if (relative(nativeRoot, await this.fs.realpath(workspacePath))) {
+      throw new SetupPhaseOutputConflictError();
+    }
+    let directory = nativeRoot;
+    for (const part of relativeDir.split(sep)) {
+      directory = join(directory, part);
+      const entry = await this.nativePathEntry(directory);
+      if (!entry) return;
+      if (entry.type !== FileType.Directory || relative(directory, await this.fs.realpath(directory))) {
+        throw new SetupPhaseOutputConflictError();
+      }
+    }
+    const manifestEntry = await this.nativePathEntry(join(directory, 'manifest.json'));
+    if (manifestEntry && (manifestEntry.type !== FileType.File || (manifestEntry.nlink ?? 1) > 1)) {
+      throw new SetupPhaseOutputConflictError();
+    }
+  }
+
+  private async nativePathEntry(path: string) {
+    try {
+      return await this.fs.lstat(path);
+    } catch (error) {
+      if (isMissingFile(error)) return null;
+      throw error;
+    }
+  }
+
+  private async nativePhaseFileHash(path: string): Promise<string | null> {
+    const entry = await this.nativePathEntry(path);
+    if (!entry) return null;
+    if (entry.type !== FileType.File || (entry.nlink ?? 1) > 1) {
+      throw new SetupPhaseOutputConflictError();
+    }
+    const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(path, MAX_NATIVE_PHASE_BYTES);
+    if (truncated) throw new SetupPhaseOutputConflictError();
+    return sha256Hex(bytes);
+  }
+
+  /** Run a native phase and record its terminal state. False means user pause. */
+  private async runNativePhase(
+    checkpoint: AnalysisRunCheckpoint,
+    phaseIndex: number,
+    phaseId: MultiPhaseId,
+    filename: string,
+    workspacePath: string,
+    nativeRoot: string,
+    target: Extract<SetupLaunch, { kind: 'native' }>['target'],
+    signal: AbortSignal,
+    prompts: PhasePrompts,
+  ): Promise<boolean> {
+    const started = Date.now();
+    const destination = join(checkpoint.slugDir, filename);
+    let validationFailure: PhaseTextValidationFailure | undefined;
+    const validateText = (text: string) => {
+      const outcome = validatePhaseText(text, REQUIRED_SECTIONS[phaseIndex]);
+      validationFailure = outcome.ok ? undefined : outcome;
+      return outcome;
+    };
+    let result: BackgroundRunResult | undefined;
+    let normalized: Uint8Array;
+
+    try {
+      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      const before = await this.nativePhaseFileHash(destination);
+      if (signal.aborted) return false;
+      const maxTurns = PHASE_MAX_AGENT_TURNS[phaseId];
+      result = await this.backgroundRunner.runWithResolution({
+        role: 'setup',
+        providerId: target.providerId,
+        model: target.model,
+        scope: target.scope,
+        workspaceRoot: resolve(workspacePath),
+        cwd: resolve(workspacePath),
+        prompt: prompts.userPrompt,
+        systemPrompt: prompts.systemPrompt,
+        toolPolicy: 'default',
+        ptahMcp: 'required',
+        validateText,
+        maxCorrections: 1,
+        maxTurns,
+        maxToolEvents: maxTurns * 4,
+        timeoutMs: PER_PHASE_TIMEOUT_MS,
+        signal,
+      }, async (ownerSignal) => {
+        ownerSignal.throwIfAborted();
+        if (target.runtime === 'claude-sdk') {
+          throw new BackgroundRunError('unsupported-on-host', { providerId: target.providerId });
+        }
+        return target;
+      });
+      if (!validateText(result.text).ok) {
+        throw new BackgroundRunError('bad-output', {
+          providerId: target.providerId,
+          jobId: result.jobId,
+          stage: 'turn',
+        });
+      }
+      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      if (await this.nativePhaseFileHash(destination) !== before) {
+        throw new SetupPhaseOutputConflictError();
+      }
+      if (signal.aborted) return false;
+      normalized = normalizeEolBytes(Buffer.from(unwrapOuterMarkdownFence(result.text), 'utf8'));
+      await this.storageService.writePhaseFile(
+        checkpoint.slugDir,
+        filename,
+        Buffer.from(normalized).toString('utf8'),
+      );
+    } catch (error) {
+      // degradation-audit: reported - a cancelled phase returns false to the caller, which
+      // records the cancellation; every other failure is logged and written below.
+      const jobId = error instanceof BackgroundRunError ? error.jobId ?? result?.jobId : result?.jobId;
+      if (error instanceof BackgroundRunError && error.code === 'settlement-timeout') {
+        // The job's processes may still be running and could replace the checkpoint folder
+        // between the path check and the write, so the run ends without another write.
+        const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
+        this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}; checkpoint left unchanged`);
+        throw new SetupSettlementUnconfirmedError(failure);
+      }
+      // An unsafe checkpoint destination cannot safely record even a failure.
+      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      if (signal.aborted) return false;
+      const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
+      this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}`);
+      await checkpoint.markFailed(phaseId, Date.now() - started, failure, jobId ?? null);
+      return true;
+    }
+
+    await this.completeOrFailPhase(checkpoint, phaseId, filename, Date.now() - started, {
+      kind: 'background-job',
+      jobId: result.jobId,
+    }, normalized);
+    return true;
   }
 
   /**
@@ -785,7 +1124,7 @@ export class MultiPhaseAnalysisService {
         phaseId,
         filename,
         durationMs,
-        outcome.sessionId,
+        { kind: 'sdk-session', sessionId: outcome.sessionId },
       );
       return;
     }
@@ -816,7 +1155,7 @@ export class MultiPhaseAnalysisService {
         phaseId,
         filename,
         durationMs,
-        outcome.sessionId,
+        { kind: 'sdk-session', sessionId: outcome.sessionId },
       );
       return;
     }
@@ -867,8 +1206,10 @@ export class MultiPhaseAnalysisService {
     phaseId: MultiPhaseId,
     filename: string,
     durationMs: number,
-    sessionId: string | null,
+    completion: PhaseCompletion,
+    nativeOutput?: Uint8Array,
   ): Promise<void> {
+    const sessionId = completion.kind === 'sdk-session' ? completion.sessionId : completion.jobId;
     if (sessionId === null) {
       await checkpoint.markFailed(
         phaseId,
@@ -878,11 +1219,11 @@ export class MultiPhaseAnalysisService {
       return;
     }
     try {
-      const bytes = await this.fs.readFileBytes(
+      const bytes = nativeOutput ?? await this.fs.readFileBytes(
         join(checkpoint.slugDir, filename),
       );
       const normalized = normalizeEolBytes(bytes);
-      if (!Buffer.from(bytes).equals(Buffer.from(normalized))) {
+      if (completion.kind === 'sdk-session' && !Buffer.from(bytes).equals(Buffer.from(normalized))) {
         await this.storageService.writePhaseFile(
           checkpoint.slugDir,
           filename,
@@ -900,7 +1241,9 @@ export class MultiPhaseAnalysisService {
       await checkpoint.markFailed(
         phaseId,
         durationMs,
-        error instanceof Error ? error.message : String(error),
+        completion.kind === 'background-job'
+          ? formatNativePhaseFailure(error, checkpoint.manifest.analysisPair?.provider ?? '', sessionId)
+          : error instanceof Error ? error.message : String(error),
         sessionId,
       );
     }
@@ -1419,6 +1762,16 @@ function formatSetupResolutionError(
       return `${scopeLabel} provider "${failure.provider ?? 'unknown'}" is not signed in (${failure.cause}). Sign in and try again.`;
     case 'provider-unavailable':
       return `${scopeLabel} (${target}) is unavailable (${failure.cause}). Retry when the provider is reachable.`;
+    case 'deferred-provider':
+      return `${scopeLabel} provider "${failure.provider}" is deferred for background analysis (${failure.cause}). Choose another provider.`;
+    case 'role-exception':
+      return `${scopeLabel} provider "${failure.provider}" does not support deep analysis (${failure.cause}). Choose another provider.`;
+    case 'not-installed':
+      return `${scopeLabel} provider "${failure.provider}" is not installed (${failure.cause}). Install it or choose a provider.`;
+    case 'runtime-unavailable':
+      return `${scopeLabel} provider "${failure.provider}" cannot start (${failure.cause}). Retry or choose a provider.`;
+    case 'cooling-down':
+      return `setup_model_invalid reason=${failure.cause} provider=${failure.provider} retryAfterMs=${failure.retryAfterMs}`;
   }
 }
 

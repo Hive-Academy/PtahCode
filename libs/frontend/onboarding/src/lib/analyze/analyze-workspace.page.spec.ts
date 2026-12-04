@@ -1369,6 +1369,96 @@ describe('AnalyzeWorkspacePage', () => {
       fixture.destroy();
     });
 
+    it.each([
+      [
+        'deferred-provider',
+        'grok',
+        'This provider is not available for background tasks yet. Choose another provider.',
+        'Choose a provider',
+      ],
+      [
+        'role-exception',
+        'openai-codex',
+        'This provider cannot run this step. Choose another provider.',
+        'Choose a provider',
+      ],
+      [
+        'not-installed',
+        'kimi-cli',
+        'This provider’s command-line app is not installed. Install it and try again.',
+        'Open provider settings',
+      ],
+      [
+        'runtime-unavailable',
+        'antigravity-cli',
+        'This provider could not start. Try again.',
+        'Open provider settings',
+      ],
+      [
+        'cooling-down',
+        'copilot-cli',
+        'This provider has reached a usage limit. Try again in 3 seconds.',
+        'Retry',
+      ],
+      [
+        'provider-unsupported',
+        'openai-codex',
+        'Setup cannot run with OpenAI Codex. Choose another provider.',
+        'Choose a provider',
+      ],
+    ] as const)(
+      'shows cause-specific Setup recovery for %s',
+      async (cause, provider, message, action) => {
+        const pair = { source: 'setup', provider, model: null } as const;
+        if (cause === 'cooling-down') {
+          setupStateResponse = {
+            ...pair,
+            kind: 'unavailable',
+            cause,
+            retryAfterMs: 2001,
+          };
+        } else if (cause === 'provider-unsupported') {
+          setupStateResponse = { ...pair, kind: 'invalid', cause };
+        } else {
+          setupStateResponse = { ...pair, kind: 'unavailable', cause };
+        }
+        const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+        const element = fixture.nativeElement as HTMLElement;
+        expect(
+          element.querySelector('[data-testid="setup-model-alert"]')
+            ?.textContent,
+        ).toContain(message);
+        const recovery = element.querySelector<HTMLButtonElement>('[data-testid="setup-model-issue-action"]');
+        expect(recovery?.textContent?.trim()).toBe(action);
+        if (action === 'Open provider settings') {
+          requestSettingsTab.mockClear();
+          recovery?.click();
+          expect(requestSettingsTab).toHaveBeenCalledWith({
+            tab: 'providers', section: 'setup', providerId: provider,
+          });
+        }
+
+        if (cause === 'cooling-down') {
+          setupStateResponse = {
+            ...pair,
+            kind: 'unavailable',
+            cause,
+            retryAfterMs: 1000,
+          };
+          await fixture.componentInstance['refreshSetupModel']();
+          fixture.detectChanges();
+          expect(
+            element.querySelector('[data-testid="setup-model-alert"]')
+              ?.textContent,
+          ).toContain('Try again in 1 second.');
+        }
+        fixture.destroy();
+      },
+    );
+
     it('disables Start and honors source: setup vs workspace on invalid states', async () => {
       setupStateResponse = {
         kind: 'invalid',
@@ -1386,7 +1476,8 @@ describe('AnalyzeWorkspacePage', () => {
         element.querySelector('[data-testid="setup-model-badge"]')?.textContent,
       ).toContain('Needs attention');
       const alert = element.querySelector('[data-testid="setup-model-alert"]');
-      expect(alert?.textContent).toContain('claude-retired');
+      expect(alert?.textContent).toContain('no longer offers');
+      expect(alert?.textContent).not.toContain('claude-retired');
       expect(alert?.textContent?.toLowerCase()).not.toContain(
         'the workspace model',
       );

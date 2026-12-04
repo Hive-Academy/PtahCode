@@ -46,6 +46,7 @@ import { extractStackSummary } from './wizard/stack-summary.extractor';
 
 const SERVICE_TAG = '[AnalysisStorage]';
 const MANIFEST_FILE = 'manifest.json';
+const MANIFEST_TEMP_FILE = /^\.manifest\.json\.[0-9A-HJKMNP-TV-Z]{26}\.tmp$/;
 const GENERATION_MANIFEST_FILE = 'generation-manifest.json';
 const ENHANCED_PROMPT_MARKDOWN_FILE = 'enhanced-prompt.md';
 const ENHANCED_PROMPT_METADATA_FILE = 'enhanced-prompt.json';
@@ -311,9 +312,17 @@ export class AnalysisStorageService {
     for (const [name, content] of files) {
       const file = join(analysisDir, name);
       try {
-        if (!(await this.fs.exists(file))) {
-          await this.fs.createDirectory(analysisDir);
-          await this.fs.writeFile(file, content);
+        try {
+          await this.fs.lstat(file);
+          continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error;
+        }
+        await this.fs.createDirectory(analysisDir);
+        try {
+          await this.fs.writeFileExclusive(file, content);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error;
         }
       } catch (error) {
         // degradation-audit: reported — sharing metadata is optional to the
@@ -405,10 +414,41 @@ export class AnalysisStorageService {
     manifest: MultiPhaseManifest,
   ): Promise<void> {
     await this.fs.createDirectory(slugDir);
-    await this.fs.writeFile(
-      join(slugDir, MANIFEST_FILE),
-      JSON.stringify(manifest, null, 2),
-    );
+    const content = JSON.stringify(manifest, null, 2);
+    const temp = join(slugDir, `.${MANIFEST_FILE}.${ulid()}.tmp`);
+    let staged = false;
+    try {
+      await this.fs.writeFileExclusive(temp, content);
+      staged = true;
+      await this.renameWithRetry(temp, join(slugDir, MANIFEST_FILE));
+    } catch (error) {
+      // An exclusive create collision leaves an entry we do not own.
+      if (staged || (error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') {
+        try {
+          await this.fs.delete(temp);
+        } catch {
+          // Preserve the original write or rename error.
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Windows refuses a rename over a file another process (antivirus, indexer) holds open
+   * without delete sharing. Those locks are brief, so retry a few times before failing.
+   */
+  private async renameWithRetry(source: string, destination: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.fs.rename(source, destination);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 25 * 2 ** attempt));
+      }
+    }
   }
 
   /**
@@ -530,6 +570,7 @@ export class AnalysisStorageService {
   ): Promise<void> {
     const entries = await this.fs.readDirectory(source);
     for (const entry of entries) {
+      if (MANIFEST_TEMP_FILE.test(entry.name)) continue;
       const from = join(source, entry.name);
       const to = join(destination, entry.name);
       if (entry.type === FileType.Directory) {

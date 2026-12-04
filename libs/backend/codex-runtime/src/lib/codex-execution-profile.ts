@@ -17,9 +17,13 @@ const text = z
 const references = z.record(text, text);
 // Codex applies server names as dotted config keys, so separators are unsafe.
 const serverName = text.refine((value) => /^[A-Za-z0-9_-]+$/.test(value));
+const backgroundSettings = z.strictObject({
+  toolPolicy: z.enum(['default', 'none']),
+  disabledUserMcpServers: z.array(text).readonly(),
+});
 const settings = z.strictObject({
   contextId: text,
-  consumer: z.enum(['chat', 'gateway', 'lane', 'usage']),
+  consumer: z.enum(['chat', 'gateway', 'lane', 'usage', 'background']),
   normalizedHome: text,
   accountId: text.optional(),
   providerId: text,
@@ -103,6 +107,7 @@ const settings = z.strictObject({
       explicitFullAccess: z.boolean(),
     })
     .optional(),
+  background: backgroundSettings.optional(),
 });
 const pathSnapshot = z.strictObject({
   platform: z.enum(['win32', 'posix']),
@@ -116,7 +121,11 @@ const pathSnapshot = z.strictObject({
   ),
 });
 
-export type CodexProfileSettings = z.input<typeof settings>;
+type ProfileSettings = z.input<typeof settings>;
+export type CodexProfileSettings<
+  Consumer extends ProfileSettings['consumer'] = CodexExecutionProfile['consumer'],
+> = Omit<ProfileSettings, 'consumer'> & { consumer: Consumer };
+export type CodexBackgroundToolPolicy = z.output<typeof backgroundSettings>['toolPolicy'];
 export interface CodexExecutionProfileInput {
   readonly session: Readonly<Partial<CodexProfileSettings>>;
   readonly resolved?: Readonly<Partial<CodexProfileSettings>>;
@@ -133,6 +142,19 @@ export interface CodexExecutionProfileInput {
 export interface BuiltCodexExecutionProfile extends CodexExecutionProfile {
   readonly approvalsReviewer: 'user';
   readonly fullAccessStatus: 'unproved-disabled' | 'explicit';
+}
+
+export interface CodexBackgroundExecutionProfile
+  extends Omit<BuiltCodexExecutionProfile, 'consumer'> {
+  readonly consumer: 'background';
+  readonly background: Readonly<z.output<typeof backgroundSettings>>;
+  readonly ephemeral: true;
+}
+
+export interface CodexBackgroundExecutionProfileInput
+  extends Omit<CodexExecutionProfileInput, 'session' | 'resume'> {
+  readonly session: Readonly<Partial<CodexProfileSettings<'background'>> & { consumer: 'background' }>;
+  readonly resume?: never;
 }
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -176,14 +198,25 @@ function resolveApprovalPolicy(
 
 /** Resolve the sandbox chosen for every Codex consumer. */
 export function resolveCodexLevelPolicy(
-  consumer: CodexExecutionProfile['consumer'],
+  consumer: ProfileSettings['consumer'],
   permissionLevel: CodexProfileSettings['permissionLevel'],
   cwd: string,
   sandboxMode: CodexSandboxMode = DEFAULT_CODEX_SANDBOX_MODE,
+  backgroundToolPolicy?: CodexBackgroundToolPolicy,
 ): {
   approvalPolicy: CodexApprovalPolicy;
   sandboxPolicy: CodexSandboxPolicy;
 } {
+  if (consumer === 'background') {
+    if (backgroundToolPolicy === undefined)
+      throw new Error('Codex background tool policy is required');
+    return {
+      approvalPolicy: 'never',
+      sandboxPolicy: backgroundToolPolicy === 'none'
+        ? { mode: 'read-only', networkAccess: false, writableRoots: [] }
+        : { mode: 'workspace-write', networkAccess: false, writableRoots: [cwd] },
+    };
+  }
   const d14 = consumer === 'chat' || consumer === 'gateway';
   // A non-lane level that does not allow edits (plan, or ask outside chat/gateway)
   // stays read-only whatever the sandbox setting; lanes follow the setting only.
@@ -227,8 +260,14 @@ export function codexProfileFingerprint(identity: Pick<
 
 /** Pure snapshot builder: no filesystem, environment, auth, process or routing access. */
 export function buildCodexExecutionProfile(
+  input: CodexBackgroundExecutionProfileInput,
+): CodexBackgroundExecutionProfile;
+export function buildCodexExecutionProfile(
   input: CodexExecutionProfileInput,
-): BuiltCodexExecutionProfile {
+): BuiltCodexExecutionProfile;
+export function buildCodexExecutionProfile(
+  input: CodexExecutionProfileInput | CodexBackgroundExecutionProfileInput,
+): BuiltCodexExecutionProfile | CodexBackgroundExecutionProfile {
   const paths = parse(pathSnapshot, input.paths);
   const path = paths.platform === 'win32' ? win32 : posix;
   if (!path.isAbsolute(paths.baseDirectory))
@@ -272,6 +311,10 @@ export function buildCodexExecutionProfile(
   });
   if (selected.lane && selected.consumer !== 'lane')
     throw new Error('Lane settings require a lane consumer');
+  const { background } = selected;
+  if (background && selected.consumer !== 'background')
+    throw new Error('Background settings require a background consumer');
+  const { resume } = input;
   const names = selected.mcpServers.map((server) => server.name);
   if (new Set(names).size !== names.length)
     throw new Error('Duplicate MCP server names');
@@ -280,7 +323,7 @@ export function buildCodexExecutionProfile(
     normalize(selected.normalizedHome),
     paths.platform,
   );
-  if (input.resume) {
+  if (resume) {
     for (const key of [
       'contextId',
       'consumer',
@@ -288,13 +331,13 @@ export function buildCodexExecutionProfile(
       'providerId',
       'workspaceId',
     ] as const) {
-      if (selected[key] !== input.resume[key])
+      if (selected[key] !== resume[key])
         throw new Error('Resume identity cannot change');
     }
     if (
-      cwd !== input.resume.cwd ||
+      cwd !== resume.cwd ||
       normalizedHome !==
-        normalizeCodexHomeKey(input.resume.normalizedHome, paths.platform)
+        normalizeCodexHomeKey(resume.normalizedHome, paths.platform)
     )
       throw new Error('Resume paths cannot change');
   }
@@ -307,8 +350,9 @@ export function buildCodexExecutionProfile(
     selected.permissionLevel,
     cwd,
     selected.codexSandboxMode,
+    background?.toolPolicy,
   );
-  const profile: Omit<BuiltCodexExecutionProfile, 'profileFingerprint'> = {
+  const profile = {
     ...selected,
     normalizedHome,
     cwd,
@@ -318,8 +362,10 @@ export function buildCodexExecutionProfile(
         : attachment,
     ),
     ...levelPolicy,
-    approvalsReviewer: 'user',
-    fullAccessStatus: levelPolicy.sandboxPolicy.mode === 'danger-full-access' ? 'explicit' : 'unproved-disabled',
+    approvalsReviewer: 'user' as const,
+    fullAccessStatus: levelPolicy.sandboxPolicy.mode === 'danger-full-access'
+      ? 'explicit' as const
+      : 'unproved-disabled' as const,
   };
   // Resume fingerprint covers only the security-relevant execution policy.
   // RuntimeContext.open re-sends instructions on thread/resume; stable context,
@@ -335,8 +381,13 @@ export function buildCodexExecutionProfile(
   };
   // Only validated execution policy enters the digest. No secret resolver is
   // available here. JSON parsing removes absent optional fields.
-  return freeze({
+  const result = {
     ...profile,
     profileFingerprint: codexProfileFingerprint(identity),
-  });
+  };
+  if (selected.consumer === 'background') {
+    if (!background) throw new Error('Codex background settings are required');
+    return freeze({ ...result, consumer: selected.consumer, background, ephemeral: true });
+  }
+  return freeze({ ...result, consumer: selected.consumer });
 }

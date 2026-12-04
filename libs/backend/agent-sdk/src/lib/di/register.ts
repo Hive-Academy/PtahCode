@@ -147,6 +147,17 @@ import {
 import { NextTurnReminderQueue } from '../helpers/next-turn-reminder.queue';
 import { PlanApprovedCallbackRegistry } from '../helpers/plan-approved-callback-registry';
 import { InternalQueryService } from '../internal-query';
+import {
+  BackgroundEligibilityService,
+  type BackgroundEligibilityTargetPort,
+} from '../background-run/background-eligibility.service';
+import {
+  BackgroundEligibilityFactsBinding,
+  BackgroundModelRouter,
+} from '../background-run/background-model-router';
+import { BackgroundNativeRunnerRegistry } from '../background-run/background-native-runner-registry';
+import type { IBackgroundModelRunner, IBackgroundNativeRunnerRegistry } from '../background-run/background-run.types';
+import { SdkBackgroundRunner } from '../background-run/sdk-background-runner';
 import { StructuredDecisionAdapter } from '../lane-routing/structured-decision.adapter';
 import { CommitMessageGenerator } from '../commit-message/commit-message-generator.service';
 import { PeerSessionDirectory, PeerSessionMessenger } from '../peer-sessions';
@@ -1014,6 +1025,37 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE,
     { useClass: InternalQueryService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register<IBackgroundNativeRunnerRegistry>(
+    SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+    { useFactory: instanceCachingFactory((c) => new BackgroundNativeRunnerRegistry(c.resolve(TOKENS.LOGGER))) },
+  );
+  container.register(SdkBackgroundRunner, { useClass: SdkBackgroundRunner }, { lifecycle: Lifecycle.Singleton });
+  container.register(BackgroundEligibilityService, {
+    useFactory: instanceCachingFactory((c) => new BackgroundEligibilityService(
+      c.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY),
+      {
+        readProviderFacts: (...args) => {
+          // The host can register its live adapter after constructing the SDK graph.
+          return c.isRegistered(BackgroundEligibilityFactsBinding, true)
+            ? c.resolve(BackgroundEligibilityFactsBinding).facts.readProviderFacts(...args)
+            : undefined;
+        },
+      },
+      {
+        resolveInheritedTarget: (...args) => c.resolve<BackgroundEligibilityTargetPort>(
+          SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
+        ).resolveInheritedTarget(...args),
+      },
+      undefined,
+      c.resolve(TOKENS.LOGGER),
+    )),
+  });
+  container.register<IBackgroundModelRunner>(
+    SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER,
+    { useClass: BackgroundModelRouter },
     { lifecycle: Lifecycle.Singleton },
   );
 

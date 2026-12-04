@@ -35,6 +35,7 @@ jest.mock('@ptah-extension/settings-core', () => ({
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
+  ...jest.requireActual('../../../../../agent-sdk/src/lib/background-run/background-run.errors'),
   PTAH_CORE_SYSTEM_PROMPT: 'CORE_SYSTEM_PROMPT',
   PTAH_CORE_SYSTEM_PROMPT_TOKENS: 1234,
   SDK_TOKENS: {
@@ -48,7 +49,7 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
 }));
 
 import { EnhancedPromptsService } from './enhanced-prompts.service';
-import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type { BackgroundRunRequest, BackgroundRunTarget, ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
 import type {
   PromptDesignerInput,
   PromptDesignerOutput,
@@ -81,6 +82,12 @@ interface Mocks {
   };
   internalQueryService: { execute: jest.Mock };
   workspaceLlm: { resolveForPath: jest.Mock; resolveSetup: jest.Mock };
+  backgroundRunner: { runResolved: jest.Mock };
+  backgroundTargets: {
+    resolveSetupTarget: jest.Mock;
+    resolveWorkspaceTarget: jest.Mock;
+    assertTargetDispatchable: jest.Mock;
+  };
   analysisStorage: {
     writeEnhancedPromptTrace: jest.Mock;
     resolveAuthorizedAnalysisDir: jest.Mock;
@@ -147,6 +154,12 @@ function createMocks(): Mocks {
         }),
       ),
     },
+    backgroundRunner: { runResolved: jest.fn() },
+    backgroundTargets: {
+      resolveSetupTarget: jest.fn(),
+      resolveWorkspaceTarget: jest.fn(),
+      assertTargetDispatchable: jest.fn().mockResolvedValue(undefined),
+    },
     analysisStorage: {
       resolveAuthorizedAnalysisDir: jest.fn((_root: string, dir: string) =>
         dir.startsWith('.ptah/') ? `${testWorkspacePath}/${dir}` : dir,
@@ -164,7 +177,7 @@ function createMocks(): Mocks {
   };
 }
 
-function createService(mocks: Mocks): EnhancedPromptsService {
+function createService(mocks: Mocks, background = false): EnhancedPromptsService {
   return new EnhancedPromptsService(
     ...([
       mocks.logger,
@@ -176,6 +189,8 @@ function createService(mocks: Mocks): EnhancedPromptsService {
       mocks.workspaceLlm,
       mocks.analysisStorage,
       mocks.freshness,
+      background ? mocks.backgroundRunner : undefined,
+      background ? mocks.backgroundTargets : undefined,
     ] as unknown as ConstructorParameters<typeof EnhancedPromptsService>),
   );
 }
@@ -660,27 +675,161 @@ describe('EnhancedPromptsService', () => {
     });
 
     it.each([
-      ['invalid', 'model-stale'],
-      ['unavailable', 'provider-unavailable'],
+      ['invalid', 'model-stale', undefined],
+      ['unavailable', 'provider-unavailable', undefined],
+      ['unavailable', 'deferred-provider', undefined],
+      ['unavailable', 'role-exception', undefined],
+      ['unavailable', 'not-installed', undefined],
+      ['unavailable', 'runtime-unavailable', undefined],
+      ['unavailable', 'cooling-down', 1250],
     ])(
-      'rejects %s Setup routes without a workspace fallback',
-      async (kind, cause) => {
-        mocks.workspaceLlm.resolveSetup.mockResolvedValue({
+      'rejects %s Setup routes with %s without a workspace fallback',
+      async (kind, cause, retryAfterMs) => {
+        const state = {
           kind,
           cause,
           source: 'setup',
           provider: 'anthropic',
           model: 'setup-model',
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        };
+        const setupPin = { provider: 'anthropic', model: 'setup-model' };
+        mocks.workspaceLlm.resolveSetup.mockResolvedValue(state);
+        mocks.backgroundTargets.resolveSetupTarget.mockResolvedValue({
+          kind: 'state',
+          state,
+          saved: { ...setupPin, provenance: 'set' },
         });
         await expect(
           service.resolveGuidanceRoute(testWorkspacePath),
         ).rejects.toThrow(
           `Setup model for guidance could not be resolved (${cause})`,
         );
+        await expect(createService(mocks, true).resolveGuidanceLaunch(testWorkspacePath, setupPin))
+          .rejects.toMatchObject({ failure: state });
         expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
         expect(mocks.internalQueryService.execute).not.toHaveBeenCalled();
       },
     );
+
+    const nativeTarget: BackgroundRunTarget = Object.freeze({
+      runtime: 'codex-app-server',
+      providerId: 'codex',
+      model: 'native-model',
+      modelSource: 'workspace',
+      authSource: 'inherited-workspace',
+      scope: 'mainAgent',
+    });
+    const guidanceInput: PromptDesignerInput = {
+      workspacePath: testWorkspacePath,
+      projectType: 'app',
+      isMonorepo: false,
+      dependencies: [],
+      devDependencies: [],
+    };
+    const nativeJson = {
+      projectContext: 'Context',
+      frameworkGuidelines: 'Framework',
+      codingStandards: 'Standards',
+      architectureNotes: 'Architecture',
+    };
+
+    it.each(['launch', 'workspace'] as const)('runs native guidance from %s with the frozen target', async (source) => {
+      primeSuccessfulSdk();
+      const routed = createService(mocks, true);
+      const onStreamEvent = jest.fn();
+      mocks.backgroundTargets.resolveWorkspaceTarget.mockResolvedValue({ kind: 'ready-native', target: nativeTarget });
+      mocks.backgroundTargets.resolveSetupTarget.mockResolvedValue({ kind: 'ready-native', target: nativeTarget });
+      const setupLaunch = source === 'launch'
+        ? await routed.resolveGuidanceLaunch(testWorkspacePath, { provider: 'codex', model: 'native-model' })
+        : undefined;
+      mocks.backgroundRunner.runResolved.mockImplementation(async (request: BackgroundRunRequest) => {
+        expect(request.decode?.({ projectContext: 42 })).toEqual({ ok: false });
+        expect(request.decode?.(nativeJson)).toEqual({ ok: true, value: nativeJson });
+        request.onEvent?.({ type: 'text-delta', text: 'progress' });
+        return { json: nativeJson, text: JSON.stringify(nativeJson), jobId: 'guide-job' };
+      });
+      const result = await routed.runWizard(testWorkspacePath, undefined, undefined, guidanceInput, {
+        mcpServerRunning: true,
+        onStreamEvent,
+        ...(setupLaunch ? {
+          setupLaunch,
+          route: { providerId: 'anthropic', model: 'ignored' },
+        } : {}),
+      });
+      expect(result.success).toBe(true);
+      expect(mocks.backgroundTargets.resolveWorkspaceTarget).toHaveBeenCalledTimes(source === 'workspace' ? 1 : 0);
+      expect(mocks.backgroundRunner.runResolved.mock.calls[0][1]).toBe(nativeTarget);
+      expect(mocks.backgroundRunner.runResolved).toHaveBeenCalledWith(expect.objectContaining({
+        role: 'setup', toolPolicy: 'default', ptahMcp: 'off',
+        maxCorrections: 0, maxTurns: 10, signal: expect.any(AbortSignal),
+      }), nativeTarget);
+      expect(onStreamEvent).toHaveBeenCalledWith(expect.objectContaining({ kind: 'text', content: 'progress' }));
+      expect(mocks.promptDesignerAgent.parseAndValidateOutput).toHaveBeenCalledWith(nativeJson, expect.any(Function));
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).not.toHaveBeenCalled();
+    });
+
+    it.each(['launch', 'workspace'] as const)('uses the %s SDK snapshot with the original SDK config', async (source) => {
+      primeSuccessfulSdk();
+      const snapshot = await service.resolveGuidanceRoute(testWorkspacePath);
+      const target: BackgroundRunTarget = { ...nativeTarget, runtime: 'claude-sdk', providerId: snapshot.providerId, model: snapshot.model };
+      mocks.backgroundTargets.resolveWorkspaceTarget.mockResolvedValue({ kind: 'ready-sdk', snapshot, target });
+      const result = await createService(mocks, true).runWizard(
+        testWorkspacePath, undefined, undefined, guidanceInput, {
+          mcpServerRunning: true,
+          ...(source === 'launch' ? {
+            route: { providerId: 'ignored', model: 'ignored' },
+            setupLaunch: { kind: 'sdk' as const, snapshot, target },
+          } : {}),
+        },
+      );
+      expect(result.success).toBe(true);
+      expect(mocks.backgroundTargets.assertTargetDispatchable).toHaveBeenCalledTimes(source === 'launch' ? 1 : 0);
+      expect(mocks.backgroundTargets.resolveWorkspaceTarget).toHaveBeenCalledTimes(source === 'workspace' ? 1 : 0);
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith({
+        cwd: testWorkspacePath, model: snapshot.model, auth: snapshot.auth,
+        prompt: 'user', systemPromptAppend: 'sys', mcpServerRunning: false, mcpPort: undefined,
+        maxTurns: 10, abortController: expect.any(AbortController),
+        outputFormat: { type: 'json_schema', schema: { type: 'object' } },
+      });
+    });
+
+    it('blocks a cooling SDK target and retains the retry time', async () => {
+      primeSuccessfulSdk();
+      const snapshot = await service.resolveGuidanceRoute(testWorkspacePath);
+      const target: BackgroundRunTarget = { ...nativeTarget, runtime: 'claude-sdk', providerId: snapshot.providerId, model: snapshot.model };
+      mocks.backgroundTargets.assertTargetDispatchable.mockRejectedValue(Object.assign(new Error('raw provider failure'), {
+        name: 'ProviderQuotaError', retryAfterMs: 1200,
+      }));
+      const result = await createService(mocks, true).runWizard(
+        testWorkspacePath, undefined, undefined, guidanceInput,
+        { mcpServerRunning: false, setupLaunch: { kind: 'sdk', target, snapshot } },
+      );
+      expect(result).toMatchObject({
+        success: false, error: expect.stringContaining('retryAfterMs=1200'),
+        failure: { cause: 'quota', retryAfterMs: 1200 },
+      });
+      expect(mocks.internalQueryService.execute).not.toHaveBeenCalled();
+      expect(mocks.promptDesignerAgent.generateFallbackGuidance).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['invalid', { projectContext: 42 }],
+      ['oversize', { ...nativeJson, projectContext: 'é'.repeat(550_000) }],
+    ])('rejects %s native guidance before trace or state writes', async (_label, json) => {
+      primeSuccessfulSdk();
+      mocks.backgroundRunner.runResolved.mockResolvedValue({ json, text: JSON.stringify(json), jobId: 'guide-job' });
+      const result = await createService(mocks, true).runWizard(
+        testWorkspacePath, undefined, undefined, guidanceInput,
+        { mcpServerRunning: false, setupLaunch: { kind: 'native', target: nativeTarget } },
+      );
+      expect(result).toMatchObject({ success: false, failure: { cause: 'bad-output', jobId: 'guide-job' } });
+      expect(mocks.promptDesignerAgent.parseAndValidateOutput).not.toHaveBeenCalled();
+      expect(mocks.analysisStorage.writeEnhancedPromptTrace).not.toHaveBeenCalled();
+      expect(mocks.context.globalState.update).not.toHaveBeenCalled();
+    });
 
     it('stops before trace and state commit when cancelled during preparation', async () => {
       primeSuccessfulSdk();
@@ -1081,7 +1230,6 @@ describe('EnhancedPromptsService', () => {
       expect(result.success).toBe(true);
       expect(mocks.logger.error).toHaveBeenCalledWith(
         expect.stringContaining('SDK guidance generation failed'),
-        expect.any(Object),
       );
     });
 

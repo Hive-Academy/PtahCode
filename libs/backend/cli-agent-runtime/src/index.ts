@@ -185,3 +185,4 @@ export { CodexRolloutUsageCollector, listCodexRolloutFiles, selectedCodexUsageRo
 export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollout-file-source';
 
 export { antigravityModelPool, antigravityGroupPool } from './lib/cli-agents/limits/antigravity-pool';
+export * from './lib/background-run';

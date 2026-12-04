@@ -1,10 +1,13 @@
 import { Injectable, Injector, computed, inject, signal } from '@angular/core';
 import type {
+  BackgroundAdmissionCause,
+  BackgroundRoleCell,
   ConfigGetScopesResult,
   ModelPair,
   RpcMethodName,
   RpcMethodParams,
   RpcMethodResult,
+  RpcUserErrorCode,
   SetupPairState,
   WizardSetSetupModelResult,
 } from '@ptah-extension/shared';
@@ -38,7 +41,36 @@ function sameSetting(stored: unknown, requested: unknown): boolean {
   return stored === requested;
 }
 
-const EMPTY_COMMIT: ProvidersSettingsCommit = {
+export interface BackgroundSaveRejection {
+  readonly code: RpcUserErrorCode;
+  readonly cause?: BackgroundAdmissionCause;
+  readonly blockingCell?: BackgroundRoleCell;
+}
+
+export interface ProvidersCommitState extends ProvidersSettingsCommit {
+  readonly rejections?: readonly (BackgroundSaveRejection & { readonly fields: readonly string[] })[];
+}
+
+interface ProvidersCommitOperation extends SaveOperation {
+  readonly requiresSavedField?: string;
+}
+
+function backgroundSaveRejection(code: RpcUserErrorCode, result: RpcResult<unknown>): BackgroundSaveRejection {
+  const { cause, blockingCell } = result;
+  return {
+    code,
+    ...(cause !== undefined ? { cause } : {}),
+    ...(blockingCell !== undefined ? { blockingCell } : {}),
+  };
+}
+
+class BackgroundWriteRefused extends Error {
+  constructor(readonly rejection: BackgroundSaveRejection) {
+    super('The background provider save was refused.');
+  }
+}
+
+const EMPTY_COMMIT: ProvidersCommitState = {
   status: 'idle',
   saved: [],
   unsaved: [],
@@ -60,7 +92,9 @@ function sameSetupState(a: SetupPairState, b: SetupPairState): boolean {
     case 'invalid':
     case 'unavailable':
       return b.kind === a.kind && a.source === b.source && a.provider === b.provider &&
-        a.model === b.model && a.cause === b.cause;
+        a.model === b.model && a.cause === b.cause &&
+        (a.cause !== 'cooling-down' ||
+          (b.cause === 'cooling-down' && a.retryAfterMs === b.retryAfterMs));
   }
 }
 
@@ -80,6 +114,7 @@ export interface ProvidersCommitHooks {
 export interface ProvidersSetupCommitState {
   readonly status: 'idle' | 'saving' | 'saved' | 'invalid' | 'failed';
   readonly message: string | null;
+  readonly rejection?: BackgroundSaveRejection;
 }
 
 type ApplySetupReceipt = (receipt: WizardSetSetupModelResult) => void;
@@ -96,7 +131,7 @@ export class ProvidersCommitService {
   private readonly workspace = inject(WorkspaceScopeService);
   /** Resolves the model and effort state only when a write needs it: both load on construction. */
   private readonly injector = inject(Injector);
-  private readonly commitState = signal<ProvidersSettingsCommit>(EMPTY_COMMIT);
+  private readonly commitState = signal<ProvidersCommitState>(EMPTY_COMMIT);
   readonly commit = this.commitState.asReadonly();
   private readonly setupReceiptState = signal<WizardSetSetupModelResult | null>(null);
   private readonly setupUndoState = signal<ProvidersSetupUndoEntry | null>(null);
@@ -192,11 +227,15 @@ export class ProvidersCommitService {
       this.setupWrites.update((count) => count - 1);
     }
     if (!result.isSuccess()) {
-      return reportFailure(
-        result.errorCode === 'SETUP_MODEL_INVALID'
-          ? { status: 'invalid', message: 'Choose an available provider and model for Setup.' }
-          : failed,
-      );
+      const code = result.errorCode;
+      if (code !== 'SETUP_MODEL_INVALID' && code !== 'AUTH_REQUIRED' && code !== 'MODEL_NOT_AVAILABLE') {
+        return reportFailure(failed);
+      }
+      return reportFailure({
+        status: 'invalid',
+        message: 'Choose an available provider and model for Setup.',
+        rejection: backgroundSaveRejection(code, result),
+      });
     }
 
     const receipt = result.data;
@@ -236,8 +275,8 @@ export class ProvidersCommitService {
   }
 
   /** One save operation per field of the patch, in a fixed order. The patch is copied, never retained beyond its writes. */
-  operations(patch: ProvidersSettingsPatch): SaveOperation[] {
-    const operations: SaveOperation[] = [];
+  operations(patch: ProvidersSettingsPatch): ProvidersCommitOperation[] {
+    const operations: ProvidersCommitOperation[] = [];
     if (patch.auth) {
       const params = { ...patch.auth };
       operations.push({
@@ -287,10 +326,16 @@ export class ProvidersCommitService {
       if (value !== undefined)
         operations.push({
           fields: [`memory.${field}`],
+          requiresSavedField: field === 'curatorModel' && patch.memory?.curatorProvider !== undefined
+            ? 'memory.curatorProvider'
+            : undefined,
           write: async () => {
-            await this.require('memory:setTriggers', {
-              triggers: { [field]: value },
-            });
+            const params = { triggers: { [field]: value } };
+            if (field === 'curatorProvider') {
+              await this.requireBackgroundSave('memory:setTriggers', params);
+            } else {
+              await this.require('memory:setTriggers', params);
+            }
             return true;
           },
           readBack: async () =>
@@ -308,8 +353,13 @@ export class ProvidersCommitService {
       const key = PROVIDERS_ENHANCEMENT_KEYS[field];
       operations.push({
         fields: [key],
+        requiresSavedField: field === 'model' && patch.enhancement?.provider !== undefined
+          ? PROVIDERS_ENHANCEMENT_KEYS.provider
+          : undefined,
         write: async () =>
-          (await this.require('settings:set', { key, value })).success,
+          (field === 'provider'
+            ? await this.requireBackgroundSave('settings:set', { key, value })
+            : await this.require('settings:set', { key, value })).success,
         readBack: async () => {
           const stored = await this.require('settings:get', { key });
           return stored.success && stored.value === value;
@@ -479,7 +529,7 @@ export class ProvidersCommitService {
    * this request. `saved` only ever holds acknowledged writes whose read-back, if any, matched (D15).
    */
   async run(
-    operations: readonly SaveOperation[],
+    operations: readonly ProvidersCommitOperation[],
     context: ProvidersEditContext,
     hooks: ProvidersCommitHooks,
     allowed = () => true,
@@ -501,6 +551,7 @@ export class ProvidersCommitService {
       unsaved: string[] = [],
       unconfirmed: string[] = [],
       conflicted: string[] = [];
+    const rejections: NonNullable<ProvidersCommitState['rejections']>[number][] = [];
     let setupFailed = false,
       anyFailed = false;
     for (const operation of operations) {
@@ -508,10 +559,16 @@ export class ProvidersCommitService {
         operation.stage === 'activation'
           ? anyFailed
           : operation.stage !== undefined && setupFailed;
-      const outcome: SaveOutcome =
-        skipped || !this.contextMatches(context, hooks)
+      const prerequisite = operation.requiresSavedField;
+      const prerequisiteFailed = prerequisite !== undefined && !saved.includes(prerequisite);
+      const result =
+        skipped || prerequisiteFailed || !this.contextMatches(context, hooks)
           ? 'unsaved'
           : await this.settle(operation, context, hooks);
+      const outcome = typeof result === 'string' ? result : 'unsaved';
+      if (typeof result !== 'string') {
+        rejections.push({ ...result, fields: operation.fields });
+      }
       if (outcome === 'conflict') conflicted.push(...operation.fields);
       (outcome === 'saved'
         ? saved
@@ -544,6 +601,7 @@ export class ProvidersCommitService {
       unsaved,
       unconfirmed,
       refreshFailed,
+      ...(rejections.length ? { rejections } : {}),
       message:
         [
           conflicted.length
@@ -568,7 +626,7 @@ export class ProvidersCommitService {
     operation: SaveOperation,
     context: ProvidersEditContext,
     hooks: ProvidersCommitHooks,
-  ): Promise<SaveOutcome> {
+  ): Promise<SaveOutcome | BackgroundSaveRejection> {
     let written: boolean | 'conflict';
     try {
       written = await operation.write();
@@ -576,6 +634,7 @@ export class ProvidersCommitService {
       // degradation-audit: reported - 'unconfirmed' makes the caller revert the
       // control and show a fixed alert (D15). RPC errors may contain credentials,
       // so neither their message nor the object enters UI state.
+      if (error instanceof BackgroundWriteRefused) return error.rejection;
       void error;
       return 'unconfirmed';
     }
@@ -594,6 +653,19 @@ export class ProvidersCommitService {
       void error;
       return 'unconfirmed';
     }
+  }
+
+  private async requireBackgroundSave<T extends 'memory:setTriggers' | 'settings:set'>(
+    method: T,
+    params: RpcMethodParams<T>,
+  ): Promise<RpcMethodResult<T>> {
+    const result = await this.rpc.call(method, params);
+    if (result.isSuccess()) return result.data;
+    const code = result.errorCode;
+    if (code === 'AUTH_REQUIRED' || code === 'MODEL_NOT_AVAILABLE') {
+      throw new BackgroundWriteRefused(backgroundSaveRejection(code, result));
+    }
+    throw new Error('Could not confirm the background provider save.');
   }
 
   /** The draft was reviewed in this workspace and the scope read it was reviewed against is current. */

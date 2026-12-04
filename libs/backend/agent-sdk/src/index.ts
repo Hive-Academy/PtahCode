@@ -42,6 +42,16 @@ export type {
   QueryNetworkVerdict,
   NetworkBackoffOptions,
 } from './lib/internal-query';
+export * from './lib/background-run';
+export type {
+  BackgroundTargetRequest,
+  IBackgroundTargetResolver,
+  SavedSetupPair,
+  SetupLaunch,
+  SetupPin,
+  SetupTargetResolution,
+  WorkspaceTargetResolution,
+} from './lib/auth/background-target-resolver.port';
 export {
   CommitMessageGenerator,
   COMMIT_MESSAGE_TIMEOUT_MS,

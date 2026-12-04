@@ -8,8 +8,14 @@ jest.mock('os', () => ({
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as os from 'os';
 import * as path from 'node:path';
-import { InternalQueryQueueTimeoutError } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundRunError,
+  InternalQueryQueueTimeoutError,
+  toBackgroundRunResultTarget,
+} from '@ptah-extension/agent-sdk';
 import type {
+  BackgroundRunTarget,
+  IBackgroundModelRunner,
   IWorkspaceLlmResolver,
   ResolvedSetupSnapshot,
   SetupResolution,
@@ -33,6 +39,15 @@ const SNAPSHOT: ResolvedSetupSnapshot = {
   model: 'setup-model',
   auth: { env: { ANTHROPIC_AUTH_TOKEN: 'provider-secret' } },
 };
+
+const NATIVE_TARGET: BackgroundRunTarget = Object.freeze({
+  runtime: 'codex-app-server',
+  providerId: 'codex',
+  model: 'pinned-model',
+  modelSource: 'pinned',
+  authSource: 'pinned',
+  scope: 'mainAgent',
+});
 
 const PARAMS: WizardGenerateSkillDraftParams = {
   runId: 'run-1',
@@ -69,6 +84,8 @@ function makeService() {
     [string | undefined, WorkspaceLlmResolveOptions?]
   >();
   const run = jest.fn<Promise<DraftRunResult>, [HarnessLlmRunArgs]>();
+  type RunResolved = IBackgroundModelRunner['runResolved'];
+  const runResolved = jest.fn<ReturnType<RunResolved>, Parameters<RunResolved>>();
   const workspaceLlm: IWorkspaceLlmResolver = {
     resolveSetup,
     resolveForPath,
@@ -76,6 +93,7 @@ function makeService() {
   const service = new SkillDraftGenerationService(
     workspaceLlm,
     { run } as unknown as HarnessLlmRunner,
+    { runResolved },
   );
 
   resolveSetup.mockResolvedValue({ kind: 'set', snapshot: SNAPSHOT });
@@ -96,7 +114,7 @@ function makeService() {
     };
   });
 
-  return { service, resolveSetup, resolveForPath, run };
+  return { service, resolveSetup, resolveForPath, run, runResolved };
 }
 
 afterEach(() => {
@@ -104,6 +122,125 @@ afterEach(() => {
 });
 
 describe('SkillDraftGenerationService', () => {
+  it('dispatches the frozen native Setup target with validated tools-off output', async () => {
+    const { service, resolveSetup, run, runResolved } = makeService();
+    const json = {
+      name: 'Project conventions',
+      description: 'Project-specific conventions.',
+      body: '# Project conventions',
+    };
+    runResolved.mockResolvedValue({
+      jobId: 'draft-job',
+      target: toBackgroundRunResultTarget(NATIVE_TARGET),
+      runtime: NATIVE_TARGET.runtime,
+      providerId: NATIVE_TARGET.providerId,
+      model: 'confirmed-model',
+      modelConfirmation: 'base-only',
+      toolCalls: [],
+      json,
+      text: JSON.stringify(json),
+    });
+    const signal = new AbortController().signal;
+    const result = await service.generateDraft(
+      PARAMS,
+      '/workspace/project',
+      { kind: 'native', target: NATIVE_TARGET },
+      signal,
+    );
+
+    expect(resolveSetup).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(runResolved).toHaveBeenCalledTimes(1);
+    const [request, target] = runResolved.mock.calls[0];
+    expect(target).toBe(NATIVE_TARGET);
+    expect(request).toMatchObject({
+      role: 'setup',
+      toolPolicy: 'none',
+      ptahMcp: 'off',
+      cwd: '/workspace/project',
+      maxTurns: 3,
+      maxCorrections: 1,
+      timeoutMs: 60_000,
+      signal,
+    });
+    expect(request.systemPrompt).toContain('untrusted data');
+    expect(request.decode?.(json)).toEqual({ ok: true, value: json });
+    expect(request.decode?.({ ...json, body: '   ' })).toEqual({ ok: false });
+    expect(request.decode?.({ ...json, body: 'é'.repeat(512 * 1024) }).ok).toBe(false);
+    expect(result).toMatchObject({
+      ok: true,
+      destinationSlug: 'project-conventions',
+      pairUsed: { provider: 'codex', model: 'confirmed-model' },
+    });
+  });
+
+  it.each(['raw text', 'decoded JSON'] as const)('rejects oversized native %s returned by the runner', async (oversized) => {
+    const { service, runResolved } = makeService();
+    const json = { name: 'Conventions', description: 'Project conventions.', body: '# Conventions' };
+    runResolved.mockResolvedValue({
+      jobId: 'oversized-job',
+      target: toBackgroundRunResultTarget(NATIVE_TARGET),
+      runtime: NATIVE_TARGET.runtime,
+      providerId: NATIVE_TARGET.providerId,
+      model: NATIVE_TARGET.model,
+      modelConfirmation: 'exact',
+      toolCalls: [],
+      json: oversized === 'decoded JSON' ? { ...json, body: 'é'.repeat(512 * 1024) } : json,
+      text: (oversized === 'raw text' ? ' '.repeat(1024 * 1024) : '') + JSON.stringify(json),
+    });
+
+    await expect(service.generateDraft(PARAMS, '/project', {
+      kind: 'native', target: NATIVE_TARGET,
+    })).resolves.toMatchObject({ ok: false, category: 'invalid-output' });
+  });
+
+  it('refuses native dispatch without a workspace', async () => {
+    const { service, runResolved } = makeService();
+
+    await expect(service.generateDraft(PARAMS, undefined, {
+      kind: 'native', target: NATIVE_TARGET,
+    })).resolves.toMatchObject({ ok: false, message: expect.stringContaining('workspace') });
+    expect(runResolved).not.toHaveBeenCalled();
+  });
+
+  it('uses the frozen SDK snapshot without another Setup lookup', async () => {
+    const { service, resolveSetup, run, runResolved } = makeService();
+    await expect(service.generateDraft(PARAMS, '/workspace/project', {
+      kind: 'sdk',
+      snapshot: SNAPSHOT,
+      target: { ...NATIVE_TARGET, runtime: 'claude-sdk' },
+    })).resolves.toMatchObject({ ok: true });
+    expect(resolveSetup).not.toHaveBeenCalled();
+    expect(runResolved).not.toHaveBeenCalled();
+    expect(run.mock.calls[0][0].execute.resolved).toBe(SNAPSHOT);
+  });
+
+  it.each([
+    ['auth', 'invalid-pair'],
+    ['quota', 'provider-error'],
+    ['not-installed', 'provider-error'],
+    ['unsupported-on-host', 'provider-error'],
+    ['deferred-provider', 'invalid-pair'],
+    ['role-exception', 'invalid-pair'],
+    ['phase-not-shipped', 'provider-error'],
+    ['model-unavailable', 'no-model'],
+    ['timeout', 'timed-out'],
+    ['cancelled', 'timed-out'],
+    ['bad-output', 'invalid-output'],
+    ['unreachable', 'provider-error'],
+  ] as const)('maps native %s to %s', async (cause, category) => {
+    const { service, run, runResolved } = makeService();
+    runResolved.mockRejectedValue(new BackgroundRunError(cause, {
+      providerId: NATIVE_TARGET.providerId,
+      jobId: 'draft-job',
+    }));
+    await expect(service.generateDraft(PARAMS, '/workspace/project', {
+      kind: 'native',
+      target: NATIVE_TARGET,
+    })).resolves.toMatchObject({ ok: false, category });
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it.each(['set', 'unset'] as const)('uses only the resolved Setup pair when %s and never calls the skill writer', async (kind) => {
     const { service, resolveSetup, resolveForPath, run } = makeService();
     resolveSetup.mockResolvedValue({ kind, snapshot: SNAPSHOT });

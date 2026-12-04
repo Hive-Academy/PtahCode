@@ -13,6 +13,7 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { z } from 'zod';
 import {
   Logger,
   RpcHandler,
@@ -49,6 +50,7 @@ import {
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SettingsPersistError } from '@ptah-extension/platform-core';
 import {
+  BackgroundEligibilityService,
   SdkAgentAdapter,
   SDK_TOKENS,
   DEFAULT_PROVIDER_ID,
@@ -101,7 +103,9 @@ import {
   PROVIDER_SESSION_PROVIDER_IDS,
 } from '@ptah-extension/shared';
 import type {
+  BackgroundEligibilityResult,
   ModelListFailureReason,
+  ProviderGetBackgroundEligibilityParams,
   RuntimeHostCapabilities,
 } from '@ptah-extension/shared';
 import type { AuthEnv } from '@ptah-extension/shared';
@@ -133,6 +137,7 @@ export class ProviderRpcHandlers {
     'provider:testCustomEntry',
     'provider:getAccountUsage',
     'provider:getPlanLimits',
+    'provider:getBackgroundEligibility',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -173,6 +178,8 @@ export class ProviderRpcHandlers {
     },
     @inject(ClaudeAmbientLoginStatusReader)
     private readonly ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    @inject(BackgroundEligibilityService)
+    private readonly eligibility: Pick<BackgroundEligibilityService, 'getEligibility'>,
     /**
      * The host's admitted runtimes. The Electron bootstrap registers the final
      * value before the RPC surface (and so this handler) is resolved; absent in
@@ -197,9 +204,29 @@ export class ProviderRpcHandlers {
     this.registerCustomEntryMethods();
     this.registerAccountUsage();
     this.registerPlanLimits();
+    this.registerBackgroundEligibility();
 
     this.logger.debug('Provider RPC handlers registered', {
       methods: ProviderRpcHandlers.METHODS,
+    });
+  }
+
+  private registerBackgroundEligibility(): void {
+    this.rpcHandler.registerMethod<
+      ProviderGetBackgroundEligibilityParams,
+      BackgroundEligibilityResult
+    >('provider:getBackgroundEligibility', async (params) => {
+      const validated = z.object({
+        workspaceRoot: z.string().min(1).optional(),
+      }).safeParse(params ?? {});
+      if (!validated.success) {
+        throw new RpcUserError('Invalid background eligibility parameters.', 'INVALID_PARAMS');
+      }
+      try {
+        return await this.eligibility.getEligibility(validated.data.workspaceRoot);
+      } catch {
+        throw new RpcUserError('Could not check background provider eligibility.', 'MODEL_NOT_AVAILABLE');
+      }
     });
   }
 

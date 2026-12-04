@@ -114,6 +114,47 @@ describe('UserLayerMirrorService enhance/revert/history', () => {
     expect(tmps).toHaveLength(0);
   });
 
+  it.each(['skill', 'agent', 'command'] as const)(
+    'checks the preview hash after a queued %s clone save',
+    async (kind) => {
+      const slug = 'deep-research';
+      const originalBody = 'original body';
+      const roots = service.getUserLayerRoots();
+      const flatRoot = kind === 'agent' ? roots.agents : roots.commands;
+      const bodyPath = kind === 'skill' ? join(skillDir, 'SKILL.md') : join(flatRoot, `${slug}.md`);
+      const historyDir = kind === 'skill'
+        ? join(skillDir, DEFAULT_HISTORY_DIR)
+        : join(flatRoot, DEFAULT_HISTORY_DIR, slug);
+      if (kind !== 'skill') {
+        await mkdir(flatRoot, { recursive: true });
+        await writeFile(bodyPath, originalBody, 'utf8');
+      }
+
+      const enhance = (expectedBodyHash: string) => {
+        const args = { slug, newBody: 'enhanced body', expectedBodyHash };
+        return kind === 'skill'
+          ? service.writeEnhancedSkill(args)
+          : service.writeEnhancedFileClone({ ...args, kind });
+      };
+      const [saved, refused] = await Promise.all([
+        service.saveCloneBody({ kind, slug, body: 'newer edit' }),
+        enhance(formatSourceHash(originalBody)),
+      ]);
+
+      expect(saved).toMatchObject({ written: true });
+      expect(refused).toEqual({ stale: true, slug, historyTs: null });
+      expect(await readFile(bodyPath, 'utf8')).toBe('newer edit');
+      expect(await readdir(historyDir)).toEqual([saved.historyTs]);
+
+      await expect(enhance(formatSourceHash('newer edit'))).resolves.toMatchObject({
+        slug,
+        historyTs: expect.any(String),
+        currentContentHash: expect.any(String),
+      });
+      expect(await readFile(bodyPath, 'utf8')).toBe('enhanced body');
+    },
+  );
+
   it('writes one phase and restores only that phase from its folder snapshot', async () => {
     const phases = join(skillDir, 'phases');
     await mkdir(phases);

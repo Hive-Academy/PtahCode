@@ -58,8 +58,12 @@ import {
 import { createMockOutputChannel } from '@ptah-extension/platform-core/testing';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import {
+  BackgroundEligibilityFactsBinding,
+  BackgroundEligibilityService,
+  BackgroundModelRouter,
   SDK_TOKENS,
   registerSdkServices,
+  type IBackgroundNativeRunnerRegistry,
   type PostToolUseCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
 import { PERSISTENCE_TOKENS, SessionStatsRepository } from '@ptah-extension/persistence-sqlite';
@@ -71,7 +75,7 @@ import {
   startAndRegisterLaneOutcomes,
   type LaneOutcomesDisposer,
 } from '@ptah-extension/lane-outcomes';
-import { registerSkillSynthesisServices } from '@ptah-extension/skill-synthesis';
+import { registerSkillSynthesisServices, SKILL_SYNTHESIS_TOKENS } from '@ptah-extension/skill-synthesis';
 import {
   registerTaskSpecsServices,
   TASK_SPECS_TOKENS,
@@ -104,7 +108,7 @@ import {
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { PLUGIN_MARKETPLACE_TOKENS } from '@ptah-extension/plugin-marketplace';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
-import { AGENT_GENERATION_TOKENS } from '@ptah-extension/agent-generation';
+import { AGENT_GENERATION_TOKENS, registerAgentGenerationServices } from '@ptah-extension/agent-generation';
 import { USER_LAYER_COMPOSITION_TOKENS } from '@ptah-extension/user-layer-composition';
 
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
@@ -112,14 +116,19 @@ import {
   AgentRpcHandlers,
   AuthRpcHandlers,
   DecisionModelCatalogRpcHandlers,
+  EnhancedPromptsRpcHandlers,
   GitWatchRpcHandlers,
   GitWindowRpcHandlers,
+  HARNESS_TOKENS,
   LanePlanLimitsRpcHandlers,
   PluginRpcHandlers,
   ProviderAccountRpcHandlers,
   SetupRpcHandlers,
+  WizardGenerationRpcHandlers,
   SkillsSynthesisRpcHandlers,
   SKILL_RECOMMENDATION_SERVICE,
+  SKILL_DRAFT_GENERATION_SERVICE,
+  SKILL_JUDGE_SERVICE,
   SKILL_PROJECT_GUIDANCE_SERVICE,
   SKILL_SELECTION_SERVICE,
   SKILL_CONSENT_SERVICE,
@@ -151,6 +160,17 @@ import { registerTaskEndHookComposition } from './task-end-hook-composition';
 import { UPDATE_MANAGER_TOKEN } from '../services/update/update-tokens';
 import { GitRootWatcherPool } from '../services/git-root-watcher-pool';
 import { createElectronRpcHostProfile } from '../rpc-host-profile';
+// The empty-host fixture needs the package-private skills registration without the shared facts binding.
+// eslint-disable-next-line @nx/enforce-module-boundaries
+import { registerSkillServices } from '../../../../libs/backend/rpc-handlers/src/lib/di/register';
+import { bindElectronCodexChat } from './codex-runtime-composition';
+import { bindElectronProviderSessionChat } from './provider-session-composition';
+import { disposeElectronCodexBindings, hasElectronCodexBindings } from './codex-binding-registry';
+import { disposeElectronProviderSessionBindings } from './provider-session-binding-registry';
+import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
+import { ElectronDIContainer } from './container';
+import { createEmptyBootRefs } from '../activation/boot-coordinator';
+import { disposeBootRefs } from '../activation/shutdown';
 
 it('shares the user-layer mirror token with the existing Electron binding', () => {
   expect(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE).toBe(
@@ -247,7 +267,7 @@ describe('Electron DI review sync schedule registration (TASK_2026_901)', () => 
   });
 });
 
-function buildMinimalContainer(): DependencyContainer {
+function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContainer {
   const c = rootContainer.createChildContainer();
   for (const token of [
     REVIEW_CORE_TOKENS.QUERY_REPOSITORY, REVIEW_CORE_TOKENS.SETTINGS_STORE,
@@ -382,12 +402,6 @@ function buildMinimalContainer(): DependencyContainer {
       resolvePluginPaths: jest.fn(() => []),
     },
   });
-  c.register(AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE, {
-    useValue: {
-      setAnalysisReader: jest.fn(),
-      getStatus: jest.fn(),
-    },
-  });
   // `EnhancedPromptsRpcHandlers` injects this to canonicalize an inbound
   // `analysisDir` before the enhanced-prompt trace writer can be reached
   // (TASK_2026_361). The real container registers it in `phase-2-libraries`.
@@ -449,15 +463,251 @@ function buildMinimalContainer(): DependencyContainer {
     { useValue: { getWorkspaceCoverage: jest.fn() } },
   );
   registerUsageAnalytics(c);
-  registerSharedRpcHandlers(c);
+  if (sharedHandlers) registerSharedRpcHandlers(c);
   return c;
 }
+
+const BACKGROUND_CONSUMERS: ReadonlyArray<readonly [string, InjectionToken]> = [
+  ['curator LLM', SDK_TOKENS.SDK_CURATOR_LLM_ADAPTER],
+  ['skill enhancer', SKILL_SYNTHESIS_TOKENS.SKILL_ENHANCER_SERVICE],
+  ['multi-phase analysis', AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE],
+  ['content generation', AGENT_GENERATION_TOKENS.CONTENT_GENERATION_SERVICE],
+  ['agentic analysis', AGENT_GENERATION_TOKENS.AGENTIC_ANALYSIS_SERVICE],
+  ['enhanced prompts', AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE],
+  ['skills.sh recommendation', SKILL_RECOMMENDATION_SERVICE],
+  ['skills.sh draft generation', SKILL_DRAFT_GENERATION_SERVICE],
+  ['skills.sh judge', SKILL_JUDGE_SERVICE],
+  ['Setup RPC', SetupRpcHandlers],
+  ['wizard RPC', WizardGenerationRpcHandlers],
+  ['guidance RPC', EnhancedPromptsRpcHandlers],
+];
+
+function buildBackgroundContainer(sharedHandlers: boolean): DependencyContainer {
+  const c = buildMinimalContainer({ sharedHandlers: false });
+  const logger = c.resolve<Logger>(TOKENS.LOGGER);
+  const pluginLoader = c.resolve(SDK_TOKENS.SDK_PLUGIN_LOADER);
+  registerAuthProvidersServices(c, logger);
+  registerSdkServices(c, logger, { env: {} });
+  registerAgentGenerationServices(c, logger);
+  registerSkillSynthesisServices(c, logger);
+  if (sharedHandlers) {
+    registerSharedRpcHandlers(c);
+  } else {
+    registerSkillServices(c);
+  }
+
+  // These host boundaries are unrelated to background routing. Construct the
+  // consumers and their routing dependencies through the real registrations.
+  c.registerInstance(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE, { execute: jest.fn() });
+  c.registerInstance(SDK_TOKENS.SDK_PLUGIN_LOADER, pluginLoader);
+  c.registerInstance(TOKENS.CLI_DETECTION_SERVICE, { getAdapter: jest.fn() });
+  c.registerInstance(TOKENS.WEBVIEW_MANAGER, { broadcastMessage: jest.fn() });
+  c.registerInstance(TOKENS.EXTENSION_CONTEXT, {});
+  c.registerInstance(TOKENS.FILE_SYSTEM_MANAGER, {});
+  c.registerInstance(TOKENS.WORKSPACE_ANALYZER_SERVICE, {});
+  c.registerInstance(PLATFORM_TOKENS.CONTENT_DOWNLOAD, { getTemplatesPath: () => '/fixtures/templates' });
+  c.registerInstance(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE, {});
+  c.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {});
+  c.registerInstance(SKILL_SYNTHESIS_TOKENS.LANE_RUNNER_SERVICE, {});
+  c.registerInstance(SKILL_SYNTHESIS_TOKENS.SKILL_TASK_GRADE_STORE, {});
+  c.registerInstance(HARNESS_TOKENS.LLM_RUNNER, {});
+  return c;
+}
+
+describe.each([
+  ['Electron', true],
+  ['CLI-style without host facts', false],
+] as const)('Background role DI — %s', (_host, sharedHandlers) => {
+  let c: DependencyContainer;
+
+  beforeAll(() => {
+    c = buildBackgroundContainer(sharedHandlers);
+  });
+
+  it('resolves the router, native registry, target resolver and eligibility service', () => {
+    for (const token of [
+      SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER,
+      SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+      SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
+      BackgroundEligibilityService,
+    ]) {
+      expect(EXPECTED_RESOLVABLE_TOKENS.some(([, entry]) => entry === token)).toBe(true);
+      expect(c.resolve(token as InjectionToken)).toBeDefined();
+    }
+  });
+
+  it.each(BACKGROUND_CONSUMERS)('constructs %s', (_name, token) => {
+    expect(c.resolve(token)).toBeDefined();
+  });
+});
+
+describe('Background role admission without native runners', () => {
+  it('refuses native providers and leaves SDK authentication to the SDK when facts are absent', async () => {
+    const c = buildBackgroundContainer(false);
+    const registry = c.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY);
+    const eligibility = c.resolve(BackgroundEligibilityService);
+    expect(c.isRegistered(BackgroundEligibilityFactsBinding, true)).toBe(false);
+    expect(registry.get('codex-app-server')).toBeUndefined();
+    expect(registry.get('provider-session')).toBeUndefined();
+    for (const providerId of ['openai-codex', 'kimi-cli', 'antigravity-cli', 'copilot-cli']) {
+      for (const role of ['setup-tools', 'setup-tools-off', 'memory-curator', 'enhancement'] as const) {
+        await expect(eligibility.decideCell(role, providerId)).resolves.toMatchObject({
+          dispatchable: false,
+          cause: 'unsupported-on-host',
+        });
+      }
+    }
+    await expect(eligibility.decideCell('memory-curator', 'claude-cli')).resolves.toMatchObject({
+      dispatchable: true,
+      disclosures: expect.arrayContaining(['checked-on-open']),
+    });
+
+    c.registerInstance(BackgroundEligibilityFactsBinding, new BackgroundEligibilityFactsBinding({
+      readProviderFacts: async () => new Map([
+        ['claude-cli', { connection: 'connected', authenticated: true, stale: false }],
+      ]),
+    }));
+    await expect(eligibility.decideCell('memory-curator', 'claude-cli')).resolves.toMatchObject({
+      dispatchable: true,
+      disclosures: [],
+    });
+  });
+});
+
+it('registers both native runners in the router registry and removes them through the tracked bindings', async () => {
+  const c = buildBackgroundContainer(true);
+  const registry = c.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY);
+  const router = c.resolve<BackgroundModelRouter>(SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER);
+  expect(router).toBeInstanceOf(BackgroundModelRouter);
+  expect(router['registry']).toBe(registry);
+  expect(c.resolve(BackgroundEligibilityFactsBinding)).toBeInstanceOf(BackgroundEligibilityFactsBinding);
+
+  const spawn = jest.fn();
+  c.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, { spawn });
+  c.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { get: jest.fn() });
+  c.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER, {});
+  c.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, {});
+  c.registerInstance(TOKENS.WEBVIEW_MANAGER, { broadcastMessage: jest.fn() });
+  c.registerInstance(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, { resolve: jest.fn() });
+
+  const lookup = {
+    lookup: jest.fn(),
+    dispose: jest.fn(),
+    releaseSession: jest.fn(),
+    updateCodexExecution: jest.fn(),
+    incrementCodexMessageCount: jest.fn(),
+  };
+  const common = {
+    scopeResolver: { readForPath: jest.fn() },
+    settingsStore: { readGlobal: jest.fn(), writeGlobal: jest.fn() } as never,
+  };
+  try {
+    const codex = await bindElectronCodexChat(c, {
+      ...common,
+      isPackaged: false,
+      env: {},
+      platform: { platform: process.platform, arch: process.arch },
+      bundledRoot: '/app',
+      selectionSnapshot: {
+        selectForOpen: jest.fn(),
+        current: jest.fn(),
+        markUnsupported: jest.fn(),
+        activateFallback: jest.fn(),
+      },
+    }, lookup);
+    const sessions = bindElectronProviderSessionChat(c, { lookup }, {
+      ...common,
+      pidLedger: { record: jest.fn(), remove: jest.fn() },
+    });
+    expect(registry.get('codex-app-server')).toBeUndefined();
+    expect(registry.get('provider-session')).toBeUndefined();
+    codex.register();
+    sessions.register();
+    expect(hasElectronCodexBindings()).toBe(true);
+    expect(registry.get('codex-app-server')).toMatchObject({ kind: 'codex-app-server' });
+    expect(registry.get('provider-session')).toMatchObject({ kind: 'provider-session' });
+
+    const shutdownAll = registry.shutdownAll.bind(registry);
+    const lifecycle: string[] = [];
+    const unregister = registry.unregister.bind(registry);
+    const remove = jest.spyOn(registry, 'unregister').mockImplementation(kind => {
+      lifecycle.push(kind);
+      unregister(kind);
+    });
+    const shutdown = jest.spyOn(registry, 'shutdownAll').mockImplementation(async (budgetMs) => {
+      await shutdownAll(budgetMs);
+      lifecycle.push('background shutdown complete');
+    });
+    const isRegistered = jest.spyOn(ElectronDIContainer, 'isRegistered')
+      .mockImplementation(token => token === SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY);
+    const resolve = jest.spyOn(ElectronDIContainer, 'resolve').mockReturnValue(registry);
+    try {
+      await disposeBootRefs({
+        refs: createEmptyBootRefs(),
+        clearTimers: jest.fn(),
+        disposeVoiceWorker: jest.fn(),
+        disposeMcpGateway: jest.fn(),
+        flushSessionMetadataStores: jest.fn(async () => undefined),
+        codexSignIn: { isActive: () => false, stop: jest.fn() } as never,
+      });
+      expect(shutdown).toHaveBeenCalledWith(2000);
+      expect(lifecycle).toEqual(['background shutdown complete', 'codex-app-server', 'provider-session']);
+      expect(registry.get('codex-app-server')).toBeUndefined();
+      expect(registry.get('provider-session')).toBeUndefined();
+    } finally {
+      shutdown.mockRestore();
+      remove.mockRestore();
+      isRegistered.mockRestore();
+      resolve.mockRestore();
+    }
+  } finally {
+    await Promise.all([disposeElectronCodexBindings(), disposeElectronProviderSessionBindings()]);
+  }
+  expect(registry.get('codex-app-server')).toBeUndefined();
+  expect(registry.get('provider-session')).toBeUndefined();
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it('builds a job-scoped MCP attachment from the Electron host ports', async () => {
+  const c = buildMinimalContainer();
+  const getPort = jest.fn<number | null, []>().mockReturnValue(51820);
+  const issue = jest.fn(() => 'fixture-bearer');
+  const revokeSubject = jest.fn();
+  c.registerInstance(PLATFORM_TOKENS.MCP_SERVER_STATUS, { getPort });
+  c.registerInstance(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, { issue, revokeSubject });
+  const factory = createElectronBackgroundMcpAttachmentFactory(c);
+  const request = { jobId: 'smoke-job', workspaceRoot: '/workspace/smoke', signal: new AbortController().signal };
+  const attachment = await factory.acquire(request);
+  if (!attachment) throw new Error('Expected a scoped background MCP attachment');
+  const url = new URL(attachment.url);
+  expect(url.origin).toBe('http://localhost:51820');
+  expect(url.pathname.split('/').map(decodeURIComponent)).toEqual([
+    '', 'agent', request.jobId, 'workspace', request.workspaceRoot,
+  ]);
+  expect(issue).toHaveBeenCalledWith({
+    kind: 'agent', agentId: request.jobId, workspaceRoot: request.workspaceRoot, capability: 'privileged',
+  }, request.jobId, expect.any(Number));
+  expect(JSON.stringify(attachment)).not.toContain('fixture-bearer');
+  await attachment.release();
+  await attachment.release();
+  expect(revokeSubject).toHaveBeenCalledTimes(1);
+  expect(revokeSubject).toHaveBeenCalledWith(request.jobId);
+
+  getPort.mockReturnValue(null);
+  await expect(factory.acquire(request)).resolves.toBeNull();
+  expect(issue).toHaveBeenCalledTimes(1);
+});
 
 describe('Electron DI — shared RPC handler resolution', () => {
   let c: DependencyContainer;
 
   beforeAll(() => {
     c = buildMinimalContainer();
+    c.registerInstance(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER, {});
+    c.registerInstance(AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE, {
+      setAnalysisReader: jest.fn(),
+      getStatus: jest.fn(),
+    });
     if (!c.isRegistered(TOKENS.CLI_DETECTION_SERVICE)) {
       c.registerInstance(TOKENS.CLI_DETECTION_SERVICE, { detectAll: jest.fn().mockResolvedValue([]) });
     }
@@ -1506,6 +1756,7 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
           TOKENS.SUBAGENT_REGISTRY_SERVICE,
           TOKENS.WEBVIEW_MANAGER,
           AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
+          AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE,
           AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER,
           AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
           SDK_TOKENS.PRICING_PROVIDER,

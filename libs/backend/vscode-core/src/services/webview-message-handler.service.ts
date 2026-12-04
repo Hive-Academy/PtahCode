@@ -298,6 +298,8 @@ export class WebviewMessageHandlerService {
         data: response.data,
         error: response.error,
         errorCode: response.errorCode,
+        ...(response.cause !== undefined ? { cause: response.cause } : {}),
+        ...(response.blockingCell !== undefined ? { blockingCell: response.blockingCell } : {}),
       });
     } catch (error) {
       await webview.postMessage({

@@ -21,8 +21,8 @@ import {
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import type {
-  IWorkspaceLlmResolver,
-  ResolvedSetupSnapshot,
+  IBackgroundTargetResolver,
+  SetupLaunch,
 } from '@ptah-extension/agent-sdk';
 import {
   EnhancedPromptsService,
@@ -34,6 +34,8 @@ import type {
   PromptDesignerInput,
   EnhancedPromptsSdkConfig,
 } from '@ptah-extension/agent-generation';
+import { SETTINGS_TOKENS, type WorkspaceScopeResolver } from '@ptah-extension/settings-core';
+import { requireSetupLaunch, resolveSetupForRpc } from './setup-rpc.handlers';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 import { authorizeTabWorkspace } from './wizard-generation-binding';
 import { GuidanceGenerationRunSupervisor } from './guidance-generation-run.supervisor';
@@ -119,8 +121,10 @@ export class EnhancedPromptsRpcHandlers {
     private readonly analysisStorage: AnalysisStorageService,
     @inject(SDK_TOKENS.SDK_PLUGIN_LOADER)
     private readonly pluginLoader: PluginLoaderService,
-    @inject(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER)
-    private readonly workspaceLlm: IWorkspaceLlmResolver,
+    @inject(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER)
+    private readonly targetResolver: IBackgroundTargetResolver,
+    @inject(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER)
+    private readonly setupScope: Pick<WorkspaceScopeResolver, 'readSetupPair'>,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
     @inject(TOKENS.SAVE_DIALOG_PROVIDER)
@@ -408,8 +412,8 @@ export class EnhancedPromptsRpcHandlers {
           );
         }
         const onStreamEvent = this.createEnhanceStreamBroadcaster();
-        const route = await this.resolveSetupRoute(workspacePath);
-        const sdkConfig = this.resolveSdkConfig(onStreamEvent, route);
+        const setupLaunch = await this.resolveSetupLaunch(workspacePath);
+        const sdkConfig = this.resolveSdkConfig(onStreamEvent, setupLaunch);
         const result = await this.enhancedPromptsService.runWizard(
           workspacePath,
           params.config,
@@ -433,25 +437,22 @@ export class EnhancedPromptsRpcHandlers {
           };
         }
 
-        return {
+        const refusal = {
           success: false,
-          error: result.error || 'Failed to generate enhanced prompt',
+          error: result.failure ? result.error : 'Failed to generate enhanced prompt',
+          ...(result.failure?.retryAfterMs === undefined
+            ? {}
+            : { retryAfterMs: result.failure.retryAfterMs }),
         };
+        return refusal;
       } catch (error) {
         if (error instanceof RpcUserError) throw error;
-        this.logger.error(
-          'RPC: enhancedPrompts:runWizard failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'EnhancedPromptsRpcHandlers.registerRunWizard' },
-        );
-
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
+        const message = 'Failed to generate enhanced prompt';
+        this.logger.error(message);
+        this.sentryService.captureException(new Error(message), {
+          errorSource: 'EnhancedPromptsRpcHandlers.registerRunWizard',
+        });
+        return { success: false, error: message };
       }
     });
   }
@@ -564,8 +565,8 @@ export class EnhancedPromptsRpcHandlers {
             force: params.force,
           });
           const onStreamEvent = this.createEnhanceStreamBroadcaster();
-          const route = await this.resolveSetupRoute(workspacePath);
-          const sdkConfig = this.resolveSdkConfig(onStreamEvent, route);
+          const setupLaunch = await this.resolveSetupLaunch(workspacePath);
+          const sdkConfig = this.resolveSdkConfig(onStreamEvent, setupLaunch);
           const result = await this.enhancedPromptsService.regenerate(
             workspacePath,
             {
@@ -587,10 +588,12 @@ export class EnhancedPromptsRpcHandlers {
             };
           }
 
-          return {
+          const refusal = {
             success: false,
-            error: result.error || 'Failed to regenerate enhanced prompt',
+            error: result.failure ? result.error : 'Failed to regenerate enhanced prompt',
+            ...(result.failure?.retryAfterMs === undefined ? {} : { retryAfterMs: result.failure.retryAfterMs }),
           };
+          return refusal;
         } finally {
           if (this.regenerationsInFlight.get(workspacePath)?.token === token) {
             this.regenerationsInFlight.delete(workspacePath);
@@ -598,19 +601,12 @@ export class EnhancedPromptsRpcHandlers {
         }
       } catch (error) {
         if (error instanceof RpcUserError) throw error;
-        this.logger.error(
-          'RPC: enhancedPrompts:regenerate failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'EnhancedPromptsRpcHandlers.registerRegenerate' },
-        );
-
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
+        const message = 'Failed to regenerate enhanced prompt';
+        this.logger.error(message);
+        this.sentryService.captureException(new Error(message), {
+          errorSource: 'EnhancedPromptsRpcHandlers.registerRegenerate',
+        });
+        return { success: false, error: message };
       }
     });
   }
@@ -720,26 +716,26 @@ export class EnhancedPromptsRpcHandlers {
     }
     try {
       const source = await this.resolveBoundSource(workspacePath, analysisDir);
-      const route = await this.resolveSetupRoute(workspacePath);
+      const setupLaunch = await this.resolveSetupLaunch(workspacePath);
       const { binding: runBinding, controller } = this.guidanceRuns.start(
         binding,
         source,
-        route.providerId,
-        route.model,
+        setupLaunch.target.providerId,
+        setupLaunch.target.model,
       );
       const accepted = {
         runId: runBinding.runId,
         source,
         status: 'starting' as const,
-        effectiveProvider: route.providerId,
-        effectiveModel: route.model,
+        effectiveProvider: setupLaunch.target.providerId,
+        effectiveModel: setupLaunch.target.model,
       };
       void this.executeBoundGuidance(
         params,
         kind,
         workspacePath,
         source,
-        route,
+        setupLaunch,
         runBinding,
         controller,
         reservation,
@@ -785,42 +781,11 @@ export class EnhancedPromptsRpcHandlers {
     }
   }
 
-  private async resolveSetupRoute(
-    workspaceRoot: string | undefined,
-  ): Promise<ResolvedSetupSnapshot> {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const resolution = await Promise.race([
-        this.workspaceLlm.resolveSetup(workspaceRoot),
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('Setup provider resolution timed out')),
-            15_000,
-          );
-        }),
-      ]);
-      if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
-        const source = resolution.source === 'setup' ? 'Setup' : 'Workspace';
-        const provider = resolution.provider;
-        const providerDetail =
-          provider && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider)
-            ? `; provider=${provider}`
-            : '';
-        throw new RpcUserError(
-          `${source} model cannot run guidance (${resolution.cause}${providerDetail}). Update Background models and retry.`,
-          'SETUP_MODEL_INVALID',
-        );
-      }
-      return resolution.snapshot;
-    } catch (error: unknown) {
-      if (error instanceof RpcUserError) throw error;
-      throw new RpcUserError(
-        'The Setup model could not be resolved. Update Background models and retry.',
-        'SETUP_MODEL_INVALID',
-      );
-    } finally {
-      if (timeout) clearTimeout(timeout);
-    }
+  private async resolveSetupLaunch(workspaceRoot: string | undefined): Promise<SetupLaunch> {
+    const resolution = await resolveSetupForRpc((signal) =>
+      this.targetResolver.resolveSetupTarget(workspaceRoot, this.setupScope.readSetupPair(), signal),
+    );
+    return requireSetupLaunch(resolution, 'guidance');
   }
 
   private async executeBoundGuidance(
@@ -830,7 +795,7 @@ export class EnhancedPromptsRpcHandlers {
     kind: 'wizard' | 'regenerate',
     workspacePath: string,
     source: GenerationContextSource,
-    route: ResolvedSetupSnapshot,
+    setupLaunch: SetupLaunch,
     runBinding: SetupGenerationRunBinding,
     controller: AbortController,
     reservation: object,
@@ -841,7 +806,7 @@ export class EnhancedPromptsRpcHandlers {
         if (!controller.signal.aborted)
           broadcaster({ ...event, tabBinding: runBinding, lifecycle: 'running' });
       },
-      route,
+      setupLaunch,
     );
     const onProgress = (): void => {
       if (!controller.signal.aborted) this.guidanceRuns.running(runBinding);
@@ -849,7 +814,7 @@ export class EnhancedPromptsRpcHandlers {
     const boundExecution = {
       reservation,
       signal: controller.signal,
-      route,
+      setupLaunch,
       analysisDir:
         source.kind === 'verified-analysis' ? source.analysisDir : undefined,
       allowPhaseEnrichment: source.kind === 'verified-analysis',
@@ -894,11 +859,8 @@ export class EnhancedPromptsRpcHandlers {
           this.guidanceRuns.lookup(runBinding, runBinding.runId).run?.status ??
             'failed',
         );
-    } catch (error: unknown) {
-      this.logger.error(
-        'Bound guidance execution failed',
-        error instanceof Error ? error : new Error(String(error)),
-      );
+    } catch {
+      this.logger.error('Bound guidance execution failed');
       if (this.guidanceRuns.finish(runBinding, 'failed'))
         this.broadcastGuidanceTerminal(
           broadcaster,
@@ -1165,7 +1127,7 @@ export class EnhancedPromptsRpcHandlers {
    */
   private resolveSdkConfig(
     onStreamEvent?: (event: AnalysisStreamPayload) => void,
-    route?: ResolvedSetupSnapshot,
+    setupLaunch?: SetupLaunch,
   ): EnhancedPromptsSdkConfig {
     let mcpServerRunning = false;
     let mcpPort: number | undefined;
@@ -1198,7 +1160,7 @@ export class EnhancedPromptsRpcHandlers {
       mcpServerRunning,
       mcpPort,
       onStreamEvent,
-      route,
+      setupLaunch,
       pluginPaths,
     };
   }

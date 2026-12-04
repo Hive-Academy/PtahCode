@@ -81,6 +81,35 @@ describe('readCodexUserMcpServerNames', () => {
     expect(result).toEqual({ names: ['docs', 'github'], warnings: [] });
   });
 
+  it('includes configured Ptah only when requested and reports complete discovery', async () => {
+    const options = { codexHome, includePtah: true } as const;
+    writeHome(trustRecord());
+    await expect(readCodexUserMcpServerNames(workspace, options)).resolves.toEqual({
+      names: [], warnings: [], complete: true,
+    });
+
+    writeWorkspace('[mcp_servers.ptah]\ncommand = "node"\n');
+    await expect(readCodexUserMcpServerNames(workspace, options)).resolves.toEqual({
+      names: ['ptah'], warnings: [], complete: true,
+    });
+    await expect(readCodexUserMcpServerNames(workspace, { codexHome })).resolves.toEqual({
+      names: [], warnings: [],
+    });
+  });
+
+  it('reports incomplete opt-in discovery when conventional names are only a partial inventory', async () => {
+    writeHome('mcp_servers = { hidden = { command = "node" } }');
+    await expect(readCodexUserMcpServerNames(workspace, { codexHome, includePtah: true }))
+      .resolves.toMatchObject({ names: [], complete: false });
+  });
+
+  it('reports incomplete opt-in discovery when the project trust scanner misses a header', async () => {
+    writeHome(trustRecord().replace(']\n', '] # trusted workspace\n'));
+    writeWorkspace('[mcp_servers.remote]\ncommand = "node"\n');
+    await expect(readCodexUserMcpServerNames(workspace, { codexHome, includePtah: true }))
+      .resolves.toMatchObject({ complete: false });
+  });
+
   it('ignores an untrusted workspace config, as Codex does', async () => {
     writeHome('[mcp_servers.github]\ncommand = "npx"\n');
     writeWorkspace('[mcp_servers.docs]\ncommand = "node"\n');

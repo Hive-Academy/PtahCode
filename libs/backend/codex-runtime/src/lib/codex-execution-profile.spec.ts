@@ -34,6 +34,64 @@ function input(): CodexExecutionProfileInput {
 
 describe('buildCodexExecutionProfile', () => {
   it.each([
+    ['default', { mode: 'workspace-write', networkAccess: false, writableRoots: ['/real/work'] }],
+    ['none', { mode: 'read-only', networkAccess: false, writableRoots: [] }],
+  ] as const)('keeps the %s background policy through permission changes', (toolPolicy, sandboxPolicy) => {
+    const source = input();
+    const profile = buildCodexExecutionProfile({
+      ...source,
+      resume: undefined,
+      session: {
+        ...source.session,
+        consumer: 'background',
+        permissionLevel: 'plan',
+        codexSandboxMode: 'danger-full-access',
+        background: { toolPolicy, disabledUserMcpServers: [] },
+      },
+    });
+    expect(profile).toMatchObject({
+      consumer: 'background',
+      background: { toolPolicy },
+      ephemeral: true,
+      approvalPolicy: 'never',
+      sandboxPolicy,
+    });
+    expect(resolveCodexLevelPolicy(
+      profile.consumer,
+      'yolo',
+      profile.cwd,
+      profile.codexSandboxMode,
+      profile.background.toolPolicy,
+    )).toEqual({ approvalPolicy: 'never', sandboxPolicy });
+  });
+
+  it.each(['chat', 'gateway', 'lane', 'usage'] as const)(
+    'rejects background settings on a %s profile',
+    (consumer) => {
+      const source = input();
+      expect(() => buildCodexExecutionProfile({
+        ...source,
+        session: {
+          ...source.session,
+          consumer,
+          background: { toolPolicy: 'none', disabledUserMcpServers: [] },
+        },
+      })).toThrow('Background settings require a background consumer');
+    },
+  );
+
+  it('requires an explicit background tool policy at profile and turn resolution', () => {
+    const source = input();
+    expect(() => buildCodexExecutionProfile({
+      ...source,
+      resume: undefined,
+      session: { ...source.session, consumer: 'background' },
+    })).toThrow('Codex background tool policy is required');
+    expect(() => resolveCodexLevelPolicy('background', 'yolo', '/real/work'))
+      .toThrow('Codex background tool policy is required');
+  });
+
+  it.each([
     ['read-only', 'read-only', false, []],
     ['workspace-write-no-network', 'workspace-write', false, ['/real/work']],
     ['workspace-write-network', 'workspace-write', true, ['/real/work']],

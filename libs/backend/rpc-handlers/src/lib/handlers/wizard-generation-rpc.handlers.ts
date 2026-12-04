@@ -51,10 +51,11 @@ import type {
 } from '@ptah-extension/agent-generation';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import type {
-  IWorkspaceLlmResolver,
-  ResolvedSetupSnapshot,
-  SetupResolution,
+  IBackgroundTargetResolver,
+  SetupLaunch,
 } from '@ptah-extension/agent-sdk';
+import { SETTINGS_TOKENS, type WorkspaceScopeResolver } from '@ptah-extension/settings-core';
+import { requireSetupLaunch, resolveSetupForRpc, SetupCooldownError } from './setup-rpc.handlers';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import type {
   WizardPreviewGenerationParams,
@@ -165,7 +166,7 @@ const CHANGED_SINCE_PREVIEW_RETRY_ERROR =
 /** Non-secret inputs of the last unbound run, reused by a later retry. */
 type LastGenerationInputs = Omit<
   OrchestratorGenerationOptions,
-  'model' | 'setupSnapshot'
+  'model' | 'setupSnapshot' | 'setupLaunch'
 >;
 
 /**
@@ -428,10 +429,10 @@ export class WizardGenerationRpcHandlers {
       resume,
       selectedAgentIds,
     } = args;
-    const setupSnapshot = await this.resolveSetupSnapshot(effectiveWorkspace);
+    const setupLaunch = await this.resolveSetupLaunch(effectiveWorkspace);
     const route = {
-      provider: setupSnapshot.providerId,
-      model: setupSnapshot.model,
+      provider: setupLaunch.target.providerId,
+      model: setupLaunch.target.model,
     };
     const freshness = this.resolveService<AnalysisFreshnessService>(
       AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE,
@@ -541,7 +542,7 @@ export class WizardGenerationRpcHandlers {
       trustedDir,
       source,
       route,
-      setupSnapshot,
+      setupLaunch,
       runtime,
       prepared,
       tabBinding,
@@ -630,7 +631,7 @@ export class WizardGenerationRpcHandlers {
     trustedDir: string | null;
     source: GenerationContextSource;
     route: { provider: string; model: string };
-    setupSnapshot: ResolvedSetupSnapshot;
+    setupLaunch: SetupLaunch;
     runtime: GenerationRuntime;
     prepared: PreparedGenerationRun;
     tabBinding: SetupGenerationTabBinding | undefined;
@@ -645,7 +646,7 @@ export class WizardGenerationRpcHandlers {
       trustedDir,
       source,
       route,
-      setupSnapshot,
+      setupLaunch,
       runtime,
       prepared,
       tabBinding,
@@ -675,7 +676,7 @@ export class WizardGenerationRpcHandlers {
           : null
         : selectedTrustedDir,
       scope,
-      setupSnapshot,
+      setupLaunch,
     );
     if (this.runs.isActive) {
       await this.checkpoints.finalize(prepared.location, 'failed');
@@ -689,6 +690,7 @@ export class WizardGenerationRpcHandlers {
       const retryInputs = { ...options };
       delete retryInputs.model;
       delete retryInputs.setupSnapshot;
+      delete retryInputs.setupLaunch;
       this.lastGenerationInputs = retryInputs;
       this.lastCheckpoint = prepared.location;
       this.lastRunScope = scope;
@@ -1295,11 +1297,10 @@ export class WizardGenerationRpcHandlers {
           parsed.tabBinding && canonicalWorkspace
             ? { ...parsed.tabBinding, workspacePath: canonicalWorkspace }
             : undefined;
-        const setupSnapshot = await this.resolveSetupSnapshot(
-          canonicalWorkspace ?? workspaceRoot,
-        );
-
         try {
+          const setupLaunch = await this.resolveSetupLaunch(
+            canonicalWorkspace ?? workspaceRoot,
+          );
           this.logger.info('RPC: wizard:retry-item started', {
             itemId: parsed.itemId,
             workspace: workspaceRoot,
@@ -1361,7 +1362,7 @@ export class WizardGenerationRpcHandlers {
                 }
               : (this.lastGenerationInputs ?? {})),
             workspacePath: workspaceRoot,
-            setupSnapshot,
+            setupLaunch,
             userOverrides: [parsed.itemId],
             onStreamEvent: this.createStreamBroadcaster(
               webviewManager,
@@ -1374,8 +1375,8 @@ export class WizardGenerationRpcHandlers {
 
           const settled = await this.runs.run({
             orchestrator,
-            effectiveProvider: setupSnapshot.providerId,
-            effectiveModel: setupSnapshot.model,
+            effectiveProvider: setupLaunch.target.providerId,
+            effectiveModel: setupLaunch.target.model,
             ...(retryBinding
               ? {
                   tabBinding: retryBinding,
@@ -1406,8 +1407,8 @@ export class WizardGenerationRpcHandlers {
               let pairWriteError: unknown;
               try {
                 await this.checkpoints.recordEffectivePair(checkpoint, {
-                  effectiveProvider: setupSnapshot.providerId,
-                  effectiveModel: setupSnapshot.model,
+                  effectiveProvider: setupLaunch.target.providerId,
+                  effectiveModel: setupLaunch.target.model,
                 });
               } catch (error: unknown) {
                 pairWriteError = error;
@@ -1473,6 +1474,11 @@ export class WizardGenerationRpcHandlers {
           });
           return { success: false, error: errorMessage };
         } catch (error: unknown) {
+          if (error instanceof SetupCooldownError) {
+            const refusal = { success: false, error: error.message, retryAfterMs: error.retryAfterMs };
+            return refusal;
+          }
+          if (error instanceof RpcUserError) throw error;
           const errorMessage =
             error instanceof Error ? error.message : String(error);
           this.logger.error(
@@ -1516,30 +1522,17 @@ export class WizardGenerationRpcHandlers {
   // ---------------------------------------------------------------------------
 
   /** Resolve one strict Setup snapshot for a single launch attempt. */
-  private async resolveSetupSnapshot(
-    workspaceRoot: string,
-  ): Promise<ResolvedSetupSnapshot> {
-    let resolution: SetupResolution;
-    try {
-      const workspaceLlm = this.resolveService<IWorkspaceLlmResolver>(
-        SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER,
-        'WorkspaceLlmResolver',
+  private async resolveSetupLaunch(workspaceRoot: string): Promise<SetupLaunch> {
+    const resolution = await resolveSetupForRpc((signal) => {
+      const scope = this.container.resolve<WorkspaceScopeResolver>(
+        SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
       );
-      resolution = await workspaceLlm.resolveSetup(workspaceRoot);
-    } catch {
-      throw new RpcUserError(
-        'The Setup model could not be resolved. Update Background models and retry.',
-        'SETUP_MODEL_INVALID',
+      const resolver = this.container.resolve<IBackgroundTargetResolver>(
+        SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
       );
-    }
-    if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
-      const source = resolution.source === 'setup' ? 'Setup' : 'Workspace';
-      throw new RpcUserError(
-        `${source} model cannot run agent generation (${resolution.cause}). Update Background models and retry.`,
-        'SETUP_MODEL_INVALID',
-      );
-    }
-    return resolution.snapshot;
+      return resolver.resolveSetupTarget(workspaceRoot, scope.readSetupPair(), signal);
+    });
+    return requireSetupLaunch(resolution, 'agent generation');
   }
 
   /**
@@ -1646,7 +1639,7 @@ export class WizardGenerationRpcHandlers {
     runtime: GenerationRuntime,
     trustedDir: string | null,
     scope: RunLibraryScope,
-    setupSnapshot: ResolvedSetupSnapshot,
+    setupLaunch: SetupLaunch,
   ): OrchestratorGenerationOptions {
     const { input } = prepared.manifest;
     return {
@@ -1668,7 +1661,7 @@ export class WizardGenerationRpcHandlers {
           ? { ...prepared.manifest.tabBinding, runId: prepared.manifest.runId }
           : undefined,
       ),
-      setupSnapshot,
+      setupLaunch,
       analysisDir: trustedDir ?? undefined,
       pluginPaths: runtime.pluginPaths,
       onAgentOutcome: (outcome) =>

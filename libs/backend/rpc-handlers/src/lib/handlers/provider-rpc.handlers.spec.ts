@@ -91,6 +91,7 @@ import type {
 import type { PlanOwnerTarget } from '@ptah-extension/auth-providers';
 import type {
   AuthEnv,
+  BackgroundEligibilityResult,
   PlanLimitOwnerSnapshot,
   PlanLimitsSnapshot,
   ProviderGetAccountUsageResult,
@@ -98,6 +99,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   LIMIT_LOOKUP_DEADLINE_MS,
+  BACKGROUND_ROLE_CELLS,
   SLOW_LIMIT_LOOKUP_DEADLINE_MS,
   modelListErrorText,
   modelListNoticeText,
@@ -313,6 +315,7 @@ interface Harness {
   };
   sentry: MockSentryService;
   planLimits: PlanLimitsFakes;
+  getEligibility: jest.Mock<Promise<BackgroundEligibilityResult>, [string?]>;
 }
 
 /** Fakes behind the REAL PlanLimitsSnapshotService the handler uses. */
@@ -414,6 +417,12 @@ function makeHarness(
       checkedAt: '2026-01-01T00:00:00.000Z',
     })),
   };
+  const getEligibility = jest.fn(async (_workspaceRoot?: string): Promise<BackgroundEligibilityResult> => ({
+    cells: { 'setup-tools': {}, 'setup-tools-off': {}, 'memory-curator': {}, enhancement: {} },
+    facts: {},
+    roleCells: BACKGROUND_ROLE_CELLS,
+    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+  }));
   const handlers = new ProviderRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -445,10 +454,12 @@ function makeHarness(
     planLimitsService,
     lmStudioProxy,
     ambientLogin as never,
+    { getEligibility },
     opts.hostCapabilities,
   );
 
   return {
+    getEligibility,
     planLimits,
     lmStudioProxy,
     handlers,
@@ -931,6 +942,29 @@ describe('ProviderRpcHandlers', () => {
       for (const secret of secrets) expect(logged).not.toContain(secret);
     });
   });
+  describe('provider:getBackgroundEligibility', () => {
+    it.each([undefined, '/workspace'])('returns the service view for %s', async (workspaceRoot) => {
+      const h = makeHarness();
+      h.handlers.register();
+      const result = await call<BackgroundEligibilityResult>(
+        h, 'provider:getBackgroundEligibility', workspaceRoot ? { workspaceRoot } : {},
+      );
+      expect(h.getEligibility).toHaveBeenCalledWith(workspaceRoot);
+      expect(result).toBe(await h.getEligibility.mock.results[0].value);
+    });
+
+    it('rejects invalid input before reading the service', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      await expect(h.rpcHandler.handleMessage({
+        method: 'provider:getBackgroundEligibility',
+        params: { workspaceRoot: 42 },
+        correlationId: 'invalid-background-eligibility',
+      })).resolves.toMatchObject({ success: false });
+      expect(h.getEligibility).not.toHaveBeenCalled();
+    });
+  });
+
   describe('register()', () => {
     it('registers exactly the methods it declares on METHODS', () => {
       const h = makeHarness();
@@ -957,6 +991,7 @@ describe('ProviderRpcHandlers', () => {
           // In RpcMethodRegistry since Batch 1; registering it here closes the
           // verifyAndReportRpcRegistration drift on every host (TASK_2026_596).
           'provider:getPlanLimits',
+          'provider:getBackgroundEligibility',
         ]),
       );
     });
@@ -1818,6 +1853,34 @@ describe('ProviderRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('provider:setModelTier', () => {
+    it.each(['mainAgent', 'cliAgent', 'lane'])('preserves %s tier handling without checking background eligibility', async (scope) => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'provider:setModelTier', {
+        providerId: 'requesty', tier: 'haiku', modelId: 'model-id', scope,
+      });
+
+      // The shared scope type includes lane, but this RPC's schema has never accepted it.
+      expect(result.success).toBe(scope !== 'lane');
+      if (scope === 'lane') {
+        expect(h.providerModels.setModelTier).not.toHaveBeenCalled();
+      } else {
+        expect(h.providerModels.setModelTier).toHaveBeenCalledWith('requesty', 'haiku', 'model-id', scope);
+      }
+      expect(h.getEligibility).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unsupported background tier scope before persistence', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      await expect(call(h, 'provider:setModelTier', {
+        scope: 'setup', tier: 'sonnet', modelId: 'model-id', providerId: 'kimi-cli',
+      })).resolves.toMatchObject({ success: false });
+      expect(h.providerModels.setModelTier).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.clearModelCache).not.toHaveBeenCalled();
+    });
+
     it('rejects unknown tier values via the schema', async () => {
       const h = makeHarness();
       h.handlers.register();

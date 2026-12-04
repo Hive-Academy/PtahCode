@@ -1,8 +1,14 @@
 import 'reflect-metadata';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
-import { InternalQueryQueueTimeoutError } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundRunError,
+  InternalQueryQueueTimeoutError,
+  toBackgroundRunResultTarget,
+} from '@ptah-extension/agent-sdk';
 import type {
+  BackgroundRunTarget,
+  IBackgroundModelRunner,
   InternalQueryConfig,
   InternalQueryHandle,
   InternalQueryService,
@@ -27,6 +33,14 @@ const SETUP: ResolvedSetupSnapshot = {
   auth: { env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth-fixture' } },
 };
 const SETUP_PAIR = { provider: SETUP.providerId, model: SETUP.model };
+const NATIVE_TARGET: BackgroundRunTarget = Object.freeze({
+  runtime: 'provider-session',
+  providerId: 'kimi',
+  model: 'pinned-model',
+  modelSource: 'pinned',
+  authSource: 'pinned',
+  scope: 'mainAgent',
+});
 const DECISION_PAIR = {
   provider: 'decision-provider',
   model: 'decision-model',
@@ -145,10 +159,13 @@ function fixture() {
     broadcaster as unknown as HarnessStreamBroadcaster,
     workspaceLlm,
   );
+  type RunResolved = IBackgroundModelRunner['runResolved'];
+  const runResolved = jest.fn<ReturnType<RunResolved>, Parameters<RunResolved>>();
   const service = new SkillJudgeService(
     logger as unknown as Logger,
     { rankSkillCandidates },
     runner,
+    { runResolved },
   );
   return {
     service,
@@ -156,6 +173,7 @@ function fixture() {
     rankSkillCandidates,
     workspaceLlm,
     runner,
+    runResolved,
     logger,
   };
 }
@@ -191,6 +209,131 @@ afterEach(() => {
 });
 
 describe('SkillJudgeService', () => {
+  it('validates native answers and spends the existing corrective retry on the same frozen target', async () => {
+    const { service, execute, runResolved } = fixture();
+    const item = stackItem('React');
+    const json = { items: [noSkill(item)] };
+    runResolved
+      .mockRejectedValueOnce(new BackgroundRunError('bad-output', {
+        providerId: NATIVE_TARGET.providerId,
+        jobId: 'judge-first-job',
+      }))
+      .mockImplementationOnce(async (input) => {
+        input.onProviderSubmit?.({ provider: 'kimi', model: 'confirmed-model' });
+        expect(input.decode?.(json)).toEqual({ ok: true, value: json });
+        expect(input.decode?.({ items: [{ ...noSkill(item), itemId: 'unknown' }] }))
+          .toEqual({ ok: false });
+        return {
+          jobId: 'judge-retry-job',
+          target: toBackgroundRunResultTarget(NATIVE_TARGET),
+          runtime: NATIVE_TARGET.runtime,
+          providerId: 'kimi',
+          model: 'confirmed-model',
+          modelConfirmation: 'exact',
+          toolCalls: [],
+          json,
+          text: JSON.stringify(json),
+        };
+      });
+    const result = await service.judge({
+      workspaceRoot: '/project',
+      rpcEntry: Date.now(),
+      items: [item],
+      setupLaunch: { kind: 'native', target: NATIVE_TARGET },
+    });
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(runResolved).toHaveBeenCalledTimes(2);
+    for (const [input, target] of runResolved.mock.calls) {
+      expect(target).toBe(NATIVE_TARGET);
+      expect(input).toMatchObject({
+        role: 'setup',
+        toolPolicy: 'none',
+        ptahMcp: 'off',
+        cwd: '/project',
+        maxTurns: 3,
+        maxCorrections: 0,
+        outputSchema: SKILL_JUDGE_TRANSPORT_SCHEMA,
+      });
+      expect(input.systemPrompt).toContain('untrusted data');
+    }
+    expect(runResolved.mock.calls[1][0].systemPrompt).toContain('previous answer was rejected');
+    expect(result.stages[1]).toMatchObject({
+      status: 'used',
+      pairUsed: { provider: 'kimi', model: 'confirmed-model' },
+    });
+  });
+
+  it.each([
+    ['auth', 'auth'],
+    ['quota', 'provider-error'],
+    ['not-installed', 'unavailable'],
+    ['unsupported-on-host', 'unavailable'],
+    ['deferred-provider', 'unavailable'],
+    ['role-exception', 'unavailable'],
+    ['phase-not-shipped', 'unavailable'],
+    ['model-unavailable', 'unavailable'],
+    ['timeout', 'timed-out'],
+    ['cancelled', 'timed-out'],
+    ['bad-output', 'invalid-output'],
+    ['unreachable', 'unreachable'],
+  ] as const)('maps native %s to %s', async (cause, category) => {
+    const { service, execute, runResolved } = fixture();
+    runResolved.mockRejectedValue(new BackgroundRunError(cause, {
+      providerId: NATIVE_TARGET.providerId,
+      jobId: 'judge-job',
+    }));
+    const result = await service.judge({
+      workspaceRoot: '/project',
+      rpcEntry: Date.now(),
+      items: [stackItem('React')],
+      setupLaunch: { kind: 'native', target: NATIVE_TARGET },
+    });
+    expect(result.stages[1]).toMatchObject({ status: 'failed', category });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized raw native output even when the JSON is small', async () => {
+    const { service, runResolved } = fixture();
+    const item = stackItem('React');
+    const json = { items: [noSkill(item)] };
+    runResolved.mockResolvedValue({
+      jobId: 'oversized-job',
+      target: toBackgroundRunResultTarget(NATIVE_TARGET),
+      runtime: NATIVE_TARGET.runtime,
+      providerId: NATIVE_TARGET.providerId,
+      model: NATIVE_TARGET.model,
+      modelConfirmation: 'exact',
+      toolCalls: [],
+      json,
+      text: ' '.repeat(1024 * 1024) + JSON.stringify(json),
+    });
+
+    const result = await service.judge({
+      workspaceRoot: '/project',
+      rpcEntry: Date.now(),
+      items: [item],
+      setupLaunch: { kind: 'native', target: NATIVE_TARGET },
+    });
+    expect(result.stages[1]).toMatchObject({ status: 'failed', category: 'invalid-output' });
+  });
+
+  it('refuses native dispatch without a workspace', async () => {
+    const { service, runResolved } = fixture();
+
+    const result = await service.judge({
+      rpcEntry: Date.now(),
+      items: [stackItem('React')],
+      setupLaunch: { kind: 'native', target: NATIVE_TARGET },
+    });
+    expect(result.stages[1]).toMatchObject({
+      status: 'failed',
+      category: 'unavailable',
+      detail: expect.stringContaining('workspace'),
+    });
+    expect(runResolved).not.toHaveBeenCalled();
+  });
+
   it('uses the launch Setup snapshot rather than workspace, picker or tab routing', async () => {
     const { service, execute, workspaceLlm } = fixture();
     const item = stackItem('React', [candidate('React')]);

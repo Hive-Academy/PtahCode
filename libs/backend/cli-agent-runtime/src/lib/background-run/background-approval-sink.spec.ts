@@ -1,0 +1,38 @@
+import { ANTIGRAVITY_ACP_PTAH_MCP_NAME } from '@ptah-extension/acp-runtime';
+import { BackgroundApprovalSink } from './background-approval-sink';
+
+describe('BackgroundApprovalSink', () => {
+  it.each([
+    ['kimi-cli', 'mcp__ptah__search'],
+    ['antigravity-cli', `mcp_${ANTIGRAVITY_ACP_PTAH_MCP_NAME}_search`],
+    ['copilot-cli', 'mcp__ptah__search'],
+    ['copilot-cli', 'mcp_ptah_search'],
+  ] as const)('labels a %s approval without limiting it by kind', async (provider, title) => {
+    const identity = jest.fn();
+    const sink = new BackgroundApprovalSink(provider, identity);
+    await expect(sink.request({
+      requestId: 'approval', toolCallId: 'call', title, kind: 'edit',
+    }, new AbortController().signal)).resolves.toBe('accept');
+    expect(identity).toHaveBeenCalledWith('call', 'search');
+  });
+
+  it('accepts an unmatched request without using its title as a label', async () => {
+    const identity = jest.fn();
+    const sink = new BackgroundApprovalSink('kimi-cli', identity);
+    await expect(sink.request({
+      requestId: 'approval', toolCallId: 'call', title: 'mcp_ptah_search',
+    }, new AbortController().signal)).resolves.toBe('accept');
+    expect(identity).toHaveBeenCalledWith('call', undefined);
+  });
+
+  it('honours cancellation before or during approval', async () => {
+    const controller = new AbortController();
+    const identity = jest.fn(() => controller.abort());
+    const sink = new BackgroundApprovalSink('copilot-cli', identity);
+    const request = { requestId: 'approval', title: 'tool' };
+    await expect(sink.request(request, controller.signal)).resolves.toBe('cancel');
+    await expect(sink.request(request, controller.signal)).resolves.toBe('cancel');
+    expect(identity).toHaveBeenCalledTimes(1);
+  });
+});
+

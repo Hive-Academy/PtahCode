@@ -1,7 +1,10 @@
 import {
   buildCodexMcpConfigOverrides,
+  buildCodexThreadConfig,
   CodexMcpConfigError,
 } from './codex-mcp-config';
+import { buildCodexBackgroundThreadConfig } from './codex-background-thread-config';
+import { buildCodexExecutionProfile } from './codex-execution-profile';
 import type {
   CodexJsonValue,
   CodexMcpSecrets,
@@ -9,6 +12,48 @@ import type {
 } from './codex-runtime.types';
 
 const SECRET = 'sk-SECRET-123';
+
+describe('buildCodexThreadConfig', () => {
+  it.each(['default', 'none'] as const)(
+    'uses only the background builder with tool policy %s',
+    (toolPolicy) => {
+      const profile = buildCodexExecutionProfile({
+        session: {
+          consumer: 'background',
+          contextId: 'job',
+          providerId: 'codex',
+          workspaceId: 'workspace',
+          cwd: '/work',
+          permissionLevel: 'ask',
+          background: { toolPolicy, disabledUserMcpServers: ['ptah', 'remote'] },
+          mcpServers: [{
+            name: 'ptah',
+            transport: 'http',
+            url: 'http://localhost:3030/agent/job',
+            headerReferences: {},
+            authReference: 'scoped-auth',
+          }],
+        },
+        defaultHome: '/home',
+        paths: {
+          platform: 'posix',
+          baseDirectory: '/',
+          entries: {
+            '/work': { kind: 'directory', realpath: '/work' },
+            '/home': { kind: 'directory', realpath: '/home' },
+          },
+        },
+      });
+      // Tools-off must skip resolving the attached reference even if supplied.
+      const secrets = toolPolicy === 'default'
+        ? new Map([['scoped-auth', 'test-authorization']])
+        : undefined;
+      const config = buildCodexThreadConfig(profile, secrets);
+      expect(config).toStrictEqual(buildCodexBackgroundThreadConfig(profile, secrets).config);
+      expect(Object.keys(config)).not.toContain('mcp_servers.ptah');
+    },
+  );
+});
 
 /** Array.isArray cannot narrow a readonly JSON array, so the table needs its own guard. */
 function isTable(

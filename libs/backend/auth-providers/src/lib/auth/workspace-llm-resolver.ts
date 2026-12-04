@@ -24,6 +24,8 @@ import {
 } from '@ptah-extension/settings-core';
 import {
   AuthRequiredError,
+  BackgroundRunError,
+  type BackgroundRunTarget,
   type IWorkspaceLlmResolver,
   type OneShotAuthOverride,
   type ResolvedSetupSnapshot,
@@ -33,10 +35,15 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  BACKGROUND_ROLE_CELLS,
   getAnthropicProvider,
+  getBackgroundRoleCell,
   isProviderSessionProviderId,
+  providerRuntimeFor,
+  type BackgroundRole,
   type ModelPair,
   type ProviderProfile,
+  type ProviderTierScope,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
@@ -51,6 +58,7 @@ import {
   type WorkspaceProviderProfileResolver,
 } from './workspace-provider-profile-resolver';
 import type { ProviderQuotaStore } from './provider-quota.store';
+import { ProviderQuotaError } from './provider-quota.error';
 import {
   ProviderAuthError,
   unavailableProviderMessage,
@@ -71,6 +79,44 @@ type WorkspaceSetupResolution =
   | UnsetSetupResolution
   | (ResolvedSetup & { kind: 'set'; storedPair: ModelPair });
 
+type BackgroundModel = Pick<BackgroundRunTarget, 'model' | 'modelSource'>;
+type BackgroundWorkspaceSnapshot = BackgroundModel & (
+  | { kind: 'sdk'; snapshot: WorkspaceLlmSnapshot }
+  | { kind: 'native'; providerId: string }
+);
+
+export function checkBackgroundSignal(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new BackgroundRunError('cancelled', { providerId: '' });
+  }
+}
+
+/** Stop waiting on cancellation and discard any late result or rejection. */
+export async function awaitBackgroundResolution<T>(
+  start: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  checkBackgroundSignal(signal);
+  if (!signal) return start();
+
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new BackgroundRunError('cancelled', { providerId: '' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const work = Promise.resolve().then(() => {
+      checkBackgroundSignal(signal);
+      return start();
+    });
+    const result = await Promise.race([aborted, work]);
+    checkBackgroundSignal(signal);
+    return result;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 @injectable()
 export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   constructor(
@@ -86,6 +132,146 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_QUOTA_STORE)
     private readonly quota: ProviderQuotaStore,
   ) {}
+
+  /** Internal workspace selection shared by background launches and previews. */
+  async resolveBackgroundWorkspaceAuth(path: string, signal?: AbortSignal): Promise<ActiveAuth> {
+    try {
+      const active = await awaitBackgroundResolution(() => {
+        const probe = this.profileResolver.getSetupCredentialProbe();
+        return this.activeProviderResolver.resolveActiveAuthWithDefault({
+          hasAnthropicApiKey: () => awaitBackgroundResolution(() => probe.hasAnthropicApiKey(), signal),
+          isClaudeCliConnected: () => awaitBackgroundResolution(() => probe.isClaudeCliConnected(), signal),
+        }, path);
+      }, signal);
+      checkBackgroundSignal(signal);
+      return active;
+    } catch {
+      checkBackgroundSignal(signal);
+      throw new BackgroundRunError('auth', { providerId: '' });
+    }
+  }
+
+  async selectBackgroundWorkspace(
+    path: string,
+    scope: ProviderTierScope,
+    requestedModel: string,
+    signal?: AbortSignal,
+  ): Promise<ActiveAuth & BackgroundModel> {
+    const active = await this.resolveBackgroundWorkspaceAuth(path, signal);
+    checkBackgroundSignal(signal);
+    const { providerId, authMethod } = active;
+    return { ...active, ...this.selectBackgroundModel(providerId, scope, path, requestedModel, authMethod) };
+  }
+
+  /** Internal variant: native providers never enter the SDK profile builder. */
+  async resolveBackgroundForPath(
+    role: BackgroundRole,
+    workspaceRoot: string | undefined,
+    scope: ProviderTierScope,
+    requestedModel: string,
+    signal?: AbortSignal,
+  ): Promise<BackgroundWorkspaceSnapshot> {
+    const path = workspaceRoot?.trim() ?? '';
+    const { authMethod, providerId, ...selection } = await this.selectBackgroundWorkspace(path, scope, requestedModel, signal);
+    checkBackgroundSignal(signal);
+    this.assertBackgroundQuota(providerId);
+    if (BACKGROUND_ROLE_CELLS[role].some(cell => getBackgroundRoleCell(cell, providerId)?.status === 'deferred')) {
+      throw new BackgroundRunError('deferred-provider', { providerId });
+    }
+    if (providerRuntimeFor(providerId) !== 'claude-sdk') {
+      return { kind: 'native', providerId, ...selection };
+    }
+    if (authMethod === 'thirdParty' && !getAnthropicProvider(providerId)) {
+      throw new ProviderAuthError(providerId, unavailableProviderMessage(providerId));
+    }
+
+    let profile: ProviderProfile | undefined;
+    try {
+      profile = await awaitBackgroundResolution(
+        () => authMethod === 'thirdParty'
+          ? this.profileResolver.buildProfileForProvider(providerId, path, selection.model)
+          : this.profileResolver.buildProfileForPath(path, selection.model),
+        signal,
+      );
+    } catch {
+      checkBackgroundSignal(signal);
+      throw new BackgroundRunError('auth', { providerId });
+    }
+    checkBackgroundSignal(signal);
+    if (!profile || profile.providerId !== providerId) {
+      throw new BackgroundRunError('auth', { providerId });
+    }
+    const snapshot = {
+      providerId,
+      model: profile.model,
+      auth: Object.freeze({
+        env: Object.freeze({ ...profile.authEnv }),
+        ...(profile.baseUrl ? { baseUrl: profile.baseUrl } : {}),
+      }),
+      ...this.cooldownFor(providerId),
+    };
+    return { kind: 'sdk', ...selection, model: snapshot.model, snapshot };
+  }
+
+  selectBackgroundModel(
+    providerId: string,
+    scope: ProviderTierScope,
+    path: string,
+    requestedModel: string,
+    authMethod = providerId === 'apiKey' ? 'apiKey'
+      : providerId === 'claudeCli' || providerId === 'claude-cli' ? 'claudeCli'
+      : 'thirdParty',
+  ): BackgroundModel {
+    const pinned = requestedModel.trim();
+    if (pinned) return { model: pinned, modelSource: 'pinned' };
+    const tierProviderId = authMethod === 'thirdParty' ? providerId : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const tiers = this.providerModels.resolveEffectiveTiers(
+      tierProviderId,
+      this.providerModels.getModelTiers(tierProviderId, scope),
+    );
+    for (const tier of [tiers.opus, tiers.sonnet, tiers.haiku]) {
+      if (tier?.trim()) return { model: tier.trim(), modelSource: 'tier' };
+    }
+    const model = this.readBackgroundWorkspaceModel(providerId, authMethod, path);
+    if (model) return { model, modelSource: 'workspace' };
+    return {
+      model: providerRuntimeFor(providerId) === 'claude-sdk' ? 'default' : '',
+      modelSource: 'runtime-default',
+    };
+  }
+
+  readBackgroundWorkspaceModel(providerId: string, authMethod: string, path: string): string {
+    const key = resolveAuthProviderKey(authMethod, providerId);
+    return this.scope.readForPath<string>(`provider.${key}.selectedModel`, path, true)?.trim() || '';
+  }
+
+  assertBackgroundQuota(providerId: string): void {
+    const retryAfterMs = this.quota.retryAfterMs(providerId);
+    if (retryAfterMs > 0) {
+      const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
+      throw new ProviderQuotaError(
+        providerId,
+        retryAfterMs,
+        `Provider quota exhausted; retrying in about ${minutes} min.`,
+      );
+    }
+  }
+
+  /** Reuse strict SDK Setup rules with the supplied pin and selected workspace auth. */
+  resolveBackgroundSetupSdk(
+    path: string,
+    provider: string | null,
+    model: string | null,
+    activeAuth: ActiveAuth | undefined,
+    signal?: AbortSignal,
+  ): Promise<SetupResolution> {
+    return awaitBackgroundResolution<SetupResolution>(() => {
+      if (provider !== null) return this.resolveSetSetup(path, provider, model, signal);
+      return model === null
+        ? this.resolveUnsetSetup(path, activeAuth, signal)
+        : this.resolveSetupFollowWithModel(path, model, activeAuth, signal);
+    }, signal);
+  }
 
   async resolveForPath(
     workspaceRoot: string | undefined,
@@ -312,9 +498,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
 
   private async resolveUnsetSetup(
     workspacePath: string,
+    selectedAuth?: ActiveAuth,
+    signal?: AbortSignal,
   ): Promise<UnsetSetupResolution> {
     const activeAuth =
-      await this.profileResolver.resolveSetupWorkspaceAuth(workspacePath);
+      selectedAuth ?? await this.profileResolver.resolveSetupWorkspaceAuth(workspacePath);
+    checkBackgroundSignal(signal);
     const authKey = resolveAuthProviderKey(
       activeAuth.authMethod,
       activeAuth.providerId,
@@ -467,9 +656,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   private async resolveSetupFollowWithModel(
     workspacePath: string,
     requestedModel: string,
+    selectedAuth?: ActiveAuth,
+    signal?: AbortSignal,
   ): Promise<UnsetSetupResolution> {
     const activeAuth =
-      await this.profileResolver.resolveSetupWorkspaceAuth(workspacePath);
+      selectedAuth ?? await this.profileResolver.resolveSetupWorkspaceAuth(workspacePath);
+    checkBackgroundSignal(signal);
 
     const storedPair = { provider: '', model: requestedModel };
 
@@ -628,6 +820,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     workspacePath: string,
     provider: string | null,
     model: string | null,
+    signal?: AbortSignal,
   ): Promise<Exclude<WorkspaceSetupResolution, { kind: 'unset' }>> {
     if (provider === null) {
       return {
@@ -765,7 +958,9 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     } else {
       const resolvedDirect = await this.disambiguateDirectAnthropic(
         workspacePath,
+        signal,
       );
+      checkBackgroundSignal(signal);
       if (!resolvedDirect) {
         return {
           kind: 'invalid',
@@ -816,6 +1011,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
    */
   private async disambiguateDirectAnthropic(
     workspacePath: string,
+    signal?: AbortSignal,
   ): Promise<ActiveAuth | null> {
     const workspaceActive =
       this.activeProviderResolver.resolveActiveAuthForPath(workspacePath);
@@ -825,10 +1021,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         : ['claudeCli', 'apiKey'];
     const probe = this.profileResolver.getSetupCredentialProbe();
     for (const method of preferredOrder) {
+      checkBackgroundSignal(signal);
       const ready =
         method === 'apiKey'
           ? await probe.hasAnthropicApiKey()
           : await probe.isClaudeCliConnected();
+      checkBackgroundSignal(signal);
       if (ready) {
         return {
           authMethod: method,

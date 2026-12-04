@@ -1,3 +1,11 @@
+import {
+  BACKGROUND_ROLE_CELLS,
+  BACKGROUND_ROLE_MATRIX,
+  TEST_BACKGROUND_ADMISSION_AGREEMENT,
+  type BackgroundEligibilityResult,
+  type BackgroundRoleMatrix,
+  type NormalizedProviderFacts,
+} from '@ptah-extension/shared';
 /** Enhancement consumer row, assignment, and timeout behavior. */
 
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
@@ -13,7 +21,8 @@ import {
   WorkspaceScopeService,
   type ProvidersEditContext,
   type ProvidersEffectiveRoute,
-  type ProvidersSettingsCommit,
+  type ProvidersCommitState,
+  type ProvidersBackgroundEligibilitySection,
   type ProvidersSettingsPatch,
   type ProvidersSettingsSection,
   type ProvidersSetupCommitState,
@@ -44,7 +53,46 @@ import {
 } from './provider-consumer-rows';
 import { isDisabledControl } from '../feedback/busy-disabled.testing';
 
+function makeEligibility(
+  matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
+): BackgroundEligibilityResult {
+  const facts: BackgroundEligibilityResult['facts'] = Object.fromEntries([
+    'z-ai', 'ollama', 'claude-cli', 'openai-codex', 'kimi-cli',
+  ].map((id) => [id, {
+    connection: 'connected', auth: id === 'kimi-cli' ? 'checked-on-open' : 'authenticated', stale: false,
+  } satisfies NormalizedProviderFacts]));
+  const withHost = (cell: keyof BackgroundEligibilityResult['cells']) =>
+    Object.fromEntries(Object.entries(matrix[cell]).flatMap(([id, entry]) => entry ? [[id, {
+      cell: entry,
+      host: { runner: 'present', availability: 'available' } as const,
+    }]] : []));
+  return {
+    cells: {
+      'setup-tools': withHost('setup-tools'),
+      'setup-tools-off': withHost('setup-tools-off'),
+      'memory-curator': withHost('memory-curator'),
+      enhancement: withHost('enhancement'),
+    },
+    roleCells: BACKGROUND_ROLE_CELLS,
+    facts,
+    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+  };
+}
+
 class MockProvidersSettingsStateService {
+  readonly backgroundEligibility = signal<ProvidersBackgroundEligibilitySection>({
+    status: 'ready', data: makeEligibility(), error: null,
+  });
+
+  readonly refreshBackgroundEligibility = jest.fn(async () => undefined);
+
+  setProviderFacts(id: string, facts: NormalizedProviderFacts): void {
+    this.backgroundEligibility.update((section) => {
+      if (!section.data) throw new Error('Missing eligibility fixture');
+      return { ...section, data: { ...section.data, facts: { ...section.data.facts, [id]: facts } } };
+    });
+  }
+
   readonly connections = signal<ProvidersSettingsSection<readonly ProvidersConnection[]>>({
     status: 'ready',
     data: ([
@@ -209,7 +257,7 @@ class MockProvidersSettingsStateService {
     error: null,
   });
 
-  readonly commitState = signal<ProvidersSettingsCommit>({
+  readonly commitState = signal<ProvidersCommitState>({
     status: 'idle',
     saved: [],
     unsaved: [],
@@ -356,7 +404,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     fixture.detectChanges();
     const list = document.getElementById(control.getAttribute('aria-controls') ?? '');
     const option = Array.from(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])
-      .find((entry) => entry.textContent?.trim() === label);
+      .find((entry) => entry.querySelector('.ptah-select__label')?.textContent?.trim() === label);
     if (!option) throw new Error(`Missing option ${value}`);
     option.click();
     await flushSave();
@@ -417,9 +465,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(selectValue(select)).toBe('openrouter');
     expect(options(select)).toEqual(expect.arrayContaining([
       expect.objectContaining({ value: 'anthropic', label: 'Claude API' }),
-      expect.objectContaining({ value: 'openrouter', label: 'OpenRouter (unavailable)' }),
+      expect.objectContaining({ value: 'openrouter', label: 'OpenRouter' }),
     ]));
-    expect(options(select).some(({ value }) => value === 'requesty')).toBe(false);
+    expect(query(fixture, 'saved-readiness-memory-curator')?.textContent).toContain('disconnected');
+    expect(options(select).some(({ value }) => value === 'sakana')).toBe(false);
   });
 
   it('renders Setup first, followed by the other consumer rows and the decision model', async () => {
@@ -504,7 +553,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   });
 
   it("does not inherit or save a workspace provider Setup cannot run, and offers a supported one instead (#1544)", async () => {
-    // The main connection is Codex: Setup cannot use it, but must not silently pin it either.
+    // OpenCode is deferred by the shared decision.
     mockState.setupModel.set({
       status: 'ready',
       data: {
@@ -512,7 +561,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
           kind: 'invalid',
           source: 'workspace',
           cause: 'provider-unsupported',
-          provider: 'openai-codex',
+          provider: 'opencode-cli',
           model: null,
         },
         committed: null,
@@ -523,10 +572,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await openRow('setup');
 
     expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
-      'uses OpenAI Codex, which Setup cannot run. Choose Claude or another Anthropic-compatible provider.',
+      'is not ready: planned for a later phase.',
     );
-    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenAI Codex');
-    expect(mockModelsLoader.listModels).not.toHaveBeenCalledWith('openai-codex');
+    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenCode');
+    expect(mockModelsLoader.listModels).not.toHaveBeenCalledWith('opencode-cli');
     expect(button(fixture, 'setup-save')?.disabled).toBe(true);
 
     // Picking a supported provider explicitly still saves normally.
@@ -543,7 +592,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await openRow('setup');
     expect(button(fixture, 'setup-save')?.disabled).toBe(true);
     expect(options(providerSelect('setup')).find((option) => option.value === 'openai-codex')?.disabled)
-      .toBe(true);
+      .toBe(false);
     await choose(providerSelect('setup'), 'anthropic');
     expect(mockState.commitSetupPair).not.toHaveBeenCalled();
     expect(mockState.saveSettings).not.toHaveBeenCalled();
@@ -567,6 +616,23 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Workspace model: anthropic / claude-3-5-sonnet');
     await openRow('setup');
     expect(selectValue(providerSelect('setup'))).toBe('');
+  });
+
+  it('sends a previously saved but currently signed-out Setup pin to the backend on Undo', async () => {
+    const previous = { provider: 'openai-codex', model: 'saved-model' };
+    mockState.publishSetup(previous);
+    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'signed-out', stale: false });
+    await openRow('setup');
+    await choose(providerSelect('setup'), 'anthropic');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    button(fixture, 'setup-save')?.click();
+    await settle();
+    expect(mockState.setupUndoEntry()?.targetPair).toEqual(previous);
+
+    button(fixture, 'setup-undo')?.click();
+    await settle();
+    expect(mockState.undoSetupPair).toHaveBeenCalledTimes(1);
+    expect(mockState.setupModel().data?.committed).toEqual(previous);
   });
 
   it('blocks reopening Setup until a pending save settles and then applies the deep link', async () => {
@@ -749,6 +815,64 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     );
   });
 
+  it('saves the latest native provider pick during a post-save eligibility refresh', async () => {
+    let finishProviderSave!: () => void;
+    const providerSave = new Promise<void>((resolve) => { finishProviderSave = resolve; });
+    mockState.saveSettings.mockImplementationOnce(async (patch) => {
+      await providerSave;
+      mockState.backgroundEligibility.update((section) => ({ ...section, status: 'loading' }));
+      return mockState.applySettings(patch);
+    });
+    await openRow('enhancement');
+    await choose(providerSelect('enhancement'), 'anthropic');
+    await choose(providerSelect('enhancement'), 'openai-codex');
+    expect(mockState.saveSettings).toHaveBeenCalledTimes(1);
+
+    finishProviderSave();
+    await flushSave();
+    expect(mockState.saveSettings).toHaveBeenCalledTimes(2);
+    expect(mockState.enhancement().data?.provider).toBe('openai-codex');
+    expect(selectValue(providerSelect('enhancement'))).toBe('openai-codex');
+  });
+
+  it('sends a previously saved but currently signed-out pin to the backend on Undo', async () => {
+    mockState.memoryStore.set({
+      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
+    });
+    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'signed-out', stale: false });
+    await openRow('memory-curator');
+    await choose(providerSelect('memory-curator'), 'anthropic');
+    expect(feedback.toast()?.canUndo).toBe(true);
+    await feedback.undo();
+
+    expect(mockState.saveSettings).toHaveBeenLastCalledWith(
+      { memory: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' } },
+      expect.any(Object),
+    );
+    expect(mockState.memory().data?.curatorProvider).toBe('openai-codex');
+  });
+
+  it.each(['loading', 'error'] as const)('saves an inherited Setup model when eligibility is %s without data', async (status) => {
+    mockState.backgroundEligibility.set({ status, data: null, error: null });
+    await openRow('setup');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: '', model: 'claude-3-5-haiku' });
+  });
+
+  it.each([
+    ['memory-curator', { memory: { curatorProvider: 'anthropic', curatorModel: '' } }],
+    ['enhancement', { enhancement: { provider: 'anthropic', model: 'inherit' } }],
+  ] as const)('saves a Claude pin for %s after an eligibility read fails', async (role, patch) => {
+    mockState.backgroundEligibility.set({ status: 'error', data: null, error: 'Could not check availability.' });
+    await openRow(role);
+    expect(options(providerSelect(role)).find(({ value }) => value === 'openai-codex')?.disabled).toBe(true);
+    await choose(providerSelect(role), 'anthropic');
+    expect(mockState.saveSettings).toHaveBeenCalledWith(patch, expect.any(Object));
+  });
+
   it('saves only the latest model picked while the provider save is in flight', async () => {
     let finishProviderSave: () => void = () => undefined;
     const providerSave = new Promise<void>((resolve) => {
@@ -803,6 +927,8 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await choose(providerSelect('enhancement'), 'anthropic');
     await choose(providerSelect('enhancement'), 'ollama');
     expect(selectValue(providerSelect('enhancement'))).toBe('ollama');
+    mockState.setProviderFacts('ollama', { connection: 'connected', auth: 'signed-out', stale: false });
+    await settle();
     expect(query(fixture, 'readiness-alert-enhancement')).toBeTruthy();
 
     finishProviderSave();
@@ -897,6 +1023,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   });
 
   it('loads the active catalog for a saved curator override with a missing key', async () => {
+    mockState.setProviderFacts('openrouter', { connection: 'connected', auth: 'signed-out', stale: false });
     const initial = mockState.routeStore().data;
     if (!initial) throw new Error('Missing initial route');
     mockState.memoryStore.set({
@@ -990,89 +1117,105 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     scope.switchTo('/another');
     const route = mockState.routeStore().data;
     if (!route) throw new Error('Missing initial route');
-    mockState.routeStore.set({ status: 'ready', data: { ...route, driverProviderId: 'openai' }, error: null });
+    mockState.routeStore.set({ status: 'ready', data: { ...route, driverProviderId: 'z-ai' }, error: null });
     await settle();
     expect(query(fixture, 'picker-memory-curator')).toBeNull();
 
     await openRow('memory-curator');
     finishOldRequest({ models: [], error: 'old workspace error' });
     await settle();
-    expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic'], ['openai']]);
+    expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic'], ['z-ai']]);
     expect(query(fixture, 'provider-model-picker-error')).toBeNull();
   });
 
-  describe('curator on an unsupported provider (Codex)', () => {
-    const optionValues = (id: BackgroundConsumerId) =>
-      options(providerSelect(id)).map((o) => o.value);
-
-    it('lists Codex disabled for the curator (#1586), but enabled for Enhancement', async () => {
-      await openRow('memory-curator');
-      expect(options(providerSelect('memory-curator')).find((o) => o.value === 'openai-codex')).toMatchObject({
-        label: 'OpenAI Codex (not supported here)',
-        disabled: true,
-      });
-      expect(query(fixture, 'readiness-alert-memory-curator')).toBeNull();
-      component['cancelEdit']();
-      await settle();
-      await openRow('enhancement');
-      expect(optionValues('enhancement')).toContain('openai-codex');
+  it('shows mixed-role decision reasons and disclosures in the pickers', async () => {
+    mockState.backgroundEligibility.set({
+      status: 'ready', data: makeEligibility(TEST_BACKGROUND_ADMISSION_AGREEMENT.mixedRoleMatrix), error: null,
     });
+    for (const role of ['setup', 'memory-curator'] as const) {
+      await openRow(role);
+      const providers = options(providerSelect(role));
+      expect(providers.find(({ value }) => value === 'kimi-cli')).toEqual(expect.objectContaining({
+        disabled: false,
+        description: expect.stringContaining('Sign-in is checked when the job starts.'),
+      }));
+      expect(providers.find(({ value }) => value === 'openai-codex')?.description).not.toContain('local history');
+    }
+    await openRow('enhancement');
+    expect(options(providerSelect('enhancement')).find(({ value }) => value === 'kimi-cli')).toEqual(expect.objectContaining({
+      disabled: true, label: expect.stringContaining('unavailable for this role'),
+    }));
+  });
 
-    it('shows the inherited unsupported provider without fetching its catalog', async () => {
-      const route = mockState.routeStore().data;
-      if (!route) throw new Error('Missing initial route');
-      mockState.routeStore.set({
-        status: 'ready',
-        data: { ...route, driverProviderId: 'openai-codex' },
-        error: null,
-      });
-      await openRow('memory-curator');
-      expect(trigger(providerSelect('memory-curator')).textContent).toContain('OpenAI Codex');
-      expect(query(fixture, 'readiness-alert-memory-curator')?.getAttribute('role')).toBe('alert');
-      expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
-    });
+  it('describes the native Setup tools-off behavior in the provider picker', async () => {
+    await openRow('setup');
+    const providers = options(providerSelect('setup'));
+    const codex = providers.find(({ value }) => value === 'openai-codex')?.description;
+    expect(codex).toContain('Setup’s tools-off steps run with no tools.');
+    expect(codex).not.toContain('local history');
+    expect(providers.find(({ value }) => value === 'kimi-cli')?.description).toContain('built-in tools');
+  });
 
-    it('keeps a saved Codex value, labels it and blocks it without a setup action', async () => {
-      mockState.memoryStore.set({
-        status: 'ready',
-        data: { curatorProvider: 'openai-codex', curatorModel: '' },
-        error: null,
-      });
-      await openRow('memory-curator');
-      const select = providerSelect('memory-curator');
-      expect(selectValue(select)).toBe('openai-codex');
-      const option = options(select).find((o) => o.value === 'openai-codex');
-      expect(option?.label).toBe('OpenAI Codex (not supported here)');
-      const alert = query(fixture, 'readiness-alert-memory-curator');
-      expect(alert?.getAttribute('role')).toBe('alert');
-      expect(query(fixture, 'readiness-message-memory-curator')?.textContent?.trim()).toBe(
-        'Memory curator cannot run on OpenAI Codex. Choose another provider. Not saved.',
-      );
-      expect(query(fixture, 'readiness-setup-memory-curator')).toBeNull();
+  it('keeps a saved Codex pin when availability cannot be checked', async () => {
+    mockState.memoryStore.set({
+      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
     });
+    mockState.backgroundEligibility.set({ status: 'error', data: null, error: 'Could not check availability.' });
+    await openRow('memory-curator');
+    expect(selectValue(providerSelect('memory-curator'))).toBe('openai-codex');
+    expect(options(providerSelect('memory-curator')).find(({ value }) => value === 'openai-codex')).toEqual(expect.objectContaining({
+      disabled: true, label: expect.stringContaining('could not check availability'),
+    }));
+    expect(query(fixture, 'saved-readiness-memory-curator')?.textContent).toContain('could not check availability');
+    expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
+    expect(mockState.saveSettings).not.toHaveBeenCalled();
+  });
 
-    it('refuses to save a model change while the curator stays on Codex', async () => {
-      mockState.memoryStore.set({
-        status: 'ready',
-        data: { curatorProvider: 'openai-codex', curatorModel: '' },
-        error: null,
-      });
-      await openRow('memory-curator');
-      const input = inputEl(fixture, 'provider-model-picker-manual-input');
-      if (!input) throw new Error('Missing manual model field');
-      input.value = 'claude-3-5-sonnet';
-      input.dispatchEvent(new Event('input'));
-      fixture.detectChanges();
-      button(fixture, 'provider-model-picker-manual-apply')?.click();
-      await flushSave();
-      expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
-      expect(mockState.saveSettings).not.toHaveBeenCalled();
-      // Moving off Codex saves as usual.
-      await choose(providerSelect('memory-curator'), 'anthropic');
-      expect(mockState.saveSettings).toHaveBeenCalledWith(
-        { memory: { curatorProvider: 'anthropic', curatorModel: '' } },
-        expect.any(Object),
-      );
+  it('shows a typed save rejection and restores the previous assignment', async () => {
+    mockState.saveSettings.mockImplementationOnce(async () => {
+      mockState.commitState.update((commit) => ({
+        ...commit,
+        status: 'partial',
+        rejections: [{ fields: ['memory.curatorProvider'], code: 'AUTH_REQUIRED', cause: 'stale-credentials' }],
+      }));
+      return true;
     });
+    await openRow('memory-curator');
+    await choose(providerSelect('memory-curator'), 'openai-codex');
+    expect(query(fixture, 'assignment-rejection')?.textContent).toContain('credentials have expired');
+    expect(selectValue(providerSelect('memory-curator'))).toBe('');
+    expect(mockState.memoryStore().data?.curatorProvider).toBe('');
+  });
+
+  it('shows the typed Setup rejection and keeps the committed pair', async () => {
+    const previous = { provider: 'anthropic', model: 'claude-3-5-sonnet' };
+    mockState.publishSetup(previous);
+    mockState.commitSetupPair.mockImplementationOnce(async () => {
+      mockState.setupCommit.set({
+        status: 'invalid', message: 'Choose an available provider and model for Setup.',
+        rejection: { code: 'SETUP_MODEL_INVALID', cause: 'approved-exception', blockingCell: 'setup-tools-off' },
+      });
+      return false;
+    });
+    await openRow('setup');
+    await choose(providerSelect('setup'), 'kimi-cli');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(query(fixture, 'setup-commit-feedback')?.textContent).toContain(
+      'Could not save for Setup tools-off steps: this provider is unavailable for this role.',
+    );
+    expect(mockState.setupModel().data?.committed).toEqual(previous);
+  });
+
+  it('checks saveable even when a stale saved pin remains visible', async () => {
+    mockState.memoryStore.set({
+      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
+    });
+    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'authenticated', stale: true });
+    await openRow('memory-curator');
+    await choose(modelSelect('memory-curator'), 'claude-3-5-haiku');
+    expect(query(fixture, 'readiness-alert-memory-curator')?.textContent).toContain('credentials have expired');
+    expect(mockState.saveSettings).not.toHaveBeenCalled();
   });
 });

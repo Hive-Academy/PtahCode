@@ -823,17 +823,21 @@ describe('ProviderModelPickerComponent', () => {
       const fixture = await create({
         extraProviders: [{ id: 'cli-opencode', name: 'OpenCode CLI' }],
         excludedProviders: [first.id, 'cli-opencode'],
+        excludedProviderReasons: {
+          [first.id]: 'sign in again',
+          'cli-opencode': 'not available for background roles yet',
+        },
       });
       const options = Array.from(
         select(fixture, 'provider-model-picker-provider').options,
       );
-      for (const [id, name] of [
-        [first.id, first.name],
-        ['cli-opencode', 'OpenCode CLI'],
+      for (const [id, label] of [
+        [first.id, `${first.name} (sign in again)`],
+        ['cli-opencode', 'OpenCode CLI (not available for background roles yet)'],
       ]) {
         const option = options.find((o) => o.value === id);
         expect(option?.disabled).toBe(true);
-        expect(option?.textContent?.trim()).toBe(`${name} (not supported here)`);
+        expect(option?.label).toBe(label);
       }
       const allowed = options.find((o) => o.value === second.id);
       expect(allowed?.disabled).toBe(false);
@@ -847,26 +851,27 @@ describe('ProviderModelPickerComponent', () => {
           { id: 'kimi-cli', name: 'Kimi Code (CLI)' },
         ],
         excludedProviders: ['kimi-cli'],
+        excludedProviderReasons: { 'kimi-cli': 'not installed' },
       });
       const kimi = Array.from(
         select(fixture, 'provider-model-picker-provider').options,
       ).find((o) => o.value === 'kimi-cli');
       expect(kimi?.disabled).toBe(true);
-      expect(kimi?.textContent?.trim()).toBe('Kimi Code (CLI) (not supported here)');
+      expect(kimi?.label).toBe('Kimi Code (CLI) (not installed)');
     });
 
     it('keeps and labels an excluded id when it is the selected provider', async () => {
       const fixture = await create({
         provider: first.id,
         excludedProviders: [first.id],
+        excludedProviderReasons: { [first.id]: 'sign in again' },
+        inheritedProvider: null,
       });
       const providerSelect = select(fixture, 'provider-model-picker-provider');
       const option = Array.from(providerSelect.options).find(
         (o) => o.value === first.id,
       );
-      expect(option?.textContent?.trim()).toBe(
-        `${first.name} (not supported here)`,
-      );
+      expect(option?.label).toBe(`${first.name} (sign in again)`);
       expect(providerSelect.value).toBe(first.id);
       // The pinned excluded option stays shown as the value, but cannot be chosen again.
       expect(option?.disabled).toBe(true);
@@ -875,22 +880,96 @@ describe('ProviderModelPickerComponent', () => {
         (o) => o.value === second.id,
       );
       expect(other?.textContent?.trim()).toBe(second.name);
+      expect(listModels).not.toHaveBeenCalled();
     });
 
     it('refuses a synthetic change to an excluded provider and restores the native value', async () => {
       const fixture = await create({
         provider: second.id,
         excludedProviders: [first.id],
+        excludedProviderReasons: { [first.id]: 'sign in again' },
       });
       const emitted: unknown[] = [];
       fixture.componentInstance.selectionChange.subscribe((value) => emitted.push(value));
       const providerSelect = select(fixture, 'provider-model-picker-provider');
       const excludedOption = Array.from(providerSelect.options).find((o) => o.value === first.id);
+      expect(excludedOption?.label).toBe(`${first.name} (sign in again)`);
       if (excludedOption) excludedOption.selected = true;
       providerSelect.dispatchEvent(new Event('change'));
       fixture.detectChanges();
       expect(emitted).toEqual([]);
       expect(providerSelect.value).toBe(second.id);
+    });
+
+    it('keeps the legacy suffix when the host supplies no reason', async () => {
+      const fixture = await create({ excludedProviders: [first.id] });
+      const option = Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      ).find((o) => o.value === first.id);
+      expect(option?.disabled).toBe(true);
+      expect(option?.label).toBe(`${first.name} (not supported here)`);
+    });
+
+    it('labels a saved excluded provider missing from the connection list', async () => {
+      const fixture = await create({
+        provider: first.id,
+        connectedProviders: [{ id: second.id, name: second.name }],
+        excludedProviders: [first.id],
+      });
+      const providerSelect = select(fixture, 'provider-model-picker-provider');
+      const option = Array.from(providerSelect.options).find((o) => o.value === first.id);
+      expect(option?.label).toBe(`${first.name} (unavailable)`);
+
+      fixture.componentRef.setInput('excludedProviderReasons', { [first.id]: 'sign in again' });
+      fixture.detectChanges();
+
+      expect(option?.label).toBe(`${first.name} (sign in again)`);
+      expect(option?.disabled).toBe(true);
+      expect(providerSelect.value).toBe(first.id);
+      expect(listModels).not.toHaveBeenCalled();
+    });
+
+    it('shows concurrent notices on an enabled native option', async () => {
+      const fixture = await create({
+        excludedProviderReasons: { [first.id]: 'sign in again' },
+        providerNotices: {
+          [first.id]: ['Runs in automatic mode.', 'Sign-in is checked when the job starts.'],
+        },
+      });
+      const providerSelect = select(fixture, 'provider-model-picker-provider');
+      const option = Array.from(providerSelect.options).find((o) => o.value === first.id);
+      expect(option?.label).toBe(
+        `${first.name} · Runs in automatic mode. · Sign-in is checked when the job starts.`,
+      );
+      expect(option?.disabled).toBe(false);
+      providerSelect.value = first.id;
+      providerSelect.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(providerSelect.value).toBe(first.id);
+    });
+
+    it('shows exclusion reasons and concurrent notices in the rich provider list', async () => {
+      const fixture = await create({
+        richSelect: true,
+        excludedProviders: [first.id],
+        excludedProviderReasons: { [first.id]: 'not available for background roles yet' },
+        providerNotices: {
+          [first.id]: ['Hidden for an excluded provider.'],
+          [second.id]: ['Keeps local history.', 'Not verified on a real install.'],
+        },
+      });
+      el(fixture, 'provider-model-picker-provider')
+        ?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const options = Array.from(document.querySelectorAll('[role="option"]'));
+      const excluded = options.find((o) => o.getAttribute('aria-disabled') === 'true');
+      expect(excluded?.textContent).toContain(`${first.name} (not available for background roles yet)`);
+      expect(excluded?.textContent).not.toContain('Hidden for an excluded provider.');
+      const enabled = options.find((o) => o.textContent?.includes('Keeps local history.'));
+      expect(enabled?.getAttribute('aria-disabled')).not.toBe('true');
+      expect(enabled?.textContent).toContain('Keeps local history. · Not verified on a real install.');
     });
   });
 
