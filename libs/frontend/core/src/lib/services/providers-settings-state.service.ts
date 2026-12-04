@@ -181,6 +181,26 @@ const ACTIVATABLE_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /** Page-owned lifecycle: call open() on entry. No constructor I/O or polling. */
+const ELIGIBILITY_ROLES = ['setup', 'memory-curator', 'enhancement'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isBackgroundEligibilityResult(value: unknown): value is BackgroundEligibilityResult {
+  if (!isRecord(value)) return false;
+  const { cells, facts, roleCells, inherited } = value;
+  if (!isRecord(cells) || !isRecord(facts) || !isRecord(roleCells) || !isRecord(inherited)) return false;
+  return ELIGIBILITY_ROLES.every((role) => {
+    const roleCellIds = roleCells[role];
+    return (
+      role in inherited &&
+      Array.isArray(roleCellIds) &&
+      roleCellIds.every((cell) => typeof cell === 'string' && isRecord(cells[cell]))
+    );
+  });
+}
+
 @Injectable({ providedIn: 'root' })
 export class ProvidersSettingsStateService {
   private readonly rpc = inject(ClaudeRpcService);
@@ -318,7 +338,7 @@ export class ProvidersSettingsStateService {
   async refresh(): Promise<void> {
     await Promise.all([
       Promise.all([this.readRoute(true), this.readConnectionSections()])
-        .then(() => this.refreshBackgroundEligibility()),
+        .then(() => this.startBackgroundEligibilityRefresh()),
       this.refreshScopes(),
       this.refreshMainSources(),
       this.refreshModel(),
@@ -353,6 +373,14 @@ export class ProvidersSettingsStateService {
     }
   }
 
+  /**
+   * Eligibility is advisory row data. A save, a connection check or a refresh never waits for it,
+   * so a slow or unanswered eligibility read cannot hold a control busy. The read never rejects.
+   */
+  private startBackgroundEligibilityRefresh(): void {
+    void this.refreshBackgroundEligibility();
+  }
+
   refreshBackgroundEligibility(): Promise<void> {
     if (this.backgroundEligibilityRefresh) {
       this.backgroundEligibilityQueued = true;
@@ -369,12 +397,16 @@ export class ProvidersSettingsStateService {
         await readSection(
           this.backgroundEligibilityStore,
           this.workspace,
-          () => {
+          async () => {
             const workspaceRoot = this.workspace.activeWorkspacePath();
-            return this.require(
+            const result = await this.require(
               'provider:getBackgroundEligibility',
               workspaceRoot ? { workspaceRoot } : {},
             );
+            // The rows index this answer by role. A host that answers with another shape must
+            // put the section in its error state, not break the page while it renders.
+            if (!isBackgroundEligibilityResult(result)) throw new Error('invalid eligibility');
+            return result;
           },
           false,
         );
@@ -394,14 +426,14 @@ export class ProvidersSettingsStateService {
       this.setupModel().data?.undoBaseline ?? null,
       this.setupReceiptHandler(),
     );
-    await this.refreshBackgroundEligibility();
+    this.startBackgroundEligibilityRefresh();
     return saved;
   }
 
   async undoSetupPair(): Promise<boolean> {
     if (!this.setupUndoEntry()) return false;
     const saved = await this.commits.undoSetupPair(this.setupReceiptHandler());
-    await this.refreshBackgroundEligibility();
+    this.startBackgroundEligibilityRefresh();
     return saved;
   }
 
@@ -425,7 +457,7 @@ export class ProvidersSettingsStateService {
 
   async refreshRoute(refresh = true): Promise<void> {
     await this.readRoute(refresh);
-    await this.refreshBackgroundEligibility();
+    this.startBackgroundEligibilityRefresh();
   }
 
   private readRoute(refresh: boolean): Promise<void> {
@@ -601,7 +633,7 @@ export class ProvidersSettingsStateService {
 
   async refreshConnections(): Promise<void> {
     await this.readConnectionSections();
-    await this.refreshBackgroundEligibility();
+    this.startBackgroundEligibilityRefresh();
   }
 
   private async readConnectionSections(): Promise<void> {

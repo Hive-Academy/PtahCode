@@ -30,6 +30,7 @@
 import { expect, type Page } from '@playwright/test';
 import type {
   AgentGetRoutingEvidenceResult,
+  BackgroundEligibilityResult,
   ModelPair,
   SetupPairState,
   WizardGetSetupModelResult,
@@ -801,6 +802,24 @@ function statefulSettingsFixtures(
         },
       };
     },
+    // The Providers page reads eligibility after each route read. The real host
+    // always answers; an unanswered read keeps the background rows `aria-busy`.
+    // No native provider is probed here, so only the Claude path is selectable.
+    'provider:getBackgroundEligibility': (): BackgroundEligibilityResult => ({
+      cells: {
+        'setup-tools': {},
+        'setup-tools-off': {},
+        'memory-curator': {},
+        enhancement: {},
+      },
+      facts: {},
+      roleCells: {
+        setup: ['setup-tools', 'setup-tools-off'],
+        'memory-curator': ['memory-curator'],
+        enhancement: ['enhancement'],
+      },
+      inherited: { setup: null, 'memory-curator': null, enhancement: null },
+    }),
     'auth:getAuthStatus': () => ({ ...state.authStatus }),
     'auth:getApiKeyStatus': () => ({
       providers: API_KEY_STATUS_FIXTURE.providers.map((row) =>

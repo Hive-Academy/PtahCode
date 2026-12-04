@@ -330,9 +330,33 @@ describe('ProvidersSettingsStateService', () => {
     'refreshes eligibility after %s',
     async (_name, refresh) => {
       await refresh();
+      // The refresh is started, never awaited: a slow eligibility read must not hold the control busy.
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
       expect(service.backgroundEligibility().data).toBe(eligibility);
     },
   );
+
+  it('does not wait for an unanswered eligibility read', async () => {
+    handlers.set('provider:getBackgroundEligibility', () => new Promise<never>(() => undefined));
+
+    await service.refreshRoute();
+    await service.refreshConnections();
+
+    expect(service.backgroundEligibility().status).toBe('loading');
+  });
+
+  it.each([
+    ['an empty object', {}],
+    ['a missing inherited map', { ...eligibility, inherited: undefined }],
+    ['a role cell list that is not a list', { ...eligibility, roleCells: { ...eligibility.roleCells, setup: null } }],
+    ['a cell map that is missing', { ...eligibility, cells: { ...eligibility.cells, enhancement: undefined } }],
+  ])('rejects an eligibility answer with %s', async (_name, answer) => {
+    handlers.set('provider:getBackgroundEligibility', async () => success(answer));
+
+    await service.refreshBackgroundEligibility();
+
+    expect(service.backgroundEligibility()).toMatchObject({ status: 'error', data: null });
+  });
 
   it('coalesces requests during an eligibility read into one follow-up read', async () => {
     const pending = deferred<RpcResult<unknown>>();
