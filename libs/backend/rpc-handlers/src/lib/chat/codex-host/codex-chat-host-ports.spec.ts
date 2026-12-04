@@ -675,6 +675,8 @@ describe('Codex chat host ports', () => {
       name: 'ptah',
       url: `http://localhost:51820/session/${id}/workspace/${encodeURIComponent(prepared.profile.cwd)}`,
     });
+    expect(prepared.profile.developerPrompt).toContain('ptah_grep');
+    expect(prepared.profile.developerPrompt).toContain('call it first');
   });
   it('logs each Ptah MCP attach with the URL path and no secrets', async () => {
     const h = harness();
@@ -979,6 +981,20 @@ describe('Codex chat host ports', () => {
           headerReferences: {},
         },
       ]);
+      expect(profile.developerPrompt ?? '').not.toContain('Ptah workspace tools:');
+    });
+
+    it('omits the Ptah tool policy when the host credential cannot be issued', async () => {
+      const h = harness();
+      h.mcpCredentials.issue.mockImplementation(() => {
+        throw new Error('credential unavailable');
+      });
+      const { profile } = await h.ports.profile({
+        ...config(),
+        mcpServerRunning: true,
+      });
+      expect(profile.mcpServers).toEqual([]);
+      expect(profile.developerPrompt ?? '').not.toContain('Ptah workspace tools:');
     });
 
     it('keeps every secret value out of logs, profile, fingerprint, identity, metadata and notices', async () => {

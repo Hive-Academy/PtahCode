@@ -34,6 +34,7 @@ import {
   createChatRuntimeProfileService,
   type ChatRuntimeAdmissionDeps,
 } from '../session/chat-runtime-admission';
+import { PTAH_NATIVE_TOOL_POLICY } from '../ptah-native-tool-policy';
 import { createCodexChatApprovalPresentation } from './codex-chat-approval-presentation';
 import {
   classifyCodexChatOptions,
@@ -464,6 +465,11 @@ export function createCodexChatHostPorts(
         },
       };
       let developerPrompt = profileInput.session.developerPrompt;
+      if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
+        developerPrompt = [developerPrompt, PTAH_NATIVE_TOOL_POLICY]
+          .filter((part) => part !== undefined)
+          .join('\n\n');
+      }
       if (
         config.ptahUiFence === true &&
         (config.mcpToolProfile ?? 'coding') === 'coding'
